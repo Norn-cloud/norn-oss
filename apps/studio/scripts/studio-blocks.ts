@@ -25,7 +25,11 @@ export function blocks(f: Form, ctx: Active) {
   const quickKind = selected.startsWith("+") && selected !== "+" ? selected.slice(1) : ""
   f.heading(block?.label ?? "New page block",block ? "Block key · " + block.key : "Blocks appear in the Work queue and selected record preview.")
   f.field("label","Label",block?.label ?? (quickKind === "" ? "" : quickKind.replace(/^./,letter => letter.toUpperCase())))
-  if (!block) f.field("key","Stable key","",[],"Optional. Generated from the label.")
+  if (!block) {
+    f.field("key","Permanent ID","",[],"Optional. Generated from the label.")
+    f.permanent("key","key","label")
+    f.rest("stage")
+  }
   const kind = (block?.kind ?? quickKind) || "field"
   f.select("kind","Type",kinds,kind)
   const fields = [choice("",kind === "count" ? "No field filter" : "Choose a field"),...app.model.fields.map(field => choice(field.key,field.label))]

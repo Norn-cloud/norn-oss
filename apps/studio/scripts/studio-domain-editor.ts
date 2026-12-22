@@ -3,6 +3,7 @@ import { domainTitle, modelGraph, objectTitle, plainName } from "../exact/model-
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form, type Result } from "./studio-form.ts"
 import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
+import { FormRefusal } from "./studio-form-errors.ts"
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
@@ -13,7 +14,6 @@ const scopes=["org","tenant","environment","workspace","business_unit"] as const
 
 const zoneNames = [...new Set(["UTC",...Intl.supportedValuesOf("timeZone")])]
 const relations = {one:"One",optional:"Optional",many:"Many",oneOrMore:"One or more"}
-const nsFor=(name:string)=>name.toLowerCase().trim().replace(/\s+/g,"_")
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
 function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
@@ -42,10 +42,15 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
   f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
+  if (!domain) {
+    f.permanent("namespace","name","name")
+    f.rest("scope","readerRoles","timezone","version","pack","revision","requires")
+  }
   f.action("save",domain?"Save domain":"Create domain",values=>{
     const name=fieldValue(values,"name") || values.namespace || ""
-    const namespace=domain?.namespace ?? (fieldValue(values,"namespace") || nsFor(name))
-    if (!name) throw Error("Give this domain a name.")
+    const namespace=domain?.namespace ?? fieldValue(values,"namespace")
+    if (!name) throw new FormRefusal("Give this domain a name.","name")
+    if (!domain && domains.some(item=>item.namespace===namespace)) throw new FormRefusal("Another domain already uses this ID.","namespace")
     const scope=list(fieldValue(values,"scope")).map(id=>{
       const match=scopes.find(key=>key===id)
       if (!match) throw Error("Unknown scope "+id+".")
@@ -79,9 +84,10 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
   const isObject=kind==="object"
   const object=owner && "unique" in owner ? owner : undefined
   f.heading(!owner ? (isObject?"New object":"New interface") : isObject ? objectTitle(owner as DraftObject) : plainName(owner.name),isObject ? domainTitle(domain) : "An interface name is published through the objects that implement it.")
-  if (!owner || !isObject) f.field("name",isObject?"Object name":"Interface name",owner?.name,[],"Start with a capital letter, for example Parcel.")
+  if (!isObject) f.field("name","Interface name",owner?.name,[],"Start with a capital letter, for example Parcel.")
   if (isObject) {
-    f.field("title","Display name",object?.title)
+    f.field("title",object?"Display name":"Object name",object?.title)
+    if (!object) f.field("name","Permanent ID","",[],"Start with a capital letter, for example Parcel.")
     if (object) f.panel.terms.push({id:plainName(object.name),kind:"placeholder",flag:false})
     f.field("description","Description",object?.description)
     if (!object || object.implements.length<2) f.select("anchor","Kind of object",kindOptions(project,object?.implements).filter(item=>object || simpleKinds.includes(item.id)),
@@ -101,9 +107,14 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
       f.chips("summaryColumns","Show in lists",ids,object.summaryColumns ?? [],"Selected fields appear in this order in record lists.")
     }
   }
+  if (isObject && !object) {
+    f.permanent("name","type","title")
+    f.permanent("extends")
+    f.rest("description","markings","consumption")
+  }
   f.action("save",owner?"Save properties":isObject?"Create object":"Create interface",values=>{
     const name=object?.name ?? fieldValue(values,"name")
-    if ([...domain.objects,...domain.interfaces].some(item=>item!==owner && item.name===name)) throw Error("This name is already in use.")
+    if ([...domain.objects,...domain.interfaces].some(item=>item!==owner && item.name===name)) throw new FormRefusal("This name is already in use.",isObject?"title":"name")
     if (!isObject && owner && owner.name!==name) {
       const current=domain.namespace+"."+owner.name
       for (const candidate of project.domains ?? []) for (const type of candidate.objects)

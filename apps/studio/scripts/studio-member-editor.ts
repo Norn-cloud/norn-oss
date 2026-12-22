@@ -114,6 +114,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     if (series?.property) numberFields.add(series.property)
     f.select("property","Number field",[{id:"",label:"Automatic"},...[...numberFields].map(name=>({id:name,label:name})),{id:"__new__",label:"Create a text field"}],series?.property ?? "","Store each number in a text field. Automatic uses the standard number field.")
     f.field("newProperty", "New number field name", "")
+    if (!series) f.rest("pad", "property", "newProperty")
     f.action(series ? "save" : "create", series ? "Save series" : "Add numbering series", (values) => {
       const pad = values.pad ? Number(values.pad) : undefined,
         reset = fieldValue(values, "reset") as "" | "none" | "yearly" | "monthly",
@@ -219,6 +220,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       ],
       current?.cascade === undefined ? "" : current.cascade ? "yes" : "no",
     )
+    if (!current) f.rest("max", "rowId", "order", "cascade")
     f.action(current ? "save" : "create", current ? "Save collection" : "Add collection", (values) => {
       const name = text(fieldValue(values, "name")),
         of = text(fieldValue(values, "of")),

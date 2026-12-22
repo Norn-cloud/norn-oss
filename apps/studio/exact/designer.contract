@@ -3,6 +3,7 @@ use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizC
 
 use SkeletonPage from "./shell.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
+use FormRest, FormDefaults, restKeys from "./form-rest.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
@@ -351,7 +352,11 @@ component Designer
   derive beside = !ontology and panel.starters.length > 0 and editorWidth >= 1110
   derive editingModel = ontology and (panel.section != "declarations" or panel.item.includes("/type"))
   state packsOpen = false
+  state restOpen = false
   state modelPane = "outline"
+  action toggleRest
+    restOpen = !restShown
+    faulty = ""
   action togglePacks
     packsOpen = !packsOpen
   action showModelPane(id: string)
@@ -439,6 +444,12 @@ component Designer
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
+  derive resting = restKeys(panel.terms)
+  resource rest = formDefaults(panel.terms, values.map(f => StudioInput(f, label=(editingModel ? propertyLabel(f.label) : f.label), options=f.options.filter(o => f.value.split(",").includes(o.id)).map(o => StudioChoice(o, label=(editingModel ? optionLabel(o.label) : o.label)))))) when resting.length > 0 as shape FormDefaults else empty()
+  derive restShown = restOpen or (onField and resting.includes(faulty))
+  derive asked = displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard"))
+  derive later = asked.filter(f => resting.includes(f.key))
+  derive drawn = later.length == 0 ? asked : asked.filter(f => !resting.includes(f.key)).concat(later.slice(0, 1).map(f => StudioInput(f, key="form.rest", options=[]))).concat(restShown ? later : [])
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
     rowQuery = value
@@ -534,6 +545,7 @@ component Designer
     modelForm = false
     settled = `${target}/${area}/${entry}`
     packsOpen = false
+    restOpen = false
     diagram = false
     if area == "declarations"
       modelPane = entry == "" ? "outline" : entry.includes("/guards/") or entry == board ? "members" : entry.includes("/+") or modelPane == "members" ? "inspector" : "members"
@@ -1029,8 +1041,10 @@ component Designer
                               ImportApp(field=pickedField, changeValue=changeValue, busy=busy)
                             case none
                               view display="none"
-                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
-                            if field.key == "exportText"
+                          for field in drawn key=field.key
+                            if field.key == "form.rest"
+                              FormRest(rest=rest, opened=restShown, busy=busy, toggle=toggleRest)
+                            else if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel
                               if field.key == "pack"

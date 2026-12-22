@@ -1,5 +1,7 @@
 import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
+import { plainName } from "../exact/model-graph.ts"
 import type { Form, Result } from "./studio-form.ts"
+import { FormRefusal } from "./studio-form-errors.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
@@ -144,11 +146,21 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       const known = given ? fields.findIndex(item => item.name === given) : -1
       const basic = /timestamp|instant/.test(required) ? "instant" : /date$/.test(required) ? "date" : /quantity|amount/.test(required) ? "decimal" : "text"
       f.heading(known < 0 ? "New field" : "Change field type", known < 0 ? "Add a typed field to this declaration." : given)
-      if (known < 0) f.field("name", "Field name", given)
+      if (known < 0) f.field("label", "Field name", given && plainName(given))
       f.select("kind", "Field type", kinds, basic)
+      if (known < 0) {
+        f.field("name", "Permanent ID", given)
+        f.permanent("name", "name", "label")
+      }
       f.action("add", known < 0 ? "Add field" : "Save type", (v) => {
         const type = scalar(v.kind!), next: DraftType = required ? { kind: "named", name: required, inner: type } : type
-        if (known < 0) fields.push({ name: v.name!, type: next })
+        if (known < 0) {
+          const name = v.name!
+          if (!name) throw new FormRefusal("Write the field name.", "label")
+          if (fields.some(item => item.name === name)) throw new FormRefusal("This name is already in use.", "label")
+          fields.push({ name, type: next })
+          if (owner && "unique" in owner && v.label && v.label !== plainName(name)) (owner.presentation ??= {})[name] = { label: v.label }
+        }
         else fields[known]!.type = next
         return { item: base + "/field/" + (known < 0 ? fields.length - 1 : known), message: known < 0 ? "Field added." : "Saved to your draft.", ...missing() }
       })
@@ -250,6 +262,7 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       f.select("kind", "Value type", kinds, "text")
       f.field("effectiveFrom", "Effective from", "")
       f.field("effectiveTo", "Effective to", "")
+      f.rest("effectiveTo")
       f.action("add", "Add setting", (v) => {
         const type = scalar(v.kind!), value = defaultValue(type)
         domain.settings.push({

@@ -53,6 +53,8 @@ export function apps(f: Form, ctx:Context) {
     f.field("title","App name",apps.length?"":object.name)
     f.field("space","Space",apps[0]?.space ?? "Work")
     f.field("id","App address","",[],"Optional. The address identifies this app only.")
+    f.rest("space")
+    f.permanent("id","address","title")
     f.action("create","Create app",v=>{
       const app=designFor(object,fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"))
       project.apps.push(projectionOf(app))
@@ -68,9 +70,11 @@ export function apps(f: Form, ctx:Context) {
   if (key==="+object") {
     f.heading("New company object","Keep the object even when no app uses it.")
     f.field("name","Object name","",[],"For example, Leave request")
-    f.field("objectKey","Stable key","",[],"Optional. Generated from the object name.")
-    f.field("firstField","First field","Name")
     f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+    f.field("firstField","First field","Name")
+    f.field("objectKey","Permanent ID","",[],"Optional. Generated from the object name.")
+    f.rest("firstField")
+    f.permanent("objectKey","key","name")
     if (editor.assign) f.action("create","Create object",v=>{
       const fresh=makeObject("records",fieldValue(v,"name"),fieldValue(v,"objectKey"),safeName(fieldValue(v,"firstField"),"first field label"),fieldValue(v,"workflow")==="approval")
       addObject(project,fresh)
@@ -83,12 +87,15 @@ export function apps(f: Form, ctx:Context) {
   if (key!=="+records") throw Error("Choose an available app or company object.")
   f.heading("Create an app","The new object owns the records and rules. To use an existing object, select its name in the list.")
   f.field("title","App name","",[],"For example, Expenses")
-  f.field("space","Space","Finance",[],"Apps in the same space appear together in Work.")
-  f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
-  f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the app address.")
-  f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
   f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+  f.field("space","Space",project.apps[0]?.space ?? "Work",[],"Apps in the same space appear together in Work.")
+  f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
+  f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
+  f.field("objectKey","Permanent ID","",[],"Optional. Identifies the business object, independent of the app address.")
   f.field("id","App address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
+  f.rest("space","firstField","objectName")
+  f.permanent("id","address","title")
+  f.permanent("objectKey","key","objectName","title")
   f.panel.starters=["approval","simple"].flatMap(kind=>{
     const model=starterModel("Name",kind==="approval")
     return [

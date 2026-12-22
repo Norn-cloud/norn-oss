@@ -2,6 +2,7 @@ import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
+import { formDefaults } from "./stable-name.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
@@ -375,6 +376,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
+    if (name === "formDefaults") return formDefaults(...args as Parameters<typeof formDefaults>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",

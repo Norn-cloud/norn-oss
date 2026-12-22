@@ -7,7 +7,9 @@ const describe = (options: {id:string;label:string}[], key: string) => options.f
 const id = (v: Values, existing?: {key:string}) => existing?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label")))
 const identify = (f: Form, label: string, existing?: {label:string;key:string}) => {
   f.field("label",label,existing?.label)
-  if (!existing) f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
+  if (existing) return
+  f.field("key","Permanent ID","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
+  f.permanent("key","key","label")
 }
 function put<T extends {key:string}>(items: T[], before: T | undefined, after: T) {
   if (before) items[items.indexOf(before)] = after
@@ -34,6 +36,7 @@ export function modelFields(f: Form, {app,project}: Active) {
   identify(f,"Field label",target)
   f.select("kind","Type",kinds,target?.kind)
   f.select("required","Required",yesNo,bool(target?.required ?? true),"Dates are always required. Blank optional numbers become zero and switches default to no.")
+  if (!target) f.rest("required")
   const sync = () => {
     const defaults=defaultPipeline(app).fields
     for (const page of project.apps) if (page.source===app.source && page.pipeline) {

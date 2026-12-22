@@ -42,11 +42,14 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
   f.field("title","New app name",copying ? app.title + " copy" : "")
   f.field("id","New app address","",[],copying ? "Optional. Generated from the name." :
     "Defaults to the app name. Use receivables or cash-count for the corresponding finance template.")
-  f.field("space","Space",copying ? app.space : "")
-  if (!copying) f.field("objectKey","New object key","",[],"Optional for records. Defaults to the new app name. Installed templates keep their existing object keys.")
+  f.field("space","Space",copying ? app.space : project.apps[0]?.space ?? "Work")
+  if (!copying) f.field("objectKey","Permanent ID","",[],"Optional for records. Defaults to the new app name. Installed templates keep their existing object keys.")
+  f.rest("space")
+  f.permanent("id","address","title")
+  if (!copying) f.permanent("objectKey","key","title")
   const read = (v:Values) => {
     const title=fieldValue(v,"title"),space=fieldValue(v,"space")
-    const id = fieldValue(v,"id") || title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")
+    const id = fieldValue(v,"id")
     const next = structuredClone(project)
     const design = copying ? resolveApp(next,duplicateProjection(app,id,title,space)) :
       importStudioApp(fieldValue(v,"importText"),{id,title,space,...(v.objectKey ? {objectKey:v.objectKey} : {}),

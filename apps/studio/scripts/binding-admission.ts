@@ -1,4 +1,5 @@
 import type { studioIntent } from "../exact/intent.ts"
+import type { formDefaults } from "../exact/stable-name.ts"
 import type { ruleValue, ruleView } from "../exact/rule-sentence.ts"
 import type { ruleSheet } from "../exact/rule-grid.ts"
 import type { layoutGraph } from "../exact/graph.ts"
@@ -16,6 +17,7 @@ const n = "number" as const
 const b = "boolean" as const
 const u = "unknown" as const
 const intentArity: Required<Parameters<typeof studioIntent>>["length"] = 6
+const defaultsArity: Parameters<typeof formDefaults>["length"] = 2
 const ruleArity: Parameters<typeof ruleView>["length"] = 4
 const ruleSheetArity: Parameters<typeof ruleSheet>["length"] = 6
 const ruleValueArity: Parameters<typeof ruleValue>["length"] = 4
@@ -27,6 +29,7 @@ const render = (...caps: string[]): Cover[] => caps.map(cap => ({ cap, mode: "re
 
 export const hostBindings: CoveredBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity,min_arity:layoutArity,arguments:[u,u,t],surfaces:web,covers:[]},
+  {id:"formDefaults",name:"formDefaults",effect:"local",arity:defaultsArity,min_arity:defaultsArity,arguments:[u,u],surfaces:web,covers:[]},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web,covers:[]},
   {id:"drawGraph",name:"drawGraph",effect:"local",arity:graphArity,min_arity:graphArity,arguments:[u,n],surfaces:web,covers:[]},
   {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web,covers:[]},
