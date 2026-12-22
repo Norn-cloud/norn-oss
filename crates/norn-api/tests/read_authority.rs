@@ -1026,12 +1026,12 @@ fn tills(revisions: usize) -> Contact {
 }
 
 #[test]
-fn a_partial_history_is_refused_by_its_public_version_alone() {
-    for (count, allowed) in [(1024, true), (1025, false)] {
+fn a_partial_history_is_the_same_after_any_number_of_hidden_writes() {
+    for count in [1, 40, 1030] {
         let cell = tills(count);
         let history = |granted| {
             cell.reveal.store(granted, Ordering::SeqCst);
-            get_object_lineage(
+            let doc = get_object_lineage(
                 &cell.host,
                 &scope_query("example", "dev"),
                 Some("viewer"),
@@ -1039,24 +1039,19 @@ fn a_partial_history_is_refused_by_its_public_version_alone() {
                 "till",
                 &Mapping,
             )
-            .map(|doc| serde_json::to_value(doc).expect("history"))
+            .expect("history");
+            serde_json::to_value(doc).expect("history")
         };
-        let shown = history(false);
-        if allowed {
-            assert_eq!(
-                shown.expect("withheld").get("days"),
-                Some(
-                    &json!([{"day": "1970-01-01", "changedProperties": ["label"],
-                    "withheldProperties": ["amount"]}])
-                )
-            );
-        } else {
-            let refused = shown.expect_err("too long");
-            assert_eq!(refused.status, http::StatusCode::PAYLOAD_TOO_LARGE);
-            assert_eq!(refused.code, "object.history_too_long");
-        }
-        let full = history(true).expect("granted");
+        assert_eq!(
+            history(false),
+            json!({"objectType": "marking.Contact", "id": "till", "versions": [],
+                "truncated": false, "partial": true,
+                "days": [{"day": "1970-01-01", "changedProperties": ["label"],
+                    "withheldProperties": ["amount"]}]})
+        );
+        let full = history(true);
         let versions = full.get("versions").and_then(Value::as_array);
-        assert_eq!(versions.map(Vec::len), Some(32));
+        assert_eq!(versions.map(Vec::len), Some(count.min(32)));
+        assert_eq!(full.get("partial"), None);
     }
 }

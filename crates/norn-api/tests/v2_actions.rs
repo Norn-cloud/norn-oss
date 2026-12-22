@@ -1501,7 +1501,7 @@ mod confidential_outcome {
         assert_eq!(history(&host, "operator"), shown);
         assert_eq!(
             (&full["partial"], &full["days"]),
-            (&json!(false), &json!([]))
+            (&Value::Null, &Value::Null)
         );
         let both = json!(["balance", "label"]);
         assert_eq!(
