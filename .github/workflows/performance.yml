@@ -16,6 +16,9 @@ jobs:
   build:
     if: inputs.engine_run == ''
     runs-on: ubuntu-24.04
+    concurrency:
+      group: ${{ inputs.from_release && format('performance-release-{0}', github.run_id) || 'performance' }}
+      queue: max
     timeout-minutes: 90
     permissions:
       contents: read # Check out the measured revision.
