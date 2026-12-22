@@ -159,7 +159,7 @@ export async function checkFiles(root: string) {
   else {
     const rawRoutes: unknown = JSON.parse(readFileSync(join(root,"web/routes.json"),"utf8"))
     const routes = Schema.decodeUnknownSync(Schema.Struct({
-      base:Schema.optional(Schema.Literal("/work/")), origin:Schema.optional(Schema.String)
+      base:Schema.optional(Schema.Literals(["/work/", "/demo/"])), origin:Schema.optional(Schema.String)
     }))(rawRoutes)
     origin = routes.origin ?? null
     if (Boolean(routes.base) !== (origin !== null) || (origin !== null && !isBareServiceOrigin(origin)))

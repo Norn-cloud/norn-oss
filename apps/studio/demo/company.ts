@@ -12,11 +12,11 @@ const author = "kim"
 const supplierPage = "g-supply-supplier"
 const packs = join(import.meta.dir, "../packs")
 
-type Options = { roster?: string | undefined; origins?: readonly string[] | undefined }
+type Options = { roster?: string | undefined; origins?: readonly string[] | undefined; root?: string | undefined }
 
-export function openCompany(home: string, assets: string, port: number, { roster, origins }: Options = {}) {
+export function openCompany(home: string, assets: string, port: number, { roster, origins, root }: Options = {}) {
   const used = (role: string) => !!roster || !role.startsWith("roster_")
-  return runOperationsHost({ home, definitions: join(import.meta.dir, "../exact"), assets: resolve(assets), port, ...(origins ? { origins } : {}), pages: () => [], revision: () => "demo",
+  return runOperationsHost({ home, definitions: join(import.meta.dir, "../exact"), assets: resolve(assets), port, ...(origins ? { origins } : {}), ...(root ? { root } : {}), pages: () => [], revision: () => "demo",
     identity: { kind: "sample" }, users: people.map(({ id, name }) => ({ id, name, workspaceRoles: {} })),
     workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
       sourcePaths: { supply: join(import.meta.dir, "supply.norn.ts"),
