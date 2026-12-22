@@ -19,6 +19,9 @@ export const supply = Norn.domain({
 })
 
 export const reader = Norn.access(supply, { id: "reader", roles: ["supply_buyer", "supply_approver"] })
+export const NoNumber = Norn.refusal(supply, { code: "order_number_missing", status: "precondition" })
+export const NoProduct = Norn.refusal(supply, { code: "product_missing", status: "precondition" })
+export const NoCost = Norn.refusal(supply, { code: "cost_per_unit_missing", status: "precondition" })
 export const NoUnits = Norn.refusal(supply, { code: "no_units", status: "precondition" })
 export const OverLimit = Norn.refusal(supply, { code: "over_limit", status: "precondition" })
 export const PromisedEarly = Norn.refusal(supply, { code: "promised_before_ordered", status: "precondition" })
@@ -87,9 +90,9 @@ export const create = Norn.action(supply, {
   pins: { supplier: Supplier },
   produces: { record: Order, event: StepEvent },
   input: { reference: Text, currency: T.currency(), product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date(), },
-  refusal: [NoUnits, PromisedEarly, OverLimit, OtherSupplier],
+  refusal: [NoNumber, NoProduct, NoUnits, NoCost, PromisedEarly, OverLimit, OtherSupplier],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit), Norn.refuseIf(ctx.supplier.currency !== ctx.input.currency, OtherSupplier)],
+    refuse: [Norn.refuseIf(E.trim(ctx.input.reference) === "", NoNumber), Norn.refuseIf(E.trim(ctx.input.product) === "", NoProduct), Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(ctx.input.unit_cost_minor <= 0, NoCost), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit), Norn.refuseIf(ctx.supplier.currency !== ctx.input.currency, OtherSupplier)],
     write: { record: {
       id: ctx.input.reference, code: ctx.input.reference, label: ctx.input.product, reference: ctx.input.reference, currency: ctx.input.currency,
       supplier: ctx.supplier.display_name, supplier_record: ctx.supplier, supplier_record_ref: ctx.supplier.id,
@@ -114,9 +117,9 @@ export const bring_in = Norn.action(supply, {
   pins: { supplier: Supplier },
   produces: { record: Order, event: StepEvent },
   input: { reference: Text, currency: T.currency(), product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date(), received_on: T.option(T.date()), approval_asked_on: T.option(T.date()), approval_given_on: T.option(T.date()), },
-  refusal: [NoUnits, PromisedEarly, OverLimit, OtherSupplier],
+  refusal: [NoNumber, NoProduct, NoUnits, NoCost, PromisedEarly, OverLimit, OtherSupplier],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit), Norn.refuseIf(ctx.supplier.currency !== ctx.input.currency, OtherSupplier)],
+    refuse: [Norn.refuseIf(E.trim(ctx.input.reference) === "", NoNumber), Norn.refuseIf(E.trim(ctx.input.product) === "", NoProduct), Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(ctx.input.unit_cost_minor <= 0, NoCost), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit), Norn.refuseIf(ctx.supplier.currency !== ctx.input.currency, OtherSupplier)],
     write: { record: {
       id: ctx.input.reference, code: ctx.input.reference, label: ctx.input.product, reference: ctx.input.reference, currency: ctx.input.currency,
       supplier: ctx.supplier.display_name, supplier_record: ctx.supplier, supplier_record_ref: ctx.supplier.id,
@@ -144,9 +147,9 @@ export const edit = Norn.action(supply, {
   pins: { record: Order },
   produces: { event: StepEvent },
   input: { previous: Revision, product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date() },
-  refusal: [StaleRevision, WrongStage, NoUnits, PromisedEarly, OverLimit],
+  refusal: [StaleRevision, WrongStage, NoProduct, NoUnits, NoCost, PromisedEarly, OverLimit],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "draft", WrongStage), Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit)],
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "draft", WrongStage), Norn.refuseIf(E.trim(ctx.input.product) === "", NoProduct), Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(ctx.input.unit_cost_minor <= 0, NoCost), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit)],
     write: { record: {
       product: ctx.input.product,
       units: ctx.input.units,

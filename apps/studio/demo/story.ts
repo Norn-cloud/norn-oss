@@ -1,8 +1,8 @@
 export const company = { id: "practice", name: "Juniper Foods", currency: "USD" }
 
 export const people = [
-  { id: "sam", name: "Sam", role: "supply_buyer" },
-  { id: "kim", name: "Kim", role: "supply_approver" },
+  { id: "sam", name: "Sam", roles: ["supply_buyer", "planning_planner", "planning_recorder", "staffing_viewer", "staffing_planner", "staffing_recorder"] },
+  { id: "kim", name: "Kim", roles: ["supply_approver", "planning_approver", "staffing_viewer"] },
 ]
 
 type Order = { reference: string, supplier: string, product: string, units: number, cost: number, price: number,
@@ -27,6 +27,14 @@ export const orders: Order[] = lines.flatMap((line, row) => placed.map((ordered,
     cost: risen ? line.later : line.cost, price: line.price, ordered, promised,
     received: day(promised, risen ? line.late : 0), asked: ordered, approved: day(ordered, risen ? line.wait : 0) }
 }))
+
+const share = (at: number) => 1 + at * 53 % 95
+export const olderOrders: Order[] = Array.from({ length: 141 }, (_, at) => {
+  const line = lines[at % lines.length]!, ordered = day("2026-01-05", Math.floor(at * 1.4)), promised = day(ordered, 10)
+  return { reference: `PO-${1001 + at}`, supplier: line.supplier, product: line.product, units: Math.floor(4_000_000 / line.cost * share(at) / 100), cost: line.cost, price: line.price,
+    ordered, promised, received: promised, asked: ordered, approved: ordered }
+})
+export const costingOver = (limit: number) => [...olderOrders, ...orders].filter(order => order.units * order.cost > limit).map(order => order.reference)
 
 export const nextOrder = { reference: "PO-107", supplier: "Cedar Oils", product: "Olive oil 1 L", units: "1200",
   unit_cost_minor: "5.46", unit_price_minor: "6.00", ordered_on: "2026-12-22", promised_on: "2027-01-01" }
