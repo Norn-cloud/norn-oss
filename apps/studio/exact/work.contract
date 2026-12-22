@@ -5,8 +5,9 @@ use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
+use WorkFormAnswer, WorkFormValue, FilledValue, FieldProblem, LimitText, ChangeText, WorkResult from "./work-answer.contract"
 use DecidePage from "./decide.contract"
-use ChatPage, NewChat, ChatsPage, ChatSpace, ChatLines, ChatFound, ChatPlace, ChatAsk, Presence, chatUnread from "./chat.contract"
+use ChatPage, NewChat, ChatsPage, ChatSpace, ChatAnswer, ChatPlace, ChatAsk, Presence, chatUnread from "./chat.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -100,15 +101,6 @@ shape WorkFormField
   detail: string
   options: WorkFieldOption[]
 
-shape WorkFormAnswer
-  key: string
-  value: string
-
-shape WorkFormValue
-  locale: string
-  value: string
-  answers: WorkFormAnswer[]
-
 shape HeldDraft
   gate: string
   saved: string
@@ -140,13 +132,6 @@ shape WorkStep
   blocked: bool
   supplied: string
 
-shape FilledValue
-  key: string
-  label: string
-  shown: string
-  value: string
-  stated: bool
-
 shape StepName
   id: string
   label: string
@@ -154,43 +139,6 @@ shape StepName
 shape DayEntry
   today: string
   yesterday: string
-
-shape FieldProblem
-  code: string
-  field: string
-  rule: string
-  low: string
-  high: string
-
-shape LimitText
-  kind: string
-  name: string
-  value: string
-  bound: string
-  field: string
-  pass: string
-
-shape ChangeText
-  key: string
-  label: string
-  before: string
-  after: string
-
-shape WorkResult
-  limit: LimitText
-  changes: ChangeText[]
-  calculated: string[]
-  status: string
-  message: string
-  proof: string
-  after: string
-  page: string
-  record: string
-  about: string
-  receipt: string
-  problem: FieldProblem
-  checked: WorkFormAnswer[]
-  filled: FilledValue[]
 
 shape WorkBlock
   id: string
@@ -234,9 +182,6 @@ shape WorkQueue
   importHint: string
   days: DayEntry
   stepNames: StepName[]
-
-shape NamesReady
-  ready: bool
 
 shape FileRow
   detail: string
@@ -631,16 +576,16 @@ component WorkSpace
     switchSpace("studio")
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
-  resource chats = workQueue("@chats:" + chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatLines else empty()
+  resource recent = chats(chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatAnswer else empty()
   derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.space)).map(a => a.id)
   state lastPage = ""
   state lastRecord = ""
   state aboutPage = ""
   state aboutRecord = ""
-  mutation found as shape ChatFound then goToChat
+  mutation found as shape ChatAnswer then goToChat
   action updateChats
-    refresh chats
-  task followChats when chatSource != "" and presence.visibilityState != "hidden" and !pending(chats)
+    refresh recent
+  task followChats when chatSource != "" and presence.visibilityState != "hidden" and !pending(recent)
     every(30000, updateChats)
   action rememberPlace
     lastPage = page
@@ -661,7 +606,7 @@ component WorkSpace
     aboutRecord = record
     match first(apps.filter(a => a.id == place))
       case some(app)
-        send found = workQueue("@chats:" + chatSpaces.filter(c => c.space == app.space).map(c => c.source).join(""), pin, "", ChatAsk(ask="about", page=place, record=record, locale=writing.lang))
+        send found = chats(chatSpaces.filter(c => c.space == app.space).map(c => c.source).join(""), pin, "", ChatAsk(ask="about", page=place, record=record, locale=writing.lang))
       case none
         aboutPage = ""
   action goToChat
@@ -706,7 +651,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=(chat == "" ? page : chat == "new" ? "@chat-new" : chat == "all" ? "@chats" : "@chat:" + chat), items=group.pages, pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=(current(chats) and !failed(chats) and chatSource != "" ? SpaceChats(canStart=chats.canStart, rows=chats.rows.map(c => ChatRow(id=c.id, title=c.title, lastSender=c.lastSender, when=c.when, unread=(c.id != chat and chatUnread(c, person, seenChats)))), more=chats.more) : SpaceChats(canStart=false, rows=[], more=0)), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=(chat != "" and group.pages.map(p => p.id).includes(lastPage) ? lastPage : page), readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=(chat == "" ? page : chat == "new" ? "@chat-new" : chat == "all" ? "@chats" : "@chat:" + chat), items=group.pages, pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=(current(recent) and !failed(recent) and chatSource != "" ? SpaceChats(canStart=recent.canStart, rows=recent.rows.map(c => ChatRow(id=c.id, title=c.title, lastSender=c.lastSender, when=c.when, unread=(c.id != chat and chatUnread(c, person, seenChats)))), more=recent.more) : SpaceChats(canStart=false, rows=[], more=0)), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=(chat != "" and group.pages.map(p => p.id).includes(lastPage) ? lastPage : page), readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if chat != "" and chatSource != ""
@@ -1176,10 +1121,10 @@ component WorkBoard
       dismiss()
     arriving = ""
     clearMode()
-  resource names = workNames(pin, board.stamp) when current(board) and board.naming as shape NamesReady else empty()
+  resource names = workReturn(pin, "", "@names", board.stamp, "", WorkFormValue(value="", answers=[], locale="")) when current(board) and board.naming as shape HeldDraft else empty()
   action showNames
     refresh board
-  task fillNames when board.naming and current(names) and names.ready key=board.stamp
+  task fillNames when board.naming and current(names) key=board.stamp
     after(1, showNames)
   task followPage when true key=app.id
     change(switchPage)
@@ -1870,10 +1815,10 @@ component WorkRecord
   action reread
     refresh info
     refresh past
-  resource names = workNames(pin, info.stamp) when current(info) and info.naming as shape NamesReady else empty()
+  resource names = workReturn(pin, "", "@names", info.stamp, "", WorkFormValue(value="", answers=[], locale="")) when current(info) and info.naming as shape HeldDraft else empty()
   action showNames
     refresh info
-  task fillNames when info.naming and current(names) and names.ready key=info.stamp
+  task fillNames when info.naming and current(names) key=info.stamp
     after(1, showNames)
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)

@@ -1,5 +1,6 @@
 import { chatAction, type ChatVerb, type GeneratedChats } from "./generated-model.ts"
 import { installedAction } from "./installed.ts"
+import { formValue, response } from "./work-actions.ts"
 import { recordInitials, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { currentWork, hostRequest, memberNames, openWork, readRows, type Newest, type ReadShare, type Send } from "./work-session.ts"
 
@@ -137,6 +138,8 @@ const answers = { status: "", code: "", id: "" }
 export async function chatAct(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, verb: string, chat: string, raw: unknown) {
   const { message = "", words = "", title = "", page = "", record = "" } = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}
   if (![message, words, title, page, record].every((item): item is string => typeof item === "string")) throw Error("Invalid message")
+  const bytes = (value: string) => new TextEncoder().encode(value.trim()).length
+  if (bytes(words) > 4000 || bytes(title) > 160) return { ...answers, status: "refused", code: "too_long" }
   const attempt = JSON.stringify([pin, source, verb, chat, message, words, title, page, record]), key = attempts.get(attempt) ?? crypto.randomUUID()
   attempts.set(attempt, key)
   let sending = false
@@ -174,19 +177,24 @@ function commandOf(source: GeneratedChats, verb: string, chat: string, key: stri
 const mark = "@chats:"
 export const isChats = (page: unknown): page is string => typeof page === "string" && page.startsWith(mark)
 
-export async function chatRead(send: Send, adapters: readonly WorkAdapter[], place: string, pin: string, id: string, raw: unknown) {
-  const { ask, page, record, locale } = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}, source = place.slice(mark.length)
-  if (![ask, page, record, locale].every(item => typeof item === "string")) throw Error("Invalid chat question")
-  const from = page as string, item = record as string, language = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale as string) ? locale as string : "en"
+const blank = { ...noPage, canStart: false, rows: [] as Awaited<ReturnType<typeof chatList>>["rows"], more: 0, cards: [] as Card[] }
+
+export async function chatRead(send: Send, adapters: readonly WorkAdapter[], source: string, pin: string, id: string, raw: unknown) {
+  const { ask, page, record, locale } = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}
+  if (typeof ask !== "string" || typeof page !== "string" || typeof record !== "string" || typeof locale !== "string") throw Error("Invalid chat question")
+  const language = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale) ? locale : "en"
   switch (ask) {
     case "latest":
-    case "all": return chatList(send, adapters, pin, source, ask, language)
-    case "page": return chatPage(send, adapters, pin, source, id, language)
-    case "about": return chatAbout(send, adapters, pin, source, from, item)
-    case "card": return chatCard(send, adapters, pin, source, from, item, language)
+    case "all": return { ...blank, ...await chatList(send, adapters, pin, source, ask, language) }
+    case "page": return { ...blank, ...await chatPage(send, adapters, pin, source, id, language) }
+    case "about": return { ...blank, ...await chatAbout(send, adapters, pin, source, page, record) }
+    case "card": return { ...blank, cards: [await chatCard(send, adapters, pin, source, page, record, language)] }
     default: throw Error("Unknown chat question")
   }
 }
 
-export const chatStep = (send: Send, adapters: readonly WorkAdapter[], place: string, pin: string, chat: string, verb: string, value: unknown) =>
-  chatAct(send, adapters, pin, place.slice(mark.length), verb, chat, value)
+export async function chatStep(send: Send, adapters: readonly WorkAdapter[], place: string, pin: string, chat: string, verb: string, raw: unknown) {
+  const { value, answers } = formValue(raw)
+  const { status, code, id } = await chatAct(send, adapters, pin, place.slice(mark.length), verb, chat, { ...answers, words: value })
+  return { ...response(status, code), record: id }
+}

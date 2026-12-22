@@ -9,6 +9,7 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "This is too long. Make it shorter.": "النص طويل جدًا. اختصره.",
   "Couldn’t confirm that. Try again: the same message is never sent twice.": "تعذر التأكد من ذلك. حاول مرة أخرى: لا تُرسل الرسالة نفسها مرتين أبدًا.",
   "Your access or the app changed. Reload the page, then try again.": "تغيرت صلاحيتك أو تغير التطبيق. أعد تحميل الصفحة ثم حاول مرة أخرى.",
   "This chat is archived, so nothing more can be written in it.": "هذه المحادثة مؤرشفة، لذلك لا يمكن كتابة شيء جديد فيها.",

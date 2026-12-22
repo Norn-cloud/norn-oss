@@ -371,6 +371,7 @@ function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
 }
 
 export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
+  if (page === "@names") return workNames(pin, id).then(() => ({ gate: "", ...noDraft }))
   if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
   try {
     const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
