@@ -4,7 +4,7 @@ import { checkedPart, reviewRows, rowRule, ruleBench, ruleRow, usedMeasures, typ
 import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
-import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
+import { messageText } from "./studio-form-errors.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
 
@@ -99,14 +99,12 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
       case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes", parts: row.parts.map(part => ({ ...part, need: value === "yes" || part.need })) }
       case "label":
-        if (!value) throw Error(emptyMessage)
-        return { ...row, label: value }
+        return { ...row, label: messageText(value) }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
-    const label = fieldValue(v, "edit.label")
-    if (!label) throw new FormRefusal(emptyMessage, "edit.label")
+    const label = messageText(fieldValue(v, "edit.label"))
     const on = fieldValue(v, "edit.row")
     if (!actions.some(action => action.id === on)) throw Error("Choose when this rule applies.")
     const key = freeKey(app, label)
