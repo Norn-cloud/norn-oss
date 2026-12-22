@@ -1,7 +1,6 @@
 use glyphDir, Writing, IconControl, PillAction, RangeControl, Dot from "./controls.contract"
 use OptionPicker, PickItem from "./registry.contract"
 use SkeletonLine, Skeleton from "./shell.contract"
-use shortHash from "./action.contract"
 
 shape VersionField
   id: string
@@ -20,7 +19,6 @@ shape VersionStop
   to: string
   source: string
   commit: number
-  action: string
   fields: VersionField[]
 
 shape VersionDay
@@ -148,10 +146,7 @@ component VersionSlider
               if stop.to != ""
                 text (stop.from != "" ? stop.from + (dir == "rtl" ? " ← " : " → ") + stop.to : stop.to) font="type.row" color="ink.muted" overflow-wrap="anywhere"
             text stopWho(stop) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="version-who"
-            row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 testId="version-receipt"
-              text (t("Receipt") + " · " + t("Commit") + ` ${stop.commit}`) font="type.meta" color="ink.muted"
-              if stop.action != ""
-                text shortHash(stop.action.split("/").slice(-1).join("")) font="type.mono" color="ink.muted" title=stop.action direction="ltr" aria-label=(t("Recorded action") + " " + stop.action)
+            text (t("Receipt") + " · " + t("Commit") + ` ${stop.commit}`) font="type.meta" color="ink.muted" testId="version-receipt"
           if stops.length > 1
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"

@@ -360,7 +360,6 @@ const messages = {
   "Stage": "المرحلة",
   "Not shown": "غير معروض",
   "Record versions": "إصدارات السجل",
-  "Recorded action": "الإجراء المسجّل",
   "Who made this change isn’t shown here": "لا يظهر هنا من أجرى هذا التغيير",
   "Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.": "بعض حقول هذا السجل غير متاحة لك، لذلك لا يمكن عرض إصداراته. هذه هي الأيام التي تغيّر فيها حقل يمكنك رؤيته.",
   "No changes to the fields you can see.": "لا تغييرات في الحقول التي يمكنك رؤيتها.",
