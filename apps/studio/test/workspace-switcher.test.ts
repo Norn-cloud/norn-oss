@@ -246,7 +246,6 @@ test("guest access is explicit, scoped, uncached and has a single unavailable st
   expect(await probe(grant)).toEqual({ available: true, ...grant })
   expect(await probe({ ...grant, scope: evidence, revision: 4 })).toEqual({ available: true, ...grant, scope: evidence, revision: 4 })
   expect(calls).toBe(2)
-  // Proposal scope is restricted to staging; non-staging proposal must fail closed while evidence still works.
   expect(await probe({ ...grant, environmentId: "prod" }, 200, grant.orgId, "prod")).toEqual(unavailable)
   expect(await probe({ ...grant, environmentId: "prod", scope: evidence }, 200, grant.orgId, "prod"))
     .toEqual({ available: true, ...grant, environmentId: "prod", scope: evidence })
