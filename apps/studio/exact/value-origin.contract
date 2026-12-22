@@ -253,10 +253,12 @@ component ValueOriginPanel
             column gap="space.xs" padding="space.xl 0" min-width=0
               text (origin.label == "" ? origin.subject : origin.label + " · " + origin.subject) font="type.row" color="ink.muted" overflow-wrap="anywhere"
               text knownText(origin.value) font="type.hero" color=knownInk(origin.value) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId="origin-value"
-            OriginSection(title=t("When"), tid="origin-when")
-              OriginFact(label=t("True as of"), value=(origin.trueAt.state == "shown" and origin.trueAt.text == "" ? Known(state="shown", text=t("Now")) : origin.trueAt))
-              if place.kind != "count"
-                OriginFact(label=t("Recorded here"), value=origin.learnedAt)
+            if origin.trueAt.state == "shown" or place.kind != "count"
+              OriginSection(title=t("When"), tid="origin-when")
+                if origin.trueAt.state == "shown"
+                  OriginFact(label=t("True as of"), value=(origin.trueAt.text == "" ? Known(state="shown", text=t("Now")) : origin.trueAt))
+                if place.kind != "count"
+                  OriginFact(label=t("Recorded here"), value=origin.learnedAt)
             OriginSection(title=t("How it was worked out"), tid="origin-method")
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
               for step in origin.method.steps key=(step.id + step.text)
