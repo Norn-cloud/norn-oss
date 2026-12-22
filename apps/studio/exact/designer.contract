@@ -397,6 +397,9 @@ component Designer
     modelPane = id
   derive directory = !canvas and !sheeted and panel.section != "access"
   derive withDirectory = directory and !compact
+  derive listTitle = ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
+  derive listGroup = ontology ? modelTerm(panel.group) : panel.group
+  derive named = listTitle != pageName or panel.group == panel.title or panel.section == "apps"
   derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.value != priorValue(panel.fields.at(f.index))).length > 0
@@ -890,7 +893,10 @@ component Designer
                         column width=(compact ? "100%" : ontology ? 244 : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow=(compact ? "visible" : "auto") padding=(compact ? 0 : "0 0 18px")
                           if withDirectory
                             row align-items="center" gap=8 padding="17px 19px" min-height=24
-                              text (ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title) font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere" role="heading" aria-level=1
+                              if named
+                                text listTitle font="type.strong" flex=1 overflow-wrap="break-word" role="heading" aria-level=1
+                              else
+                                text listGroup font="type.meta" color="ink.muted" flex=1 overflow-wrap="break-word" role="heading" aria-level=1 aria-label=`${listTitle} · ${listGroup}`
                               if modelling
                                 ModelSwitch(listing=true, pick=pickModelView)
                               if panel.caption != ""
@@ -898,8 +904,8 @@ component Designer
                                   text "?" font="type.meta" color="ink.muted"
                             if showHelp
                               text (ontology ? modelHint(panel.caption) : panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption) font="type.row" color="ink.muted" padding="0 18px 15px"
-                          if panel.group != panel.title and (panel.section != "apps" or panel.apps.length == 0)
-                            text (ontology ? modelTerm(panel.group) : panel.group) font="type.meta" padding="5px 18px 10px" color="ink.muted"
+                          if panel.group != panel.title and (named or !withDirectory) and (panel.section != "apps" or panel.apps.length == 0)
+                            text listGroup font="type.meta" padding="5px 18px 10px" color="ink.muted"
                           if panel.rows.length > 6 or rowQuery != ""
                             column padding="0 13px 10px"
                               ReviewSearch(query=rowQuery, placeholder=t("Find an item"), label=(t("Search") + " " + panel.group), update=findRow, busy=busy, tid="studio-directory-search")
