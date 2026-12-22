@@ -9,7 +9,7 @@ import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { builderMenu, currentSection, sectionTarget } from "./sweep-builder.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
-import { checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
+import { checkOpenTabs, checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
@@ -23,6 +23,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
     try { await leaveSample(people) }
     finally { await people.close() }
   }
+  const tabs = await browser.newContext()
+  try { await checkOpenTabs(tabs) }
+  catch (error) { errors.push("Signing out left another tab open: " + error) }
+  finally { await tabs.close() }
   for (const role of ["collector","reviewer","builder"]) {
     const builder = role === "builder"
     const enter = builder ? enterBuilder : (page:Page) => enterWork(page,role === "collector" ? "sam" : "kim")
@@ -39,9 +43,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
       const generated = new Map(active?.generatedApps?.map(app => [app.id,app]))
       const menu = !active ? await builderMenu(probe) : workNavigation(active.pages.map(({id,title,accent}) =>
         ({id,title,accent,space:generated.get(id)?.space ?? "Finance",icon:generated.get(id)?.icon ?? "list"})),false).workspaces[0]!
+      const cold:Screen[] = []
       for (const item of menu.pages) {
         const inbox = item.id === "@inbox"
-        routes.push({
+        const screen:Screen = {
           role,route:(builder ? "designer/" : "work/")+item.id,state:"default",enter,
           async prepare(page) {
             return builder ? sectionTarget(page,item.id,menu) : queueTarget(page,item.id)
@@ -53,8 +58,11 @@ export async function workRoutes(browser:Browser,errors:string[]) {
             } else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
-        })
+        }
+        routes.push(screen)
+        if (!builder && !inbox) cold.push({...screen,state:"cold",cold:true})
       }
+      routes.push(...cold)
     } catch (error) {
       console.error(role, "discovery failed",error, (await probe.locator("body").innerText()).slice(0,480))
       errors.push(role + " route discovery failed: " + error)

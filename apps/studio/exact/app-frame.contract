@@ -1,5 +1,4 @@
 use PillAction from "./controls.contract"
-use Segment from "./registry.contract"
 
 shape Viewport
   width: number
@@ -39,16 +38,6 @@ component Title
       text label role="heading" aria-level=level font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere" testId=tid
     else
       text label role="heading" aria-level=level font="type.stat" overflow-wrap="anywhere" testId=tid
-
-component SectionTab
-  props
-    label: string
-    active: bool
-    choose: action
-    tid: string
-  view
-    button class=Segment role="tab" aria-selected=active press=choose testId=tid background-color=(active ? "segment.active" : "transparent") box-shadow=(active ? "shadow.control" : "none")
-      text label font=(active ? "type.strong" : "type.row") color=(active ? "ink.primary" : "ink.muted")
 
 style Island
   min-width=0 min-height=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"

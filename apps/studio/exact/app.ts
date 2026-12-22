@@ -278,7 +278,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
-  undefined, path => studioPath(operationsOrigin, path))
+  path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }

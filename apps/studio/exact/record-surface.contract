@@ -29,9 +29,36 @@ shape RecordTransition
   id: string
   label: string
   from: string
+  fromId: string
   to: string
+  toId: string
   available: bool
   reason: string
+
+shape WorkRow
+  id: string
+  initials: string
+  title: string
+  reference: string
+  amount: string
+  amountLabel: string
+  status: string
+  tone: string
+  owner: string
+  reason: string
+  attention: bool
+  next: string
+  nextForm: string
+  lane: string
+  aside: string
+
+shape RowMoves
+  row: string
+  items: RecordTransition[]
+
+shape LaneCount
+  lane: string
+  count: number
 
 shape RecordTimer
   id: string
@@ -297,7 +324,7 @@ component RecordTableEntry
   view
     tr class=RecordTableLine tabindex=0 press=open(line.id) key=pressKey aria-selected=selected background-color=(selected ? "surface.selection" : "transparent") testId=`table-row-${line.id}`
       for cell, index in line.cells key=cell.id
-        td class=RecordCell text-align=(cell.align == "end" ? "end" : "start")
+        td class=RecordCell text-align=(cell.align == "end" ? "right" : "start")
           if cell.status
             row gap=6 align-items="center" min-width=0 max-width=cellLimit(cell.width) title=cell.value
               view class=Dot background-color=vizColor(line.tone) aria-hidden=true
@@ -305,7 +332,7 @@ component RecordTableEntry
           else if cell.value == ""
             text "—" color="ink.faint" aria-label=t("Not set")
           else
-            row min-width=0 justify-content=(cell.align == "end" ? "flex-end" : "flex-start")
+            row min-width=0 justify-content=(cell.align == "end" ? "flex-end" : "flex-start") direction=(cell.align == "end" ? "ltr" : "inherit")
               text cellWord(cell.value) min-width=0 direction=(cell.ltr ? "ltr" : "inherit") max-width=cellLimit(cell.width) white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=cell.value font=(index == 0 ? "type.strong" : "type.row") font-variant-numeric="tabular-nums"
 
 component RecordTable
@@ -326,7 +353,7 @@ component RecordTable
             tr
               for column in columns key=column.id
                 th scope="col" aria-sort=sortState(sortColumn == column.id, sortDescending) min-width=columnWidth(column.width) padding=0 position="sticky" top=0 z-index=1 background-color="surface.subtle" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" font="type.meta"
-                  button class=WorkLink width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
+                  button class=WorkLink width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) direction=(column.align == "end" ? "ltr" : "inherit") justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
                     text column.label white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
                     if sortColumn == column.id
                       image glyph("down") class=IconMicro rotate=(sortDescending ? "0deg" : "180deg") aria-hidden=true

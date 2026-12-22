@@ -1,8 +1,8 @@
 {
   "parts": {
     "choice": [
-      "PanelControl",
-      "OptionControl"
+      "PillSwitch",
+      "SwatchGroup"
     ],
     "table": [
       "Grid"
@@ -20,19 +20,7 @@
   },
   "existing": {
     "choice": [
-      "Automation",
-      "FlowCanvas",
-      "FrameSpaces",
-      "KindPicker",
-      "ObjectGovernance",
-      "Preferences",
-      "ProvenanceWeave",
-      "Studio",
-      "StudioOptions",
-      "ViewRows",
-      "WorkField",
-      "WorkRecord",
-      "WorkspaceFrame"
+      "KindPicker"
     ],
     "table": [
       "HairlineTable",

@@ -1,11 +1,10 @@
-import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -85,7 +84,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:deskIcon(active.designs,id)}
   })
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
@@ -103,7 +102,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut) return entry
+  if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
