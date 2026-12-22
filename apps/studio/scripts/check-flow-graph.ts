@@ -136,7 +136,7 @@ assert(findings.some(note=>note.includes("Possible branch gap") && note.includes
 assert(findings.some(note=>note.includes("intentional parallel options")),"overlap is advisory and permits intentional parallel transitions")
 const orphanFindings=workflowDiagnostics(analysis,"orphan_stage")
 assert(orphanFindings.some(note=>note.includes("unreachable stage")),"routes from unreachable stages are diagnosed")
-assert(orphanFindings.some(note=>note.includes("no assigned duty")),"missing duty assignment is diagnosed without computing authorization")
+assert(orphanFindings.some(note=>note.includes("no assigned role")),"missing role assignment is diagnosed without computing authorization")
 assert(workflowDiagnostics(analysis,"approved").some(note=>note.includes("stopping point")),"stages without outgoing transitions are identified")
 const manyRoutes=structuredClone(app)
 manyRoutes.model.steps=Array.from({length:20},(_,index)=>({key:`route_${index}`,label:`Route ${index}`,from:"draft",to:`stage_${index}`,role:"reviewer",independent:false}))

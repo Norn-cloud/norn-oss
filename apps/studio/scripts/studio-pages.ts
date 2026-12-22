@@ -18,7 +18,7 @@ export function apps(f: Form, ctx:Context) {
     entry("+domains","Domain model","Define types, keys and relationships","Ontology"),
     entry("+object","New company object","Define records before adding an app"),
   ]
-  const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and duties apply everywhere.","Start with",[
+  const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and roles apply everywhere.","Start with",[
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add an app","Company object")),
     ...project.apps.map(app=>entry(app.id,app.title,app.space,"App")),
   ])
@@ -29,7 +29,7 @@ export function apps(f: Form, ctx:Context) {
     const count = objectGrants(project).filter(g => g.source === existing.source).length
     f.heading(title,space + " · /apps/" + id)
     f.note("Company object · "+existing.name,
-      quantity(count,"assignment") + " · " + quantity(rolesOf(existing).length,"duty","duties"),
+      quantity(count,"assignment") + " · " + quantity(rolesOf(existing).length,"role"),
       existing.kind === "records" ? quantity(existing.model.fields.length,"field") + " · " + quantity(existing.model.steps.length,"workflow step") : "Managed domain template")
     f.action("open","Edit page",() => ({readOnly:true,app:id,section:"page",item:"@",message:""}))
     f.action("source","Open company object",()=>({readOnly:true,item:"object/"+existing.source,message:""}),"quiet")
@@ -37,7 +37,7 @@ export function apps(f: Form, ctx:Context) {
     if (editor.assign) f.action("remove","Remove from draft",() => {
       if (project.apps.some(app=>app.feed?.app===id)) throw Error("Disconnect the saved views used by other imports before removing this app.")
       project.apps.splice(project.apps.indexOf(projection),1)
-      return {app:"",section:"apps",item:"object/"+existing.source,message:"App removed. The company object, duties and stored records are unchanged."}
+      return {app:"",section:"apps",item:"object/"+existing.source,message:"App removed. The company object, roles and stored records are unchanged."}
     },"danger")
     return
   }
@@ -46,8 +46,8 @@ export function apps(f: Form, ctx:Context) {
     const apps=project.apps.filter(p=>p.source===object.source)
     f.heading(object.name,"Shared company object · "+object.source)
     f.note(apps.length ? "Used by "+apps.map(p=>p.title).join(", ") : "No apps use this object yet.",
-      "A new app uses the same records, history, rules and duties. Changing the page affects only that app.",
-      "Company duties · "+Object.values(object.bindings).map(id=>project.duties.find(d=>d.id===id)?.label ?? id).join(", "))
+      "A new app uses the same records, history, rules and roles. Changing the page affects only that app.",
+      "Company roles · "+Object.values(object.bindings).map(id=>project.duties.find(d=>d.id===id)?.label ?? id).join(", "))
     f.action("edit","Edit company object",()=>({readOnly:true,app:key,section:object.kind==="records" ? "model" : "rules",item:"",message:""}),"quiet")
     if (!editor.assign) return
     f.field("title","App name",apps.length?"":object.name)

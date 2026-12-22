@@ -132,7 +132,7 @@ function accessSignature(blueprint: Blueprint) {
 
 export function checkAccessChange(from: Blueprint, to: Blueprint, editor: Editor) {
   if (!editor.assign && accessSignature(from) !== accessSignature(to))
-    throw Error("Access changes require permission to assign duties.")
+    throw Error("Access changes require permission to assign roles.")
 }
 
 export function checkBlueprint(blueprint: Blueprint, people: Person[], publishing = false) {
@@ -146,8 +146,8 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   const builtIn = new Set(adapters.flatMap(adapter=>adapter.roles))
   for (const duty of duties) {
     if ((!builtIn.has(duty.id) && !/^(?:company_|app_|duty_)[a-z0-9_]+$/.test(duty.id)) || duty.id.length>64 || dutyIds.has(duty.id))
-      throw Error("Give each company duty a unique stable key.")
-    safeName(duty.label,"duty name",120)
+      throw Error("Give each company role a unique stable key.")
+    safeName(duty.label,"role name",120)
     dutyIds.add(duty.id)
   }
   for (const object of objects) {
@@ -171,7 +171,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     for (const role of roles) {
       const duty=dutyOf(object,role.key)
       if (!dutyIds.has(duty) || bound.has(duty))
-        throw Error("Link each permission to a distinct existing company duty.")
+        throw Error("Link each permission to a distinct existing company role.")
       bound.add(duty)
     }
     if (Object.keys(object.bindings).length!==roles.length)
@@ -191,14 +191,14 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     groupLabels.add(label)
     if (group.members.length > 512 || group.duties.length > 128 || group.members.length !== new Set(group.members).size ||
         group.duties.length !== new Set(group.duties).size)
-      throw Error("Keep each group to 512 distinct members and 128 distinct company duties.")
+      throw Error("Keep each group to 512 distinct members and 128 distinct company roles.")
     if (group.members.some(user=>!memberIds.has(user))) throw Error("Remove group members who are not in the workspace directory.")
-    if (group.duties.some(duty=>!dutyIds.has(duty))) throw Error("Remove group duties missing from the company.")
+    if (group.duties.some(duty=>!dutyIds.has(duty))) throw Error("Remove group roles missing from the company.")
   }
   for (const grant of assignments) {
     const key = JSON.stringify([grant.duty,grant.user])
-    if (!memberIds.has(grant.user) || !dutyIds.has(grant.duty)) throw Error("Remove assignments for missing people or duties.")
-    if (grants.has(key)) throw Error("This person already has that duty.")
+    if (!memberIds.has(grant.user) || !dutyIds.has(grant.duty)) throw Error("Remove assignments for missing people or roles.")
+    if (grants.has(key)) throw Error("This person already has that role.")
     grants.add(key)
   }
   const rolesByUser = new Map<string,Set<string>>()
@@ -207,7 +207,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     if (!rolesByUser.has(user)) rolesByUser.set(user,new Set())
     const roles=rolesByUser.get(user)!
     roles.add(duty)
-    if (roles.size>64) throw Error("Too many duties for one person.")
+    if (roles.size>64) throw Error("Too many roles for one person.")
   }
   const effective = new Set(effectiveGrants.map(grant=>JSON.stringify([grant.user,grant.duty])))
   for (const object of objects.filter(item=>item.kind==="cash-count")) {

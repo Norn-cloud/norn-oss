@@ -117,11 +117,11 @@ export function modelWorkflow(f: Form, ctx: Active) {
   f.select("role","Who can run this step",roleOptions,step?.role)
   f.select("independent","Require a different person",yesNo,bool(step?.independent),"The creator and the last person to change this record cannot run an independent step.")
   f.select("task","Show this step as a task",yesNo,bool(step?.task !== false),
-    "Choose No to keep the action on the record without adding it to My work or Needs attention. The same duties and rules apply.")
+    "Choose No to keep the action on the record without adding it to My work or Needs attention. The same roles and rules apply.")
   if (!ctx.objectOnly) f.select("after","After completion",directions,step ? app.destinations[app.source+"."+step.key] ?? "record" : undefined,"Applies to this app only.")
   const when = additional(f,app.model.fields,"when",step?.when)
   if (step) f.note(...app.model.rules.filter(r => r.on === key || r.on === "all").map(r => "Rule · " + r.label))
-  if (!editor.assign) return f.note("Changing duties requires access management permission.")
+  if (!editor.assign) return f.note("Changing roles requires access management permission.")
   function prepare(v: Values): AppStep {
     const key = id(v,step)
     const destination=app.source+"."+key

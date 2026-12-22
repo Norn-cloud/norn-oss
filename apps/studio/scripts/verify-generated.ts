@@ -202,7 +202,7 @@ async function verify() {
     journey.push("arabic: navigation, columns, actions, fields and status come from the installed lexicon; only the open area's labels load")
 
     const outsider = await model(observer)
-    assert(!outsider.actions.length && !outsider.objects.length, "A member without duties saw generated areas")
+    assert(!outsider.actions.length && !outsider.objects.length, "A member without roles saw generated areas")
     const hidden = await studioIdentity(observer)
     assert(!hidden.workApps.some(app => app.id.startsWith("g-treasury-") || app.id.startsWith("g-receivables-")), "The outsider can navigate to generated areas")
     journey.push("outsider: no generated areas in receivables or treasury")

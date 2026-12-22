@@ -19,7 +19,7 @@ export function studioPacks(dir:string) {
     const defaults=structuredClone(object)
     bindNewObject(defaults)
     if (!isDeepStrictEqual(defaults.bindings,object.bindings))
-      throw Error("Only a company can bind its existing duties to a new pack.")
+      throw Error("Only a company can bind its existing roles to a new pack.")
     if (object.kind==="records") {
       if (module!==undefined) throw Error("Record app pack "+id+" cannot declare a native module.")
       if (projectFile(resolve(folder,"src",key+".norn.ts"))!==modelSource(object))
@@ -64,16 +64,16 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
   })
   for (const role of roles) {
     if (duties.length)
-      f.select("bind/"+role.key,role.label+" permission",[choice("","Create a duty"),...duties])
-    f.select("person/"+role.key,role.label+" · first person for a new duty",peopleOptions)
+      f.select("bind/"+role.key,role.label+" permission",[choice("","Create a role"),...duties])
+    f.select("person/"+role.key,role.label+" · first person for a new role",peopleOptions)
   }
-  f.note("An existing duty gives this permission to everyone who holds it, including group members. Review access before publishing.")
+  f.note("An existing role gives this permission to everyone who holds it, including group members. Review access before publishing.")
   f.action("create","Add to draft",values=>{
     const reuse=new Map<string,string>()
     for (const role of roles) {
       const duty=duties.length ? fieldValue(values,"bind/"+role.key) : ""
       if (duty) {
-        if (fieldValue(values,"person/"+role.key)) throw Error("Use Access to change who holds an existing duty.")
+        if (fieldValue(values,"person/"+role.key)) throw Error("Use Access to change who holds an existing role.")
         reuse.set(role.key,duty)
       }
     }
@@ -85,6 +85,6 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
       if (user) project.assignments.push({user,duty:object.bindings[role.key]!})
     }
     checkBlueprint(project,people)
-    return {app:app.id,section:"page",item:"@",message:app.title+" added. Review duties and publish to open it in Work."}
+    return {app:app.id,section:"page",item:"@",message:app.title+" added. Review roles and publish to open it in Work."}
   })
 }

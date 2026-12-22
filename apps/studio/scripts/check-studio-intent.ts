@@ -225,7 +225,7 @@ const connectionTerms: StudioTerm[]=[{id:"connect/approved/draft",kind:"current"
 const connectionFields: StudioInput[]=[
   {index:0,key:"label",label:"Action",hint:"",value:"",options:[],multiline:false},
   {index:1,key:"key",label:"Action key",hint:"",value:"",options:[],multiline:false},
-  {index:2,key:"role",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer")],multiline:false},
+  {index:2,key:"role",label:"Role",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer")],multiline:false},
   {index:3,key:"from",label:"From",hint:"",value:"approved",options:[pick("approved","Approved")],multiline:false},
   {index:4,key:"to",label:"To",hint:"",value:"draft",options:[pick("draft","Draft")],multiline:false},
   {index:5,key:"independent",label:"Independent",hint:"",value:"no",options:[],multiline:false},

@@ -86,7 +86,7 @@ export async function checkStudioProjections() {
     const sam=await login(host,"sam"),kim=await login(host,"kim")
     await financeAlias(sam,kim)
     await sameLabelDuties(alex,kim)
-    process.stdout.write("Studio projections checked finance aliases, native role enforcement, shared records, one inbox task and separate same-label duties.\n")
+    process.stdout.write("Studio projections checked finance aliases, native role enforcement, shared records, one inbox task and separate same-label roles.\n")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})
