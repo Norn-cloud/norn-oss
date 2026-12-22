@@ -264,6 +264,7 @@ fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.sli
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
 fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn valueDirection(field: WorkFormField): string = field.value != "" and ["date", "instant", "int", "decimal", "money"].includes(field.kind) ? "ltr" : "auto"
 fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
 fn effectText(effect: string, summary: string): string = effect == "irreversible" ? t("Can’t be undone") : effect == "destructive" ? t("Removes or replaces recorded data") : effect == "money" ? summary == "" ? t("Moves money") : t("Moves money") + " · " + summary : effect == "external" ? t("Sends to an outside system") : effect == "async" ? t("Finishes later. You’ll see Accepted, then the result.") : effect
 fn listed(value: string): string = value.split(", ").join(t(", "))
@@ -1802,7 +1803,7 @@ component WhatIf
             text arg.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
             row gap="space.xs" flex-wrap="wrap" align-items="baseline" min-width=0 testId=`what-if-now-${arg.key}`
               text (t("Now") + ":") font="type.meta" color="ink.muted"
-              text checkedText(arg, arg.value) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=(arg.value == "" ? "auto" : ["date", "instant", "int", "decimal", "money"].includes(arg.kind) ? "ltr" : "auto")
+              text checkedText(arg, arg.value) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=valueDirection(arg)
           column flex=1 min-width=0
             @media (max-width: 1039px)
               flex="none"
