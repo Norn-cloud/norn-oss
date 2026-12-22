@@ -17,6 +17,12 @@ export type DecisionRow = {
   code:string
 }
 
+export type Said = { en: string; ar: string }
+export type ActionCheck = Selection & { id: string; kind: string; name: Said; requirement: Said; reason: Said }
+export type ActionPart = { id: string; group: string; label: Said; detail: Said }
+export type ActionPerson = { id: string; label: Said }
+export type ActionOverview = { item: string; label: string; people: ActionPerson[]; checks: ActionCheck[]; parts: ActionPart[] }
+
 export type Term = { id: string; kind: string; flag: boolean }
 export type Selection = { app: string; section: string; item: string }
 export type Pick = { id: string; label: string }
@@ -36,6 +42,7 @@ export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"gr
 export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
   starters?: Entry[]
+  actionOverview?: ActionOverview | null
   stamp: string
   release: string
   state: string

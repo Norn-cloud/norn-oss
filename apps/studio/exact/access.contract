@@ -100,6 +100,8 @@ shape AccessGain
 
 shape AccessPage
   view: string
+  views: Options
+  scopes: Options
   editable: bool
   columns: AccessGridColumn[]
   groups: AccessGridGroup[]
@@ -109,6 +111,8 @@ shape AccessPage
   changes: AccessChange[]
   count: number
   undo: bool
+
+fn choiceName(id: string): string = id == "here" ? t("This app’s roles") : id == "all" ? t("All roles") : id == "people" ? t("By person") : t("By role")
 
 fn accessAction(raw: string): string = raw == "View records" ? t("View records") : raw == "Create records" ? t("Create records") : raw == "Edit new records" ? t("Edit new records") : raw
 
@@ -167,7 +171,7 @@ component RoleGrid
   derive rows = groups.map(group => [accessGroup(group, closed.includes(group.id))].concat(closed.includes(group.id) ? [] : group.rows.map(row => accessRow(row, shown, saving, lit)))).flat()
   derive heads = [nameColumn("action", t("Action"), "", 232, false)].concat(columns.map(c => nameColumn(c.id, c.label, peopleCount(c.people), 168, page.editable)))
   derive grid = GridData(gridTable(heads, rows, rows.length, false, "", "asc", 232 + 168 * columns.length), fit="content", row=lit)
-  derive scopes = Options(items=[Choice(id="here", label=t("This app’s roles"), short="", icon="", tone="", owner=""), Choice(id="all", label=t("All roles"), short="", icon="", tone="", owner="")], pills=true)
+  derive scopes = Options(page.scopes, items=page.scopes.items.map(o => Choice(o, label=choiceName(o.id))))
   action pickScope(id: string)
     scope = id
     chosen = []
@@ -337,7 +341,7 @@ component AccessView
     width: number
     height: number
   state saving = ""
-  derive views = Options(items=[Choice(id="", label=t("By role"), short="", icon="", tone="", owner=""), Choice(id="people", label=t("By person"), short="", icon="", tone="", owner="")], pills=true)
+  derive views = Options(page.views, items=page.views.items.map(o => Choice(o, label=choiceName(o.id))))
   action apply(key: string)
     saving = key
     change(key)

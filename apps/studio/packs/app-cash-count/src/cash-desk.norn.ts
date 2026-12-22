@@ -272,7 +272,7 @@ export const cashOperations = Norn.access(treasury, {
   },
 })
 
-export const arabicLabels = Norn.lexicon(treasury, {
+export const treasuryLabels = Norn.lexicon(treasury, {
   id: "arabic",
   title: "Arabic labels",
   requiredLocales: ["ar"],

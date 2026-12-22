@@ -1,6 +1,6 @@
 import { parseExpression, ExpressionError } from "./expression.ts"
 import type { DraftType } from "./studio-schema.ts"
-import { supportsComparison } from "./record-model.ts"
+import { stageLabel, supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
 
@@ -153,6 +153,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
   const language = Object.hasOwn(languages,locale) ? locale as keyof typeof languages : "en"
   const t = languages[language]
   const localized = (key: string, fallback: string) => vocabulary.find(term => term.key === key)?.[language]?.trim() || fallback
+  const stageName = (id: string, label: string) => localized("stage/" + id,label === id ? stageLabel(id) : label)
   const words: IntentWord[] = []
   const add: IntentAdd[] = []
   const visible = new Map<string,Input>()
@@ -263,7 +264,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
     const [show,every,matching] = copy[language]
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     say(show)
-    choose("stage",field("stage").options.map(o => option(o.id,o.id ? localized("stage/" + o.id,o.label) : every)))
+    choose("stage",field("stage").options.map(o => option(o.id,o.id ? stageName(o.id,o.label) : every)))
     const conditions = clauses.filter(f => f.value)
     for (const [index,input] of conditions.entries()) {
       if (!index) say(matching)
@@ -383,13 +384,13 @@ export function studioIntent(section: string, locale: string, title: string, ter
     choose("label",[],t.step,localized("action/" + actionKey,get("label")) || t.step)
     if (!get("label")) warn(connecting ? t.actionRequired : t.incomplete)
     say(t.from)
-    const stages = (key:string) => field(key).options.map(o => option(o.id,localized("stage/" + o.id,o.label)))
-    if (connecting) say(stages("from")[0]?.label ?? get("from"))
+    const stages = (key:string) => field(key).options.map(o => option(o.id,stageName(o.id,o.label)))
+    if (connecting) say(stages("from")[0]?.label ?? stageName(get("from"),get("from")))
     else choose("from",stages("from"))
     if (!get("from")) warn(t.incomplete)
     say(t.to)
-    if (connecting) say(stages("to")[0]?.label ?? get("to"))
-    else choose("to",[],t.stage,localized("stage/" + get("to"),get("to")) || t.stage)
+    if (connecting) say(stages("to")[0]?.label ?? stageName(get("to"),get("to")))
+    else choose("to",[],t.stage,stageName(get("to"),get("to")) || t.stage)
     if (!get("to")) warn(t.destinationRequired)
     choose("independent",[option("yes",t.independent),option("no",t.assigned)])
     if (source.has("task")) {

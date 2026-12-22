@@ -121,5 +121,5 @@ function matchesInstalled(sample: Blueprint,label: string) {
 }
 const receivables = makeDesign("receivables","Receivables","Finance","")
 for (const design of [receivables,cash]) bindNewObject(design)
-const count = matchesInstalled(projectOf([requests,receivables]),"records and receivables")+matchesInstalled(projectOf([cash]),"cash count")
+const count = matchesInstalled(projectOf([requests,receivables,cash]),"all sample apps")
 console.log(`Studio access checks passed. The access page agrees with the compiled policy for ${count} role and action pairs.`)

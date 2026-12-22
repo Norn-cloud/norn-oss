@@ -123,6 +123,10 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  rule.nest: length = 22px
+  rule.nestDeep: length = 44px
+  rule.message: length = 220px
+  rule.literal: length = 128px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

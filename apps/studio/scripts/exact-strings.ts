@@ -8,7 +8,115 @@ function messageId(source: string) {
   return "m" + hash.toString(16).padStart(16, "0")
 }
 
-const messages = {
+export const messages = {
+  "Editor": "محرّر",
+  "Reviewer": "مراجع",
+  "A sample value is outside what this action accepts.": "إحدى القيم النموذجية خارج ما يقبله هذا الإجراء.",
+  "Add to this group": "إضافة إلى هذه المجموعة",
+  "After the rules": "بعد القواعد",
+  "Allowed": "مسموح",
+  "Always true": "صحيح دائمًا",
+  "Back to the sentence": "العودة إلى الجملة",
+  "Before the rules": "قبل القواعد",
+  "Cannot compare ": "لا يمكن مقارنة ",
+  "Changes": "التغييرات",
+  "Check stage": "فحص المرحلة",
+  "Check": "الفحص",
+  "Checks": "الفحوص",
+  "Connector commands": "أوامر الموصّل",
+  "Created by this action": "ينشئه هذا الإجراء",
+  "Edit as formula": "تحرير كصيغة",
+  "Edit rule": "تعديل القاعدة",
+  "Empty": "فارغ",
+  "Enter a number.": "أدخل رقمًا.",
+  "Enter a whole number.": "أدخل عددًا صحيحًا.",
+  "Every check passed.": "نجحت كل الفحوص.",
+  "Fallback must match ": "يجب أن تطابق القيمة البديلة النوع ",
+  "Fold step must return ": "يجب أن تعيد خطوة التجميع قيمة من النوع ",
+  "Formula": "الصيغة",
+  "Group of values": "مجموعة قيم",
+  "Group with another condition": "تجميع مع شرط آخر",
+  "If refused": "عند الرفض",
+  "Inputs": "المدخلات",
+  "Law": "قانون",
+  "Length of time": "مدة زمنية",
+  "Links": "العلاقات",
+  "Message": "الرسالة",
+  "Must already exist": "يجب أن يكون موجودًا",
+  "Name and message order": "الاسم وترتيب الرسائل",
+  "New message": "رسالة جديدة",
+  "No overlap": "بلا تداخل",
+  "Not available yet: choosing people for one action, and requiring a different person.": "غير متاح بعد: اختيار أشخاص لإجراء واحد، واشتراط شخص مختلف.",
+  "Not reached": "لم يُصل إليه",
+  "Now": "الآن",
+  "One of a list": "خيار من قائمة",
+  "Passed": "نجح",
+  "Person": "الشخص",
+  "Record": "سجل",
+  "Records": "السجلات",
+  "Refuse": "ارفض",
+  "Refused here": "رُفض هنا",
+  "Remove condition": "حذف الشرط",
+  "Remove rule": "حذف القاعدة",
+  "Remove": "حذف",
+  "Requirement": "المتطلب",
+  "Rule": "قاعدة",
+  "Running the real checks…": "جارٍ تشغيل الفحوص الفعلية…",
+  "Runs the real checks on a sample record. Nothing is saved.": "يشغّل الفحوص الفعلية على سجل نموذجي. لا يُحفظ شيء.",
+  "Save rule": "حفظ القاعدة",
+  "New rule": "قاعدة جديدة",
+  "Add rule": "إضافة قاعدة",
+  "+ Add rule": "+ إضافة قاعدة",
+  "Every change": "كل تغيير",
+  "Choose the words in the sentence. Each rule also applies to imports and direct actions.": "اختر الكلمات في الجملة. تسري كل قاعدة أيضًا على الاستيراد والإجراءات المباشرة.",
+  "Save": "حفظ",
+  "Scenario": "سيناريو",
+  "Someone with no role": "شخص بلا دور",
+  "Stage": "المرحلة",
+  "Stages": "المراحل",
+  "The action was refused before its checks ran.": "رُفض الإجراء قبل تشغيل فحوصه.",
+  "The order published with the app. Checks still run in their own order.": "الترتيب المنشور مع التطبيق. يبقى ترتيب تنفيذ عمليات التحقق كما هو.",
+  "The person acting": "الشخص المنفّذ",
+  "The rule you are writing decided this.": "القاعدة التي تكتبها هي التي حسمت النتيجة.",
+  "The sample values break a rule that must always hold.": "القيم النموذجية تخالف قاعدة يجب أن تتحقق دائمًا.",
+  "Their roles": "أدواره",
+  "This record cannot exist": "لا يمكن أن يوجد هذا السجل",
+  "This rule is written as a formula. A sentence cannot say it exactly.": "هذه القاعدة مكتوبة كصيغة. لا يمكن لجملة أن تعبّر عنها بدقة.",
+  "Timers": "المؤقتات",
+  "Transfers": "التحويلات",
+  "Try cannot fill in records that link back to themselves.": "لا يمكن للتجربة ملء سجلات ترتبط بنفسها.",
+  "Try it": "جرّب",
+  "Trying…": "جارٍ التجربة…",
+  "Unknown name ": "اسم غير معروف ",
+  "Unsupported operation ": "عملية غير مدعومة ",
+  "Use fewer decimal places.": "استخدم منازل عشرية أقل.",
+  "Used up by this action": "يستهلكه هذا الإجراء",
+  "What people see when this is refused": "ما يراه الأشخاص عند الرفض",
+  "What to check": "ما يجب التحقق منه",
+  "Write a new message": "كتابة رسالة جديدة",
+  "and say": "مع الرسالة",
+  "bool": "قيمة منطقية",
+  "choose a message": "اختر رسالة",
+  "choose what to check": "اختر ما تريد التحقق منه",
+  "consume": "استهلاك",
+  "currency": "عملة",
+  "date": "تاريخ",
+  "decimal": "عدد عشري",
+  "duration": "مدة",
+  "enum": "خيارات",
+  "has a value": "له قيمة",
+  "instant": "لحظة زمنية",
+  "int": "عدد صحيح",
+  "invalid": "غير صالح",
+  "list": "قائمة",
+  "named": "نوع مسمّى",
+  "option": "اختياري",
+  "produce": "إنشاء",
+  "record": "سجل",
+  "text": "نص",
+  "value": "القيمة",
+  "when": "عندما",
+  "with": "مع",
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
@@ -1011,6 +1119,10 @@ const messages = {
   "Not checked": "لم يُفحص",
   "Couldn’t finish": "تعذّر الإكمال",
   "Connection problem": "مشكلة في الاتصال",
+  "Your sign-in changed": "تغيّر تسجيل دخولك",
+  "Reload to continue with the account that is signed in now.": "أعد التحميل للمتابعة بالحساب المسجّل دخوله الآن.",
+  "Sign in again to continue.": "سجّل الدخول مرة أخرى للمتابعة.",
+  "What you entered is kept in this tab.": "ما أدخلته محفوظ في علامة التبويب هذه.",
   "Session ended": "انتهت الجلسة",
   "Still updating": "ما زال التحديث جاريًا",
   "Check the values": "تحقّق من القيم",
@@ -1030,6 +1142,8 @@ const messages = {
   "Show details": "عرض التفاصيل",
   "Not filled in:": "لم تُملأ:",
   "Filled in for you": "عبّأها النظام لك",
+  "Still needed:": "ما زال مطلوبًا:",
+  "and {count} more": "و{count} أخرى",
   "Filled in for you when you check:": "يعبّئها النظام لك عند الفحص:",
   "This comes from the source system. It can’t be typed here.": "تأتي هذه القيمة من النظام المصدر، ولا يمكن كتابتها هنا.",
   "Check the values you entered. If they are right, ask a workspace admin which rule applies.": "راجع القيم التي أدخلتها. إن كانت صحيحة فاسأل مسؤول مساحة العمل عن القاعدة المطبّقة.",
@@ -1230,7 +1344,6 @@ const messages = {
   "The current record does not permit that change. Refresh and check the evidence.": "لا يسمح السجل الحالي بهذا التغيير. حدّث وراجع الأدلة.",
   "No receipt was confirmed. Refresh the record and check its history before retrying the same step.": "لم يُؤكَّد أي إيصال. حدّث السجل وراجع سجل نشاطه قبل إعادة الخطوة نفسها.",
   "Couldn’t reach the workspace. Check your connection, then try again.": "تعذّر الوصول إلى مساحة العمل. تحقق من الاتصال ثم حاول مرة أخرى.",
-  "Couldn’t confirm your session. Reload the workspace; you may need to sign in again.": "تعذّر تأكيد جلستك. أعد تحميل مساحة العمل، وقد تحتاج إلى تسجيل الدخول مجددًا.",
   "Check the values and try again.": "راجع القيم ثم حاول مرة أخرى.",
   "Something went wrong before anything was submitted. Refresh and try again.": "حدث خطأ قبل إرسال أي شيء. حدّث ثم حاول مرة أخرى.",
   "Confirmed": "مؤكَّد",
@@ -1371,7 +1484,6 @@ const messages = {
   "Removed in this draft": "أُزيل في هذه المسودة",
   "Remove {role}": "إزالة {role}",
   "Give {role}": "منح {role}",
-  "Remove": "إزالة",
   "Give": "منح",
   "Has it": "لديه هذا الدور",
   "No access": "لا صلاحية",
@@ -1390,7 +1502,6 @@ const messages = {
   "What each role can do": "ما يمكن أن يفعله كل دور",
   "Add a role to see what it can do.": "أضف دورًا لمعرفة ما يمكنه فعله.",
   "No roles": "بلا أدوار",
-  "Person": "الشخص",
   "Find a person": "البحث عن شخص",
   "Find by name, role or group": "ابحث بالاسم أو الدور أو المجموعة",
   "No one matches": "لا توجد نتائج مطابقة",
@@ -1409,45 +1520,48 @@ const messages = {
   "Undo": "تراجع",
 }
 
-const [dir, ...extras] = process.argv.slice(2)
-if (!dir) throw Error("Expected an Exact project directory")
-const merged = new Map<string, string>(Object.entries(messages))
-for (const file of extras) {
-  const extra: unknown = JSON.parse(readFileSync(file, "utf8"))
-  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) throw Error("Expected an English to Arabic table in " + file)
-  for (const [en, ar] of Object.entries(extra)) {
-    if (typeof ar !== "string" || !ar.trim()) throw Error("Missing Arabic for " + JSON.stringify(en) + " in " + file)
-    if (merged.has(en) && merged.get(en) !== ar) throw Error("Conflicting Arabic for " + JSON.stringify(en) + " in " + file)
-    merged.set(en, ar)
+if (import.meta.main) {
+  const [dir, ...extras] = process.argv.slice(2)
+  if (!dir) throw Error("Expected an Exact project directory")
+  const merged = new Map<string, string>(Object.entries(messages))
+  for (const file of extras) {
+    const extra: unknown = JSON.parse(readFileSync(file, "utf8"))
+    if (typeof extra !== "object" || extra === null || Array.isArray(extra)) throw Error("Expected an English to Arabic table in " + file)
+    for (const [en, ar] of Object.entries(extra)) {
+      if (typeof ar !== "string" || !ar.trim()) throw Error("Missing Arabic for " + JSON.stringify(en) + " in " + file)
+      if (merged.has(en) && merged.get(en) !== ar) throw Error("Conflicting Arabic for " + JSON.stringify(en) + " in " + file)
+      merged.set(en, ar)
+    }
   }
+  const work = mkdtempSync(join(dir, ".lexicon-"))
+  try {
+    const file = join(work, "studio.ts")
+    const uiStrings = [...merged].map(([en, ar]) => ({
+      namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
+    }))
+    const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
+      requiredLocales: ["en", "ar"], reviewStatus: "needs_review", uiStrings }
+    writeFileSync(file, 'import { Norn } from "@norn/authoring/v2"\nexport const messages = Norn.lexicon(' + JSON.stringify(lexicon) + ')\n')
+    function norn(...args: string[]) {
+      const run = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"])
+      if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
+      return JSON.parse(run.stdout.toString())
+    }
+    if (norn("check", "--source", file, "--format", "compact").admitted !== true) throw Error("Lexicon refused")
+    const [artifact] = norn("compile", file)
+    const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
+    if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
+    for (const { target, label } of artifact.payload.entries) {
+      if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !merged.has(label.en)
+          || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
+        throw Error("Unknown or duplicate Exact message")
+      tables.en.set(label.en, label.en)
+      tables.ar.set(label.en, label.ar)
+    }
+    if (tables.en.size !== uiStrings.length) throw Error("Incomplete Exact messages")
+    mkdirSync(join(dir, "strings"), { recursive: true })
+    for (const [locale, table] of Object.entries(tables))
+      writeFileSync(join(dir, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(table)))
+  } finally { rmSync(work, { recursive: true, force: true }) }
+  writeFileSync(join(dir, "studio-strings.ts"), "export const messages = " + readFileSync(join(dir, "strings/ar.json"), "utf8"))
 }
-const work = mkdtempSync(join(dir, ".lexicon-"))
-try {
-  const file = join(work, "studio.ts")
-  const uiStrings = [...merged].map(([en, ar]) => ({
-    namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
-  }))
-  const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
-    requiredLocales: ["en", "ar"], reviewStatus: "needs_review", uiStrings }
-  writeFileSync(file, 'import { Norn } from "@norn/authoring/v2"\nexport const messages = Norn.lexicon(' + JSON.stringify(lexicon) + ')\n')
-  function norn(...args: string[]) {
-    const run = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"])
-    if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
-    return JSON.parse(run.stdout.toString())
-  }
-  if (norn("check", "--source", file, "--format", "compact").admitted !== true) throw Error("Lexicon refused")
-  const [artifact] = norn("compile", file)
-  const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
-  if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
-  for (const { target, label } of artifact.payload.entries) {
-    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !merged.has(label.en)
-        || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
-      throw Error("Unknown or duplicate Exact message")
-    tables.en.set(label.en, label.en)
-    tables.ar.set(label.en, label.ar)
-  }
-  if (tables.en.size !== uiStrings.length) throw Error("Incomplete Exact messages")
-  mkdirSync(join(dir, "strings"), { recursive: true })
-  for (const [locale, table] of Object.entries(tables))
-    writeFileSync(join(dir, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(table)))
-} finally { rmSync(work, { recursive: true, force: true }) }

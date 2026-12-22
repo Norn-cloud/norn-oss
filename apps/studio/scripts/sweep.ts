@@ -183,13 +183,12 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
     catch (error) { errors.push(String(error)) }
     finally { await page.close() }
   }
+  await record(browser,config,out,rows,pass)
   const only = process.env.SWEEP_ONLY ? process.env.SWEEP_ONLY.split(";").map(name => name.trim()) : undefined
   const screens = (await config.routes(browser,errors)).filter(s => {
     const group = [s.role,s.route,s.state].join(" · ")
     return !only || only.some(name => name === group || name.startsWith(group+" · "))
   })
-  const journeys = Object.fromEntries(Object.entries(config.journeys ?? {}).filter(([name]) => !only || only.includes("journey/"+name)))
-  await record(browser,{...config,journeys},out,rows,pass)
   assert((screens.length || only) && new Set(screens.map(s => JSON.stringify([s.role,s.route,s.state]))).size === screens.length)
   const cases = [1440,390].flatMap(width => ["en","ar"].flatMap(locale =>
     ["light","dark"].map(theme => ({width,locale,theme,slow:false}))))

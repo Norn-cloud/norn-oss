@@ -39,8 +39,12 @@ export type PersonAccess = { id: string; name: string; apps: string[]; roles: Pe
 export type AccessPerson = { id: string; name: string; roles: string[]; groups: string[] }
 export type AccessChange = { id: string; person: string; gains: AccessGain[]; loses: AccessGain[] }
 export type AccessGain = { action: string; object: string }
+export type AccessChoice = { id: string; label: string; short: string; icon: string; tone: string; owner: string }
+export type AccessChoices = { items: AccessChoice[]; pills: boolean }
 export type AccessPage = {
   view: "roles" | "people" | "person"
+  views: AccessChoices
+  scopes: AccessChoices
   editable: boolean
   columns: AccessGridColumn[]
   groups: AccessGridGroup[]

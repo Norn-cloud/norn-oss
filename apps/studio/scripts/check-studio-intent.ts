@@ -196,7 +196,7 @@ const arabicWorkflow = studioIntent("workflow","ar","طلبات الإجازة",
 const customWorkflow = studioIntent("workflow","fr","Demandes",[{id:"approve",kind:"current",flag:false}],workflowFields,companyVocabulary)
 assert.equal(workflow.warning,"")
 assert.equal(arabicWorkflow.warning,"")
-assert.match(termsAsText(arabicWorkflow),/يحقّ للدور Manager تنفيذ Approve leave من المرحلة Submitted إلى المرحلة approved بشرط/)
+assert.match(termsAsText(arabicWorkflow),/يحقّ للدور Manager تنفيذ Approve leave من المرحلة Submitted إلى المرحلة Approved بشرط/)
 assert.match(termsAsText(customWorkflow),/Une personne avec le rôle responsable peut exécuter approuver de l’étape soumise à l’étape approuvée/)
 const customRoleToken = customWorkflow.words.flatMap(word => word.input).find(input => input.key === "role")!
 assert.equal(customRoleToken.value,"manager")
@@ -210,7 +210,7 @@ assert.match(termsAsText(unassignedEnglish),/subject to the company’s rules/)
 assert.match(termsAsText(unassignedFrench),/selon les règles de l’entreprise/)
 assert.match(termsAsText(unassignedSpanish),/según las reglas de la empresa/)
 assert.match(termsAsText(unassignedArabic),/وفقًا لقواعد الشركة/)
-assert.match(termsAsText(workflow),/A person with the role Manager may perform Approve leave from Submitted to approved only if they are neither the creator nor last editor of the record/)
+assert.match(termsAsText(workflow),/A person with the role Manager may perform Approve leave from Submitted to Approved only if they are neither the creator nor last editor of the record/)
 const guardedWorkflow = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "when1_field" ? {...field,value:"amount"} : field.key === "when1_value" ? {...field,value:"10"} : field))
 assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 10 , une personne/)
 for (const intent of [guardedWorkflow,arabicWorkflow,workflow,english,french]) {

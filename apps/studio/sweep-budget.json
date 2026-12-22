@@ -379,5 +379,25 @@
     "content": 15,
     "stable": 529,
     "cls": 0
+  },
+  "collector · work/g-receivables-allocation-proposal · default": {
+    "content": 16,
+    "stable": 530,
+    "cls": 0
+  },
+  "collector · work/g-treasury-cash-count · default": {
+    "content": 14,
+    "stable": 514,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-allocation-proposal · default": {
+    "content": 16,
+    "stable": 530,
+    "cls": 0
+  },
+  "reviewer · work/g-treasury-cash-count · default": {
+    "content": 14,
+    "stable": 514,
+    "cls": 0
   }
 }

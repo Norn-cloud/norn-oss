@@ -1,8 +1,14 @@
 import type { AccessPage } from "../exact/access-matrix.ts"
+import { fixedOptions, uiLimits } from "../exact/cardinality.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { accessChanges, accessColumns, accessGroups, accessPeople, accessRisks, countChanges, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { fieldValue, type Active, type Form } from "./studio-form.ts"
+
+const choice = (id: string,label: string) => ({id,label,short:"",icon:"",tone:"",owner:""})
+const limits = uiLimits()
+const views = fixedOptions(limits,choice("","By role"),choice("people","By person"))
+const scopes = fixedOptions(limits,choice("here","This app’s roles"),choice("all","All roles"))
 
 export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
   const {project,people,editor} = ctx
@@ -15,7 +21,7 @@ export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
   f.panel.caption = "What each role can do, who has it, and why."
   const editable = editor.assign && !f.panel.stale
   f.panel.access = [{
-    view,editable,
+    view,views,scopes,editable,
     columns:view==="roles" ? accessColumns(project,ctx.app.source) : [],
     groups:view==="roles" ? accessGroups(project,live,readPolicy,ctx.app.source,editable) : [],
     risks:view==="roles" ? accessRisks(project,people,readPolicy) : [],
