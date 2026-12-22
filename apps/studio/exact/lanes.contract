@@ -145,10 +145,10 @@ component Lanes
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           for l, i in data.lanes key=l.id
             row role="group" aria-label=l.label height="segment.compact" padding-top=(l.stops.filter(s => s.kind == "bar").length > 0 ? "space.lg" : "0px") align-items="center" gap="space.lg" padding-inline-end="space.xl" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
-              row flex="0 0 30%" max-width="rail.wide" min-width=0 gap="space.sm" align-items="center" aria-hidden=true
+              row flex="0 0 30%" max-width="rail.wide" min-width=0 max-height="100%" gap="space.sm" align-items="center" aria-hidden=true
                 if hasMark(l.mark)
                   Identity(mark=l.mark, size="small")
-                text l.label font="type.row" color="ink.primary" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=l.label
+                text l.label font="type.row" color="ink.primary" flex=1 min-width=0 max-height="100%" overflow="hidden" overflow-wrap="anywhere" title=l.label
               view position="relative" flex=1 min-width=0 height="100%"
                 view position="absolute" top="50%" inset-inline-start=0 width="100%" height="space.hair" background-color="line.hairline" aria-hidden=true
                 if data.now >= 0
