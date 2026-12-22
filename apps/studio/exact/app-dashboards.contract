@@ -256,6 +256,8 @@ component OrderChart
           button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=-2
+            @media (max-width: 599px)
+              min-width="28%"
             column width="55%" max-width=72 height=bar.height gap=(bar.share > 0 and bar.share < 100 ? 1 : 0) border-radius="8px 8px 0 0" overflow="hidden"
               view flex-grow=(100 - bar.share) flex-basis=0 background-color="viz.remainder"
               view flex-grow=bar.share flex-basis=0 background-color="viz.indigo"
