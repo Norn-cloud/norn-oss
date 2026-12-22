@@ -14,6 +14,7 @@ style Line
 shape Language
   lang: string
   dir: string
+  visibilityState: string
 
 component ShellLinks
   props

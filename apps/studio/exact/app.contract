@@ -470,7 +470,19 @@ component App
       refresh readings
     if showingSaved and !pending(pages) and !failed(pages)
       refresh pages
-  task repeatWithoutLive when accessReady and !following
+  state leftPage = false
+  derive onPage = locale.visibilityState == "visible"
+  action leavePage
+    leftPage = true
+  action returnToPage
+    leftPage = false
+    if accessReady and !following
+      askAgain()
+  task noteLeaving when !onPage and !leftPage
+    change(leavePage)
+  task noteReturn when onPage and leftPage
+    change(returnToPage)
+  task repeatWithoutLive when accessReady and !following and onPage
     every(30000, askAgain)
   derive compact = viewport.width < 820
   state showSpaces = false
@@ -822,14 +834,15 @@ component App
               image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
             button class=RailAction press=toggleSpaces testId="close-spaces" height=44
               text t("Done")
-        row role="tablist" aria-label=t("Spaces") testId="spaces" flex-wrap="wrap" align-items="center" gap=4
-          button class=SpaceChoice role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" background-color=(nav.tab == "operations" ? "rail.current" : "transparent")
-            image glyph("list") class=IconAction color="ink.indigo" aria-hidden=true
-            text "@space.operations.label" font="type.strong"
-          if canLaunch
-            button class=SpaceChoice role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" background-color=(nav.tab == "studio" ? "rail.current" : "transparent")
-              image glyph("layers") class=IconAction color="ink.violet" aria-hidden=true
-              text "@space.studio.label" font="type.strong"
+        if choosingSpace
+          row role="tablist" aria-label=t("Spaces") testId="spaces" flex-wrap="wrap" align-items="center" gap=4
+            button class=SpaceChoice role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" background-color=(nav.tab == "operations" ? "rail.current" : "transparent")
+              image glyph("list") class=IconAction color="ink.indigo" aria-hidden=true
+              text "@space.operations.label" font="type.strong"
+            if canLaunch
+              button class=SpaceChoice role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" background-color=(nav.tab == "studio" ? "rail.current" : "transparent")
+                image glyph("layers") class=IconAction color="ink.violet" aria-hidden=true
+                text "@space.studio.label" font="type.strong"
         if choosingSpace
           if nav.tab == "operations" and current(c)
             MobileApplets(destination=work, pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
