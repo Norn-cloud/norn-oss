@@ -202,6 +202,9 @@ async function measure(count) {
       region: "/v1/views/ledger.by_region" + query,
       review: "/v1/views/ledger.by_review" + query + "&limit=500",
       page: list,
+      page100: list.replace("limit=50", "limit=100"),
+      page200: list.replace("limit=50", "limit=200"),
+      page500: list.replace("limit=50", "limit=500"),
       filtered:
         list +
         "&filter=" +
