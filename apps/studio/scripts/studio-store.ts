@@ -1,3 +1,4 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
@@ -318,7 +319,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
       const warn = missing.length ? [object.name + " · Unassigned roles · " + missing.map(r => r.label).join(", ")] : []
       const independent = object.kind !== "records" || object.model.steps.some(s => s.independent) ||
-        object.model.rules.some(rule => rule.kind && rule.kind !== "condition")
+        enforcedRules(object.model).some(rule => rule.kind && rule.kind !== "condition")
       if (independent && new Set(grants.map(g => g.user)).size < 2)
         warn.push(object.name + " · Independent review needs a second person.")
       return warn

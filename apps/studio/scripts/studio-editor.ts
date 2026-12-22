@@ -20,6 +20,7 @@ import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
+import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
@@ -43,6 +44,7 @@ export type TestSession = {
   start: (stamp:string,user:Person,compiled:Compilation) => Promise<void>
   switch: (user:Person) => void
   stop: () => Promise<void>
+  past: ReadPast
 }
 
 export type StudioHost = {
@@ -245,7 +247,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else if (!records && section === "rules") {
       templateRules(f,selected)
       panel.terms = [{id:"amount",kind:"money",flag:true}]
-    } else if (section === "rules") ruleTable(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
+    } else if (section === "rules") ruleTable(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state),test.past)
     else if (section === "workflow") records ? modelWorkflow(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state)) : templateWorkflow(f,selected)
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
@@ -287,7 +289,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       else store.save(editor,stamp,project)
     }
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? (result.readOnly ? "" : "Saved to your draft."),app:result.app ?? panel.app,
-      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],restart:result.restart ?? false}
+      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],...(result.past && {past:result.past}),restart:result.restart ?? false}
   }
   return {panel,submit}
 }

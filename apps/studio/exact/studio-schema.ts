@@ -57,7 +57,7 @@ export const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
-  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,
+  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,off:Schema.optional(Bool),
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
 export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),

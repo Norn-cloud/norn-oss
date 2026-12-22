@@ -4,6 +4,7 @@ import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { runOperationsHost } from "../scripts/operations-host.ts"
 import { recorder, seedPlanning, seedStaffing } from "./seed-plans.ts"
+import { definitions, rulesWorkspace, seedRules } from "./seed-rules.ts"
 import { engine, member } from "./session.ts"
 import { answers, company, costingOver, nextOrder, olderOrders, orders, people, priceRise, suppliers } from "./story.ts"
 
@@ -14,12 +15,12 @@ const packs = join(import.meta.dir, "../packs")
 type Options = { roster?: string | undefined; origins?: readonly string[] | undefined }
 
 export function openCompany(home: string, assets: string, port: number, { roster, origins }: Options = {}) {
-  return runOperationsHost({ home, assets: resolve(assets), port, ...(origins ? { origins } : {}), pages: () => [], revision: () => "demo",
+  return runOperationsHost({ home, definitions, assets: resolve(assets), port, ...(origins ? { origins } : {}), pages: () => [], revision: () => "demo",
     identity: { kind: "sample" }, users: people.map(({ id, name, roles }) => ({ id, name, workspaceRoles: { [company.id]: roles } })),
     workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
       sourcePaths: { supply: join(import.meta.dir, "supply.norn.ts"),
         planning: join(packs, "app-planning/src/planning.norn.ts"), staffing: join(packs, "app-staffing/src/staffing.norn.ts"),
-        ...roster ? { roster: join(resolve(roster), "src/roster.norn.ts") } : {} } }] })
+        ...roster ? { roster: join(resolve(roster), "src/roster.norn.ts") } : {} } }, rulesWorkspace] })
 }
 
 export async function seedCompany(url: string, { roster }: Options = {}) {
@@ -62,5 +63,6 @@ export async function seedCompany(url: string, { roster }: Options = {}) {
   assert.deepEqual(margins(true), answers.marginAfterRise)
   assert.deepEqual(past.filter(row => String(row.received_on) > String(row.promised_on)).map(row => row.reference), answers.late)
   assert.deepEqual(rows.filter(row => Number(row.order_total_minor) > 2_500_000).map(row => row.reference).sort(), costingOver(2_500_000).sort())
+  console.log("rules", JSON.stringify(await seedRules(url)))
   return rows.length
 }

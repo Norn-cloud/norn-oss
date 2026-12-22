@@ -41,7 +41,7 @@ exec "$root/runtime/bun" "$root/apps/studio/demo/serve.ts"
     chmod -R u+w "$work"
     cd "$work"
     exec python3 step1.py --norn "$root/runtime/norn" "$@" ;;
-  *) echo "Usage: demo import [--pause] | demo order units=1200 cost=546 [price=600] [number=PO-900] [url=http://127.0.0.1:4420]" >&2; exit 2 ;;
+  *) echo "Usage: demo import [--pause] | demo order cost=43680 [units=8000] [number=PO-900] [url=http://127.0.0.1:4420]" >&2; exit 2 ;;
 esac
 `,
 }

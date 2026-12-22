@@ -1,8 +1,9 @@
 import type { Blueprint } from "../exact/studio-schema.ts"
+import { foundationValues } from "./foundation-values.ts"
 import { objectTitle, plainName } from "../exact/model-graph.ts"
 
 type Issue = { code?: string; message?: string; artifactId?: string | null; construct?: string; span?: { pointer?: string } }
-export type MissingField = { id: string; label: string; wrong: boolean }
+export type MissingField = { id: string; label: string; wrong: boolean; values: string[] }
 export class DraftRefusal extends Error {
   constructor(message: string, readonly object: string, readonly construct: string, detail: string, readonly missing: MissingField[] = []) { super(message, { cause: detail }) }
 }
@@ -57,7 +58,7 @@ export function draftRefusal(text: string, project: Blueprint) {
       absent.count ? `${title} is missing what the kind ${kind} needs: ${absent.text}. Add ${absent.count > 1 ? "them" : "it"}, or choose another kind.` : "",
       wrong.count ? `${absent.count ? "The" : `${title}: the`} type of ${wrong.text} does not fit the kind ${kind}. Change ${wrong.count > 1 ? "them" : "it"}.` : "",
     ].filter(Boolean).join(" ")
-    return new DraftRefusal(said, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000), fields.map(item => ({ id: item.member + "/+" + item.field + (item.type ? ":" + item.type : ""), label: plainName(item.field), wrong: item.wrong })))
+    return new DraftRefusal(said, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000), fields.map(item => ({ id: item.member + "/+" + item.field + (item.type ? ":" + item.type : ""), label: plainName(item.field), wrong: item.wrong, values: item.member === "field" ? foundationValues([item.kind], item.field) : [] })))
   }
   if (title && issue?.code === "anchoring.domain.unanchored_object") return refuse(`${title} needs a built-in kind, such as Process. Open its properties and choose one.`)
   const reason = reasons[/^NORN-V2-(.+)$/.exec(issue?.code ?? "")?.[1] ?? ""]

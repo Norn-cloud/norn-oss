@@ -1,7 +1,7 @@
 import type { AppDesign, AppRule, Comparison } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
 import type { DecisionRow } from "../exact/studio-view.ts"
-import { stageLabel } from "../exact/record-model.ts"
+import { enforcedRules, stageLabel } from "../exact/record-model.ts"
 
 const code = (app: AppDesign, refusal: string) => modelNamespace(app)+"."+refusal
 
@@ -40,7 +40,7 @@ export function decisionRows(app:AppDesign, action:string):DecisionRow[] {
   }
   const required=(action==="create"||action==="edit")?app.model.fields.filter(field=>field.required&&field.kind==="text"):[]
   if (required.length) rows.push({id:"required",action:actionLabel,scope:"Required input",when:"",requirement:required.map(field=>field.label+" must contain text").join(" and "),reason:"A required field is blank",section:"model",item:required[0]!.key,code:code(app,"missing_field")})
-  for (const rule of app.model.rules.filter(item=>item.on==="all"||item.on===action)) {
+  for (const rule of enforcedRules(app.model).filter(item=>item.on==="all"||item.on===action)) {
     const description=ruleDescription(app,rule)
     rows.push({id:"rule/"+rule.key,action:actionLabel,scope:"Rule",when:description.when,requirement:description.requirement,reason:rule.label,section:"rules",item:rule.key,code:code(app,rule.key)})
   }

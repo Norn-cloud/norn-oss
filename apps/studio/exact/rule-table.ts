@@ -4,12 +4,13 @@ import { conditionMatches } from "./record-model.ts"
 export type CellOperator = Comparison["operator"] | "empty"
 export type RulePart = { id: string; field: string; operator: CellOperator; value: string; need: boolean }
 export type RulePerson = "" | "creator" | "updater" | "both"
-export type RuleRow = { key: string; label: string; on: string; person: RulePerson; either: boolean; parts: RulePart[] }
+export type RuleRow = { key: string; label: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
 export type RulePeople = { creator: boolean; updater: boolean }
 export type RuleRecord = Record<string, string | number | boolean>
 export type RuleFinding = { key: string; kind: "never" | "covered" | "partial"; by: string[] }
 export type RuleExample = { action: string; record: RuleRecord; people: RulePeople }
-export type RuleReport = { complete: boolean; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
+export type RuleGap = { action: string; field: string; from: string; to: string; above: string; below: string }
+export type RuleReport = { complete: boolean; gaps: RuleGap[]; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
 
 const opposite: Record<CellOperator, CellOperator> = { eq: "ne", ne: "eq", gt: "le", le: "gt", ge: "lt", lt: "ge", present: "empty", empty: "present" }
 const needLimit = 8
@@ -21,7 +22,7 @@ const person = (rule: AppRule): RulePerson => plain(rule) ? "" : rule.kind!.slic
 export function ruleRow(rule: AppRule): RuleRow {
   const needs = plain(rule) ? [rule, ...rule.conditions ?? []] : []
   return {
-    key: rule.key, label: rule.label, on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any",
+    key: rule.key, label: rule.label, on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any", off: !!rule.off,
     parts: [
       ...needs.map((item, i) => ({ id: "need" + i, field: item.field, operator: opposite[item.operator], value: item.value, need: true })),
       ...(rule.when ?? []).map((item, i) => ({ id: "when" + i, field: item.field, operator: item.operator, value: item.value, need: false })),
@@ -30,7 +31,7 @@ export function ruleRow(rule: AppRule): RuleRow {
 }
 
 export function rowRule(row: RuleRow): AppRule {
-  const { key, label, on } = row
+  const { key, label, on } = row, own = { key, label, on, ...(row.off ? { off: true } : {}) }
   const written = (part: RulePart, turn: boolean): Comparison => {
     const operator = turn ? opposite[part.operator] : part.operator
     return { field: part.field, operator: operator as Comparison["operator"], value: operator === "present" ? "" : part.value }
@@ -40,7 +41,7 @@ export function rowRule(row: RuleRow): AppRule {
     if (row.parts.some(part => part.operator === "empty")) throw Error("A person check cannot be combined with “is empty”. Put the empty field in its own rule.")
     if (row.either) throw Error("A person check cannot be combined with “any of these”. Split the conditions into separate rules first.")
     if (row.parts.length > whenLimit) throw Error("A person check can have up to six conditions.")
-    return { key, label, on, kind: ("different_" + row.person) as AppRule["kind"], field: "", operator: "present", value: "",
+    return { ...own, kind: ("different_" + row.person) as AppRule["kind"], field: "", operator: "present", value: "",
       ...(row.parts.length ? { when: row.parts.map(part => written(part, false)) } : {}) }
   }
   let needs = row.parts.filter(part => part.need || part.operator === "empty")
@@ -63,7 +64,7 @@ export function rowRule(row: RuleRow): AppRule {
   if (!needs.length) throw Error(row.parts.length ? "“Has a value” cannot refuse a record on its own. Add a second condition." : "Add at least one condition so this rule has something to check.")
   if (needs.length > needLimit || when.length > whenLimit) throw Error("This rule has too many conditions. Split it into two rules.")
   const [main, ...rest] = needs.map(part => written(part, true))
-  return { key, label, on, ...main!, ...(rest.length ? { conditions: rest, combine: either ? "all" : "any" } : {}), ...(when.length ? { when: when.map(part => written(part, false)) } : {}) }
+  return { ...own, ...main!, ...(rest.length ? { conditions: rest, combine: either ? "all" : "any" } : {}), ...(when.length ? { when: when.map(part => written(part, false)) } : {}) }
 }
 
 export function partMatches(part: Pick<RulePart, "field" | "operator" | "value">, fields: readonly AppField[], record: RuleRecord) {
@@ -87,7 +88,7 @@ export function rowRefuses(row: RuleRow, fields: readonly AppField[], record: Ru
 }
 
 export function decideRow(rows: readonly RuleRow[], fields: readonly AppField[], action: string, record: RuleRecord, people: RulePeople) {
-  return rows.find(row => rowApplies(row, action) && rowRefuses(row, fields, record, people))?.key ?? ""
+  return rows.find(row => !row.off && rowApplies(row, action) && rowRefuses(row, fields, record, people))?.key ?? ""
 }
 
 export function typedRecord(fields: readonly AppField[], values: Record<string, string>): RuleRecord {
@@ -114,7 +115,36 @@ export function boundaryValues(field: AppField, values: readonly string[]): (str
   return [sample, ...known, ...(field.required ? [] : [""])]
 }
 
-export function reviewRows(rows: readonly RuleRow[], fields: readonly AppField[], steps: readonly Pick<AppStep, "key">[]): RuleReport {
+const numberLimit = 1_000_000_000
+type Span = { from: number; to: number; row: string }
+
+function spans(row: RuleRow, field: string): Span[] {
+  const own = row.parts.filter(part => part.field === field)
+  const ranges = own.map(({ operator, value: text }): [number, number][] => {
+    const value = Number(text)
+    return operator === "eq" ? [[value, value]] : operator === "ne" ? [[-numberLimit, value - 1], [value + 1, numberLimit]] : operator === "gt" ? [[value + 1, numberLimit]]
+      : operator === "ge" ? [[value, numberLimit]] : operator === "lt" ? [[-numberLimit, value - 1]] : [[-numberLimit, value]]
+  })
+  const joined = row.either ? ranges.flat() : ranges.reduce<[number, number][]>((left, right) =>
+    left.flatMap(([from, to]) => right.map(([start, end]): [number, number] => [Math.max(from, start), Math.min(to, end)])), [[-numberLimit, numberLimit]])
+  return joined.filter(([from, to]) => from <= to).map(([from, to]) => ({ from, to, row: row.key }))
+}
+
+export function ruleGaps(rows: readonly RuleRow[], fields: readonly AppField[], actions: readonly string[]): RuleGap[] {
+  const gaps: RuleGap[] = []
+  for (const field of fields) if (field.kind === "int") for (const action of actions) {
+    const covered = rows.filter(row => rowApplies(row, action) && row.parts.some(part => part.field === field.key)).flatMap(row => spans(row, field.key)).sort((left, right) => left.from - right.from)
+    let last = covered[0]
+    for (const next of covered.slice(1)) {
+      if (next.from > last!.to + 1 && next.row !== last!.row) gaps.push({ action, field: field.key, from: String(last!.to + 1), to: String(next.from - 1), above: last!.row, below: next.row })
+      if (next.to > last!.to) last = next
+    }
+  }
+  return gaps.filter((gap, at) => gaps.findIndex(other => other.field === gap.field && other.from === gap.from && other.to === gap.to && other.above === gap.above && other.below === gap.below) === at)
+}
+
+export function reviewRows(table: readonly RuleRow[], fields: readonly AppField[], steps: readonly Pick<AppStep, "key">[]): RuleReport {
+  const rows = table.filter(row => !row.off)
   const actions = ["create", "edit", ...steps.map(step => step.key)]
   const axes = fields.flatMap(field => {
     const used = rows.flatMap(row => row.parts).filter(part => part.field === field.key)
@@ -124,7 +154,7 @@ export function reviewRows(rows: readonly RuleRow[], fields: readonly AppField[]
     ? [{ creator: false, updater: false }, { creator: true, updater: false }, { creator: false, updater: true }, { creator: true, updater: true }]
     : [{ creator: false, updater: false }]
   const total = axes.reduce((count, axis) => count * axis.values.length, people.length)
-  if (total * actions.length > caseLimit) return { complete: false, findings: [], blocked: [], refused: {}, passed: {} }
+  if (total * actions.length > caseLimit) return { complete: false, gaps: ruleGaps(rows, fields, actions), findings: [], blocked: [], refused: {}, passed: {} }
   const matched = new Map(rows.map(row => [row.key, 0])), decided = new Map(rows.map(row => [row.key, 0]))
   const before = new Map(rows.map(row => [row.key, new Set<string>()]))
   const blocked: string[] = []
@@ -161,7 +191,7 @@ export function reviewRows(rows: readonly RuleRow[], fields: readonly AppField[]
     if (!decided.get(row.key)) return [{ key: row.key, kind: "covered", by }]
     return by.length ? [{ key: row.key, kind: "partial", by }] : []
   })
-  return { complete: true, findings, blocked, refused, passed: passes }
+  return { complete: true, gaps: ruleGaps(rows, fields, actions), findings, blocked, refused, passed: passes }
 }
 
 export type RuleField = { key: string; label: string; kind: string; required: boolean }
@@ -172,12 +202,22 @@ export type RuleSheet = {
   paths: { action: string; steps: string[] }[]
   complete: boolean
   findings: RuleFinding[]
+  gaps: RuleGap[]
   blocked: string[]
   samples: { row: string; refused: string[]; passed: string[] }[]
   saved: { id: string; values: string[] }[]
 }
 export type RuleInput = { key: string; value: string }
-export type RuleProof = { outcome: string; stopped: string; at: string }
+export type PastFact = { field: string; value: string }
+export type PastRecord = { id: string; title: string; row: string; action: string; person: string; first: boolean; change: "" | "added" | "freed"; facts: PastFact[]; values: string[] }
+export type PastRule = { key: string; refused: number; checked: number; waiting: number; elsewhere: number }
+export type PastReport = {
+  stamp: string; app: string; place: "" | "test" | "published"; person: string
+  compared: boolean; added: number; freed: number; checked: number; missing: number; broken: number; silent: number; skipped: number; refused: number
+  rows: PastRule[]; records: PastRecord[]
+}
+export const emptyPast = (): PastReport => ({ stamp: "", app: "", place: "", person: "", compared: false, added: 0, freed: 0, checked: 0, missing: 0, broken: 0, silent: 0, skipped: 0, refused: 0, rows: [], records: [] })
+export type RuleProof = { outcome: string; stopped: string; at: string; past: PastReport; looking: boolean }
 export type RuleTrial = { row: string; outcome: "allowed" | "refused"; at: string; reason: string }
 
 export function trialRow(sheet: RuleSheet, inputs: readonly RuleInput[]): RuleTrial {

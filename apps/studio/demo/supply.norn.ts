@@ -19,6 +19,8 @@ export const supply = Norn.domain({
 })
 
 export const reader = Norn.access(supply, { id: "reader", roles: ["supply_buyer", "supply_approver"] })
+export const NoSupplierNumber = Norn.refusal(supply, { code: "supplier_number_missing", status: "precondition" })
+export const NoSupplierName = Norn.refusal(supply, { code: "supplier_name_missing", status: "precondition" })
 export const NoNumber = Norn.refusal(supply, { code: "order_number_missing", status: "precondition" })
 export const NoProduct = Norn.refusal(supply, { code: "product_missing", status: "precondition" })
 export const NoCost = Norn.refusal(supply, { code: "cost_per_unit_missing", status: "precondition" })
@@ -79,7 +81,9 @@ export const add_supplier = Norn.action(supply, {
   access: "supply.permissions",
   produces: { supplier: Supplier },
   input: { reference: Text, display_name: Text, currency: T.currency() },
+  refusal: [NoSupplierNumber, NoSupplierName],
   decide: ctx => ({
+    refuse: [Norn.refuseIf(E.trim(ctx.input.reference) === "", NoSupplierNumber), Norn.refuseIf(E.trim(ctx.input.display_name) === "", NoSupplierName)],
     write: { supplier: { id: ctx.input.reference, reference: ctx.input.reference, display_name: ctx.input.display_name, kind: "organization", currency: ctx.input.currency, on_order_minor: 0 } },
   }),
 })

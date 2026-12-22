@@ -7,7 +7,7 @@ use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPan
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionRow from "./decision.contract"
-use RuleEditor, RuleSheet, RuleProof, noProof from "./rule-table.contract"
+use RuleEditor, RuleSheet, RuleProof, PastReport, noProof, noPast from "./rule-table.contract"
 use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
@@ -136,6 +136,7 @@ shape StudioResult
   lines: string[]
   samples: MappingSample[]
   trace: TraceStep[]
+  past: PastReport
   app: string
   section: string
   item: string
@@ -286,6 +287,23 @@ component Designer
   state proof = noProof()
   state proofProblem = ""
   state proofStamp = ""
+  state past = noPast()
+  state pastProblem = ""
+  mutation searched as shape StudioResult then acceptPast
+  action lookBack(inputs: string[])
+    if current(panel)
+      pastProblem = ""
+      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest=""))
+  action acceptPast
+    match searched
+      case some(result)
+        if result.ok and result.past.stamp == panel.stamp
+          past = result.past
+        else if !result.ok
+          past = noPast()
+          pastProblem = result.message
+      case none
+        pastProblem = t("Couldn’t check past records. Try again.")
   mutation trialled as shape StudioResult then acceptProof
   action forgetProof
     proof = noProof()
@@ -300,7 +318,7 @@ component Designer
     match trialled
       case some(result)
         if proofStamp != "" and result.section == "rules"
-          proof = result.ok ? RuleProof(outcome=result.outcome, stopped=result.stopped, at=result.observed) : noProof()
+          proof = result.ok ? RuleProof(outcome=result.outcome, stopped=result.stopped, at=result.observed, past=noPast(), looking=false) : noProof()
           proofProblem = result.ok ? "" : result.message
       case none
         proofProblem = t("Couldn’t run this test. Try again.")
@@ -835,7 +853,7 @@ component Designer
                     row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       match panel.sheet
                         case some(sheet)
-                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=proof, proving=pending(trialled), proofProblem=proofProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof)
+                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=RuleProof(proof, past=(past.app == panel.app ? past : noPast()), looking=pending(searched)), proving=pending(trialled), proofProblem=proofProblem, pastProblem=pastProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof, look=lookBack)
                         case none
                           view display="none"
                       if canvas
@@ -1028,7 +1046,10 @@ component Designer
                               text t("Fields to add or change") font="type.meta" color="ink.muted" role="heading" aria-level=3
                               for check in checks key=check.id
                                 row align-items="center" gap=8 min-width=0
-                                  text check.label font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                                  column flex=1 min-width=0 gap="space.hair"
+                                    text check.label font="type.strong" overflow-wrap="anywhere"
+                                    if check.detail != ""
+                                      text (t("Allowed:") + " " + check.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=("allowed-" + check.label)
                                   button class=StudioPress press=pickItem(check.id) disabled=busy aria-label=((check.tag == "Change" ? t("Change") : t("Add")) + " " + check.label) testId=("missing-" + check.label)
                                     text (check.tag == "Change" ? t("Change") : t("Add"))
                           else if checks.length > 0 and !trial and !trying and !flowing
