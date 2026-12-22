@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use utoipa::ToSchema;
 
 const LIMIT: usize = 32;
+const WINDOW: u64 = 256;
 const DAY_MS: u64 = 86_400_000;
 
 #[derive(Serialize, ToSchema)]
@@ -268,9 +269,10 @@ impl<'a> Walk<'a> {
         self.settle(unsettled.unwrap_or(version))
     }
 
-    fn oldest(&mut self) -> Vec<FieldChanges> {
+    fn finish(&mut self, base: u64) -> Vec<FieldChanges> {
+        self.open.retain(|entry| entry.changes.version > base);
         for (name, (at, value)) in std::mem::take(&mut self.held) {
-            if value.is_some() {
+            if base == 0 && value.is_some() {
                 mark(&mut self.open, at, name);
             }
         }
@@ -392,37 +394,25 @@ impl<E: SqlEngine> History<'_, E> {
         &self,
         start: &mut Pin,
         protected: &BTreeSet<String>,
-        mut take: impl FnMut(FieldChanges) -> bool,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(Vec<FieldChanges>, bool), Refusal> {
         let mut walk = Walk::new(&self.current.values, protected);
         if walk.partial && walk.names.is_empty() {
-            return Ok(());
+            return Ok((Vec::new(), false));
         }
-        for version in (1..=self.current.version).rev() {
-            let seen = self.seen(start, version, !walk.partial)?;
-            for changes in walk.older(seen) {
-                if !take(changes) {
-                    return Ok(());
-                }
-            }
+        let base = self.current.version.saturating_sub(WINDOW);
+        let mut found = Vec::new();
+        for version in (base.max(1)..=self.current.version).rev() {
+            let sources = !walk.partial && version > base;
+            found.extend(walk.older(self.seen(start, version, sources)?));
         }
-        for changes in walk.oldest() {
-            if !take(changes) {
-                break;
-            }
-        }
-        Ok(())
+        found.extend(walk.finish(base));
+        Ok((found, base > 0))
     }
 
     fn versions(&self, start: &mut Pin) -> Result<(Vec<FieldChanges>, bool), Refusal> {
-        let (mut versions, mut truncated) = (Vec::new(), false);
-        self.walk(start, &BTreeSet::new(), |changes| {
-            truncated = versions.len() == LIMIT;
-            if !truncated {
-                versions.push(changes);
-            }
-            !truncated
-        })?;
+        let (mut versions, older) = self.walk(start, &BTreeSet::new())?;
+        let truncated = older || versions.len() > LIMIT;
+        versions.truncate(LIMIT);
         Ok((versions, truncated))
     }
 
@@ -431,17 +421,18 @@ impl<E: SqlEngine> History<'_, E> {
         start: &mut Pin,
         protected: &BTreeSet<String>,
     ) -> Result<(Vec<DayChanges>, bool), Refusal> {
-        let (mut days, mut truncated) = (BTreeMap::<u64, BTreeSet<String>>::new(), false);
-        self.walk(start, protected, |changes| {
+        let (found, mut truncated) = self.walk(start, protected)?;
+        let mut days = BTreeMap::<u64, BTreeSet<String>>::new();
+        for changes in found {
             let day = changes.logical_time.div_euclid(DAY_MS);
-            truncated = days.len() == LIMIT && !days.contains_key(&day);
-            if !truncated {
-                days.entry(day)
-                    .or_default()
-                    .extend(changes.changed_properties);
+            if days.len() == LIMIT && !days.contains_key(&day) {
+                truncated = true;
+                break;
             }
-            !truncated
-        })?;
+            days.entry(day)
+                .or_default()
+                .extend(changes.changed_properties);
+        }
         let days = days
             .into_iter()
             .rev()
@@ -460,7 +451,7 @@ impl<E: SqlEngine> History<'_, E> {
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
-        (status = 200, description = "Changes to the current properties the caller may see, newest first. `versions` lists the latest 32 versions, and `truncated` is true when there are older ones. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted. When the caller may not see every current property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the current protected properties and is the same for every day; it does not say whether one changed. `partial` and `days` are absent otherwise.", body = ObjectLineage),
+        (status = 200, description = "Changes to the current properties the caller may see, newest first. The answer covers the latest 256 versions of the record. `versions` lists up to 32 of them, and `truncated` is true when more were found or the record has older versions. A value is compared with the last earlier value the caller may see, and a change without one in the covered versions is not listed. A version that the caller may not see, or that changed only withheld values, is left out without notice. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted. When the caller may not see every current property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the current protected properties and is the same for every day; it does not say whether one changed. `partial` and `days` are absent otherwise.", body = ObjectLineage),
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
@@ -535,13 +526,20 @@ mod tests {
 
     type Version = (bool, [(i64, bool); 2]);
 
-    fn shown(history: &[Version], protected: &BTreeSet<String>) -> Vec<(u64, Vec<String>)> {
+    fn shown(
+        history: &[Version],
+        protected: &BTreeSet<String>,
+        base: u64,
+    ) -> Vec<(u64, Vec<String>)> {
         let current: BTreeMap<String, RuntimeValue> = NAMES
             .map(|name| (name.to_owned(), RuntimeValue::Null))
             .into();
         let mut walk = Walk::new(&current, protected);
         let mut found = Vec::new();
-        let numbered: Vec<_> = (1_u64..).zip(history).collect();
+        let numbered: Vec<_> = (1_u64..)
+            .zip(history)
+            .filter(|(version, _)| *version >= base)
+            .collect();
         for (version, (opaque, fields)) in numbered.into_iter().rev() {
             let named = NAMES.iter().zip(fields);
             let seen = Seen {
@@ -564,33 +562,38 @@ mod tests {
             };
             found.extend(walk.older((!opaque).then_some(seen)));
         }
-        found.extend(walk.oldest());
+        found.extend(walk.finish(base));
         found
             .into_iter()
             .map(|change| (change.version, change.changed_properties))
             .collect()
     }
 
-    fn expected(history: &[Version], protected: &BTreeSet<String>) -> Vec<(u64, Vec<String>)> {
+    fn expected(
+        history: &[Version],
+        protected: &BTreeSet<String>,
+        base: u64,
+    ) -> Vec<(u64, Vec<String>)> {
         let mut held = BTreeMap::new();
         let mut found = Vec::new();
         let hides =
             |(opaque, fields): &Version| *opaque || fields.iter().any(|(_, hidden)| *hidden);
         let mut before = false;
-        for (version, entry) in (1_u64..).zip(history) {
+        let numbered = (1_u64..).zip(history);
+        for (version, entry) in numbered.filter(|(version, _)| *version >= base) {
             let (opaque, fields) = entry;
             let mut changed = Vec::new();
             for (name, (value, hidden)) in NAMES.iter().zip(fields) {
-                if !opaque
-                    && !hidden
-                    && !protected.contains(*name)
-                    && held.insert(*name, *value) != Some(*value)
-                {
+                if *opaque || *hidden || protected.contains(*name) {
+                    continue;
+                }
+                let earlier = held.insert(*name, *value);
+                if earlier != Some(*value) && (base == 0 || earlier.is_some()) {
                     changed.push((*name).to_owned());
                 }
             }
             let quiet = before || hides(entry) || !protected.is_empty();
-            if !changed.is_empty() || !quiet {
+            if version > base && (!changed.is_empty() || !quiet) {
                 found.push((version, changed));
             }
             before = hides(entry);
@@ -614,9 +617,11 @@ mod tests {
             .into_iter()
             .map(|(opaque, left, right)| (opaque, [left, right]))
             .collect();
+        let last = u64::try_from(history.len()).unwrap_or(0).saturating_sub(1);
+        let base = tc.draw(gs::integers::<u64>().max_value(last));
         for protected in [BTreeSet::new(), BTreeSet::from(["right".to_owned()])] {
-            let found = shown(&history, &protected);
-            assert_eq!(found, expected(&history, &protected), "{history:?}");
+            let found = shown(&history, &protected, base);
+            assert_eq!(found, expected(&history, &protected, base), "{history:?}");
             let revalued: Vec<Version> = history
                 .iter()
                 .map(|(opaque, fields)| {
@@ -629,7 +634,7 @@ mod tests {
                     (*opaque, fields)
                 })
                 .collect();
-            assert_eq!(found, shown(&revalued, &protected), "{history:?}");
+            assert_eq!(found, shown(&revalued, &protected, base), "{history:?}");
         }
     }
 }

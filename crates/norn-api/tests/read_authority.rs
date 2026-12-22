@@ -1026,8 +1026,14 @@ fn tills(revisions: usize) -> Contact {
 }
 
 #[test]
-fn a_partial_history_is_the_same_after_any_number_of_hidden_writes() {
-    for count in [1, 40, 1030] {
+fn a_partial_history_shows_hidden_writes_only_through_the_record_version() {
+    for count in [1, 256, 257, 1030] {
+        let days = if count > 256 {
+            json!([])
+        } else {
+            json!([{"day": "1970-01-01", "changedProperties": ["label"],
+                "withheldProperties": ["amount"]}])
+        };
         let cell = tills(count);
         let history = |granted| {
             cell.reveal.store(granted, Ordering::SeqCst);
@@ -1045,9 +1051,7 @@ fn a_partial_history_is_the_same_after_any_number_of_hidden_writes() {
         assert_eq!(
             history(false),
             json!({"objectType": "marking.Contact", "id": "till", "versions": [],
-                "truncated": false, "partial": true,
-                "days": [{"day": "1970-01-01", "changedProperties": ["label"],
-                    "withheldProperties": ["amount"]}]})
+                "truncated": count > 256, "partial": true, "days": days})
         );
         let full = history(true);
         let versions = full.get("versions").and_then(Value::as_array);
