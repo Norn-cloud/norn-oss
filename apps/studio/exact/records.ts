@@ -316,9 +316,11 @@ export function recordModel(model: MemberModel, designs: readonly AppDesign[], s
       words.set(field.kind === "link" ? linkKey(field) : field.key, { label: field.label, technical: false, ...field.kind === "person" ? { person: true } : {} })
       if (field.kind === "money") words.set(currencyKey(field), { label: say(field.label + " · currency"), technical: true })
     }
+    const order = new Map(fields.flatMap((field, at) => [field.key, ...fieldParts(field).map(part => part.name)].map(key => [key, at] as const)))
+    const placed = <T>(items: readonly T[], key: (item: T) => string) => [...items].sort((a, b) => (order.get(key(a)) ?? fields.length) - (order.get(key(b)) ?? fields.length))
     return { ...object, plural: app.title, icon: appIcon(app), title: object.fields.some(field => field.key === titleField.key) ? titleField.key : object.title,
-      fields: object.fields.filter(field => !spare.has(field.key) || object.key.includes(field.key)).map(field => ({ ...field, ...words.get(field.key) })),
-      links: object.links.map(link => ({ ...link, label: fields.find(field => field.key === link.name)?.label ?? link.label })),
+      fields: placed(object.fields, field => field.key).filter(field => !spare.has(field.key) || object.key.includes(field.key)).map(field => ({ ...field, ...words.get(field.key) })),
+      links: placed(object.links, link => link.name).map(link => ({ ...link, label: fields.find(field => field.key === link.name)?.label ?? link.label })),
       detail: { ...object.detail, lead: summaryField?.kind === "money" ? summaryField.key : object.detail.lead } }
   }) }
 }

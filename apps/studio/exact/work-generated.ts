@@ -162,7 +162,7 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
     : type.kind === "currency" || type.kind === "duration" ? "text"
     : field.money ? "money"
     : type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? "json" : type.kind
-  return { key: field.key, label: field.label, kind, ...type.kind === "enum" ? { options: type.values.map(id =>
+  return { key: field.key, label: field.label, kind, ...field.person ? { person: true } : {}, ...type.kind === "enum" ? { options: type.values.map(id =>
     ({ id, label: field.values[id] ?? humanize(id), ...toneNames[field.tones[id] ?? ""] ? { tone: toneNames[field.tones[id]!] } : {} })) } : {} }
 }
 
@@ -209,7 +209,7 @@ function hiddenOf(object: GeneratedObject, row: CellRow) {
 const detailOrder = ["amounts", "dates", "references", "people", "other", "identity"] as const
 
 function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup, headed: ReadonlySet<string>, locale?: string) {
-  const listed = (key: string) => !!object.desk && !!linkOf(object, key)?.many
+  const listed = (key: string) => !!object.desk && (!!linkOf(object, key)?.many || object.fields.some(field => field.money?.currency === key))
   const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key) && !listed(field.key)).map(field => surfaceField(model, object, field))
   const links: Record<string, SurfaceLink> = {}
   for (const field of fields) {
@@ -248,7 +248,7 @@ function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lo
     if (!ids.length || !page) return []
     const target = model.objects.find(item => item.type === link.target)!
     return [{ id: link.name, label: link.label, items: [...new Set(ids)].slice(0, 20).map(id =>
-      ({ type: page, id, title: lookup.get(link.target)?.find(option => option.id === id)?.label ?? id, detail: target.desk ? id : target.label })) }]
+      ({ type: page, id, title: lookup.get(link.target)?.find(option => option.id === id)?.label ?? id, detail: target.desk ? "" : target.label })) }]
   })
 }
 

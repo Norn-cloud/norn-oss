@@ -10,7 +10,7 @@ export type RecordValue = {
 export type RecordGroup = { id: string; label: string; code: string; values: RecordValue[] }
 
 export type FieldOption = { id: string; label?: string; tone?: string }
-export type SurfaceField = { key: string; label: string; kind: string; group?: string; options?: readonly FieldOption[] }
+export type SurfaceField = { key: string; label: string; kind: string; person?: boolean; group?: string; options?: readonly FieldOption[] }
 export type SurfaceLink = { type: string; label?: string }
 
 export type RecordState = { id: string; label: string; state: "done" | "current" | "upcoming" | "terminal"; terminal: boolean }
@@ -117,8 +117,9 @@ const categories: readonly { id: Category; label: string }[] = [
   { id: "people", label: "People" }, { id: "references", label: "Linked records" }, { id: "other", label: "Other details" },
 ]
 
-export function fieldCategory(field: Pick<SurfaceField, "key" | "kind">): Category {
+export function fieldCategory(field: Pick<SurfaceField, "key" | "kind" | "person">): Category {
   const key = field.key.toLowerCase(), kind = valueKind(field.kind)
+  if (field.person) return "people"
   if (actorKey.test(key) && field.kind !== "date" && field.kind !== "instant") return "people"
   if (kind === "reference") return "references"
   if (identityKey.test(key) && kind !== "money" && kind !== "date" && kind !== "instant") return "identity"
