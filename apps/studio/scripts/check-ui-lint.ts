@@ -151,6 +151,20 @@ export function total(counts: UiCounts): UiTally {
   return sum
 }
 
+export function clashingIds(dir: string): string[] {
+  const fixed = new Map<string, string>(), derived: { component: string, prop: string, suffix: string }[] = []
+  const files = readdirSync(dir).filter(f => f.endsWith(".contract")).sort().map(f => ({ f, rows: lines(join(dir, f)) }))
+  for (const { f, rows } of files) for (const [n, { text, component }] of rows.entries()) {
+    for (const m of text.matchAll(/\bid="([^"]+)"/g)) fixed.set(m[1]!, `${f}:${n + 1}`)
+    for (const m of text.matchAll(/\bid=`\$\{(\w+)\}([^`$]+)`/g)) derived.push({ component, prop: m[1]!, suffix: m[2]! })
+  }
+  return files.flatMap(({ f, rows }) => rows.flatMap(({ text }, n) => derived.flatMap(({ component, prop, suffix }) => {
+    const given = new RegExp(`^\\s*${component}\\(`).test(text) ? new RegExp(`[(,]\\s*${prop}="([^"]+)"`).exec(text)?.[1] : undefined
+    const at = given && fixed.get(given + suffix)
+    return at ? [`${f}:${n + 1}: ${component} makes the id "${given}${suffix}", which ${at} already uses`] : []
+  })))
+}
+
 export function lintContracts(policy: UiPolicy, root: string): string[] {
   const errors: string[] = []
   const dir = resolve(root, policy.contracts)
@@ -617,7 +631,7 @@ if (import.meta.main) {
   const top = git(["rev-parse", "--show-toplevel"], root)!.trim()
   const base = resolveBase(root, flag("--base"))
   const prior = git(["show", `${base}:${relative(top, budgetPath)}`], root)
-  const errors = [...lintContracts(policy, root), ...checkBudget(counts, allowed, prior ? readBudget(prior) : undefined)]
+  const errors = [...lintContracts(policy, root), ...clashingIds(resolve(root, policy.contracts)), ...checkBudget(counts, allowed, prior ? readBudget(prior) : undefined)]
   if (write && !errors.length) writeFileSync(budgetPath, `{\n  "total": ${JSON.stringify(allowed)},\n  "files": {\n` +
     Object.entries(counts).map(([f, c]) => `    ${JSON.stringify(f)}: ${JSON.stringify(c)}`).join(",\n") + "\n  }\n}\n")
   if (errors.length) {
