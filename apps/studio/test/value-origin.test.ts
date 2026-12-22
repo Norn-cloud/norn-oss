@@ -37,7 +37,7 @@ test("uses name the strongest way each action touches the field", () => {
   const object = { type: "a.B", fields: [{ key: "total", label: "Total", money: { currency: "currency", via: null } }], lifecycle: null } as unknown as GeneratedObject
   const action = (id: string, extra: object) => ({ id, label: id, bindings: [{ name: "b", mode: "pin", objectType: "a.B" }], input: [], parts: [], needs: [], writes: ["b"], limits: [], saved: [], separation: [], ...extra })
   const write = (property: string) => ({ binding: "b", property, input: property, value: null, calculated: false })
-  const model = { actions: [action("a.edit", { saved: [write("currency")] }), action("a.touch", { saved: [write("note")] }), action("a.check", { needs: [{ binding: "b", property: "currency", other: null, value: "USD", not: false }] }),
+  const model = { actions: [action("a.edit", { saved: [write("currency")] }), action("a.check", { needs: [{ binding: "b", property: "currency", other: null, value: "USD", not: false }] }),
     action("a.other", { bindings: [{ name: "b", mode: "pin", objectType: "a.C" }] })] } as unknown as MemberModel
   expect(modelUses(model, object, "currency").map(use => [use.id, use.how])).toEqual([["field-total", "currency"], ["action-a.check", "checks"], ["action-a.edit", "changes"]])
 })

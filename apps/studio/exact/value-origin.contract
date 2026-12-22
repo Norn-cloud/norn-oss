@@ -108,8 +108,9 @@ shape ValueOrigin
 
 fn knownText(item: Known): string = item.state == "shown" ? item.text : item.state == "hidden" ? t("Hidden from you") : item.state == "empty" ? t("Blank") : item.state == "not-recorded" ? t("Not recorded") : t("Not available yet")
 fn knownInk(item: Known): string = item.state == "shown" ? "ink.primary" : "ink.muted"
-fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "running" ? t("It starts at zero, and an action adds to it each time.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : t("Saved on the record. No calculation is recorded for it.")
-fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "running" ? t("It starts at zero, and an action adds to it each time.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : method.kind == "entered" ? t("Entered in a step, not calculated.") : t("Saved on the record. No calculation is shown for it.")
+fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "who" ? t("Entered by") : step.id == "step" ? t("Step") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn stepName(text: string): string = text == "Created" ? t("Created") : text == "Edited" ? t("Edited") : text
 fn detailText(id: string): string = id == "type" ? t("Record type") : id == "record" ? t("Record ID") : id == "field" ? t("Field ID") : id == "action" ? t("Action ID") : id == "version" ? t("Record version") : t("Change number")
 fn gapText(changes: OriginChange[]): string = changes.filter(c => c.who.state == "unavailable").length > 0 ? t("Who made each change, why, and the value before it aren’t available here yet.") : changes.filter(c => c.before.state == "unavailable").length > 0 ? t("The value before each change isn’t available here yet.") : ""
 fn useText(entry: OriginUse): string = entry.how == "checks" ? t("Checks it before running") : entry.how == "reads" ? t("Uses it") : entry.how == "changes" ? t("Can change it") : entry.how == "currency" ? t("Shown in this currency") : entry.how == "adds" ? t("Adds it up") : entry.how == "calculates" ? t("Worked out from it") : t("Shows it")
@@ -169,7 +170,7 @@ component OriginChangeRow
       image glyph(change.first ? "plus" : "history") class=IconSmall color="ink.muted" margin-top="space.xs" aria-hidden=true
       column flex=1 min-width=0 gap="space.xs"
         row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
-          text (change.act.state == "shown" ? change.act.text : change.first ? t("First recorded") : t("Changed")) font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+          text (change.act.state == "shown" ? stepName(change.act.text) : change.first ? t("First recorded") : t("Changed")) font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
           text change.at font="type.meta" color="ink.muted" white-space="nowrap"
         if change.fields != ""
           text change.fields font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -247,7 +248,7 @@ component ValueOriginPanel
             OriginSection(title=t("How it was worked out"), tid="origin-method")
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
               for step in origin.method.steps key=(step.id + step.text)
-                OriginFact(label=stepText(step), value=Known(state="shown", text=step.text))
+                OriginFact(label=stepText(step), value=Known(state="shown", text=(step.id == "step" ? stepName(step.text) : step.text)))
               if origin.inputs.items.length > 0
                 column min-width=0 testId="origin-inputs"
                   for input in origin.inputs.items.slice(0, take) key=input.id

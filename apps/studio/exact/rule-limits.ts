@@ -84,13 +84,31 @@ export function fieldRule(actions: readonly SavingAction[], type: string, field:
   return first
 }
 
+type Exact = { units: bigint; scale: number }
+const zero: Exact = { units: 0n, scale: 0 }
+
+function exact(value: unknown): Exact | undefined {
+  if (typeof value === "number" ? !Number.isSafeInteger(value) : typeof value !== "string") return undefined
+  const parts = /^(-?\d{1,30})(?:\.(\d{1,12}))?$/.exec(String(value))
+  return parts ? { units: BigInt(parts[1]! + (parts[2] ?? "")), scale: parts[2]?.length ?? 0 } : undefined
+}
+
+const at = ({ units, scale }: Exact, wanted: number) => units * 10n ** BigInt(wanted - scale)
+const same = (a: Exact | undefined, b: Exact | undefined) => !!a && !!b && at(a, Math.max(a.scale, b.scale)) === at(b, Math.max(a.scale, b.scale))
+
+function worked(op: FieldRule["op"], left: Exact, right: Exact): Exact {
+  if (op === "mul") return { units: left.units * right.units, scale: left.scale + right.scale }
+  const scale = Math.max(left.scale, right.scale), [a, b] = [at(left, scale), at(right, scale)]
+  return { units: op === "add" ? a + b : a - b, scale }
+}
+
 export type AddedRule = { action: string; type: string; property: string; when: { property: string; is: string } | null }
 type AddingAction = SavingAction & { moves: readonly { binding: string; property: string; to: string }[] }
 
 export function addedRule(actions: readonly AddingAction[], type: string, field: string): AddedRule | undefined {
   const rules = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).flatMap(({ name }): (AddedRule | undefined)[] => {
     const own = [...action.saved, ...action.makes].find(item => item.binding === name && item.property === field)
-    if (!own || unchanged(own) || (action.makes.includes(own) && own.value === 0)) return []
+    if (!own || unchanged(own) || (action.makes.includes(own) && same(exact(own.value), zero))) return []
     if (!own.sum || !("op" in own.sum) || own.sum.op !== "add") return [undefined]
     const { left, right } = own.sum, kept = (leaf: Sum) => "binding" in leaf && leaf.binding === name && leaf.property === field
     const added = kept(left) ? right : kept(right) ? left : undefined
@@ -102,13 +120,12 @@ export function addedRule(actions: readonly AddingAction[], type: string, field:
 }
 
 export function addsUp(value: unknown, parts: readonly unknown[]): boolean {
-  const total = leafNumber(value), amounts = parts.map(leafNumber)
-  return total !== undefined && amounts.every(amount => amount !== undefined) && amounts.reduce<bigint>((sum, amount) => sum + amount!, 0n) === total
+  return same(exact(value), parts.map(exact).reduce((sum, part) => sum && part && worked("add", sum, part), zero))
 }
 
 export function followsRule(rule: FieldRule, field: string, values: Readonly<Dict>): boolean {
-  const [left, right, value] = [rule.left, rule.right, field].map(key => leafNumber(values[key]))
-  return left !== undefined && right !== undefined && value !== undefined && combine(rule.op, left, right) === value
+  const [left, right] = [exact(values[rule.left]), exact(values[rule.right])]
+  return same(exact(values[field]), left && right && worked(rule.op, left, right))
 }
 
 export function savedValue(binding: string, property: string, rule: unknown, types: ReadonlyMap<string, string>): { saved: SavedValue; sum: Sum | null } {
@@ -120,19 +137,18 @@ export function savedValue(binding: string, property: string, rule: unknown, typ
   return { saved: { binding, property, input, value: fixed, calculated: !input && fixed === null }, sum: program && !input && fixed === null ? sumOf(program, program.result) : null }
 }
 
-const leafNumber = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : typeof value === "string" && /^-?\d{1,18}$/.test(value) ? BigInt(value) : undefined
-const combine = (op: FieldRule["op"], left: bigint, right: bigint) => op === "add" ? left + right : op === "sub" ? left - right : left * right
 const isDay = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
 const leafValue = (leaf: Leaf, input: Readonly<Dict>, held: Values) => "value" in leaf ? leaf.value : "input" in leaf ? input[leaf.input] : held(leaf.binding)?.[leaf.property]
 
 function total(sum: Sum, input: Readonly<Dict>, held: Values, swap?: { key: string; value: bigint }): bigint | undefined {
   if (!("op" in sum)) {
     if (swap && "input" in sum && sum.input === swap.key) return swap.value
-    return leafNumber(leafValue(sum, input, held))
+    const value = leafValue(sum, input, held)
+    return typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : typeof value === "string" && /^-?\d{1,18}$/.test(value) ? BigInt(value) : undefined
   }
   const left = total(sum.left, input, held, swap), right = total(sum.right, input, held, swap)
   if (left === undefined || right === undefined) return undefined
-  return combine(sum.op, left, right)
+  return sum.op === "add" ? left + right : sum.op === "sub" ? left - right : left * right
 }
 
 const floor = (a: bigint, b: bigint) => { const q = a / b; return a % b !== 0n && (a < 0n) !== (b < 0n) ? q - 1n : q }

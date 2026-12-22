@@ -160,7 +160,7 @@ const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_st
 
 function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
-  const events = object.type === object.domain + ".Record" ? model.objects.find(entry => entry.type === object.domain + ".StepEvent") : undefined
+  const events = model.objects.find(entry => entry.type === object.domain + ".StepEvent" && entry.links.some(link => link.name === "record" && link.target === object.type))
   if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
   const prefix = object.domain + "."

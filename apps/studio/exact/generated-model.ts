@@ -5,7 +5,7 @@ import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
-import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
+import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
 export type CoreType = import("./work-form.ts").IrType
 
@@ -27,6 +27,9 @@ export type GeneratedField = {
   person: boolean
   technical: boolean
   money: FieldMoney | null
+  entered?: true
+  rule?: FieldRule
+  added?: AddedRule
 }
 
 export type GeneratedLink = { name: string; label: string; target: string; many: boolean }
@@ -73,7 +76,6 @@ export type GeneratedAction = {
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
   saved: SavedValue[]
-  makes: SavedValue[]
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
   effectSummary: string
@@ -420,6 +422,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     return [{ id, payload, ext, action, contract: contract ?? {} }]
   })
   const access = readPolicies(rows, actionAccess)
+  const makes = new Map<string, SavedValue[]>()
   const actions = parsed.map(({ id, payload, ext, action, contract }): GeneratedAction => {
     const bindings = (Array.isArray(contract.bindings) ? contract.bindings : []).flatMap(binding =>
       dict(binding) && ["pin", "consume", "produce"].includes(text(binding.mode)) && text(binding.name) && objects.has(text(binding.objectType))
@@ -432,7 +435,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const open = ({ sum, ...item }: SavedValue): SavedValue =>
       sum && leaves(sum).every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) ? { ...item, sum } : item
     const made = new Map(bindings.filter(binding => binding.mode === "produce").map(binding => [binding.name, objects.get(binding.objectType)!]))
-    const makes = (known?.saved ?? []).filter(item => made.get(item.binding)?.fields.some(field => field.key === item.property && !field.marking)).map(open)
+    makes.set(id, (known?.saved ?? []).filter(item => made.get(item.binding)?.fields.some(field => field.key === item.property && !field.marking)).map(open))
     const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item)).map(open)
     const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
     const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
@@ -442,12 +445,28 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, saved, makes, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   markReturns(actions, evidence)
+  for (const object of objects.values()) {
+    const own = actions.filter(action => action.bindings.some(binding => binding.objectType === object.type)).map(action => ({ ...action, makes: makes.get(action.id) ?? [] }))
+    const worked = new Set(own.flatMap(action => [...action.saved, ...action.makes].flatMap(item => item.sum && "op" in item.sum ? [item.property] : [])))
+    const typed = new Map<string, boolean>()
+    for (const action of own) for (const { binding, property, input } of [...action.saved, ...action.makes].filter(item => !unchanged(item))) {
+      if (action.bindings.find(entry => entry.name === binding)?.objectType !== object.type) continue
+      const place = action.input.find(entry => entry.key === input)
+      typed.set(property, typed.get(property) !== false && !!place && (place.supply === "" || place.supply === "entry"))
+    }
+    for (const field of object.fields) if (typed.get(field.key) && !field.marking) field.entered = true
+    for (const field of object.fields) if (worked.has(field.key) && !field.marking) {
+      const rule = fieldRule(own, object.type, field.key), added = addedRule(own, object.type, field.key)
+      if (rule) field.rule = rule
+      if (added) field.added = added
+    }
+  }
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
   const hidden = new Set([...overrides].flatMap(([type, item]) => item.hidden ? [type] : []))
@@ -619,6 +638,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const kept = new Set(objects.map(object => object.type))
   const reads = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role))).map(object => object.type))
   for (const object of objects) for (const field of object.fields) if (field.money?.via && !reads.has(field.money.via.type)) field.money = null
+  for (const object of objects) for (const field of object.fields) if (field.added && !reads.has(field.added.type)) delete field.added
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
