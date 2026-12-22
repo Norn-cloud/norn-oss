@@ -73,12 +73,19 @@ jobs:
           cargo build --locked -p norn-cli --bin norn
           ln -s "$GITHUB_WORKSPACE/registry" target/debug/registry
           echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
-      - name: Build sample and sweep screens
+      - name: Install Studio packages
+        id: packages
         working-directory: apps/studio
         run: |
           (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
-          bash scripts/exact-studio.sh operations
+      - name: Package Norn Work
+        working-directory: apps/studio
+        run: bash scripts/exact-studio.sh operations
+      - name: Build sample and sweep screens
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: apps/studio
+        run: |
           bun run pack:preview
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
