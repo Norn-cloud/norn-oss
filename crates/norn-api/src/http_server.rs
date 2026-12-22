@@ -1046,6 +1046,30 @@ mod tests {
         token.reload()?;
         assert!(!token.verify(first));
         assert!(token.verify(second));
+
+        let headers = [
+            ("authorization", format!("Bearer {second}")),
+            ("x-norn-actor", "c1".to_owned()),
+            ("x-norn-roles", "cashier".to_owned()),
+        ];
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            path: "/v1/objects".to_owned(),
+            query: String::new(),
+            headers: headers
+                .map(|(name, value)| (name.to_owned(), vec![value]))
+                .into(),
+            body: String::new(),
+        };
+        let scope = CellScope {
+            org_id: "org-1".to_owned(),
+            environment_id: "env-1".to_owned(),
+        };
+        let resolver = PrincipalResolver::serve(Some(token), None)?;
+        assert!(matches!(
+            resolver.resolve(&request, &scope, 0),
+            Ok(Some(actor)) if !actor.verified
+        ));
         Ok(())
     }
 
