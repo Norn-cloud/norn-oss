@@ -2,7 +2,8 @@ import type { Blueprint } from "../exact/blueprint.ts"
 import { fieldMeasures } from "../exact/formula.ts"
 import { projectModel } from "../exact/generated-model.ts"
 import { recordAccess } from "../exact/records.ts"
-import type { ReleaseStory, RuleChange, RuleEffect, WriteFinding } from "../exact/release-review.ts"
+import { isDeepStrictEqual } from "node:util"
+import { refusesAll, type ReleaseDifference, type ReleaseStory, type RuleChange, type RuleEffect, type WriteFinding } from "../exact/release-review.ts"
 import { reviewRows, ruleRow, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
@@ -15,6 +16,7 @@ import { sourceApp, tryPast, type SourceTable } from "./studio-source-rules.ts"
 
 type Changed = { arabic?: Record<string, string>; changes: RuleChange[]; app: string; object: string; actions: { id: string; label: string }[]; source: string; pair: { now: SourceObject; live: SourceObject } | null }
 type Watch = (row: CellRow, refused: boolean, change: string) => void
+export type CheckedEffect = RuleEffect & { hits: string[] }
 export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
 
 const alike = (left: RuleRow | undefined, right: RuleRow | undefined) => JSON.stringify(left && bare(left)) === JSON.stringify(right && bare(right))
@@ -57,7 +59,7 @@ function withoutRules(live: Blueprint, project: Blueprint): Blueprint {
   }
 }
 
-export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: { gains: string[]; losses: string[]; model: string[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[] }): ReleaseStory {
+export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: { gains: string[]; losses: string[]; model: string[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[]; differs?: ReleaseDifference[] }): ReleaseStory {
   const own = new Set([...project.objects.map(object => object.source), ...(project.modules ?? []).map(module => module.namespace)])
   return {
     checked: !!given.effects, rules: changedRules(live, project, modules).flatMap(item => item.changes),
@@ -66,7 +68,7 @@ export function releaseStory(live: Blueprint, project: Blueprint, modules: reado
       const [namespace = "", name = ""] = type.split(".")
       return { action, object, app: !own.has(namespace) ? "" : project.objects.some(item => item.source === namespace) ? "object/" + namespace : sourceApp(namespace + "." + name) }
     }),
-    concerns: given.concerns,
+    concerns: given.concerns, differs: given.differs ?? [],
   }
 }
 
@@ -78,11 +80,11 @@ function waitingFor(model: ReturnType<typeof projectModel>, type: string) {
   return gates.length ? (row: CellRow) => gates.some(needs => needs.every(need => (row.values[need.property] === need.value) !== need.not)) : undefined
 }
 
-export async function ruleEffects(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], artifacts: string, people: Person[], readers: StoryReaders): Promise<RuleEffect[]> {
+export async function ruleEffects(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], artifacts: string, people: Person[], readers: StoryReaders): Promise<CheckedEffect[]> {
   const changed = changedRules(live, project, modules)
   if (!changed.length) return []
   const model = projectModel(JSON.parse(artifacts))
-  const effects: RuleEffect[] = []
+  const effects: CheckedEffect[] = []
   for (const { app, object, actions, source, pair, changes, arabic } of changed) {
     const record = pair ? undefined : project.objects.find(item => item.source === source)!, type = pair ? source : source + ".Record"
     const access = record && recordAccess(record), touched = changes.flatMap(item => [item.before, item.after]).flatMap(row => row ? row.on.split("+") : [])
@@ -92,9 +94,11 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
     const rows = pair ? pair.now.rows : record!.model.rules.map(ruleRow), shut = reviewRows(rows, pair ? pair.now.fields : fieldMeasures(record!.model.fields), steps.map(step => step.id)).blocked
     const blocked = steps.filter(step => shut.includes(step.id)).map(step => step.label)
     const open = waitingFor(model, type), waiting = { fits: [] as string[], refused: [] as string[], freed: [] as string[] }
+    const hits: string[] = []
     const watch: Watch = (row, refused, change) => {
-      if (!open?.(row)) return
       const id = String(row.values.reference ?? row.id)
+      if (refused) hits.push(id)
+      if (!open?.(row)) return
       if (refused) waiting.refused.push(id)
       else waiting.fits.push(id)
       if (change === "freed") waiting.freed.push(id)
@@ -102,10 +106,34 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
     try {
       const past: PastReport = pair ? await tryPast(pair.now, pair.live, await readers.pastOf(source), "", app, () => [], watch)
         : await tryPastRecords(designFor(record!, record!.name, "Company", app), people, await readers.past(source), "", () => [], watch)
-      effects.push({ ...base, past: { ...past, records: [] }, problem: "", blocked, waiting: open ? waiting : null })
+      effects.push({ ...base, past: { ...past, records: [] }, problem: "", blocked, waiting: open ? waiting : null, hits })
     } catch (error) {
-      effects.push({ ...base, past: null, problem: error instanceof Error ? error.message : "Try again.", blocked, waiting: null })
+      effects.push({ ...base, past: null, problem: error instanceof Error ? error.message : "Try again.", blocked, waiting: null, hits: [] })
     }
   }
   return effects
+}
+
+const beyond = (left: string[], ...right: string[][]) => {
+  const known = new Set(right.flat())
+  return left.filter(id => !known.has(id))
+}
+const told = (effect: CheckedEffect) => {
+  const { past, waiting, problem, blocked, steps, people } = effect
+  return [problem, blocked, steps, people, refusesAll(effect), past && [past.missing, past.broken, past.silent, past.freed], waiting && [...waiting.freed].sort()]
+}
+
+export function differences(before: CheckedEffect[], after: CheckedEffect[], rest: boolean): ReleaseDifference[] {
+  const found = after.flatMap((effect, index): ReleaseDifference[] => {
+    const old = before[index], { object, arabic } = effect
+    const base = { object, ...(arabic ? { arabic } : {}), refused: [], accepted: [], waiting: [], settled: [] }
+    if (!old) return [base]
+    const held = effect.waiting?.refused ?? [], earlier = old.waiting?.refused ?? []
+    const refused = beyond(effect.hits, old.hits), accepted = beyond(old.hits, effect.hits)
+    const waiting = beyond(held, earlier, refused), settled = beyond(earlier, held, accepted)
+    const listed = refused.length + accepted.length + waiting.length + settled.length
+    if (listed && !effect.past?.skipped && !old.past?.skipped) return [{ ...base, refused, accepted, waiting, settled }]
+    return listed || !isDeepStrictEqual(told(effect), told(old)) ? [base] : []
+  })
+  return found.length || !rest ? found : [{ object: "", refused: [], accepted: [], waiting: [], settled: [] }]
 }
