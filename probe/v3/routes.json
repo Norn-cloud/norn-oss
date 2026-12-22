@@ -1,0 +1,1 @@
+[{"document":"index.html","pattern":"/"},{"document":"routes/1.html","pattern":"/operations/:page"},{"document":"routes/2.html","pattern":"/orders/:id"},{"document":"signin/index.html","pattern":"/%73%69%67%6E%69%6E","redirect":"/signin","status":308},{"document":"signin/index.html","pattern":"/signin"}]

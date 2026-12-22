@@ -19,3 +19,8 @@ jobs:
           npm install --no-save playwright-core@1.52.0
           google-chrome --version
           node time.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: shots
+          path: probe/shots

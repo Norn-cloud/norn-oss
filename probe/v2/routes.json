@@ -1,0 +1,50 @@
+{
+  "routes": [
+    {
+      "name": "home",
+      "pattern": "/",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "work",
+      "pattern": "/operations/:page",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "order",
+      "pattern": "/orders/:id",
+      "render": "client",
+      "notfound": false
+    },
+    {
+      "name": "signin",
+      "pattern": "/signin",
+      "render": "client",
+      "notfound": false
+    }
+  ],
+  "files": {
+    "assets/norn.png": "assets/norn-BAIK4DCC.png",
+    "assets/manrope.woff2": "assets/manrope-jC3vAkwb.woff2",
+    "assets/geist.woff2": "assets/geist-GfnJJUaq.woff2",
+    "assets/geist-mono.woff2": "assets/geist-mono-aErVtTH4.woff2",
+    "style.css": "style-v35g-kEX.css",
+    "app.js": "app-BkX6UQD4.js",
+    "canvas-capture-CiElQ-38.js": "canvas-capture-CiElQ-38.js",
+    "fragment-DRgeD99X.js": "fragment-DRgeD99X.js",
+    "frame-navigation-D_0PLVl6.js": "frame-navigation-D_0PLVl6.js",
+    "geometry-glue-CTKTjFq9.js": "geometry-glue-CTKTjFq9.js",
+    "input-glue-Cobl4i6V.js": "input-glue-Cobl4i6V.js",
+    "resize-glue-D4bBPwCk.js": "resize-glue-D4bBPwCk.js",
+    "runtime-BBQ_UpoI.js": "runtime-BBQ_UpoI.js",
+    "storage-environment-HUc1Labp.js": "storage-environment-HUc1Labp.js",
+    "symbol-roles-t-avUqIW.js": "symbol-roles-t-avUqIW.js",
+    "symbols-D8f87Y7J.js": "symbols-D8f87Y7J.js",
+    "ts-body-from-BMN-Adqh.js": "ts-body-from-BMN-Adqh.js"
+  },
+  "mediaAssets": {
+    "assets/norn.png": "BAIK4DCC"
+  }
+}
