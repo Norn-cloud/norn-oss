@@ -350,7 +350,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
       if (copy) copies.set(copy.key, field)
       return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
     }
-    const text = placeText(object, model.actions, field, raw, row.values, locale)
+    const text = placeText(object, model.actions, field, spoken(object, field.key, row, locale), row.values, locale)
     if (!text || coded(text)) return null
     const kind = inner(field.type).kind
     return { ...base, text, kind: field.person ? "person" : "text", tone: toneNames[field.tones[String(raw)] ?? ""] ?? "", ltr: ["int", "decimal", "date", "instant", "quantity"].includes(kind) && /^en(-|$)/i.test(locale) || ["int", "decimal"].includes(kind) }
@@ -793,7 +793,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
-      : placeText(object, model.actions, field, row.values[field.key], row.values, context.locale) || "—",
+      : placeText(object, model.actions, field, spoken(object, field.key, row, context.locale), row.values, context.locale) || "—",
   }))
   const reveals = (row.revealable ?? []).flatMap(property => {
     const field = object.fields.find(item => item.key === property)
