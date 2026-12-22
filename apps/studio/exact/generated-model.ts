@@ -33,7 +33,7 @@ export type GeneratedField = {
 
 export type GeneratedLink = { name: string; label: string; target: string; many: boolean }
 export type GeneratedTransition = { action: string; from: string[]; to: string }
-export type GeneratedLifecycle = { property: string; states: string[]; initial: string[]; terminal: string[]; transitions: GeneratedTransition[]
+export type GeneratedLifecycle = { property: string; states: string[]; initial: string[]; terminal: string[]; endings: Readonly<Record<string, string>>; transitions: GeneratedTransition[]
   labels: Record<string, string> }
 
 export type GeneratedObject = {
@@ -280,7 +280,7 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
   const initial = dict(canonical) ? strings(canonical.initial) : declared && text(declared.initial) ? [text(declared.initial)] : []
   const states = [...new Set([...strings(declared?.states), ...initial, ...transitions.flatMap(t => [...t.from, t.to])])]
   return { property: dict(canonical) ? text(canonical.property) || "status" : "status", states, initial,
-    terminal: dict(canonical) ? strings(canonical.terminal) : [], transitions, labels: {} }
+    terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries(Object.entries(dict(declared?.endings) ? declared.endings : {}).map(([state, ending]) => [state, text(ending)])), transitions, labels: {} }
 }
 
 function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
