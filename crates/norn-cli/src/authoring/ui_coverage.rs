@@ -124,10 +124,14 @@ fn sources_are_current(
     root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(), String> {
-    if surfaces.sources.is_empty() {
+    if surfaces.sources.values().all(Vec::is_empty) {
         return Err("uiCoverage: the surfaces file names no source".to_owned());
     }
-    for (path, digest) in &surfaces.sources {
+    let sources = surfaces
+        .sources
+        .iter()
+        .flat_map(|(digest, paths)| paths.iter().map(move |path| (path, digest)));
+    for (path, digest) in sources {
         let current = crate::cache::sha256_hex(read(root, path, budget)?.as_bytes());
         if current != *digest {
             return Err(format!(
@@ -257,7 +261,7 @@ mod tests {
     fn surfaces(capability: &str) -> Value {
         json!({
             "format": "norn-ui-surfaces/1",
-            "sources": { "orders.contract": crate::cache::sha256_hex(ORDERS.as_bytes()) },
+            "sources": { (crate::cache::sha256_hex(ORDERS.as_bytes())): ["orders.contract"] },
             "roots": ["App"],
             "links": {},
             "bindings": [{ "id": "orders", "admits": [

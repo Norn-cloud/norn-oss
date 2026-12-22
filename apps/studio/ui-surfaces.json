@@ -2758,186 +2758,548 @@
   }
  ],
  "sources": {
-  "exact/access-matrix.ts": "b13a0b9207343352534c46d16de28edd55055548c27814db4d6bb2fda37157b9",
-  "exact/access.contract": "6eda1e34890b4c66cbd089924cbcaf2e5cd6bf3de49607bf3436d07e7810daca",
-  "exact/action.contract": "d6093cae0d5328701a0bc27fa84d85664e620451b8967ba4d0567a7090fa9f31",
-  "exact/app-account.contract": "bd0b73d6f07d867167615deb6df3aa222af479d1c497bb6eac0e1dbe0dbd2838",
-  "exact/app-automation.contract": "c3a53ca2f35f60e315048f536db17d71716f64ecde42631bc506d3effb0b741d",
-  "exact/app-connectors.contract": "4a7ddbf3d3e75516a3350f7f0a59c47cfd195078c0e325fdcdf16c0f256e5c7e",
-  "exact/app-dashboards.contract": "e226c53762fd77b7c2f53b5c31293b8d98f592f50f6313667e9fc1e38cd9ec74",
-  "exact/app-data.contract": "b18203f953529ee1c61ac9747b78499ed357532d69debc4cd858b9ac32ea25be",
-  "exact/app-frame.contract": "bf74d4e0f1fb16316133c7293f365b18f7619e71caf4c5167fd4dc84a3a9da0e",
-  "exact/app-ontology-model.contract": "fab115b70cb6a79f25f18ab1847f520d5eef43fc9f45d0f3b9490d40f0cda942",
-  "exact/app-ontology.contract": "fce065d900da218c4215d295f24b1d89fc13ef2670b147e8a7c1d0b51469d31c",
-  "exact/app-orders.contract": "531318713d0c3186d107a6f3eb9a53bcedcf70cf6a87321ad8e1f0f5087e4bf0",
-  "exact/app-records.contract": "d13ee299ad29cc0e1f2f4e8985167a9be911d520c89e26701c10106fe9aa975d",
-  "exact/app.contract": "bf85249de9a601dae5e3e95bf37b85baf91f9f16a23f3cd14f42cb1b86e68735",
-  "exact/app.ts": "e99c4aaa5a218a88c6be62abd139df9edce76ef33817e1324c3e6e48dd6b7e4d",
-  "exact/automatic-steps.ts": "b8acd2004208e2bbf123463522e7055695cd767b5ee12eb200cb1626b0a68898",
-  "exact/behavior-locale.ts": "00a4596d31a4dfe624bff43f16f76fb8825378cc2a0116d1a7544101b757ddad",
-  "exact/bindings.ts": "0e25a517ba73ed460149364f15f8b27b53f9ba802df43ac0971f52577cb36fa5",
-  "exact/blueprint.ts": "ae7c18004954af3ecb7ce5bcf519f0d20af96f4eda84655bcb49eebd8f71260d",
-  "exact/cardinality.ts": "d219674268583c53fd899f29a380ae5123988e4f0fac264512e273f4bdf58b2a",
-  "exact/cash-count.ts": "d67444e3c9554fc180a260813eab05786687044a8f774fc72abd787a711a32d0",
-  "exact/chart.contract": "9a2b94dd8ad61dcf496bde245a5d8733517234b728fdbcc6cf8f2e1837d0a65d",
-  "exact/chart.ts": "24c4675ec8347bd271d08a4d67a96c0f4a5621ad1a8dbce04a0f998b80667763",
-  "exact/collections.screen.ts": "8f94e7ddd627ecc0071a1aa76a42dd9fe090de52e587d5ea3ed2357f483ca1a0",
-  "exact/connectors.ts": "fdefd4a76fd5487e09aa65e24146d4e1e13183c48778d6a976c740ef3412f58a",
-  "exact/controls.contract": "b9e53ccf0b125cb74c418aaeeb9ab693eeec55b2d24b30c6dbf79aac77e87bf2",
-  "exact/dashboard.ts": "cd21659f8a1706319a6108ccdacdc8cd928d1ca382cc855b950c6ae896662238",
-  "exact/data-graph.ts": "3fce31a70701e3af4724bc82cf2d7749a089ffa9b9ecede71298da7e4465c7cf",
-  "exact/decision.contract": "7ae0daf1d28e18b25eb0b7e2282c6ff8915c3224f04b2f0a3089518d6a980237",
-  "exact/designer.contract": "d529835d8f4d57272c0156d44e04e179d900c02481cd50df0a3e8dc92426c6a0",
-  "exact/directory.contract": "85ff2d1e0cc321b37aa36c0ac34c2420df65359506c6540d7993882fbe8d8c89",
-  "exact/drawer.norn.ts": "bdbd331d5049db504027d7bb75e56a06362cd43d28eeb10388c1dd2f1f133cff",
-  "exact/expression.contract": "be2bd15da6d898b88d253d4aebf615781618589fd9f47e15b99e684a66023235",
-  "exact/expression.ts": "be28576b3a3a1a833935a37b25cf611b4efd0deb916c6a2e4829419ec302cd1b",
-  "exact/finance-adapter.ts": "5fd5a80c01fdd217e3290c07b48efffaf508b4bdb913deb38390b8e46c847dd2",
-  "exact/flow-graph.ts": "cd5121d0c7878450d4502fe97473ee82b287549531d140ccffaf649f3cd46bb5",
-  "exact/flow-panel.contract": "cf6d5efd32d35eaa0ad4a5defc3dd12c049acaafade5dcd1e9f06826f0af2f4b",
-  "exact/flow.contract": "4aacdc2848285d236ed7f53ce2d93d62149cc77433053263204249195cf587a2",
-  "exact/generated-inputs.ts": "cb18a5ef34372c6005decfc6a9e92239cb8a7e53d822b0273bbacbd6053cd71d",
-  "exact/generated-labels.ts": "8978be1148d60fb26c78735b1197af36a14bc8c3b51f4bedf9490eb3b4477ad5",
-  "exact/generated-model.ts": "9615ba07688dc03e33d1e8458f1aa26babef057ac6099859a6cede8cd70a7e73",
-  "exact/generated-people.ts": "d438d2fcb244fdcf4b6fb6f34def424c55f5cce1ae5a7bcd6ab78f7a02eef183",
-  "exact/graph.contract": "22b6dabf7eb56f4a19dfd893cba52121e2f8768c36d326517ef12820b720cf6d",
-  "exact/graph.ts": "fb12dc382627721e901adc0fac671aea5fe283c5ebf493838b46b5fec3f19eb9",
-  "exact/grid.contract": "a935ed19d0c999b8b77e8598de6cfe5f5672912dd411f2c76b9069c84901ba8b",
-  "exact/grid.ts": "dfee0c4f3032e25e9beffb43afe1cb42470b13536eb5e77244b50fd544ba1cfe",
-  "exact/installed-views.ts": "643355a0c3c24d957da3c5f9a827857cff5cc0f5b5156fed312255c4a2c6ab84",
-  "exact/installed.ts": "0290188fb73454a319b253782b129ad00b1bcf90cd7d63b271b511c55dccdc9c",
-  "exact/intent.contract": "951c20bc39a8e77931c91701ca1248204de4ae88c1fa5f485eb782b68985f32d",
-  "exact/intent.ts": "b6f9bde8fe0127167c752abe726cce415473cdedb7db4bbc9eca6ec454b8e0b3",
-  "exact/layout-preview.ts": "b5c30b62ae18c8fcc50f97609153efebfcaf3a129b2d9ec898ff4db9ee694990",
-  "exact/layout.contract": "baae0370bd6e1b7c90369b2e8c39da60dea2838c083ea7b7687c41deee732546",
-  "exact/lookup.ts": "878f1c82a9b94a10ae0b009a2340c74003567c4775f32b2bcf93652258557944",
-  "exact/model-graph.ts": "92ede238dd817401d844456d7ee177005f0ef4c5b62981e507ac2a6efe460fcd",
-  "exact/navigation.ts": "e74a882901de96a6ec7747bd5874732a1280ea7f0fb482f387384b51d10d1848",
-  "exact/objects.ts": "c08737a303a0e42e7e496e3ff82ac2be13d0a7b18287f06cc4804967988c559b",
-  "exact/ontology.ts": "bb842913f5b7a8845a460d6cdf9798bbe6a23c8ae01e18f6f55997a59525d6a8",
-  "exact/operations.ts": "0d778ad926b9680bc827b5d31e5d27822b49098ef22c459ae08325945ae7e1a5",
-  "exact/orders.screen.ts": "45138af06c24358f3f1f531d8e6b0036a99b37c6e3b0a02acae18527877677f7",
-  "exact/pipeline.ts": "f37b8eeeda5207f0465cd8b3faab1731b0467eb026618d4e37654461c5300375",
-  "exact/purchasing.norn.ts": "6d2d9ae8c5719279007bd91a88b854bc7c05a379e6733a87739b6a16105a86c9",
-  "exact/receivables-import.ts": "c59cdd52b98f559fe13bf0a569972cdc336e0e056992047e343738ffcd330a32",
-  "exact/receivables.ts": "f2f80ab0941dbe7f2ac813a2b7455bfd13fe61df863b02e83a5eca612b3c931f",
-  "exact/record-blocks.ts": "68e901638cab82d52c0de4734fc2b1705f7bd0c6b8a53a413617254b0414c27b",
-  "exact/record-history.ts": "6cde92bc95cf6363ac06524cb040a6e800c9bdc8078aa49cc0b7ad9603395253",
-  "exact/record-model.ts": "9ab86afe3357ca41d3e1cfcfbf6b4d1fa222e89f46f784fa3ad66760fe1fbe13",
-  "exact/record-surface.contract": "e0af19ca69759653845688c6ee1265df97464a9d64486b2c2926342fdaba5741",
-  "exact/record-surface.ts": "c61ff69b02b77c6ef78ef7de04efc3c9250df4d7bff3f368c0ea41c405d2d0bf",
-  "exact/record-views.ts": "94a4e9ae2756c8c21a0e5fd75f894a1ec2b89da5644eda152a3b3970e2d7c6b5",
-  "exact/records.ts": "09ea9bd6568b0b21035ba30fedb20eaf28af8fd3a7cbf8e9b4bfee9799e48b1d",
-  "exact/registry.contract": "f43fe54ebad6680ef1939271cba660746f25ff9e5be0946c18c7cb055adb58f4",
-  "exact/review-binding.ts": "d54b563dca458e53efe8bd42bf2ca97ec598149baac4f92a70ab8d9a39140d9b",
-  "exact/review-input.ts": "11433aea7d496c6490eda890a26087c38191a6b3733322ff756e371b11eb94e6",
-  "exact/review.contract": "b136fedda772437d22817996630b7b4d33c6d5fc44a877438171d2020ec1c07d",
-  "exact/review.ts": "3be54e1663c8ed5bca2b126491775e70da6bab297fdd676d1f595e1b20cb3f14",
-  "exact/rule-sentence.ts": "be9acd178005977a3efd5d0710b862ea28f9e016312846dfa201f53cfe30c006",
-  "exact/rule.contract": "b04c3c609a8c5e59a284ae91b1ba7890215fc6832b09ea6ec3101c8a7defd79c",
-  "exact/samples.ts": "cac7416fd9de0abb179c19b32d5c1851e36dbbffd99c23529ad1bfd78e78a306",
-  "exact/screens.ts": "f3bea9cc137a25467cb76bd48b31efa60f1a3c650a5e7aa3c7038f71952ff297",
-  "exact/shape-props.ts": "cda74e8fd0426e103f86edf5d9de483c9cbefbb17a09474eb5955b4f32e42dff",
-  "exact/shell.contract": "6734a451e739497e058c121f9bc39d6ce9dcdd4507d35df074e8de33e05f4f0a",
-  "exact/studio-access.ts": "ab3cf5b11878af9eb965a76ccca0c0ffebc20b116ede1c1a6cc936e6b589055f",
-  "exact/studio-boundary.ts": "86ed48d96b4500f5f7384957b423843bf1775004b473086dd3c0a0b475d3acb3",
-  "exact/studio-client.ts": "475a974ff9bb847ab27d8c7842fa072e5b538e925c039ba51e1184cb09698cd9",
-  "exact/studio-navigation.ts": "f1bc6096df5500b27cff65d00244fc2b841d74a6e58e52b3874a855c5cc47169",
-  "exact/studio-schema.ts": "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7",
-  "exact/studio-view.ts": "eb814e83f800aaec4a4f8e9f2cc4719a647152d398dca8e266ff4fc80ca4ffd5",
-  "exact/type-facts.contract": "b5a1f772f1dc2cb8b55d501fa72260536646a24fd4c4c187abb37a9ef1f6c757",
-  "exact/type-facts.ts": "0ab2178e2e97a6db45fc8a1879b151f9ae7d7a98968d02435da235b20cdee805",
-  "exact/view-chart.contract": "cb46679f03cd6d219cb77dc47d7c50315fe69756865e26ae23718575c1757f94",
-  "exact/view-coverage.ts": "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2",
-  "exact/view-present.ts": "4ad6dad5f7985056493c083395cde0bb2abd3b5b44ec8afbaf271bce3befe978",
-  "exact/view-review.ts": "5d512b0f7462311e8455dcc56b833753038676a6ee11cf07bb712db24bc9faa3",
-  "exact/view-sources.ts": "6c8f4e79486b78e6d8b29c25022638b4f88c215b74a735f8af6566c26bb2196c",
-  "exact/view-surfaces.ts": "c38b7f416737fab3c2b9e946328b09418235e02c9fc169228996f43ced1d987f",
-  "exact/view-widgets.ts": "80a410ad0ebb70c052444a42fb75845674ef942c425407b38a1b71a0b2f1da38",
-  "exact/views.contract": "8dc685bc9d4a52bf322535b1e105d2d3a88b82e5faa261526dc1b684a1b972c8",
-  "exact/work-actions.ts": "9bb421ac4ba46f5ebc11488435ff1851f20d00016df3a39cf3854bb876176c44",
-  "exact/work-form.ts": "8ef025058356e23ba261bb57ff70c72f76a63059cb9272bc2c2ed79207ce1067",
-  "exact/work-generated.ts": "45fa873661b31cefb19853bf42fa1bdad1aa585195d57ffc21044dfa90dfcf7b",
-  "exact/work-import.ts": "d8c35c10c83bcd564206c21c9595926ead754930d1311d6f56c6f3bf080b3e4b",
-  "exact/work-items.ts": "1d5d2b0ef8632094dfaca4538f04a747617671cae1e316e149889677678386b9",
-  "exact/work-pages.ts": "ddf7e4fa9549791fbdcc8d181f8e5b64db677d5c639d6a93fb349f1ddf558787",
-  "exact/work-problems.ts": "95b91f440221f40c377930c2607d5ecffd276a00f35abc472d2d25c34f952238",
-  "exact/work-session.ts": "06e08ceace8f3d2da80c2da09003ca4433f5a748086cded257e6c2e7b1966b08",
-  "exact/work-words.ts": "420d3c057da60a0c550ccece7be7e9804450359c7e40f736876d1faec8aa3987",
-  "exact/work.contract": "f1874c50b2442c5fafcef08380c1e52e3d008152a30b435a71791ae6b7732ade",
-  "exact/workflow-graph.ts": "e47e79882c04d242b7c5765d25fbe0e62c816197243e8a4dabd31cdd4154e5d9",
-  "exact/workspace-context.ts": "8ca19d801b4e1d0ed649707679b9cd049afb3ccf5053e77e0a534882c54cabed",
-  "exact/workspace-navigation.ts": "832bb0265d0dba1fdc49e511d60653c78c5e2d47ade4af5946cfda75e2676c51",
-  "scripts/domain-source.ts": "8524a238266fec1adf4d6f06c9860a1ae8be0dc0f7c148a4439072b75b49a32a",
-  "scripts/model-source.ts": "eb47d3b40e799bb6a3407411ac09efa945a76f857a6f59106523391cb803a278",
-  "scripts/native-cli.ts": "873284da296fd3649291c540a132c78cf8d7aa461ea43bc507bcef54288ddb5d",
-  "scripts/operations-host.ts": "8ac167f926ba992cc3ee4cb4887087dbd7521eb68086f08c50ac5754ebf89908",
-  "scripts/studio-access-map.ts": "54d9fffd7b1f09a2aba01578992a2ff9bb4258b821f82e34797d65ef7209112c",
-  "scripts/studio-access-page.ts": "00afb5e12dd0e45de7931c939e0c60999e098202ee8771f302ec9f02097a52f4",
-  "scripts/studio-access.ts": "638347ee2f39936ab22925794ebb0c776bad592f1fc95791881f571c5d7ba7e6",
-  "scripts/studio-action-overview.ts": "6feb8f93a39644b6904d3e1e34f99c09ae76742125cba36e64cea16f01f76c9c",
-  "scripts/studio-actions.ts": "aecefd585fe15f6ccb162443d07bb8ec0f22a7559bbf5d1773c665652a59f1d8",
-  "scripts/studio-answers.ts": "0e0b03e8e3f0fa3b430e933d1616cbd743cd7a81106d30bac491052acaacf3d0",
-  "scripts/studio-automatic.ts": "bf45fa573a39d10a632d0619e895a6c4c433fe756a143cbd18d6a2264446935d",
-  "scripts/studio-behavior.ts": "33285f731444f0a3ab8c21459e73a6ff6b8b1c1742ce68b1a652322189d0276e",
-  "scripts/studio-blocks.ts": "c8b7c92735310448a1b3bcd147d9d223677f912659a7bc004e888b20a0348c10",
-  "scripts/studio-compile.ts": "a9ef80eb6ef74bbbb3b75e271cdf516f12f39cfb58d9d1a14aca7b99d83ee1fe",
-  "scripts/studio-counterexample.ts": "3c50247beb263672d4785226b30c43ae273bbfe6d545dc038079e3ad4cedd0f0",
-  "scripts/studio-data.ts": "cf6adb87e763d8115bc82e3e1e20cfa96db6b857519a4a15e4922af32c8a1d29",
-  "scripts/studio-decision-run.ts": "93432306f214914c21e7c61f704243521b35982ec8bca0281f071770c8fc3797",
-  "scripts/studio-decisions.ts": "32cc109188b54efea0747c1bdfae58fef6951ef9b0df62feb0de2799c9f068bd",
-  "scripts/studio-declarations.ts": "fed26444443fdec8a6562b00a425eaba75ed4e8077995362e47775e2ceef8a28",
-  "scripts/studio-domain-editor.ts": "1d9e01011ae961f8107aabf08e82a00cbd3ded063cd0b2482db5f93caffb2a31",
-  "scripts/studio-domain-impact.ts": "8254d0c3ff607f18e82e12f4269cbaacb28d09cabbc06e965a18a7e8df91ff4c",
-  "scripts/studio-draft-scenario.ts": "3ff7de1c7a2f42c73a8a1d379bbe042eefdbc9cb6fc61f54f34e50ba9d6b673c",
-  "scripts/studio-editor.ts": "3e81a8efabf03cc83040978accb2e00f319e76a006ab2a124e86f011e6252208",
-  "scripts/studio-examples.ts": "dfcd209a56c406f55988163f26ca456ca9a1512d48b92c7843146587b0cddd03",
-  "scripts/studio-feeds.ts": "c7584fdf5613ed416ebdf253bc5a98eeb403c1f502a4609d59cb622413c6a754",
-  "scripts/studio-finance.ts": "25051f4faf94b1332876145fa29e30f8e4b738c75648323a8a4fb01cdf74526d",
-  "scripts/studio-findings.ts": "d1d024beb467c955e43b300bed9b683771f9dde5ef763d6edb25f76d4990de66",
-  "scripts/studio-flow.ts": "7af383b845fe5e5a91c7e86cd3837845aee9a6495586ddc835e35361e2400afb",
-  "scripts/studio-form-errors.ts": "b5ed72e78ced69047692f58aaf39fddd1aebf16470ec057f94c310fd3adbf3ce",
-  "scripts/studio-form.ts": "5f69d6f4c4545549d4fd6ac8a23858f19f628d15b8f3b3b5271c9aa3118c23dc",
-  "scripts/studio-groups.ts": "1d70bb94e5c4b23fa107596380b3d5f9bcb33f362ab1c726a0d1f63e175567e4",
-  "scripts/studio-impact-view.ts": "860c8af3d64069c04865339da8542aa708faf41697151fb94e85cbd74a9f68b0",
-  "scripts/studio-impact.ts": "f9892da38d1020258057baaa58c5745d92595815b6f8a8fb71b5b8e748f1717c",
-  "scripts/studio-import.ts": "c593fc3c6546cc9210c14536a427f967d31d2f2addc71671d2b9a9f05d530dba",
-  "scripts/studio-laws.ts": "a1a86e567e12e20210e88dff324cc0a5f0efbda4f2a8816cfae0f4dc43a99d3c",
-  "scripts/studio-mapping.ts": "299d11df3c54e6196ded1253d9c1ccfefc9eec17ca43a2468e9206d147b355c9",
-  "scripts/studio-member-editor.ts": "fd5b4c15d2bd34cbeec44b950002ab638f422f00927455592d99a9d3ec6be529",
-  "scripts/studio-model.ts": "fcc555995fac4cc445bb19b8c792eb7f8ba81d45742ac1e3825a9125042ad68d",
-  "scripts/studio-ontology.ts": "88ff9c3b423a85f1a04a7a81219a79bb0b6c1ad104d0bf949b1c1d7f23f6d612",
-  "scripts/studio-packs.ts": "68fd724059e63555cd1e55dfa85f2505753fda2e1d3aaab8b6db99f64c9e5f2c",
-  "scripts/studio-pages.ts": "2754db4694d80834a084661075896c83a7804dc51d883eb199c3b3f99f1f2fbc",
-  "scripts/studio-permissions.ts": "7f7be1ef1b72e341aa9a2c6ab9d909ab5afdeaf49b692b812a4a10f3520dcf52",
-  "scripts/studio-project.ts": "9c024cea89820417924e2ff53b88ec5b20b8a23bb17d1a0cafe7833448a5014b",
-  "scripts/studio-rebase.ts": "086192d94e5465dfa1a1c9775ac6f1509194943d2285a82dc8a8f2248260b751",
-  "scripts/studio-refusal.ts": "4c4407ce2952bab6564961d40636b763601ad1748618ed83185995d5a56bfafc",
-  "scripts/studio-reuse.ts": "3f0fe7f5df635642919130701b022f3f390ef02b204621e21367833a765b9c2c",
-  "scripts/studio-rule-trial.ts": "120abccefe330104074b6efe7b0d54afcbd61a91840a3030964483f03fa44fca",
-  "scripts/studio-rules.ts": "ed4f6afc129344c0eb133dc83c4ee7135c791848844de445b6e9b5df93b88200",
-  "scripts/studio-runtime.ts": "de9949ca3c2a0f761499338bc5d9c635a4aa6256cbc52519caac666e1154f67f",
-  "scripts/studio-scenario.ts": "62dddf0d6fa26be9feba0a468e44e37a6336fe80c5091a36be00b282eb217f04",
-  "scripts/studio-session.ts": "06a453f3ca0359ebfe25e67ebb14984056de775465ef4ea10786f434297ff4bd",
-  "scripts/studio-store.ts": "0e24f94d8528dd7ae217312fc7740048562fb1129cabda0a0e07fa8da66cd91a",
-  "scripts/studio-surfaces.ts": "a27b05792054805c92832d80c7010251dd6026959857f872a27e20b44158a23c",
-  "scripts/studio-template-examples.ts": "a13340ce8fec4e779da74f03aea92ee688ea025b02543d6f89cd6876c7a4dae5",
-  "scripts/studio-template-flow.ts": "f57121eed5eecc364cc9c8913dd950afb4a0678e5ce58f79d74bb2d14549f46b",
-  "scripts/studio-template-limits.ts": "bb3469619642543ba8d6103197819993fa29666473f3cbe3171e89891b1e2ed6",
-  "scripts/studio-template-rules.ts": "7fee66d6c7d837807a6b4116723e0961aefdd0192936256493dfe255fc026a9f",
-  "scripts/studio-tests.ts": "439954b75e14a3d82b782557171455f10c12c9cf83b97aa1172feee77b2cf081",
-  "scripts/studio-tools.ts": "e2f6762adaf37b1f5917cd92d33a6c11e4cdc26da2bf5ae79e9d2b11ead60271",
-  "scripts/studio-trace.ts": "fac61a20319ff53b351443f4cef1b057ef65bcdddff7e8a416f3ce7541c4882f",
-  "scripts/studio-transfer.ts": "0b71dbee8725b5a3cb4ab083a125320a31b747cfdebec5d02caa15f0d7c796d4",
-  "scripts/studio-type-editor.ts": "e6a3dfc8cb163750f34b8760989728dc3c7d64924ceb473c08ee1dd654158dce",
-  "scripts/studio-views.ts": "784f1659697d400f2afca684361de24d15a76744ff742ecec09c518ff4ad5413",
-  "scripts/studio-vocabulary.ts": "23a38f40d9c93fb4b0195e6c4269b561c81eb091cc560e50c2791d52007e368e",
-  "scripts/view-access.ts": "9ea09ae6a929f5463e5f0ddc792e796163e273cfb4a3f531ea5d0ed688f0f6e7",
-  "scripts/view-admission.ts": "94316fd7eb16ef0d09df9ac233e347c7f70e42f52933260221c0ddba43bb5ca1",
-  "scripts/view-page-source.ts": "009a827510d6b43fc92e732c103573f540cd564019117fd9dcbfc16178f2adac",
-  "scripts/work-admission.ts": "f2ce41b9f6b2bb6baf73fab1a5ec68e5612173886deffd9a5b18422a7e474cfd",
-  "scripts/work-identity.ts": "97bd81969e240d8410386d874d6dc7ed8bf98a18f061963a9b7b7f3c3db70e70",
-  "scripts/work-reveals.ts": "68c64c3f7f89f5c72c32efc21db3906f53130e9193392d13f06f8115e73f0c41",
-  "scripts/work-sources.ts": "dbb49de228a8d909c0cd252ebf7571099820e928932c283901ca02986200f80b"
+  "b13a0b9207343352534c46d16de28edd55055548c27814db4d6bb2fda37157b9": [
+   "exact/access-matrix.ts"
+  ],
+  "6eda1e34890b4c66cbd089924cbcaf2e5cd6bf3de49607bf3436d07e7810daca": [
+   "exact/access.contract"
+  ],
+  "d6093cae0d5328701a0bc27fa84d85664e620451b8967ba4d0567a7090fa9f31": [
+   "exact/action.contract"
+  ],
+  "bd0b73d6f07d867167615deb6df3aa222af479d1c497bb6eac0e1dbe0dbd2838": [
+   "exact/app-account.contract"
+  ],
+  "c3a53ca2f35f60e315048f536db17d71716f64ecde42631bc506d3effb0b741d": [
+   "exact/app-automation.contract"
+  ],
+  "4a7ddbf3d3e75516a3350f7f0a59c47cfd195078c0e325fdcdf16c0f256e5c7e": [
+   "exact/app-connectors.contract"
+  ],
+  "e226c53762fd77b7c2f53b5c31293b8d98f592f50f6313667e9fc1e38cd9ec74": [
+   "exact/app-dashboards.contract"
+  ],
+  "b18203f953529ee1c61ac9747b78499ed357532d69debc4cd858b9ac32ea25be": [
+   "exact/app-data.contract"
+  ],
+  "bf74d4e0f1fb16316133c7293f365b18f7619e71caf4c5167fd4dc84a3a9da0e": [
+   "exact/app-frame.contract"
+  ],
+  "fab115b70cb6a79f25f18ab1847f520d5eef43fc9f45d0f3b9490d40f0cda942": [
+   "exact/app-ontology-model.contract"
+  ],
+  "fce065d900da218c4215d295f24b1d89fc13ef2670b147e8a7c1d0b51469d31c": [
+   "exact/app-ontology.contract"
+  ],
+  "531318713d0c3186d107a6f3eb9a53bcedcf70cf6a87321ad8e1f0f5087e4bf0": [
+   "exact/app-orders.contract"
+  ],
+  "d13ee299ad29cc0e1f2f4e8985167a9be911d520c89e26701c10106fe9aa975d": [
+   "exact/app-records.contract"
+  ],
+  "bf85249de9a601dae5e3e95bf37b85baf91f9f16a23f3cd14f42cb1b86e68735": [
+   "exact/app.contract"
+  ],
+  "e99c4aaa5a218a88c6be62abd139df9edce76ef33817e1324c3e6e48dd6b7e4d": [
+   "exact/app.ts"
+  ],
+  "b8acd2004208e2bbf123463522e7055695cd767b5ee12eb200cb1626b0a68898": [
+   "exact/automatic-steps.ts"
+  ],
+  "00a4596d31a4dfe624bff43f16f76fb8825378cc2a0116d1a7544101b757ddad": [
+   "exact/behavior-locale.ts"
+  ],
+  "0e25a517ba73ed460149364f15f8b27b53f9ba802df43ac0971f52577cb36fa5": [
+   "exact/bindings.ts"
+  ],
+  "ae7c18004954af3ecb7ce5bcf519f0d20af96f4eda84655bcb49eebd8f71260d": [
+   "exact/blueprint.ts"
+  ],
+  "d219674268583c53fd899f29a380ae5123988e4f0fac264512e273f4bdf58b2a": [
+   "exact/cardinality.ts"
+  ],
+  "d67444e3c9554fc180a260813eab05786687044a8f774fc72abd787a711a32d0": [
+   "exact/cash-count.ts"
+  ],
+  "9a2b94dd8ad61dcf496bde245a5d8733517234b728fdbcc6cf8f2e1837d0a65d": [
+   "exact/chart.contract"
+  ],
+  "24c4675ec8347bd271d08a4d67a96c0f4a5621ad1a8dbce04a0f998b80667763": [
+   "exact/chart.ts"
+  ],
+  "8f94e7ddd627ecc0071a1aa76a42dd9fe090de52e587d5ea3ed2357f483ca1a0": [
+   "exact/collections.screen.ts"
+  ],
+  "fdefd4a76fd5487e09aa65e24146d4e1e13183c48778d6a976c740ef3412f58a": [
+   "exact/connectors.ts"
+  ],
+  "b9e53ccf0b125cb74c418aaeeb9ab693eeec55b2d24b30c6dbf79aac77e87bf2": [
+   "exact/controls.contract"
+  ],
+  "cd21659f8a1706319a6108ccdacdc8cd928d1ca382cc855b950c6ae896662238": [
+   "exact/dashboard.ts"
+  ],
+  "3fce31a70701e3af4724bc82cf2d7749a089ffa9b9ecede71298da7e4465c7cf": [
+   "exact/data-graph.ts"
+  ],
+  "7ae0daf1d28e18b25eb0b7e2282c6ff8915c3224f04b2f0a3089518d6a980237": [
+   "exact/decision.contract"
+  ],
+  "d529835d8f4d57272c0156d44e04e179d900c02481cd50df0a3e8dc92426c6a0": [
+   "exact/designer.contract"
+  ],
+  "85ff2d1e0cc321b37aa36c0ac34c2420df65359506c6540d7993882fbe8d8c89": [
+   "exact/directory.contract"
+  ],
+  "bdbd331d5049db504027d7bb75e56a06362cd43d28eeb10388c1dd2f1f133cff": [
+   "exact/drawer.norn.ts"
+  ],
+  "be2bd15da6d898b88d253d4aebf615781618589fd9f47e15b99e684a66023235": [
+   "exact/expression.contract"
+  ],
+  "be28576b3a3a1a833935a37b25cf611b4efd0deb916c6a2e4829419ec302cd1b": [
+   "exact/expression.ts"
+  ],
+  "5fd5a80c01fdd217e3290c07b48efffaf508b4bdb913deb38390b8e46c847dd2": [
+   "exact/finance-adapter.ts"
+  ],
+  "cd5121d0c7878450d4502fe97473ee82b287549531d140ccffaf649f3cd46bb5": [
+   "exact/flow-graph.ts"
+  ],
+  "cf6d5efd32d35eaa0ad4a5defc3dd12c049acaafade5dcd1e9f06826f0af2f4b": [
+   "exact/flow-panel.contract"
+  ],
+  "4aacdc2848285d236ed7f53ce2d93d62149cc77433053263204249195cf587a2": [
+   "exact/flow.contract"
+  ],
+  "cb18a5ef34372c6005decfc6a9e92239cb8a7e53d822b0273bbacbd6053cd71d": [
+   "exact/generated-inputs.ts"
+  ],
+  "8978be1148d60fb26c78735b1197af36a14bc8c3b51f4bedf9490eb3b4477ad5": [
+   "exact/generated-labels.ts"
+  ],
+  "9615ba07688dc03e33d1e8458f1aa26babef057ac6099859a6cede8cd70a7e73": [
+   "exact/generated-model.ts"
+  ],
+  "d438d2fcb244fdcf4b6fb6f34def424c55f5cce1ae5a7bcd6ab78f7a02eef183": [
+   "exact/generated-people.ts"
+  ],
+  "22b6dabf7eb56f4a19dfd893cba52121e2f8768c36d326517ef12820b720cf6d": [
+   "exact/graph.contract"
+  ],
+  "fb12dc382627721e901adc0fac671aea5fe283c5ebf493838b46b5fec3f19eb9": [
+   "exact/graph.ts"
+  ],
+  "a935ed19d0c999b8b77e8598de6cfe5f5672912dd411f2c76b9069c84901ba8b": [
+   "exact/grid.contract"
+  ],
+  "dfee0c4f3032e25e9beffb43afe1cb42470b13536eb5e77244b50fd544ba1cfe": [
+   "exact/grid.ts"
+  ],
+  "643355a0c3c24d957da3c5f9a827857cff5cc0f5b5156fed312255c4a2c6ab84": [
+   "exact/installed-views.ts"
+  ],
+  "0290188fb73454a319b253782b129ad00b1bcf90cd7d63b271b511c55dccdc9c": [
+   "exact/installed.ts"
+  ],
+  "951c20bc39a8e77931c91701ca1248204de4ae88c1fa5f485eb782b68985f32d": [
+   "exact/intent.contract"
+  ],
+  "b6f9bde8fe0127167c752abe726cce415473cdedb7db4bbc9eca6ec454b8e0b3": [
+   "exact/intent.ts"
+  ],
+  "b5c30b62ae18c8fcc50f97609153efebfcaf3a129b2d9ec898ff4db9ee694990": [
+   "exact/layout-preview.ts"
+  ],
+  "baae0370bd6e1b7c90369b2e8c39da60dea2838c083ea7b7687c41deee732546": [
+   "exact/layout.contract"
+  ],
+  "878f1c82a9b94a10ae0b009a2340c74003567c4775f32b2bcf93652258557944": [
+   "exact/lookup.ts"
+  ],
+  "92ede238dd817401d844456d7ee177005f0ef4c5b62981e507ac2a6efe460fcd": [
+   "exact/model-graph.ts"
+  ],
+  "e74a882901de96a6ec7747bd5874732a1280ea7f0fb482f387384b51d10d1848": [
+   "exact/navigation.ts"
+  ],
+  "c08737a303a0e42e7e496e3ff82ac2be13d0a7b18287f06cc4804967988c559b": [
+   "exact/objects.ts"
+  ],
+  "bb842913f5b7a8845a460d6cdf9798bbe6a23c8ae01e18f6f55997a59525d6a8": [
+   "exact/ontology.ts"
+  ],
+  "0d778ad926b9680bc827b5d31e5d27822b49098ef22c459ae08325945ae7e1a5": [
+   "exact/operations.ts"
+  ],
+  "45138af06c24358f3f1f531d8e6b0036a99b37c6e3b0a02acae18527877677f7": [
+   "exact/orders.screen.ts"
+  ],
+  "f37b8eeeda5207f0465cd8b3faab1731b0467eb026618d4e37654461c5300375": [
+   "exact/pipeline.ts"
+  ],
+  "6d2d9ae8c5719279007bd91a88b854bc7c05a379e6733a87739b6a16105a86c9": [
+   "exact/purchasing.norn.ts"
+  ],
+  "c59cdd52b98f559fe13bf0a569972cdc336e0e056992047e343738ffcd330a32": [
+   "exact/receivables-import.ts"
+  ],
+  "f2f80ab0941dbe7f2ac813a2b7455bfd13fe61df863b02e83a5eca612b3c931f": [
+   "exact/receivables.ts"
+  ],
+  "68e901638cab82d52c0de4734fc2b1705f7bd0c6b8a53a413617254b0414c27b": [
+   "exact/record-blocks.ts"
+  ],
+  "6cde92bc95cf6363ac06524cb040a6e800c9bdc8078aa49cc0b7ad9603395253": [
+   "exact/record-history.ts"
+  ],
+  "9ab86afe3357ca41d3e1cfcfbf6b4d1fa222e89f46f784fa3ad66760fe1fbe13": [
+   "exact/record-model.ts"
+  ],
+  "e0af19ca69759653845688c6ee1265df97464a9d64486b2c2926342fdaba5741": [
+   "exact/record-surface.contract"
+  ],
+  "c61ff69b02b77c6ef78ef7de04efc3c9250df4d7bff3f368c0ea41c405d2d0bf": [
+   "exact/record-surface.ts"
+  ],
+  "94a4e9ae2756c8c21a0e5fd75f894a1ec2b89da5644eda152a3b3970e2d7c6b5": [
+   "exact/record-views.ts"
+  ],
+  "09ea9bd6568b0b21035ba30fedb20eaf28af8fd3a7cbf8e9b4bfee9799e48b1d": [
+   "exact/records.ts"
+  ],
+  "f43fe54ebad6680ef1939271cba660746f25ff9e5be0946c18c7cb055adb58f4": [
+   "exact/registry.contract"
+  ],
+  "d54b563dca458e53efe8bd42bf2ca97ec598149baac4f92a70ab8d9a39140d9b": [
+   "exact/review-binding.ts"
+  ],
+  "11433aea7d496c6490eda890a26087c38191a6b3733322ff756e371b11eb94e6": [
+   "exact/review-input.ts"
+  ],
+  "b136fedda772437d22817996630b7b4d33c6d5fc44a877438171d2020ec1c07d": [
+   "exact/review.contract"
+  ],
+  "3be54e1663c8ed5bca2b126491775e70da6bab297fdd676d1f595e1b20cb3f14": [
+   "exact/review.ts"
+  ],
+  "be9acd178005977a3efd5d0710b862ea28f9e016312846dfa201f53cfe30c006": [
+   "exact/rule-sentence.ts"
+  ],
+  "b04c3c609a8c5e59a284ae91b1ba7890215fc6832b09ea6ec3101c8a7defd79c": [
+   "exact/rule.contract"
+  ],
+  "cac7416fd9de0abb179c19b32d5c1851e36dbbffd99c23529ad1bfd78e78a306": [
+   "exact/samples.ts"
+  ],
+  "f3bea9cc137a25467cb76bd48b31efa60f1a3c650a5e7aa3c7038f71952ff297": [
+   "exact/screens.ts"
+  ],
+  "cda74e8fd0426e103f86edf5d9de483c9cbefbb17a09474eb5955b4f32e42dff": [
+   "exact/shape-props.ts"
+  ],
+  "6734a451e739497e058c121f9bc39d6ce9dcdd4507d35df074e8de33e05f4f0a": [
+   "exact/shell.contract"
+  ],
+  "ab3cf5b11878af9eb965a76ccca0c0ffebc20b116ede1c1a6cc936e6b589055f": [
+   "exact/studio-access.ts"
+  ],
+  "86ed48d96b4500f5f7384957b423843bf1775004b473086dd3c0a0b475d3acb3": [
+   "exact/studio-boundary.ts"
+  ],
+  "475a974ff9bb847ab27d8c7842fa072e5b538e925c039ba51e1184cb09698cd9": [
+   "exact/studio-client.ts"
+  ],
+  "f1bc6096df5500b27cff65d00244fc2b841d74a6e58e52b3874a855c5cc47169": [
+   "exact/studio-navigation.ts"
+  ],
+  "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7": [
+   "exact/studio-schema.ts"
+  ],
+  "eb814e83f800aaec4a4f8e9f2cc4719a647152d398dca8e266ff4fc80ca4ffd5": [
+   "exact/studio-view.ts"
+  ],
+  "b5a1f772f1dc2cb8b55d501fa72260536646a24fd4c4c187abb37a9ef1f6c757": [
+   "exact/type-facts.contract"
+  ],
+  "0ab2178e2e97a6db45fc8a1879b151f9ae7d7a98968d02435da235b20cdee805": [
+   "exact/type-facts.ts"
+  ],
+  "cb46679f03cd6d219cb77dc47d7c50315fe69756865e26ae23718575c1757f94": [
+   "exact/view-chart.contract"
+  ],
+  "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2": [
+   "exact/view-coverage.ts"
+  ],
+  "4ad6dad5f7985056493c083395cde0bb2abd3b5b44ec8afbaf271bce3befe978": [
+   "exact/view-present.ts"
+  ],
+  "5d512b0f7462311e8455dcc56b833753038676a6ee11cf07bb712db24bc9faa3": [
+   "exact/view-review.ts"
+  ],
+  "6c8f4e79486b78e6d8b29c25022638b4f88c215b74a735f8af6566c26bb2196c": [
+   "exact/view-sources.ts"
+  ],
+  "c38b7f416737fab3c2b9e946328b09418235e02c9fc169228996f43ced1d987f": [
+   "exact/view-surfaces.ts"
+  ],
+  "80a410ad0ebb70c052444a42fb75845674ef942c425407b38a1b71a0b2f1da38": [
+   "exact/view-widgets.ts"
+  ],
+  "8dc685bc9d4a52bf322535b1e105d2d3a88b82e5faa261526dc1b684a1b972c8": [
+   "exact/views.contract"
+  ],
+  "9bb421ac4ba46f5ebc11488435ff1851f20d00016df3a39cf3854bb876176c44": [
+   "exact/work-actions.ts"
+  ],
+  "8ef025058356e23ba261bb57ff70c72f76a63059cb9272bc2c2ed79207ce1067": [
+   "exact/work-form.ts"
+  ],
+  "45fa873661b31cefb19853bf42fa1bdad1aa585195d57ffc21044dfa90dfcf7b": [
+   "exact/work-generated.ts"
+  ],
+  "d8c35c10c83bcd564206c21c9595926ead754930d1311d6f56c6f3bf080b3e4b": [
+   "exact/work-import.ts"
+  ],
+  "1d5d2b0ef8632094dfaca4538f04a747617671cae1e316e149889677678386b9": [
+   "exact/work-items.ts"
+  ],
+  "ddf7e4fa9549791fbdcc8d181f8e5b64db677d5c639d6a93fb349f1ddf558787": [
+   "exact/work-pages.ts"
+  ],
+  "95b91f440221f40c377930c2607d5ecffd276a00f35abc472d2d25c34f952238": [
+   "exact/work-problems.ts"
+  ],
+  "06e08ceace8f3d2da80c2da09003ca4433f5a748086cded257e6c2e7b1966b08": [
+   "exact/work-session.ts"
+  ],
+  "420d3c057da60a0c550ccece7be7e9804450359c7e40f736876d1faec8aa3987": [
+   "exact/work-words.ts"
+  ],
+  "f1874c50b2442c5fafcef08380c1e52e3d008152a30b435a71791ae6b7732ade": [
+   "exact/work.contract"
+  ],
+  "e47e79882c04d242b7c5765d25fbe0e62c816197243e8a4dabd31cdd4154e5d9": [
+   "exact/workflow-graph.ts"
+  ],
+  "8ca19d801b4e1d0ed649707679b9cd049afb3ccf5053e77e0a534882c54cabed": [
+   "exact/workspace-context.ts"
+  ],
+  "832bb0265d0dba1fdc49e511d60653c78c5e2d47ade4af5946cfda75e2676c51": [
+   "exact/workspace-navigation.ts"
+  ],
+  "8524a238266fec1adf4d6f06c9860a1ae8be0dc0f7c148a4439072b75b49a32a": [
+   "scripts/domain-source.ts"
+  ],
+  "eb47d3b40e799bb6a3407411ac09efa945a76f857a6f59106523391cb803a278": [
+   "scripts/model-source.ts"
+  ],
+  "873284da296fd3649291c540a132c78cf8d7aa461ea43bc507bcef54288ddb5d": [
+   "scripts/native-cli.ts"
+  ],
+  "8ac167f926ba992cc3ee4cb4887087dbd7521eb68086f08c50ac5754ebf89908": [
+   "scripts/operations-host.ts"
+  ],
+  "54d9fffd7b1f09a2aba01578992a2ff9bb4258b821f82e34797d65ef7209112c": [
+   "scripts/studio-access-map.ts"
+  ],
+  "00afb5e12dd0e45de7931c939e0c60999e098202ee8771f302ec9f02097a52f4": [
+   "scripts/studio-access-page.ts"
+  ],
+  "638347ee2f39936ab22925794ebb0c776bad592f1fc95791881f571c5d7ba7e6": [
+   "scripts/studio-access.ts"
+  ],
+  "6feb8f93a39644b6904d3e1e34f99c09ae76742125cba36e64cea16f01f76c9c": [
+   "scripts/studio-action-overview.ts"
+  ],
+  "aecefd585fe15f6ccb162443d07bb8ec0f22a7559bbf5d1773c665652a59f1d8": [
+   "scripts/studio-actions.ts"
+  ],
+  "0e0b03e8e3f0fa3b430e933d1616cbd743cd7a81106d30bac491052acaacf3d0": [
+   "scripts/studio-answers.ts"
+  ],
+  "bf45fa573a39d10a632d0619e895a6c4c433fe756a143cbd18d6a2264446935d": [
+   "scripts/studio-automatic.ts"
+  ],
+  "33285f731444f0a3ab8c21459e73a6ff6b8b1c1742ce68b1a652322189d0276e": [
+   "scripts/studio-behavior.ts"
+  ],
+  "c8b7c92735310448a1b3bcd147d9d223677f912659a7bc004e888b20a0348c10": [
+   "scripts/studio-blocks.ts"
+  ],
+  "a9ef80eb6ef74bbbb3b75e271cdf516f12f39cfb58d9d1a14aca7b99d83ee1fe": [
+   "scripts/studio-compile.ts"
+  ],
+  "3c50247beb263672d4785226b30c43ae273bbfe6d545dc038079e3ad4cedd0f0": [
+   "scripts/studio-counterexample.ts"
+  ],
+  "cf6adb87e763d8115bc82e3e1e20cfa96db6b857519a4a15e4922af32c8a1d29": [
+   "scripts/studio-data.ts"
+  ],
+  "93432306f214914c21e7c61f704243521b35982ec8bca0281f071770c8fc3797": [
+   "scripts/studio-decision-run.ts"
+  ],
+  "32cc109188b54efea0747c1bdfae58fef6951ef9b0df62feb0de2799c9f068bd": [
+   "scripts/studio-decisions.ts"
+  ],
+  "fed26444443fdec8a6562b00a425eaba75ed4e8077995362e47775e2ceef8a28": [
+   "scripts/studio-declarations.ts"
+  ],
+  "1d9e01011ae961f8107aabf08e82a00cbd3ded063cd0b2482db5f93caffb2a31": [
+   "scripts/studio-domain-editor.ts"
+  ],
+  "8254d0c3ff607f18e82e12f4269cbaacb28d09cabbc06e965a18a7e8df91ff4c": [
+   "scripts/studio-domain-impact.ts"
+  ],
+  "3ff7de1c7a2f42c73a8a1d379bbe042eefdbc9cb6fc61f54f34e50ba9d6b673c": [
+   "scripts/studio-draft-scenario.ts"
+  ],
+  "3e81a8efabf03cc83040978accb2e00f319e76a006ab2a124e86f011e6252208": [
+   "scripts/studio-editor.ts"
+  ],
+  "dfcd209a56c406f55988163f26ca456ca9a1512d48b92c7843146587b0cddd03": [
+   "scripts/studio-examples.ts"
+  ],
+  "c7584fdf5613ed416ebdf253bc5a98eeb403c1f502a4609d59cb622413c6a754": [
+   "scripts/studio-feeds.ts"
+  ],
+  "25051f4faf94b1332876145fa29e30f8e4b738c75648323a8a4fb01cdf74526d": [
+   "scripts/studio-finance.ts"
+  ],
+  "d1d024beb467c955e43b300bed9b683771f9dde5ef763d6edb25f76d4990de66": [
+   "scripts/studio-findings.ts"
+  ],
+  "7af383b845fe5e5a91c7e86cd3837845aee9a6495586ddc835e35361e2400afb": [
+   "scripts/studio-flow.ts"
+  ],
+  "b5ed72e78ced69047692f58aaf39fddd1aebf16470ec057f94c310fd3adbf3ce": [
+   "scripts/studio-form-errors.ts"
+  ],
+  "5f69d6f4c4545549d4fd6ac8a23858f19f628d15b8f3b3b5271c9aa3118c23dc": [
+   "scripts/studio-form.ts"
+  ],
+  "1d70bb94e5c4b23fa107596380b3d5f9bcb33f362ab1c726a0d1f63e175567e4": [
+   "scripts/studio-groups.ts"
+  ],
+  "860c8af3d64069c04865339da8542aa708faf41697151fb94e85cbd74a9f68b0": [
+   "scripts/studio-impact-view.ts"
+  ],
+  "f9892da38d1020258057baaa58c5745d92595815b6f8a8fb71b5b8e748f1717c": [
+   "scripts/studio-impact.ts"
+  ],
+  "c593fc3c6546cc9210c14536a427f967d31d2f2addc71671d2b9a9f05d530dba": [
+   "scripts/studio-import.ts"
+  ],
+  "a1a86e567e12e20210e88dff324cc0a5f0efbda4f2a8816cfae0f4dc43a99d3c": [
+   "scripts/studio-laws.ts"
+  ],
+  "299d11df3c54e6196ded1253d9c1ccfefc9eec17ca43a2468e9206d147b355c9": [
+   "scripts/studio-mapping.ts"
+  ],
+  "fd5b4c15d2bd34cbeec44b950002ab638f422f00927455592d99a9d3ec6be529": [
+   "scripts/studio-member-editor.ts"
+  ],
+  "fcc555995fac4cc445bb19b8c792eb7f8ba81d45742ac1e3825a9125042ad68d": [
+   "scripts/studio-model.ts"
+  ],
+  "88ff9c3b423a85f1a04a7a81219a79bb0b6c1ad104d0bf949b1c1d7f23f6d612": [
+   "scripts/studio-ontology.ts"
+  ],
+  "68fd724059e63555cd1e55dfa85f2505753fda2e1d3aaab8b6db99f64c9e5f2c": [
+   "scripts/studio-packs.ts"
+  ],
+  "2754db4694d80834a084661075896c83a7804dc51d883eb199c3b3f99f1f2fbc": [
+   "scripts/studio-pages.ts"
+  ],
+  "7f7be1ef1b72e341aa9a2c6ab9d909ab5afdeaf49b692b812a4a10f3520dcf52": [
+   "scripts/studio-permissions.ts"
+  ],
+  "9c024cea89820417924e2ff53b88ec5b20b8a23bb17d1a0cafe7833448a5014b": [
+   "scripts/studio-project.ts"
+  ],
+  "086192d94e5465dfa1a1c9775ac6f1509194943d2285a82dc8a8f2248260b751": [
+   "scripts/studio-rebase.ts"
+  ],
+  "4c4407ce2952bab6564961d40636b763601ad1748618ed83185995d5a56bfafc": [
+   "scripts/studio-refusal.ts"
+  ],
+  "3f0fe7f5df635642919130701b022f3f390ef02b204621e21367833a765b9c2c": [
+   "scripts/studio-reuse.ts"
+  ],
+  "120abccefe330104074b6efe7b0d54afcbd61a91840a3030964483f03fa44fca": [
+   "scripts/studio-rule-trial.ts"
+  ],
+  "ed4f6afc129344c0eb133dc83c4ee7135c791848844de445b6e9b5df93b88200": [
+   "scripts/studio-rules.ts"
+  ],
+  "de9949ca3c2a0f761499338bc5d9c635a4aa6256cbc52519caac666e1154f67f": [
+   "scripts/studio-runtime.ts"
+  ],
+  "62dddf0d6fa26be9feba0a468e44e37a6336fe80c5091a36be00b282eb217f04": [
+   "scripts/studio-scenario.ts"
+  ],
+  "06a453f3ca0359ebfe25e67ebb14984056de775465ef4ea10786f434297ff4bd": [
+   "scripts/studio-session.ts"
+  ],
+  "0e24f94d8528dd7ae217312fc7740048562fb1129cabda0a0e07fa8da66cd91a": [
+   "scripts/studio-store.ts"
+  ],
+  "a27b05792054805c92832d80c7010251dd6026959857f872a27e20b44158a23c": [
+   "scripts/studio-surfaces.ts"
+  ],
+  "a13340ce8fec4e779da74f03aea92ee688ea025b02543d6f89cd6876c7a4dae5": [
+   "scripts/studio-template-examples.ts"
+  ],
+  "f57121eed5eecc364cc9c8913dd950afb4a0678e5ce58f79d74bb2d14549f46b": [
+   "scripts/studio-template-flow.ts"
+  ],
+  "bb3469619642543ba8d6103197819993fa29666473f3cbe3171e89891b1e2ed6": [
+   "scripts/studio-template-limits.ts"
+  ],
+  "7fee66d6c7d837807a6b4116723e0961aefdd0192936256493dfe255fc026a9f": [
+   "scripts/studio-template-rules.ts"
+  ],
+  "439954b75e14a3d82b782557171455f10c12c9cf83b97aa1172feee77b2cf081": [
+   "scripts/studio-tests.ts"
+  ],
+  "e2f6762adaf37b1f5917cd92d33a6c11e4cdc26da2bf5ae79e9d2b11ead60271": [
+   "scripts/studio-tools.ts"
+  ],
+  "fac61a20319ff53b351443f4cef1b057ef65bcdddff7e8a416f3ce7541c4882f": [
+   "scripts/studio-trace.ts"
+  ],
+  "0b71dbee8725b5a3cb4ab083a125320a31b747cfdebec5d02caa15f0d7c796d4": [
+   "scripts/studio-transfer.ts"
+  ],
+  "e6a3dfc8cb163750f34b8760989728dc3c7d64924ceb473c08ee1dd654158dce": [
+   "scripts/studio-type-editor.ts"
+  ],
+  "784f1659697d400f2afca684361de24d15a76744ff742ecec09c518ff4ad5413": [
+   "scripts/studio-views.ts"
+  ],
+  "23a38f40d9c93fb4b0195e6c4269b561c81eb091cc560e50c2791d52007e368e": [
+   "scripts/studio-vocabulary.ts"
+  ],
+  "9ea09ae6a929f5463e5f0ddc792e796163e273cfb4a3f531ea5d0ed688f0f6e7": [
+   "scripts/view-access.ts"
+  ],
+  "94316fd7eb16ef0d09df9ac233e347c7f70e42f52933260221c0ddba43bb5ca1": [
+   "scripts/view-admission.ts"
+  ],
+  "009a827510d6b43fc92e732c103573f540cd564019117fd9dcbfc16178f2adac": [
+   "scripts/view-page-source.ts"
+  ],
+  "f2ce41b9f6b2bb6baf73fab1a5ec68e5612173886deffd9a5b18422a7e474cfd": [
+   "scripts/work-admission.ts"
+  ],
+  "97bd81969e240d8410386d874d6dc7ed8bf98a18f061963a9b7b7f3c3db70e70": [
+   "scripts/work-identity.ts"
+  ],
+  "68c64c3f7f89f5c72c32efc21db3906f53130e9193392d13f06f8115e73f0c41": [
+   "scripts/work-reveals.ts"
+  ],
+  "dbb49de228a8d909c0cd252ebf7571099820e928932c283901ca02986200f80b": [
+   "scripts/work-sources.ts"
+  ]
  }
 }

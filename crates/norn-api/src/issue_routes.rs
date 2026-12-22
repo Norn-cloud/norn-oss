@@ -117,6 +117,17 @@ fn validate_handle_key(disclosure: &dyn IssueDisclosure) -> Result<&[u8], Refusa
     Ok(key)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn host_receipt_key<E: SqlEngine>(host: &DevHost<E>) -> Result<Vec<u8>, Refusal> {
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    Ok(mount.receipt_handle_key().map_err(Refusal::host)?.to_vec())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn host_receipt_key<E: SqlEngine>(_host: &DevHost<E>) -> Result<Vec<u8>, Refusal> {
+    Err(Refusal::host("this host holds no receipt handle key"))
+}
+
 fn receipt_key<E: SqlEngine>(
     host: &DevHost<E>,
     disclosure: Option<&dyn IssueDisclosure>,
@@ -124,8 +135,7 @@ fn receipt_key<E: SqlEngine>(
     let key = if let Some(runtime) = disclosure {
         validate_handle_key(runtime)?.to_vec()
     } else {
-        let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
-        mount.receipt_handle_key().map_err(Refusal::host)?.to_vec()
+        host_receipt_key(host)?
     };
     Ok(zeroize::Zeroizing::new(key))
 }

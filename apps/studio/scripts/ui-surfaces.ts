@@ -16,7 +16,7 @@ export type Outcome = "shown" | "committed" | "refused"
 export type Admission = { capability: string; mode: Mode; site: string; blocked?: true }
 export type Binding = { id: string; admits: Admission[] }
 export type Control = { page: string; binding: string; site: string; outcomes: Outcome[] }
-export type Surfaces = { format: "norn-ui-surfaces/1"; sources: Record<string, string>; roots: string[]; links: Record<string, string[]>; bindings: Binding[]; controls: Control[] }
+export type Surfaces = { format: "norn-ui-surfaces/1"; sources: Record<string, string[]>; roots: string[]; links: Record<string, string[]>; bindings: Binding[]; controls: Control[] }
 export type Files = Readonly<Record<string, string>>
 export type Route = { method: string; template: string; commits: boolean }
 type Named = { id: string; name: string; arity: number }
@@ -418,8 +418,9 @@ export function collect(root: string, repo: string): Surfaces {
     .filter(claim => !notConcepts.has(claim.capability))
   const facts = assemble({ screens, client, server, claims, relayed: allowedNativeRoute, root: "exact/app.contract#App",
     bindings: hostOperations, routes: parseRoutes(readFileSync(join(repo, "crates/norn-api/src/route_table.rs"), "utf8")) })
-  const sources = Object.fromEntries(Object.entries({ ...screens, ...server }).sort(([a], [b]) => a < b ? -1 : 1)
-    .map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")]))
+  const files = Object.entries({ ...screens, ...server }).sort(([a], [b]) => a < b ? -1 : 1)
+  const sources: Record<string, string[]> = {}
+  for (const [path, text] of files) (sources[createHash("sha256").update(text).digest("hex")] ??= []).push(path)
   return { ...facts, sources }
 }
 

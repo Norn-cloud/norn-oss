@@ -749,7 +749,7 @@ success = "Dispatch bound operations and display their authorized outcomes"
 forbid = "Unreachable controls, unauthorized summaries, stale state, or local-only success"
 profiles = ["browser"]
 layers = ["ui", "delivery", "authority", "derived", "external"]
-entries = ["screen apps/studio/exact/cash-desk", "screen apps/studio/exact/collections", "screen apps/studio/exact/orders"]
+entries = ["screen apps/studio/exact/collections", "screen apps/studio/exact/orders"]
 
 [features.client-definition]
 role = "Scoped SDK definition administrator or catalog reader"

@@ -118,7 +118,7 @@ pub struct Control {
 #[serde(deny_unknown_fields)]
 pub struct Surfaces {
     pub format: String,
-    pub sources: BTreeMap<String, String>,
+    pub sources: BTreeMap<String, Vec<String>>,
     pub roots: Vec<String>,
     pub links: BTreeMap<String, Vec<String>>,
     pub bindings: Vec<Binding>,
