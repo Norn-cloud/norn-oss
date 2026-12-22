@@ -317,9 +317,11 @@ fn importText(m: string): string = m == "Import recorded. Check the updated reco
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
 fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
-fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind == "latest" ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
+fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind.startsWith("latest") ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
-fn limitText(l: LimitText): string = t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
+fn choiceText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held" ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
+fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + choiceText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
+fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
@@ -439,8 +441,8 @@ component WorkProblem
       column gap="space.sm" min-width=0 role="alert" testId="work-problem"
         row align-items="center" gap="space.md" min-width=0
           column flex=1 min-width=0
-            ActionStatus(status=(status == "withheld" ? "refused" : status), label="", tid="work-problem-status")
-          if status != "withheld" and actionRetry(status) != ""
+            ActionStatus(status=(status == "withheld" or status == "held" ? "refused" : status), label="", tid="work-problem-status")
+          if status != "withheld" and status != "held" and actionRetry(status) != ""
             button class=WorkLink press=again disabled=busy testId="work-problem-again"
               text actionRetry(status) color="ink.primary"
         if message != ""
@@ -2142,10 +2144,12 @@ component WorkSteps
   state gate = ""
   state seenLang = ""
   state renewing = false
+  state doubtful = false
   mutation asked as shape HeldDraft then renew
   state opening = ""
   state typed = false
   resource earlier = workReturn(pin, opening, page, recordId, "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
@@ -2222,8 +2226,22 @@ component WorkSteps
           renewing = false
           gate = "updated"
         shelve(page + "/" + recordId, "")
+  action watch
+    if !busy
+      send watched = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
+  action doubt
+    doubtful = true
+    watch()
+  task watching when confirming and !busy
+    every(5000, watch)
+  action heed
+    let found = match watched { case some(r) => r.gate, case none => "" }
+    if !busy and found != "" and (confirming or doubtful)
+      restate(found)
+    doubtful = false
   action renew
-    let found = match asked { case some(r) => r.gate, case none => "" }
+    restate(match asked { case some(r) => r.gate, case none => "" })
+  action restate(found: string)
     prepared = none
     applied = none
     if found == "updated"
@@ -2265,6 +2283,7 @@ component WorkSteps
       scrollIntoView("work-form", block="nearest")
     else
       focus("work-check")
+      doubt()
   action revise
     if !busy
       prepared = none
@@ -2304,6 +2323,7 @@ component WorkSteps
             prepared = none
             remember([])
             focus("work-check")
+            doubt()
           else
             shelve(page + "/" + recordId, "")
             done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
@@ -2392,12 +2412,12 @@ component WorkSteps
         else if !ready
           match prepared
             case some(r)
-              WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
+              WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
             case none
               if unsent
                 match applied
                   case some(r)
-                    WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
+                    WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
                   case none
                     view height=0
               else if note != ""

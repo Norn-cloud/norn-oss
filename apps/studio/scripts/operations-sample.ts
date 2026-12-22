@@ -31,6 +31,10 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     const session = sessions.get(key(request))
     return session && session.expires > Date.now() ? session : null
   }
+  const assignedTo = (person: OperationsHostUser) => [...workspaces.values()].filter(item => Object.hasOwn(person.workspaceRoles, item.id) || item.studio?.members.includes(person.id))
+  const inside = (item: OperationsWorkspace | undefined) => item
+    ? { organization: { id: item.id, name: item.name, role: "member" }, environmentId: item.environmentId }
+    : { organization: null, environmentId: null }
   function handle(request: Request, path: string, secure: boolean) {
     const post = request.method === "POST"
     if (request.method === "GET" && path === "/api/demo/actors")
@@ -42,20 +46,19 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
       sessions.delete(key(request))
       for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
       if (sessions.size >= 128) return reply({}, 429)
-      const id = token()
+      const id = token(), own = assignedTo(person)
       sessions.set(stored(id), {
         user: { id: person.id, name: person.name, email: person.id + "@example.org" },
-        organization: null, environmentId: null, pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
+        ...inside(own.length === 1 ? own[0] : undefined), pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
       })
       keep()
       return reply({ success: true }, 200, id, cookieFor(request), secure, root)
     }
     const session = read(request)
     if (!session) return null
-    const person = users.get(session.user.id)!
-    const assigned = (id: string) => Object.hasOwn(person.workspaceRoles, id) || workspaces.get(id)?.studio?.members.includes(person.id)
+    const own = assignedTo(users.get(session.user.id)!)
     if (request.method === "GET" && path === "/api/workspaces")
-      return reply({ workspaces: [...workspaces.values()].filter(item => assigned(item.id)).map(item =>
+      return reply({ workspaces: own.map(item =>
         ({ id: item.id, name: item.name, practice: item.practice, managed:!!item.studio, active: item.id === session.organization?.id })) })
     const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
     if (!post || (!activate && path !== "/api/auth/sign-out")) return null
@@ -65,11 +68,9 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
       keep()
       return reply({ success: true }, 200, "", cookieFor(request), secure, root)
     }
-    const next = workspaces.get(activate[1]!)
-    if (!next || !assigned(next.id)) return reply({}, 404)
-    session.organization = { id: next.id, name: next.name, role: "member" }
-    session.environmentId = next.environmentId
-    session.pin = token()
+    const next = own.find(item => item.id === activate[1])
+    if (!next) return reply({}, 404)
+    Object.assign(session, inside(next), { pin: token() })
     keep()
     return reply({ activeOrganizationId: next.id })
   }
