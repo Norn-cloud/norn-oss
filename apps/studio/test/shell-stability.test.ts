@@ -59,7 +59,7 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
-  expect(work.match(/text "My work"/g)?.length).toBe(1)
+  expect(work.match(/text t\("My work"\)/g)?.length).toBe(1)
   expect(work).toContain('text (group.id == "inbox" ? orgName : group.title)')
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])

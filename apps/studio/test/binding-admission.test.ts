@@ -61,11 +61,11 @@ test("web-only server operations and typed argument positions fail closed", () =
   expect(assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],false,"web").effect).toBe("read")
   expect(() => assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],false,"native")).toThrow("Norn denied")
-  const review = ["page","pin","","","records"]
-  expect(assertHostBinding(projection,"inspectImport",review,false,"web").effect).toBe("read")
-  expect(assertHostBinding(projection,"recordImport",[...review,"proof"],false,"web").effect).toBe("action")
-  expect(() => assertHostBinding(projection,"recordImport",[...review,"proof"],true,"web")).toThrow("Norn denied")
-  expect(() => assertHostBinding(projection,"recordImport",[...review,"proof"],false,"native")).toThrow("Norn denied")
+  const review = ["page","pin",{path:"",contents:"",kind:"records"}]
+  expect(assertHostBinding(projection,"inspectImport",[...review,"ar"],false,"web").effect).toBe("read")
+  expect(assertHostBinding(projection,"recordImport",[...review,"proof","ar"],false,"web").effect).toBe("action")
+  expect(() => assertHostBinding(projection,"recordImport",[...review,"proof","ar"],true,"web")).toThrow("Norn denied")
+  expect(() => assertHostBinding(projection,"recordImport",[...review,"proof","ar"],false,"native")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"studioView",["pin","app","model","name"],false,"web").effect).toBe("read")
   const edit = ["pin","app","model","name","stamp",{ command:"save", values:[] }]
   expect(assertHostBinding(projection,"studioEdit",edit,false,"web").effect).toBe("action")

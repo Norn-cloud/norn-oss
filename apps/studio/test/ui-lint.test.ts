@@ -153,7 +153,7 @@ describe("directional glyphs", () => {
 
 describe("locale lint", () => {
   const locale: LocalePolicy = {
-    messages: "scripts/strings.ts", table: "messages", identical: ["SHA-256"],
+    messages: ["scripts/strings.ts"], areas: {}, table: "messages", identical: ["SHA-256"],
     textTags: ["text", "option"], textProps: ["aria-label", "placeholder", "title"], typescript: ["exact"], skipTypescript: [".test.ts"],
   }
   const strings = "const messages = {\n  \"Save\": \"حفظ\",\n  \"Same\": \"Same\",\n  \"SHA-256\": \"SHA-256\",\n  \"Empty\": \"\",\n  \"Payment was refused\": \"رُفض الدفع\",\n  \"Unused\": \"غير مستخدم\",\n}\n"
@@ -200,6 +200,26 @@ describe("locale lint", () => {
     expect(found(view("text t(\"Save\")"), { "exact/rows.ts": rows, "exact/rows.test.ts": "export const x = \"ignored test words\"" })).toEqual([
       "tsText exact/rows.ts:1 Paid  x  invoices today", "tsText exact/rows.ts:2 Settlement pending review",
     ])
+  })
+
+  test("an area table covers only its own module and must carry Arabic with the same placeholders", () => {
+    const area = "export const messages = {\n  \"Paid {amount} today\": \"دُفع اليوم\",\n  \"Settlement pending review\": \"تسوية قيد المراجعة\",\n  \"Not paid\": \"\",\n}\n"
+    const root = fixture(view("text t(\"Save\")"), { "scripts/strings.ts": strings, "exact/rows-ar.ts": area,
+      "exact/rows.ts": "export const a = [\"Settlement pending review\", \"Payment was refused\"]", "exact/other.ts": "export const b = \"Settlement pending review\"" })
+    const areas = { "exact/rows.ts": "exact/rows-ar.ts" }
+    expect(lintLocale({ ...policy, locale: { ...locale, areas } }, root).findings.map(f => `${f.category} ${f.file} ${f.value}`).sort()).toEqual([
+      "missingArabic exact/rows-ar.ts Not paid", "missingArabic exact/rows-ar.ts Paid {amount} today",
+      "tsText exact/other.ts Settlement pending review", "tsText exact/rows.ts Payment was refused",
+    ])
+  })
+
+  test("text passed through an action, or an action handed to another component, is still app text", () => {
+    const root = fixture([
+      "component Screen", "  state notice = \"\"", "  action done(message: string, code: string)", "    notice = message", "  action save",
+      "    done(\"Saved the draft\", \"internal code\")", "    done(t(\"Save draft\"), \"ok\")", "  view", "    column", "      text notice", "      Child(finish=done)", "",
+      "component Child", "  props", "    finish: action", "  action close", "    finish(\"Closed the draft\", \"internal code\")", "  view", "    text \"\"",
+    ].join("\n") + "\n", { "scripts/strings.ts": strings })
+    expect(lintLocale({ ...policy, locale }, root).findings.filter(f => f.category === "text").map(f => f.value).sort()).toEqual(["Closed the draft", "Saved the draft"])
   })
 
   test("locale categories join the app-wide shrink-only budget", () => {

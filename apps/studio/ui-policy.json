@@ -55,7 +55,16 @@
   ],
   "budget": "ui-budget.json",
   "locale": {
-    "messages": "scripts/exact-strings.ts",
+    "messages": [
+      "scripts/exact-strings.ts",
+      "scripts/strings-work.ts"
+    ],
+    "areas": {
+      "exact/receivables.ts": "exact/receivables-ar.ts",
+      "exact/receivables-import.ts": "exact/receivables-ar.ts",
+      "exact/work-import.ts": "exact/work-import-ar.ts",
+      "exact/pipeline-showcase.ts": "exact/pipeline-showcase-ar.ts"
+    },
     "table": "messages",
     "identical": [
       "SHA-256"

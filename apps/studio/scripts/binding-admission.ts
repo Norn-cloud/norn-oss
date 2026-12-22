@@ -1,5 +1,4 @@
 import type { studioIntent } from "../exact/intent.ts"
-import type { QueueInput } from "../exact/work-actions.ts"
 import type { studioLayout } from "../exact/layout-preview.ts"
 import { admitDefinition } from "./screen-admission.ts"
 import type { HostBinding, Surface } from "../exact/bindings.ts"
@@ -13,7 +12,6 @@ const t = "text" as const
 const n = "number" as const
 const b = "boolean" as const
 const u = "unknown" as const
-const queueArity: QueueInput["length"] = 6
 const intentArity: Required<Parameters<typeof studioIntent>>["length"] = 6
 const layoutArity: Required<Parameters<typeof studioLayout>>["length"] = 3
 
@@ -26,13 +24,13 @@ export const hostBindings: CoveredBinding[] = [
   {id:"studioAppFile",name:"studioAppFile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"studioView",name:"studioView",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web,covers:[]},
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web,covers:[]},
-  {id:"workInbox",name:"workInbox",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
-  {id:"workQueue",name:"workQueue",effect:"read",arity:queueArity,min_arity:queueArity,arguments:[t,t,t,t,n,t],surfaces:web,covers:[]},
+  {id:"workInbox",name:"workInbox",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
+  {id:"workQueue",name:"workQueue",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,u,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
-  {id:"showProtected",name:"showProtected",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal")},
-  {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
-  {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
+  {id:"showProtected",name:"showProtected",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal")},
+  {id:"inspectImport",name:"inspectImport",effect:"read",arity:4,min_arity:4,arguments:[t,t,u,t],surfaces:web,covers:[]},
+  {id:"recordImport",name:"recordImport",effect:"action",arity:5,min_arity:5,arguments:[t,t,u,t,t],surfaces:web,covers:[]},
   {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},
   {id:"studioAccess",name:"studioAccess",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"workspaceMaps",name:"workspaceMaps",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
@@ -71,7 +69,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"compareInputs",name:"compareInputs",effect:"local",arity:2,min_arity:2,arguments:[u,u],surfaces:all,covers:[]},
   {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all,covers:[]},
   {id:"provenanceWeave",name:"provenanceWeave",effect:"local",arity:3,min_arity:3,arguments:[t,t,t],surfaces:all,covers:[]},
-  {id:"pipelineShowcase",name:"pipelineShowcase",effect:"local",arity:3,min_arity:3,arguments:[t,t,t],surfaces:all,covers:[]},
+  {id:"pipelineShowcase",name:"pipelineShowcase",effect:"local",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:all,covers:[]},
   {id:"setOrderFlag",name:"setOrderFlag",effect:"action",arity:3,min_arity:3,arguments:[t,n,b],surfaces:preview,covers:[]},
   {id:"localScreens",name:"localScreens",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:preview,covers:[]},
   {id:"orderBook",name:"orderBook",effect:"read",arity:2,min_arity:2,arguments:[t,b],surfaces:all,covers:[]},

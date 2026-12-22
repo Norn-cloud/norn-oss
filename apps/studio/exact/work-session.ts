@@ -81,7 +81,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
-      ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
+      ? {...base,refusalMessage: (code,language) => templateRefusal(app,code) ?? base.refusalMessage?.(code,language)}
       : app.views?.length && app.kind === "records" ? {...base,async load(context) {
       const result = await base.load(context)
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
@@ -278,7 +278,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
+  {snapshot,detail = "",language = "en"}: {snapshot?: ReturnType<typeof workSession>; detail?: string; language?: string} = {}) {
   const check = () => currentWork(send,adapters,expected)
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
@@ -297,7 +297,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   }
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
-    actor: active.actor, roles: active.roles, practice: active.practice,
+    language, actor: active.actor, roles: active.roles, practice: active.practice,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
     read: async type => {

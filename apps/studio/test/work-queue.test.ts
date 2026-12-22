@@ -171,3 +171,18 @@ test("hand-composed records add no generated record surfaces", async () => {
   expect(queue.detail[0]).toMatchObject({ groups: [], states: [], transitions: [], timers: [], claims: [], related: [], reveals: [],
     activity: [], activityState: "" })
 })
+
+test("a queue read in Arabic accepts its own step and the same command as the English queue", async () => {
+  const { send } = transport()
+  const decide = async (language: string, expected?: string) => {
+    const queue = await loadQueue(send,programs,page.id,pin,"ORD-201","",0,"attention",language)
+    const answer = await prepareStep(send,programs,page.id,pin,"ORD-201",queue.offers[0]!.id,"",expected ?? queue.stamp,language)
+    return { queue, answer }
+  }
+  const english = await decide("en"), arabic = await decide("ar")
+  expect(arabic.queue.offers.map(o => o.id)).toEqual(english.queue.offers.map(o => o.id))
+  expect(arabic.queue.rows[0]!.next).toBe("طلب الدليل")
+  expect([arabic.answer.status, english.answer.status]).not.toContain("stale")
+  expect(arabic.answer.status).toBe(english.answer.status)
+  expect((await decide("ar",english.queue.stamp)).answer.status).toBe("stale")
+})

@@ -11,8 +11,8 @@ import { digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
-type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
+type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string, language?: string]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, language?: string]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -24,8 +24,8 @@ type Refused = { code: string; message: string; explanation: string }
 
 const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
 
-function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
-  const domain = adapter?.refusalMessage?.(code)
+async function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, language?: string) {
+  const domain = await adapter?.refusalMessage?.(code, language)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
@@ -161,7 +161,7 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   return digest([work.active.pin, work.page, current])
 }
 
-export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
+export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, language = "en") {
   const snapshot = await currentWork(send,adapters,pin)
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
@@ -175,7 +175,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
   }
   const open = async (id: string) => {
-    const work = await openWork(send,adapters,id,pin,{snapshot})
+    const work = await openWork(send,adapters,id,pin,{snapshot,language})
     return {work,list:await work.adapter.load(work.context)}
   }
   const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
@@ -185,7 +185,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
       if (shared && !shared.work.incomplete) {
-        const work = await openWork(send,adapters,id,pin,{snapshot})
+        const work = await openWork(send,adapters,id,pin,{snapshot,language})
         const destination = !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")
         return {id,list:shared.list,destination,...(design?.feed?.inbox ? {entry:
           {...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
@@ -232,9 +232,9 @@ export function unavailableQueue() {
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter] = args
+  const [page, pin, id, term, offset, filter, language = "en"] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
-  const work = await openWork(send, adapters, page, pin, {detail:id})
+  const work = await openWork(send, adapters, page, pin, {detail:id,language})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
@@ -336,25 +336,25 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
-  const [page, pin, id, key, value, expected] = args
+  const [page, pin, id, key, value, expected, language = "en"] = args
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,language})
     const { current, proof, offer, command, token } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") return refused(result, work.adapter, language)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
 
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
-  const [page, pin, id, key, value, expected] = args
+  const [page, pin, id, key, value, expected, language = "en"] = args
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,language})
     const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
@@ -364,7 +364,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") return refused(result, work.adapter, language)
     if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
@@ -380,10 +380,10 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
-  id: string, key: string, expected: string) {
+  id: string, key: string, expected: string, language = "en") {
   let answered = 0
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,language})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)

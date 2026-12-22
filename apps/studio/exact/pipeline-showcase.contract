@@ -1,6 +1,9 @@
 use vizColor, softColor, tagInk, Shell, Well from "./registry.contract"
 use PillAction, iconSource from "./controls.contract"
 
+shape ShowcaseLanguage
+  lang: string
+
 shape PipelineChoice
   id: string
   label: string
@@ -127,7 +130,8 @@ component PipelineShowcase
   state pipelineId = initialPipeline
   state scenarioId = ""
   state stepId = ""
-  resource view = pipelineShowcase(pipelineId, scenarioId, stepId) as shape PipelineShowcaseView else empty()
+  resource locale = exactPage() as shape ShowcaseLanguage
+  resource view = pipelineShowcase(pipelineId, scenarioId, stepId, locale.lang) as shape PipelineShowcaseView else empty()
   action choosePipeline(id: string)
     pipelineId = id
     scenarioId = ""
@@ -145,14 +149,14 @@ component PipelineShowcase
           text view.title role="heading" aria-level=2 font="type.stat" color="ink.primary" overflow-wrap="anywhere" testId="pipeline-title"
           text view.caption font="type.row" color="ink.muted" overflow-wrap="anywhere"
         row flex-wrap="wrap" align-items="center" gap=10 min-width=0 max-width="100%"
-          row class=ShowcaseTrack role="group" aria-label="Pipeline"
+          row class=ShowcaseTrack role="group" aria-label=t("Pipeline")
             for choice in view.pipelines key=choice.id
               button class=ShowcaseChoice press=choosePipeline(choice.id) aria-pressed=choice.selected testId=`pipeline-choice-${choice.id}` background-color=(choice.selected ? "segment.active" : "transparent") box-shadow=(choice.selected ? "shadow.control" : "none")
                 text choice.label font="type.row" font-weight=(choice.selected ? 500 : 400) color=(choice.selected ? "ink.primary" : "ink.muted")
-          button class=PillAction press=chooseStep(view.nextStepId) aria-label=("Next step, currently " + view.pagerLabel) testId="pipeline-pager"
+          button class=PillAction press=chooseStep(view.nextStepId) aria-label=t("Next step, currently {step}", step=view.pagerLabel) testId="pipeline-pager"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
-            text view.pagerLabel font="type.row" font-variant-numeric="tabular-nums" direction="ltr" color="ink.muted"
+            text view.pagerLabel font="type.row" font-variant-numeric="tabular-nums" color="ink.muted"
       row flex-wrap="wrap" align-items="stretch" gap=12 min-width=0
         column class=Shell flex="1 1 614px" min-width=0 max-width="100%" box-sizing="border-box" gap=4 box-shadow="shadow.island"
           column flex=1 justify-content="center" min-width=0 max-width="100%" box-sizing="border-box" padding=12 overflow-x="auto" overflow-y="hidden" border-radius="radius.well" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline" testId="pipeline-canvas"
@@ -183,15 +187,15 @@ component PipelineShowcase
                       view position="absolute" right=-3 bottom=-3 width=8 height=8 box-sizing="border-box" border-radius="radius.pill" background-color=vizColor(step.tone) border-width=2 border-style="solid" border-color=pipelineStepFill(step) testId=`pipeline-status-${step.id}`
                     text step.title font="type.strong" color=(step.status == "skipped" ? "ink.muted" : "ink.primary") flex=1 min-width=0 overflow-wrap="break-word" line-clamp=2
                   row align-items="center" justify-content="space-between" gap=6 min-width=0
-                    text step.detail font="type.meta" color=(pipelineFlagged(step) ? tagInk(step.tone) : "ink.muted") flex=1 min-width=0 white-space="nowrap" direction="ltr" text-align="left"
+                    text step.detail font="type.meta" color=(pipelineFlagged(step) ? tagInk(step.tone) : "ink.muted") flex=1 min-width=0 white-space="nowrap" text-align="start"
                     text step.latency font="type.mono" color="ink.faint" flex-shrink=0 direction="ltr"
           row flex-wrap="wrap" align-items="center" justify-content="space-between" gap=10 min-width=0 padding="6px 8px 6px 6px"
-            row class=ShowcaseTrack role="group" aria-label="Scenario"
+            row class=ShowcaseTrack role="group" aria-label=t("Scenario")
               for choice in view.scenarios key=choice.id
                 button class=ShowcaseChoice press=chooseScenario(choice.id) aria-pressed=choice.selected testId=`pipeline-scenario-${choice.id}` background-color=(choice.selected ? "segment.active" : "transparent") box-shadow=(choice.selected ? "shadow.control" : "none")
                   text choice.label font="type.row" font-weight=(choice.selected ? 500 : 400) color=(choice.selected ? "ink.primary" : "ink.muted")
             ShowcaseStatus(label=view.verdict.label, tone=view.verdict.tone, tid="pipeline-verdict")
-        column flex="1 1 280px" min-width=0 max-width="100%" box-sizing="border-box" gap=14 padding=18 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island" role="region" aria-label="Guard inspector" testId="pipeline-inspector"
+        column flex="1 1 280px" min-width=0 max-width="100%" box-sizing="border-box" gap=14 padding=18 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island" role="region" aria-label=t("Guard inspector") testId="pipeline-inspector"
           row flex-wrap="wrap" align-items="center" justify-content="space-between" gap=8 min-width=0
             text view.inspector.meta font="type.meta" color="ink.faint" testId="pipeline-inspector-meta"
             ShowcaseStatus(label=view.inspector.statusLabel, tone=view.inspector.tone, tid="pipeline-inspector-status")
@@ -200,6 +204,6 @@ component PipelineShowcase
             text view.inspector.note font="type.row" color=pipelineOutputInk(view.inspector.tone) overflow-wrap="anywhere" testId="pipeline-inspector-note"
             text view.inspector.explanation font="type.row" color="ink.muted" overflow-wrap="anywhere"
           column gap=8 min-width=0
-            ShowcaseFact(label="Input", value=view.inspector.input, ink="ink.primary", tid="pipeline-input")
-            ShowcaseFact(label="Rule", value=view.inspector.rule, ink="ink.primary", tid="pipeline-rule")
-            ShowcaseFact(label="Output", value=view.inspector.output, ink=pipelineOutputInk(view.inspector.tone), tid="pipeline-output")
+            ShowcaseFact(label=t("Input"), value=view.inspector.input, ink="ink.primary", tid="pipeline-input")
+            ShowcaseFact(label=t("Rule"), value=view.inspector.rule, ink="ink.primary", tid="pipeline-rule")
+            ShowcaseFact(label=t("Output"), value=view.inspector.output, ink=pipelineOutputInk(view.inspector.tone), tid="pipeline-output")

@@ -4,7 +4,7 @@ import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
@@ -22,7 +22,7 @@ import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { provenanceWeave } from "./provenance-weave.ts"
-import { pipelineShowcase } from "./pipeline-showcase.ts"
+import { showPipeline } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
@@ -311,16 +311,37 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+function importSource(value: unknown) {
+  const source = value as { path?: unknown; contents?: unknown; kind?: unknown } | null
+  if (!source || typeof source.path !== "string" || typeof source.contents !== "string" || typeof source.kind !== "string")
+    throw Error("Invalid import source")
+  return { path: source.path, contents: source.contents, kind: source.kind }
+}
+
+function queueWindow(value: unknown): [string,number,string] {
+  const window = value as { term?: unknown; start?: unknown; filter?: unknown } | null
+  if (!window || typeof window.term !== "string" || typeof window.start !== "number" || typeof window.filter !== "string")
+    throw Error("Invalid queue window")
+  return [window.term,window.start,window.filter]
+}
+
+function formLanguage(value: unknown) {
+  const language = (value as { language?: unknown } | null)?.language
+  if (typeof language !== "string") throw Error("Invalid form values")
+  return language
+}
+
+async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, source: unknown, approval: string, language: string) {
+  let { path, contents, kind } = importSource(source)
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
-  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
+  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming",language)
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
   const sample = kind === "sample"
   if (path) {
     if (contents || sample) throw Error("Pick one CSV file")
     contents = await pickedText(storage,path,262144,"CSV")
   }
-  return importData(workSend,adapters,page,pin,contents,sample,approval)
+  return importData(workSend,adapters,page,pin,contents,sample,approval,language)
 }
 
 export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
@@ -366,13 +387,16 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
-  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
-  if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
-  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
-  if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
-  if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
+  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],String(args[1]))
+  if (name === "workQueue") {
+    const [page,pin,id,window,language] = args as [string,string,string,unknown,string]
+    return loadQueue(workSend,adapters,page,pin,id,...queueWindow(window),language).catch(unavailableQueue)
+  }
+  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string],formLanguage(args[4]))
+  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string],formLanguage(args[4]))
+  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
+  if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
+  if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && (args.length === 0 || (args.length === 1 && typeof args[0] === "string"))) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
@@ -509,9 +533,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       typeof args[1] === "string" && typeof args[2] === "string") {
     return provenanceWeave(args[0], args[1], args[2])
   }
-  if (name === "pipelineShowcase" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return pipelineShowcase(args[0], args[1], args[2])
+  if (name === "pipelineShowcase" && args.length === 4 && typeof args[0] === "string" &&
+      typeof args[1] === "string" && typeof args[2] === "string" && typeof args[3] === "string") {
+    return showPipeline(args[0], args[1], args[2], args[3])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

@@ -1,5 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { messages as pipelineShowcase } from "../exact/pipeline-showcase-ar.ts"
+import { messages as receivables } from "../exact/receivables-ar.ts"
+import { messages as work } from "./strings-work.ts"
+
 function messageId(source: string) {
   if (source.includes("\0")) throw Error("Invalid source message")
   let hash = 0xcbf29ce484222325n
@@ -1045,7 +1049,6 @@ const messages = {
   "Retrieving the original receipt…": "جارٍ استرجاع الإيصال الأصلي…",
   "Couldn’t check this change, so nothing was submitted. Try again.": "تعذّر فحص هذا التغيير، لذا لم يُرسل شيء. حاول مرة أخرى.",
   "Reveal for review": "كشف للمراجعة",
-  "Copy receipt for row": "نسخ إيصال الصف",
   "Change": "تغيير",
   "Search by name or reference": "ابحث بالاسم أو المرجع",
   "Find": "بحث عن",
@@ -1089,12 +1092,19 @@ const messages = {
 
 const dir = process.argv[2]
 if (!dir) throw Error("Expected an Exact project directory")
-const work = mkdtempSync(join(dir, ".lexicon-"))
+const repeated = Object.keys(work).filter(key => Object.hasOwn(messages, key))
+if (repeated.length) throw Error("Repeated Exact messages: " + repeated.join(", "))
+const lexicons: Record<string, Record<string, string>> = {
+  "studio.ui": { ...messages, ...work },
+  "studio.receivables": receivables,
+  "studio.pipeline-showcase": pipelineShowcase,
+}
+const staging = mkdtempSync(join(dir, ".lexicon-"))
 try {
-  const file = join(work, "studio.ts")
-  const uiStrings = Object.entries(messages).map(([en, ar]) => ({
-    namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
-  }))
+  const file = join(staging, "studio.ts")
+  const uiStrings = Object.entries(lexicons).flatMap(([namespace, table]) => Object.entries(table).map(([en, ar]) => ({
+    namespace, contentHash: messageId(en), label: { en, ar },
+  })))
   const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
     requiredLocales: ["en", "ar"], reviewStatus: "needs_review", uiStrings }
   writeFileSync(file, 'import { Norn } from "@norn/authoring/v2"\nexport const messages = Norn.lexicon(' + JSON.stringify(lexicon) + ')\n')
@@ -1107,15 +1117,19 @@ try {
   const [artifact] = norn("compile", file)
   const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
   if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
+  const seen = new Set<string>()
   for (const { target, label } of artifact.payload.entries) {
-    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !Object.hasOwn(messages, label.en)
-        || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
+    const table = target.kind === "uiString" ? lexicons[target.namespace] : undefined
+    const entry = target.namespace + "\0" + label.en
+    if (!table || !Object.hasOwn(table, label.en) || target.contentHash !== messageId(label.en) || seen.has(entry) || label.ar !== table[label.en])
       throw Error("Unknown or duplicate Exact message")
+    seen.add(entry)
+    if (target.namespace !== "studio.ui") continue
     tables.en.set(label.en, label.en)
     tables.ar.set(label.en, label.ar)
   }
-  if (tables.en.size !== uiStrings.length) throw Error("Incomplete Exact messages")
+  if (seen.size !== uiStrings.length) throw Error("Incomplete Exact messages")
   mkdirSync(join(dir, "strings"), { recursive: true })
   for (const [locale, table] of Object.entries(tables))
     writeFileSync(join(dir, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(table)))
-} finally { rmSync(work, { recursive: true, force: true }) }
+} finally { rmSync(staging, { recursive: true, force: true }) }

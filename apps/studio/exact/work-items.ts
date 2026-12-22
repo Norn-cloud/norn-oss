@@ -1,4 +1,5 @@
 import type { WorkCommand } from "./studio-boundary.ts"
+import { isArabic } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
@@ -10,19 +11,22 @@ export function businessDay(timezone:string, now:Date):string {
 }
 
 const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+const arabicMonths = "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split(" ")
+const rightToLeft = (text: string, language: string) => isArabic(language) ? "\u2067" + text + "\u2069" : text
+const monthName = (index: number, language: string) => (isArabic(language) ? arabicMonths : months)[index]
 
-export function timestamp(iso: string) {
+export function timestamp(iso: string, language = "en") {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
-  return utc.getUTCDate() + " " + months[utc.getUTCMonth()] + " " + utc.getUTCFullYear() + ", " +
-    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC"
+  return rightToLeft(utc.getUTCDate() + " " + monthName(utc.getUTCMonth(), language) + " " + utc.getUTCFullYear() + (isArabic(language) ? "، " : ", ") +
+    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC", language)
 }
 
-export function dayLabel(iso: string) {
+export function dayLabel(iso: string, language = "en") {
   const day = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso)
   if (!day || !Number.isFinite(Date.parse(iso))) return iso
-  return Number(day[3]) + " " + months[Number(day[2]) - 1] + " " + day[1]
+  return rightToLeft(Number(day[3]) + " " + monthName(Number(day[2]) - 1, language) + " " + day[1], language)
 }
 
 export function recordInitials(title:string) {
@@ -87,6 +91,7 @@ export type CellRow = {
 }
 
 export type WorkContext = {
+  language?: string
   actor: string
   roles: readonly string[]
   practice: boolean
@@ -201,7 +206,7 @@ export type WorkAdapter = {
   actions: readonly string[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
-  refusalMessage?: (code: string) => string | undefined
+  refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
   refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
   bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
