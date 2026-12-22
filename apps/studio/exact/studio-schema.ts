@@ -210,6 +210,10 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
+export const InstalledObjectSchema = Schema.Struct({
+  name:text,binding:Schema.optional(text),fields:Schema.Array(DraftFieldSchema),links:Schema.Array(DraftLinkSchema),
+})
+export type InstalledObject = Mutable<typeof InstalledObjectSchema.Type>
 export const SourceConditionSchema = Schema.Struct({field:Text,operator:Schema.Literals(["eq","ne","gt","ge","lt","le","present","empty"]),value:Text,other:Schema.optional(Bool)})
 const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),conditions:Schema.Array(SourceConditionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(14)),either:Schema.optional(Bool),off:Schema.optional(Bool)}
 export const SourceTestSchema = Schema.Struct(sourceTest)
@@ -219,7 +223,7 @@ export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,
 export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
 
 export const InstalledModuleSchema = Schema.Struct({
-  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,types:strings,
+  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,objects:Schema.Array(InstalledObjectSchema),
 })
 export type InstalledModule = Mutable<typeof InstalledModuleSchema.Type>
 
