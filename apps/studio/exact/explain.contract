@@ -40,7 +40,7 @@ shape Explanation
   page: string
 
 fn explainTitle(e: Explanation): string = e.kind == "result" ? t("Expected result this year") : e.kind == "result-month" ? t("Result in {month}", month=e.when) : e.kind == "line" ? t("{line} this year", line=e.label) : e.kind == "line-month" ? t("{line} in {month}", line=e.label, month=e.when) : e.kind == "day" ? t("Expected visits, {day}", day=e.when) : e.kind == "cost" ? t("Cost this week") : e.kind == "covered" ? t("Past weeks fully served") : t("Missed in the worst week")
-fn explainOther(e: Explanation): string = e.kind == "day" ? (e.other == "" ? "" : e.side == 0 ? t("The same as this day last week") : e.side > 0 ? t("{count} more than this day last week", count=e.gap) : t("{count} fewer than this day last week", count=e.gap)) : e.kind == "cost" or e.kind == "covered" or e.kind == "worst" ? t("now {value}", value=e.other) : e.side == 0 ? t("On budget") : e.side > 0 ? t("{money} over the budget of {budget}", money=e.gap, budget=e.other) : t("{money} under the budget of {budget}", money=e.gap, budget=e.other)
+fn explainOther(e: Explanation): string = e.kind == "day" ? (e.other == "" ? "" : e.side == 0 ? t("The same as this day last week") : e.side > 0 ? t("{count} more than this day last week", count=e.gap) : t("{count} fewer than this day last week", count=e.gap)) : e.kind == "cost" or e.kind == "covered" or e.kind == "worst" ? t("now {value}", value=e.other) : e.side == 0 ? t("On budget") : e.kind == "result" or e.kind == "result-month" ? (e.side > 0 ? t("{money} better than the budget of {budget}", money=e.gap, budget=e.other) : t("{money} worse than the budget of {budget}", money=e.gap, budget=e.other)) : e.side > 0 ? t("{money} over the budget of {budget}", money=e.gap, budget=e.other) : t("{money} under the budget of {budget}", money=e.gap, budget=e.other)
 fn explainBasis(e: Explanation): string = e.basis == "actual" ? t("This is an actual figure.") : e.basis == "mixed" ? t("{closed} months are actual figures. {open} months are an estimate.", closed=e.closed, open=e.open) : e.basis == "estimate" ? t("This is an estimate.") : e.kind == "cost" ? "" : t("Counted from the last {weeks} weeks of visits.", weeks=e.closed)
 fn explainInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad" ? "ink.rose" : "ink.primary"
 fn partLabel(p: ExplainRow): string = p.id == "@ahead" ? (p.count == 1 ? t("1 month still to come") : t("{count} months still to come", count=p.count)) : p.id == "@changes" ? (p.count == 1 ? t("1 shift change") : t("{count} shift changes", count=p.count)) : p.label
@@ -66,7 +66,7 @@ component Figure
       :focus-visible
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       @media (max-width: 819px)
-        min-height="segment.desktop"
+        min-height="segment.compact"
       text value direction="ltr" font-variant-numeric="tabular-nums"
 
 component ExplainRowText

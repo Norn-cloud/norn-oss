@@ -11,6 +11,7 @@ export type Explanation = {
 }
 type Tone = ExplainRow["tone"]
 
+const beside = (chart: ChartData, at = -1): ChartData => ({ ...chart, at, everyWide: chart.everyNarrow, everyMid: chart.everyNarrow })
 const quiet = chartData({ kind: "line", format: { style: "number" }, series: [], points: [] })
 export const unexplained = (more: Partial<Explanation> = {}): Explanation => ({
   state: "none", kind: "", label: "", when: "", value: "", exact: "", basis: "", other: "", gap: "", side: 0, tone: "", closed: 0, open: 0, trend: quiet, low: "", high: "", percent: "",
@@ -76,7 +77,7 @@ export function explainBudget(input: BudgetExplainInput): Explanation {
     state: "ready", kind: pick.line === "" ? month ? "result-month" : "result" : month ? "line-month" : "line", label: own?.label ?? "", when: month ? monthName(month.month, true) : "",
     value: cash(value), exact: input.exact(value), basis: month ? month.actual === null ? "estimate" : "actual" : closed.length === item.months.length ? "actual" : closed.length === 0 ? "estimate" : "mixed",
     other: cash(budget), gap: cash(size(gap)), side: side(gap), tone: toneOf(gap * helps(own)), closed: closed.length, open: item.months.length - closed.length,
-    trend: input.chart(item), low: "", high: "", percent: pick.line === "" ? "" : input.assumptions.find(entry => entry.line === pick.line)?.shown ?? "",
+    trend: beside(input.chart(item), month ? item.months.indexOf(month) : -1), low: "", high: "", percent: pick.line === "" ? "" : input.assumptions.find(entry => entry.line === pick.line)?.shown ?? "",
     error: past ? cash(past.budget) : "", simple: past ? cash(past.before) : "", tested: past?.tested ?? 0,
     parts: parts.map(part => entry(part.id, part.label, signed(part.amount), { note: part.note, tone: toneOf(part.good), pick: part.pick, count: part.count })), total: gap === 0n ? "" : signed(gap),
     records: [
@@ -108,8 +109,8 @@ export function explainPlan(input: PlanExplainInput): Explanation {
       state: "ready", kind: "day", label: day.day, when: input.dateName(through + step + 1), value: String(day.mid), basis: "estimate", low: String(day.low), high: String(day.high),
       other: last === undefined ? "" : String(last), gap: String(Math.abs(gap)), side: Math.sign(gap),
       error: errors?.predictions ? input.average(errors.absoluteError, errors.predictions) : "", simple: errors?.predictions ? input.average(errors.seasonalNaiveError, errors.predictions) : "", tested: errors?.predictions ?? 0, percent: errors?.predictions ? Math.round(errors.insideP10P90 * 100 / errors.predictions) + "%" : "",
-      trend: chartData({ kind: "line", format: { style: "number" }, totals: false, series: [{ id: "visits", label: "Visits", tone: "indigo" }, { id: "expected", label: "Expected visits", tone: "amber", hollow: true, joins: "visits" }],
-        points: [...counts.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, step)), values: [count, null] })), { id: "next", label: input.shortDate(through + step + 1), values: [null, day.mid] }] }),
+      trend: beside(chartData({ kind: "line", format: { style: "number" }, totals: false, series: [{ id: "visits", label: "Visits", tone: "indigo" }, { id: "expected", label: "Expected visits", tone: "amber", hollow: true, joins: "visits" }],
+        points: [...counts.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, step)), values: [count, null] })), { id: "next", label: input.shortDate(through + step + 1), values: [null, day.mid] }] })),
       records: counts.map((count, week) => entry("w" + week, input.dateName(dayAt(week, step)), String(count))).reverse(), page: pages.visits,
     })
   }
@@ -132,8 +133,8 @@ export function explainPlan(input: PlanExplainInput): Explanation {
     const value = pick === "covered" ? full : worst, before = pick === "covered" ? now.filter(count => count === 0).length : Math.max(0, ...now)
     return unexplained({
       state: "ready", kind: pick, value: String(value), other: String(before), gap: String(Math.abs(value - before)), side: Math.sign(value - before), tone: value === before ? "" : (value > before) === (pick === "covered") ? "good" : "bad", closed: weeks,
-      trend: chartData({ kind: "grouped", format: { style: "number" }, totals: false, series: [{ id: "now", label: "Current schedule", tone: "neutral" }, { id: "plan", label: "This plan", tone: "indigo" }],
-        points: then.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, 0)), values: [now[week]!, count] })) }),
+      trend: beside(chartData({ kind: "grouped", format: { style: "number" }, totals: false, series: [{ id: "now", label: "Current schedule", tone: "neutral" }, { id: "plan", label: "This plan", tone: "indigo" }],
+        points: then.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, 0)), values: [now[week]!, count] })) })),
       records: then.map((count, week) => entry("w" + week, input.dateName(dayAt(week, 0)) + " – " + input.dateName(dayAt(week, length - 1)), String(count), { count })).reverse(), page: pages.visits,
     })
   }

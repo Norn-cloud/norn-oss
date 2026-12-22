@@ -92,6 +92,7 @@ shape ChartData
   columns: ChartColumn[]
   bands: ChartBand[]
   now: number
+  at: number
   cut: string
 
 shape ChartPage
@@ -119,7 +120,7 @@ component Chart
   derive scattered = chart.kind == "scatter"
   derive ranged = chart.kind == "range"
   derive falling = chart.kind == "waterfall"
-  derive picked = match first(chart.marks.filter(m => m.picked)) { case some(m) => chart.marks.map(k => k.id).indexOf(m.id), case none => count - 1 }
+  derive picked = match first(chart.marks.filter(m => m.picked)) { case some(m) => chart.marks.map(k => k.id).indexOf(m.id), case none => chart.at < 0 ? count - 1 : chart.at }
   derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : falling ? t("Step chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
   derive shown = active >= 0 and active < count ? active : picked
   action pick(i: number)

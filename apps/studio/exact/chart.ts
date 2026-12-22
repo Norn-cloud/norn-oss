@@ -53,7 +53,7 @@ export type ChartData = {
   kind: ChartKind | PlotKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
   low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number; lined: boolean; group: string
   series: ChartSeries[]; points: ChartPoint[]; ticks: ChartTick[]
-  axes: { id: string; label: string }[]; marks: ChartMark[]; columns: ChartColumn[]; bands: ChartBand[]; now: number; cut: string
+  axes: { id: string; label: string }[]; marks: ChartMark[]; columns: ChartColumn[]; bands: ChartBand[]; now: number; at: number; cut: string
 }
 export type Scale = { low: number; high: number; step: number; values: number[] }
 
@@ -200,7 +200,7 @@ function scatterData(input: ScatterInput): ChartData {
     ...flatShape, id: String(i), series: axis.label, tone: tone(p.series).tone, hollow: tone(p.series).hollow, value: p.at[i as 0 | 1], shown: shown(p, i as 0 | 1), present: true,
     y: exact(100 - part(p.at[1], up)) })) }))
   return {
-    kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [], now: -1, cut: "",
+    kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [], now: -1, at: -1, cut: "",
     summary: input.axes.map(axis => axis.label).join(", "), low: up.low, high: up.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), everyWide: 1, everyMid: 1, everyNarrow: 1,
     axes: input.axes.map((axis, i) => ({ id: String(i), label: axis.label })),
@@ -234,7 +234,7 @@ function rangeData(input: RangeInput): ChartData {
   }) }))
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
-    kind: "range", state, unit: unitLabel(input.format), lined: false, group: "", series, points, ticks, marks: [], columns: [], now: -1, cut: "", axes: series.map(({ id, label }) => ({ id, label })),
+    kind: "range", state, unit: unitLabel(input.format), lined: false, group: "", series, points, ticks, marks: [], columns: [], now: -1, at: -1, cut: "", axes: series.map(({ id, label }) => ({ id, label })),
     summary: state === "ready" ? `${points[0]!.label} – ${points[points.length - 1]!.label}, ${show(least(all))} – ${show(most(all))}` : "", low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
@@ -269,7 +269,7 @@ function waterfallData(input: WaterfallInput): ChartData {
   }) }))
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
-    kind: "waterfall", state, unit: unitLabel(input.format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], now: -1, cut: short ? formatTick(scale.low, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "", axes: series.map(({ id, label }) => ({ id, label })),
+    kind: "waterfall", state, unit: unitLabel(input.format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], now: -1, at: -1, cut: short ? formatTick(scale.low, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "", axes: series.map(({ id, label }) => ({ id, label })),
     summary: spans.map(({ bar, total }) => bar.label + " " + show(bar.value / size, !total || !input.start)).join(", "), low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
   }
@@ -335,7 +335,7 @@ function barData(input: ChartInput): ChartData {
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
     series: lined && state === "ready" ? series.map((s, i) => ({ ...s, ...curve(plotted(i), at, at(level), input.kind === "area", s.hollow) })) : series,
-    points, ticks, axes: series.map(({ id, label }) => ({ id, label })), marks: [], columns: [], bands: [], now: state === "ready" ? input.now ?? -1 : -1, cut: "",
+    points, ticks, axes: series.map(({ id, label }) => ({ id, label })), marks: [], columns: [], bands: [], now: state === "ready" ? input.now ?? -1 : -1, at: -1, cut: "",
   }
 }
 

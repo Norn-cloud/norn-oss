@@ -32,6 +32,8 @@ describe("explaining a budget figure", () => {
     expect(about({ line: "sales", month: "2026-02-01" }).records.map(row => row.record)).toEqual(["sales2026-02-01"])
     expect(about({ line: "sales", month: "2026-06-01" }).records.map(row => row.record)).toEqual(["sales2026-06-01", "a1"])
     expect(about({ line: "nobody", month: "" }).state).toBe("none")
+    expect(about({ line: "sales", month: "2026-02-01" }).trend.at).toBe(1)
+    expect(about({ line: "sales", month: "" }).trend.at).toBe(-1)
   })
   test("past misses compare the budget with repeating the month before on the same months", () => {
     expect(pastMisses(forecasts[0]!.months)).toEqual({ budget: 11n, before: 24n, tested: 4 })
