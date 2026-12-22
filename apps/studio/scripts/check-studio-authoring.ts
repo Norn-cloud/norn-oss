@@ -645,7 +645,7 @@ async function setup(host: Host) {
   assert.equal(large.metrics.find(m => m.id === "view:large")?.value,"1")
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []
-  assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
+  assert.deepEqual(history.map(entry => entry.label),["Approved","Submitted for review","Returned","Submitted for review","Edited","Created"])
   assert.deepEqual([history[0]?.by,history[0]?.value],["KIM","Pending → Approved"])
   assert.deepEqual([history[2]?.by,history[2]?.value],["KIM","Pending → Draft"])
   assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["SAM","Draft"])

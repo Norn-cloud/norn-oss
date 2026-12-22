@@ -865,7 +865,7 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
 function turnOf(object: GeneratedObject, actions: readonly GeneratedAction[], state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
   if (roundOf(object.path, state) === "resting") return { kind: "done", step: "" }
   if (!tasks.length) return { kind: waiting.length ? "other" : "", step: waiting[0] ?? "" }
-  const choice = tasks.some(offer => actions.some(action => action.id === offer.action && settles(object, action)))
+  const choice = tasks.some(offer => actions.some(action => action.id === offer.action && (settles(object, action) || tasks.length > 1 && approves(object, action))))
   return { kind: choice || tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
 }
 
