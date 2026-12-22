@@ -243,6 +243,7 @@ component RuleEditor
   task lookAgain when watching and !busy key=stamp
     after(200, lookUp)
   action lookUp
+    waited = 0
     look(inputs.map(f => f.value))
   state waited = 0
   task countSeconds when looking key=waited
@@ -262,10 +263,10 @@ component RuleEditor
   action clearTest
     unanswered = false
   action tryPast
-    waited = 0
     if watching
       lookUp()
     else
+      waited = 0
       watching = true
   action type(index: number, value: string)
     forget()
