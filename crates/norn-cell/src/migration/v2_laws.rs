@@ -1,5 +1,5 @@
-use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
+use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
@@ -88,6 +88,17 @@ fn push_law_findings(
     }
 }
 
+fn only_adds_optional_properties(previous: &ObjectTypeDef, candidate: &ObjectTypeDef) -> bool {
+    let mut kept = candidate.clone();
+    kept.properties.retain(|property| {
+        previous.properties.iter().any(|old| old.id == property.id)
+            || !property.constraints.nullable
+            || property.default.is_some()
+            || property.computed.is_some()
+    });
+    kept == *previous
+}
+
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -124,6 +135,10 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
                 && !((settings_changed || tz_changed) && reads_settings(laws)))
+            || (laws.is_empty()
+                && declared(previous, &name)
+                    .zip(declared(candidate, &name))
+                    .is_some_and(|(old, new)| only_adds_optional_properties(&old, &new)))
         {
             continue;
         }
