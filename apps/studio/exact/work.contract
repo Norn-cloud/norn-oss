@@ -762,8 +762,11 @@ component WorkArtifacts
     visit("@artifact:" + id, "")
   action openList(id: string)
     visit(id, "")
-  action showAll
-    visit("@artifacts", "")
+  action onward
+    if unavailable
+      again()
+    else
+      visit("@artifacts", "")
   view
     if open == ""
       column class=Island flex=1
@@ -785,7 +788,7 @@ component WorkArtifacts
               PageHead(title=t("Artifacts"), note="", level=1, testing=testing, manageTest=manageTest)
               column class=WorkCanvas align-items="flex-start" gap="space.lg"
                 text (unavailable ? t("Saved items are unavailable") : t("This is no longer available.")) font="type.row" color="ink.muted" role="status"
-                button class=WorkButton press=(unavailable ? again : showAll) testId="artifact-all"
+                button class=WorkButton press=onward testId="artifact-all"
                   text (unavailable ? t("Try again") : t("Show all"))
     if said.op != ""
       ArtifactNotice(news=said, busy=pending(changed), problem="", undo=undo, open=openArtifact, dismiss=dismiss)
