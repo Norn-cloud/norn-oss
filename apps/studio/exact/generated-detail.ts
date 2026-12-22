@@ -148,7 +148,7 @@ export function detailDates(started: readonly DateInput[], dates: readonly DateI
   return ahead ? dateLine({ dates: [...begun, ...dates], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 
-export function detailFigure(measure: Measure | undefined, labels: (type: string, property: string) => string, read: (type: string, property: string) => Figure | null, most: (value: number) => string) {
+export function detailFigure(measure: Measure | undefined, labels: (type: string, property: string) => string, read: (type: string, property: string) => Figure | null, most: (value: number | string) => Figure | null) {
   const none = { visual: "" as const, label: "", other: "", limit: emptyFigures.limit, parts: emptyFigures.parts, marks: emptyFigures.marks }
   if (!measure) return none
   if (measure.kind === "pair") {
@@ -159,8 +159,8 @@ export function detailFigure(measure: Measure | undefined, labels: (type: string
   const value = read("", measure.field)
   if (!value) return none
   if (measure.kind === "limit") {
-    const limit = limitBar({ value: value.value, limit: measure.most, show: value.show })
-    return { ...none, visual: limit.ready ? "limit" as const : "" as const, label: labels("", measure.field), other: most(measure.most), limit }
+    const top = most(measure.most), limit = limitBar({ value: value.value, limit: top?.value ?? null, show: value.show })
+    return { ...none, visual: limit.ready ? "limit" as const : "" as const, label: labels("", measure.field), other: top && top.value !== null ? top.show(top.value) : "", limit }
   }
   const total = read("", measure.of)
   const parts = total ? partsBar({ total: total.value, parts: [{ id: measure.field, label: labels("", measure.field), value: value.value }], show: total.show }) : emptyFigures.parts

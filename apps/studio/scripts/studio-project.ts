@@ -140,17 +140,19 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   decodeBlueprint(blueprint)
   checkDomains(blueprint,publishing)
   const { assignments, objects, duties, groups=[] } = blueprint
-  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length))
+  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length && !blueprint.modules?.length))
     throw Error("Each workspace supports up to 12 apps, 512 direct assignments and 128 groups. Add a company object before publishing.")
   const sources=new Set<string>()
   const dutyIds=new Set<string>()
-  const builtIn = new Set(adapters.flatMap(adapter=>adapter.roles))
+  const sourceRoles = (blueprint.modules ?? []).flatMap(module=>module.roles)
+  const builtIn = new Set([...adapters.flatMap(adapter=>adapter.roles),...sourceRoles])
   for (const duty of duties) {
     if ((!builtIn.has(duty.id) && !/^(?:company_|app_|duty_)[a-z0-9_]+$/.test(duty.id)) || duty.id.length>64 || dutyIds.has(duty.id))
       throw Error("Give each company role a unique stable key.")
     safeName(duty.label,"role name",120)
     dutyIds.add(duty.id)
   }
+  if (sourceRoles.some(role=>!dutyIds.has(role))) throw Error("Keep the roles that installed modules use.")
   for (const object of objects) {
     if (sources.has(object.source)) throw Error("Give each company object a unique stable key.")
     sources.add(object.source)

@@ -8,9 +8,10 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
+import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -57,6 +58,7 @@ export type OperationsWorkspace = {
   practice: boolean
   sourcePaths: Record<string, string>
   studio?: StudioAccess
+  firstRoles?: FirstRoles
 }
 
 export type OperationsHostOptions = {
@@ -120,7 +122,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   await mkdir(dir, { recursive: true, mode: 0o700 })
   if (await realpath(dir) !== dir) throw Error("Unexpected source directory")
   const files = new Set(await readdir(dir))
-  for (const [namespace, source] of Object.entries(workspace.sourcePaths)) {
+  for (const [namespace, source] of workspace.studio ? [] : Object.entries(workspace.sourcePaths)) {
     if (!safeSegment(namespace) || !isAbsolute(source) || !source.endsWith(".ts")) throw Error("Invalid typed source registry")
     const name = namespace + ".norn.ts"
     const file = join(dir, name)
@@ -230,8 +232,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
       options.workspaces.some(workspace => !safeSegment(workspace.id,128) || !safeSegment(workspace.environmentId) ||
         !workspace.name || typeof workspace.practice !== "boolean" ||
-        (workspace.studio ? (!options.definitions || !!Object.keys(workspace.sourcePaths).length ||
-          options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length)))
+        (workspace.studio ? (!options.definitions ||
+          options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length || workspace.firstRoles)))
     throw Error("Invalid operations host identity registry")
 
   await mkdir(root, { recursive: true, mode: 0o700 })
@@ -381,6 +383,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         return options.revision()===currentRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
           JSON.stringify(activeUser.workspaceRoles[workspace.id])===currentRoles
       }
+      const member=(installed:{artifacts:unknown[];applets:AppletSpec[]})=>{
+        const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets)
+        return managed ? ownedModel(model,managed.modules) : model
+      }
       const viewPages=async ()=>{
         if (!reports || !activeUser || !workspace || !session || !userRoles.length) return []
         if (runtime) return managed?.viewPages ?? []
@@ -416,7 +422,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed ? {} : {memberModel:true}),
+            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
@@ -441,15 +447,15 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
         }
         if (path === "/api/work/people") {
-          if (managed) return denied(404)
+          if (managed && !managed.modules.length) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
-            const members=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.name]))
+            const members=new Map((managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))).map(user => [userSubject(user.id).principal as string,user.name]))
             return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
           }
           const action=url.searchParams.get("action") ?? ""
-          const members=options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
+          const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
             .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
           const eligible=eligiblePeople(installed.artifacts,userRoles,action,members)
           if (!eligible) return denied(403)
@@ -462,7 +468,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
+        return json(member(installed))
       }
 
       if (gateway) {
@@ -480,12 +486,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint) || (runtime && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
+        if (!allowedNativeRoute(request.method, endpoint) || (managed && !managed.modules.length && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
-        const plans = planned && !runtime ? await installedModel(workspace,session,currentRevision,cell.origin)
-          .then(installed => installed ? memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).decisions : null) : []
+        const plans = planned && (!managed || managed.modules.length) ? await installedModel(workspace,session,currentRevision,cell.origin)
+          .then(installed => installed ? member(installed).decisions : null) : []
         if (!plans) return denied(503)
         const plannedView = plans.some(plan => planned?.[1] === plan.view)
         if (endpoint.endsWith("/decision") && !plannedView) return denied(404)
@@ -498,7 +504,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
-        } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
+        } else if (runtime && !plannedView && !managed?.allowed(endpoint)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
@@ -611,6 +617,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),

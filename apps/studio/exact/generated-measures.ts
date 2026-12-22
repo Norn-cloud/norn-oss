@@ -7,7 +7,7 @@ const dict = (value: unknown): value is Record<string, unknown> => !!value && ty
 export type Spot = { type: string; property: string }
 export type Join = { own: string; other: string }
 export type Measure =
-  | { kind: "limit"; field: string; most: number }
+  | { kind: "limit"; field: string; most: number | string }
   | { kind: "part"; field: string; of: string }
   | { kind: "pair"; expected: Spot; actual: Spot; other: string; join: Join[] }
 
@@ -28,9 +28,12 @@ function parts(type: string, canonical: Record<string, unknown>): Measure[] {
 }
 
 function limits(type: string, actions: readonly MeasuredAction[]): Measure[] {
-  const found = new Map<string, Set<number>>()
-  for (const { evidence } of actions) for (const limit of evidence.limits)
-    if (limit.most && limit.field?.type === type && "value" in limit.bound) found.set(limit.field.property, (found.get(limit.field.property) ?? new Set()).add(limit.bound.value + limit.shift))
+  const found = new Map<string, Set<number | string>>()
+  for (const { evidence } of actions) for (const limit of evidence.limits) {
+    if (!limit.most || limit.field?.type !== type || !("value" in limit.bound)) continue
+    const { value } = limit.bound, most = typeof value === "number" ? value + limit.shift : limit.shift === 0 ? value : undefined
+    if (most !== undefined) found.set(limit.field.property, (found.get(limit.field.property) ?? new Set()).add(most))
+  }
   return [...found].flatMap(([field, most]): Measure[] => most.size === 1 ? [{ kind: "limit", field, most: [...most][0]! }] : [])
 }
 

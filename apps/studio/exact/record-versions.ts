@@ -44,8 +44,8 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   }).reverse()
   const byVersion = new Map(steps.map(step => [step.version, step]))
   const ascending = [...rows].reverse().map((row, index) => {
-    const step = byVersion.get(row.version)
-    return { row, changed: changes[index]!, step: step && step.at === Date.parse(row.recordedAt) ? step : undefined }
+    const step = byVersion.get(row.version), before = Date.parse(rows[rows.length - index]?.recordedAt ?? "") || 0
+    return { row, changed: changes[index]!, step: step && step.at <= Date.parse(row.recordedAt) && step.at > before ? step : undefined }
   })
   const edited = new Set(ascending.slice(1).flatMap(({ changed }) => [...changed]))
   const ordered = [...current.filter(field => edited.has(field.id)), ...current.filter(field => !edited.has(field.id))]
