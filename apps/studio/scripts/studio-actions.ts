@@ -9,18 +9,22 @@ import {
   type DraftType,
 } from "../exact/studio-schema.ts"
 import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
-import { choice, entry, fieldValue, names, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, names, type Context, type Form, type Values } from "./studio-form.ts"
 import {
   declarationItem,
   domainSource,
   expressionField,
+  fieldName,
   objectScope,
   objectSource,
+  objectTitle,
   saveDeclaration,
   typeSource,
 } from "./studio-declarations.ts"
 import { typeEditor } from "./studio-type-editor.ts"
-import { actionSummary, declarationName, refusalName } from "./studio-action-overview.ts"
+import { actionOverview, declarationName, refusalName, roleLabels } from "./studio-action-overview.ts"
+import { runTrial, trialFields } from "./studio-rule-trial.ts"
+import type { Compilation } from "./studio-compile.ts"
 import { transitionsFor } from "./studio-laws.ts"
 
 export const actionKinds = ["action", "refusal", "ledger"]
@@ -67,7 +71,7 @@ const q = JSON.stringify
 export function actionSpec(d: DraftDeclaration) {
   return decodeStrict(action, d.spec)
 }
-type Action = Omit<ReturnType<typeof actionSpec>, "label">
+export type Action = Omit<ReturnType<typeof actionSpec>, "label">
 const empty = (): Action => ({
   commands: [],
   bindings: [],
@@ -79,7 +83,7 @@ const empty = (): Action => ({
   timers: [],
   transfers: [],
 })
-function parameterType(type: DraftType): DraftType {
+export function parameterType(type: DraftType): DraftType {
   if (type.kind === "named") return parameterType(type.inner)
   if (type.kind === "decimal") {
     const { currencySource, additivity, ...value } = type
@@ -104,7 +108,7 @@ export function lookup(d: DraftDomain, kind: string, id: string) {
   if (!found) throw Error("Unknown " + kind + " " + id)
   return found
 }
-function scopeFor(d: DraftDomain, s: Action) {
+export function actionScope(d: DraftDomain, s: Action) {
   const scope = objectScope(d, "", "", "ctx.")
   unique(s.bindings.map((b) => b.name))
   unique(s.inputs.map((i) => i.name))
@@ -162,7 +166,7 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration, markings = 
     return `${prefix}ledger(${domain}, { id: ${q(decl.id)}, on: ${objectSource(d, l.object)}, quantity: ${q(l.quantity)}${unit} })`
   }
   const s = actionSpec(decl),
-    scope = scopeFor(d, s)
+    scope = actionScope(d, s)
   const fields = ["id: " + q(decl.id), "input: " + typeMap(s.inputs)]
   const outcomes = markings.get(decl.id)
   if (outcomes?.length) {
@@ -313,6 +317,22 @@ function commandFields(f: Form, c: Action["commands"][number] | undefined) {
   }
 }
 
+const kindLabels: Record<DraftType["kind"], string> = {
+  text: "Text",
+  int: "Whole number",
+  bool: "Yes or no",
+  date: "Date",
+  enum: "Choice",
+  decimal: "Decimal number",
+  currency: "Currency",
+  instant: "Date and time",
+  duration: "Duration",
+  option: "Optional value",
+  named: "Named type",
+  list: "List",
+  record: "Group of fields",
+}
+
 const groups = {
   inputs: ["Input", "Inputs"],
   bindings: ["Binding", "Bindings"],
@@ -343,8 +363,14 @@ function rowDescription(d: DraftDomain, row: Action[keyof typeof groups][number]
 
 function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: DraftType }) {
   f.field("name", "Name", old?.name)
+  const labels = new Map<string, string>()
   const types = new Map<string, DraftType>(
-    d.objects.flatMap((o) => o.fields.map((field) => [o.name + "." + field.name, field.type] as const)),
+    d.objects.flatMap((o) =>
+      o.fields.map((field) => {
+        labels.set(o.name + "." + field.name, objectTitle(o) + " · " + fieldName(o, field.name, "").label)
+        return [o.name + "." + field.name, field.type] as const
+      }),
+    ),
   )
   for (const kind of ["date", "duration", "instant", "currency", "bool"] as const) types.set(kind, { kind })
   types.set("text", { kind: "text", maxBytes: 256 })
@@ -353,13 +379,31 @@ function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: Dr
   f.select(
     "type",
     "Type",
-    [...types].map(([id, t]) => choice(id, id + " · " + t.kind)),
+    [...types].map(([id, t]) => choice(id, labels.get(id) ?? (id === "current" ? "Current · " : "") + kindLabels[t.kind])),
     old ? "current" : undefined,
     "Choose a model field to reuse its full type and bounds.",
   )
   return (v: Values) => ({ name: fieldValue(v, "name"), type: parameterType(types.get(fieldValue(v, "type"))!) })
 }
-export function actionForm(f: Form, d: DraftDomain, kind: string, project: Blueprint, dir: string, current?: DraftDeclaration) {
+const newRefusal = "+"
+function addRefusal(d: DraftDomain, text: string) {
+  const message = text.trim()
+  if (!message) throw Error("Write the message people see when this is refused.")
+  const stem = (/^[a-z]/.test(keyFor(message)) ? keyFor(message) : "message_" + keyFor(message)).replace(/_$/, "")
+  const taken = (id: string) => d.declarations.some((x) => x.kind === "refusal" && x.id === id)
+  let id = stem
+  for (let n = 2; taken(id); n++) id = stem + "_" + n
+  d.declarations.push({ kind: "refusal", id, spec: { label: message, status: "precondition", message, payload: [] } })
+  return id
+}
+export function actionForm(
+  f: Form,
+  d: DraftDomain,
+  kind: string,
+  ctx: Context,
+  compile: (project: Blueprint) => Compilation,
+  current?: DraftDeclaration,
+) {
   const id = current?.id ?? ""
   f.heading(current ? declarationName(current) : "New " + kind, id || d.namespace)
   const base = declarationItem(d, { kind, id })
@@ -415,20 +459,20 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     editRow(parameterEditor(f, d, field))
     if (field) f.action("type", "Edit type", () => ({ item: path + "/type", readOnly: true }), "quiet")
   }
+  function update(value?: unknown) {
+    if (!current || !(index === "+" || (Number.isInteger(position) && position >= 0 && position < items.length)))
+      throw Error("Select an existing row.")
+    if (value) (items as unknown[]).splice(position, 1, value)
+    else items.splice(position, 1)
+    current.spec = decodeStrict(
+      Schema.JsonObject,
+      kind === "action" ? decodeStrict(action, s) : decodeStrict(refusal, r),
+    )
+    return { item: base }
+  }
   function editRow(prepare: (v: Values) => unknown) {
-    const update = (value?: unknown) => {
-      if (!current || !(index === "+" || (Number.isInteger(position) && position >= 0 && position < items.length)))
-        throw Error("Select an existing row.")
-      if (value) (items as unknown[]).splice(position, 1, value)
-      else items.splice(position, 1)
-      current.spec = decodeStrict(
-        Schema.JsonObject,
-        kind === "action" ? decodeStrict(action, s) : decodeStrict(refusal, r),
-      )
-      return { item: base }
-    }
-    f.action("save", group === "guards" ? "Save guard" : "Save", (v) => update(prepare(v)))
-    if (index !== "+") f.action("remove", group === "guards" ? "Remove guard" : "Remove", () => update(), "danger")
+    f.action("save", group === "guards" ? "Save rule" : "Save", (v) => update(prepare(v)))
+    if (index !== "+") f.action("remove", group === "guards" ? "Remove rule" : "Remove", () => update(), "danger")
   }
   if (!current && kind === "action") {
     f.field("id", "Action key")
@@ -464,12 +508,26 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     }))
   }
   if (!current) throw Error("Choose an action.")
-  f.panel.actionOverview = {
-    item: base,
-    label: declarationName(current),
-    key: id,
-    english: actionSummary(project, dir, d, s, id, false),
-    arabic: actionSummary(project, dir, d, s, id, true),
+  const scope = actionScope(d, s)
+  scope["actor.roles"]!.name!.values = roleLabels(ctx.project)
+  const overview = actionOverview(ctx.project, ctx.dir, d, s, current, scope)
+  f.panel.actionOverview = overview
+  function tryIt(prepare?: (v: Values) => void) {
+    trialFields(f, ctx, d, s, current!, scope, !!prepare)
+    f.action(
+      "try",
+      "Try it",
+      (v) => {
+        const before = structuredClone(d.declarations)
+        try {
+          prepare?.(v)
+          return runTrial(ctx, d.namespace, id, v, overview.checks, compile)
+        } finally {
+          d.declarations = before
+        }
+      },
+      "quiet",
+    )
   }
   for (const [k, [label, plural]] of Object.entries(groups)) {
     const rows = s[k as keyof typeof groups]
@@ -493,16 +551,17 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     const used = new Set([...before, ...s.guards.map((g) => g.refusal), ...after])
     const codes = orderedRefusals(used, s.refusalOrder)
     if (codes.length > 1) {
-      const options = codes.map((code) => choice(code, refusalName(d, code) + " · " + code))
+      const options = codes.map((code) => choice(code, refusalName(d, code)))
       for (const [i, code] of codes.entries())
         f.select(
           "refusalOrder/" + i,
-          "Refusal " + (i + 1),
+          "Message " + (i + 1),
           options,
           code,
-          i === 0 ? "List refusals in the published contract. Guards still run in their own order." : "",
+          i === 0 ? "The order published with the app. Checks still run in their own order." : "",
         )
     }
+    tryIt()
     return saveDeclaration(f, d, current, (v) => {
       const spec = { ...current.spec }
       if (v.label?.trim()) spec.label = v.label.trim()
@@ -510,14 +569,18 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
       if (codes.length > 1) {
         const order = codes.map((_, i) => fieldValue(v, "refusalOrder/" + i))
         if (new Set(order).size !== codes.length || order.some((code) => !used.has(code)))
-          throw Error("List each refusal once.")
+          throw Error("List each message once.")
         spec.refusalOrder = order
       } else delete spec.refusalOrder
       return { ...current, spec }
     })
   }
   f.heading(groups[group][0], declarationName(current))
-  const bindings = s.bindings.map((b) => choice(b.name, b.name + " · " + b.object))
+  const recordName = (binding: Action["bindings"][number]) => {
+    const title = objectTitle(bound(d, s, binding.name))
+    return s.bindings.filter((b) => b.object === binding.object).length > 1 ? title + " · " + names(binding.name) : title
+  }
+  const bindings = s.bindings.map((b) => choice(b.name, recordName(b)))
   if (group === "bindings") {
     const b = s.bindings[position]
     f.field("name", "Binding", b?.name)
@@ -525,7 +588,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     f.select(
       "mode",
       "Mode",
-      ["pin", "produce", "consume"].map((x) => choice(x)),
+      [choice("pin", "Must already exist"), choice("produce", "Created by this action"), choice("consume", "Used up by this action")],
       b?.mode,
     )
     return editRow((v) => ({ name: v.name, object: v.object, mode: v.mode }))
@@ -539,21 +602,21 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     f.select(
       "action",
       "Run",
-      d.declarations.filter((x) => x.kind === "action").map((x) => choice(x.id)),
+      d.declarations.filter((x) => x.kind === "action").map((x) => choice(x.id, declarationName(x))),
       t?.action,
     )
     return editRow((v) => ({ id: v.id, after: v.after, action: v.action }))
   }
-  const scope = scopeFor(d, s)
   if (group === "guards") {
     const g = s.guards[position]
     const codes = d.declarations.filter((x) => x.kind === "refusal")
     f.select(
       "refusal",
       "Refusal",
-      codes.map((x) => choice(x.id, declarationName(x))),
-      g?.refusal,
+      [...codes.map((x) => choice(x.id, declarationName(x))), choice(newRefusal, "Write a new message")],
+      g?.refusal ?? newRefusal,
     )
+    f.field("message", "New message")
     const condition = expressionField(f, "condition", "Refuse when", scope, g?.expression as Expression, {
       kind: "bool",
     })
@@ -571,11 +634,15 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
         ),
       })),
     )
-    return editRow((v) => ({
-      refusal: v.refusal,
+    const prepare = (v: Values) => ({
       expression: condition(v),
+      refusal: v.refusal === newRefusal ? addRefusal(d, v.message ?? "") : v.refusal,
       payload: Object.fromEntries(payload.filter((p) => p.code === v.refusal).map((p) => [p.name, p.read(v)])),
-    }))
+    })
+    tryIt((v) => {
+      update(prepare(v))
+    })
+    return editRow(prepare)
   }
   if (group === "transfers") {
     const t = s.transfers[position]
@@ -599,7 +666,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
         : group === "links"
           ? o.links.filter((l) => ["one", "optional"].includes(l.cardinality))
           : o.ownedRows
-    ).map((field) => choice(b.name + "." + field.name))
+    ).map((field) => choice(b.name + "." + field.name, recordName(b) + " · " + fieldName(o, field.name, "").label))
   })
   f.select(
     "target",

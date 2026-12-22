@@ -78,9 +78,12 @@ export function scopedScenario<T extends { org?: string | undefined; env?: strin
     }),
   }
 }
-export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclaration) {
-  const steps = scenarioSteps(decl)
-  if (!steps.length) throw Error("Add a step before running this scenario.")
+type Observed = { step: number; op: string; passed: boolean; error?: string }
+function runScenario<T>(
+  { artifacts }: Compilation,
+  scenario: { org?: string | undefined; env?: string | undefined; steps: readonly object[] },
+  use: (run: { steps: Observed[]; ok: boolean; clean: (text: string) => string }) => T,
+) {
   const dir = mkdtempSync(join(tmpdir(), "studio-scenario-"))
   try {
     const { orgId: org, environmentId: env } = decodeStrict(
@@ -90,7 +93,7 @@ export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclarat
     const file = join(dir, "admitted.json")
     writeFileSync(file, artifacts, { mode: 0o600 })
     const path = join(dir, "trial.scenario.json")
-    writeFileSync(path, JSON.stringify(scopedScenario(scenarioFile(decl), org, env)), { mode: 0o600 })
+    writeFileSync(path, JSON.stringify(scopedScenario(scenario, org, env)), { mode: 0o600 })
     const result = Bun.spawnSync(
       [
         nativeCli(),
@@ -119,17 +122,40 @@ export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclarat
     }
     const observed = report.scenarios?.[0]
     if (!Array.isArray(observed?.steps)) throw failure()
+    return use({
+      steps: observed.steps,
+      ok: result.exitCode === 0 && !!report.ok && !!observed.passed,
+      clean: (text) => text.replaceAll(dir, "draft").slice(0, 1000),
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+export function observeScenario(compilation: Compilation, steps: readonly object[]) {
+  return runScenario(compilation, { name: "Try", clockMs: Date.now(), steps } as { steps: readonly object[] }, (run) => {
+    const at = run.steps.findIndex((step) => !step.passed)
+    if (at < 0) {
+      if (!run.ok || run.steps.length !== steps.length) throw Error("The runtime did not confirm every step.")
+      return { step: steps.length, refusal: "", message: "" }
+    }
+    const message = run.clean(run.steps[at]!.error ?? "The runtime stopped without an answer.")
+    return { step: at, refusal: /^expected ok, got refused \(\d+\) ([\w.]+):/.exec(message)?.[1] ?? "", message }
+  })
+}
+export function runDraftScenario(compilation: Compilation, decl: DraftDeclaration) {
+  const steps = scenarioSteps(decl)
+  if (!steps.length) throw Error("Add a step before running this scenario.")
+  return runScenario(compilation, scenarioFile(decl), (run) => {
     for (const [i, step] of steps.entries()) {
-      const row = observed.steps[i]
+      const row = run.steps[i]
       const title = step.op === "action" ? step.actionId : step.op
       if (row?.step !== i || row.op !== step.op) throw Error("Missing result for step " + (i + 1) + " · " + title)
       if (row.passed !== true) {
-        const detail =
-          typeof row.error === "string" ? row.error.replaceAll(dir, "draft").slice(0, 1000) : "Outcome did not match."
+        const detail = typeof row.error === "string" ? run.clean(row.error) : "Outcome did not match."
         throw Error("Step " + (i + 1) + " · " + title + " · " + detail)
       }
     }
-    if (result.exitCode !== 0 || !report.ok || !observed.passed || observed.steps.length !== steps.length)
+    if (!run.ok || run.steps.length !== steps.length)
       throw Error("The runtime did not confirm every step.")
     return steps.map((s, i) =>
       [
@@ -138,11 +164,9 @@ export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclarat
         "expect" in s && s.expect && "refusalCode" in s.expect ? s.expect.refusalCode : "Passed",
       ].join(" · "),
     )
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  })
 }
-function sample(type: DraftType, value: string): Schema.Json {
+export function sample(type: DraftType, value: string): Schema.Json {
   if (type.kind === "named" || type.kind === "option")
     return type.kind === "option" && value === "" ? null : sample(type.inner, value)
   if (type.kind === "int" || type.kind === "bool" || type.kind === "record" || type.kind === "list")

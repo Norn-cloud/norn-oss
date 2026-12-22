@@ -1,0 +1,522 @@
+use glyph, IconSmall, IconControl from "./controls.contract"
+use StudioInput, StudioChoice, StudioPress, StudioLink, StudioText, StudioOptions from "./intent.contract"
+use ExpressionDrawer from "./expression.contract"
+
+shape Said
+  en: string
+  ar: string
+
+shape ActionCheck
+  id: string
+  kind: string
+  name: Said
+  requirement: Said
+  reason: Said
+  app: string
+  section: string
+  item: string
+
+shape ActionPart
+  id: string
+  group: string
+  label: Said
+  detail: Said
+
+shape ActionOverview
+  item: string
+  label: string
+  checks: ActionCheck[]
+  parts: ActionPart[]
+
+shape RuleChoice
+  id: string
+  label: string
+  detail: string
+
+shape RuleWord
+  id: string
+  text: string
+  label: string
+  value: string
+  choices: RuleChoice[]
+  literal: string
+  typed: string
+  template: string
+  unit: string
+
+shape RuleLine
+  id: string
+  depth: number
+  lead: string
+  join: RuleWord[]
+  words: RuleWord[]
+  branch: string
+  branches: RuleChoice[]
+  add: RuleChoice[]
+  remove: string
+
+shape RuleAdd
+  id: string
+  label: string
+  choices: RuleChoice[]
+
+shape RuleView
+  key: string
+  kind: string
+  summary: string
+  error: string
+  lines: RuleLine[]
+  adds: RuleAdd[]
+  start: RuleChoice[]
+  refs: string[]
+
+shape RuleSet
+  rules: RuleView[]
+
+shape RuleValue
+  value: string
+  error: string
+
+fn spoken(text: Said, locale: string): string = locale == "ar" ? text.ar : text.en
+
+fn choiceLabel(options: StudioChoice[], value: string, other: string): string = match first(options.filter(o => o.id == value)) { case some(o) => o.label, case none => other }
+
+fn partGroup(id: string): string = id == "guards" ? t("Rule") : id == "bindings" ? t("Record") : id == "inputs" ? t("Input") : id == "writes" ? t("Change") : id == "links" ? t("Link") : id == "ownedRows" ? t("Rows") : id == "timers" ? t("Timer") : id == "transfers" ? t("Transfer") : t("Connector command")
+
+fn partTitle(id: string): string = id == "bindings" ? t("Records") : id == "inputs" ? t("Inputs") : id == "writes" ? t("Changes") : id == "links" ? t("Links") : id == "ownedRows" ? t("Rows") : id == "timers" ? t("Timers") : id == "transfers" ? t("Transfers") : t("Connector commands")
+
+fn checkState(outcome: string, stopped: string, ids: string, id: string): string = outcome == "allowed" ? "passed" : outcome != "blocked" or stopped == "" ? "" : id == stopped ? "stopped" : (match ids.split("|" + stopped + "|").at(0) { case some(prefix) => prefix + "|", case none => "" }).includes("|" + id + "|") ? "passed" : "waiting"
+
+fn entryChoice(word: RuleWord): number = word.literal != "" or word.choices.length > 8 ? -1 : max(0, word.choices.map(o => o.id).indexOf(word.value))
+
+fn choiceName(anchor: string, index: number, first: number): string = index == first ? "rule-entry-" + anchor : `rule-choice-${anchor}-${index}`
+
+component RulePicker
+  props
+    anchor: string
+    word: RuleWord
+    problem: string
+    write: action
+    change: action
+    shut: action
+    busy: bool
+    locale: string
+  state typed = word.typed
+  state term = ""
+  state at = entryChoice(word)
+  derive first = entryChoice(word)
+  derive long = word.choices.length > 8
+  derive entry = "rule-entry-" + anchor
+  derive matches = word.choices.filter(o => (o.label + " " + o.detail).toLowerCase().includes(term.trim().toLowerCase()))
+  action type(value: string)
+    typed = value
+    write(word.template, word.literal, value)
+  action search(value: string)
+    term = value
+    at = -1
+  action choose(id: string)
+    change(id)
+    shut()
+  action finish(pressed: string)
+    if pressed == "Enter"
+      preventDefault()
+      shut()
+  action roam(pressed: string)
+    if pressed == "ArrowDown" and at < matches.length - 1
+      preventDefault()
+      let next = at + 1
+      at = next
+      focus(choiceName(anchor, next, first))
+    else if pressed == "ArrowUp" and at > 0
+      preventDefault()
+      let previous = at - 1
+      at = previous
+      focus(choiceName(anchor, previous, first))
+  view
+    column gap="expression.spacing" min-width=0 max-width="rule.picker" width="100%" box-sizing="border-box" padding="expression.toolbar" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" key=roam tabindex=-1 testId="rule-picker"
+      text word.label font="type.meta" color="ink.muted"
+      if word.literal != ""
+        row gap="expression.toolbar" align-items="center" min-width=0
+          input class=StudioText value=typed input=type key=finish id=entry aria-label=word.label disabled=busy testId="rule-literal" direction=(word.literal == "text" and locale == "ar" ? "rtl" : "ltr") flex=1
+          if word.unit != ""
+            text word.unit font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if typed != word.typed and problem != ""
+          text problem font="type.meta" color="ink.rose" role="status"
+      if long
+        input class=StudioText value=term input=search id=(word.literal == "" ? entry : entry + "-search") aria-label=(t("Find an option") + " · " + word.label) placeholder=t("Find an option") disabled=busy
+      if word.choices.length > 0
+        column min-width=0 max-height="expression.menu" overflow="auto" role="listbox" aria-label=word.label
+          for option, i in matches key=option.id
+            button class=StudioLink role="option" id=choiceName(anchor, i, first) press=choose(option.id) aria-selected=(option.id == word.value) disabled=busy flex-shrink=0 testId=("rule-option-" + option.label)
+              text option.label font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+              if option.detail != ""
+                text option.detail font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+              if option.id == word.value
+                image glyph("checkmark") class=IconControl aria-hidden=true
+          if matches.length == 0
+            text t("No matching options") font="type.meta" color="ink.muted" padding="expression.toolbar" role="status"
+
+component RuleChip
+  props
+    word: RuleWord
+    opened: bool
+    press: action
+    busy: bool
+  view
+    button class=StudioLink id=("rule-word-" + word.id) press=press(word.id) disabled=busy aria-haspopup="listbox" aria-expanded=opened aria-label=(word.label + " · " + word.text + (word.unit == "" ? "" : " " + word.unit)) testId=("rule-word-" + word.id)
+      gap="expression.spacing" min-height="rule.chip" padding-top="action.space" padding-bottom="action.space" padding-inline="rule.chipInset" max-width="100%" border-radius="radius.row" background-color=(opened ? "viz.indigo.soft" : "surface.well")
+      :hover
+        background-color="viz.indigo.soft"
+      :focus-visible
+        outline="2px solid rail.focus" outline-offset=2
+      @media (max-width: 819px)
+        min-height="segment.compact"
+      text (word.text + (word.unit == "" ? "" : " " + word.unit)) font="type.reading" font-weight=500 color="ink.indigo" overflow-wrap="anywhere" min-width=0
+      image glyph("dropdown") class=IconSmall rotate=(opened ? "180deg" : "0deg") color="ink.indigo" aria-hidden=true
+
+component RuleField
+  props
+    field: StudioInput
+    value: string
+    rule: RuleView
+    problem: string
+    typeWord: action
+    lead: string
+    changeValue: action
+    busy: bool
+    locale: string
+  state active = ""
+  state formula = false
+  derive wording = rule.kind == "sentence" or rule.kind == "start" or rule.kind == "value"
+  action toggle(id: string)
+    typeWord(field.index, "", "", "")
+    if active != id
+      focus("rule-entry-" + field.key)
+    active = active == id ? "" : id
+  action typing(template: string, literal: string, text: string)
+    typeWord(field.index, template, literal, text)
+  action shut
+    focus(active == "start" ? "rule-word-c/field" : "rule-word-" + active)
+    active = ""
+  action change(next: string)
+    changeValue(field.index, next)
+  action write(index: number, next: string)
+    changeValue(index, next)
+  action removeLine(next: string)
+    active = ""
+    changeValue(field.index, next)
+  action showFormula
+    active = ""
+    formula = !formula
+  action pressed(name: string)
+    if name == "Escape" and active != ""
+      shut()
+  view
+    column gap="expression.toolbar" min-width=0 direction=(locale == "ar" ? "rtl" : "ltr") key=pressed tabindex=-1 testId=("rule-" + field.key)
+      if formula or !wording
+        if rule.summary != ""
+          row gap="expression.spacing" align-items="baseline" flex-wrap="wrap" min-width=0 testId="rule-summary"
+            text (lead + " " + rule.summary) font="type.reading" color="ink.primary" overflow-wrap="anywhere" min-width=0
+        ExpressionDrawer(field=StudioInput(field, hint=(field.hint.startsWith("!") ? field.hint : "")), value=value, changeValue=write, busy=busy, locale=locale)
+      else if rule.kind == "start"
+        row gap="expression.spacing" align-items="center" flex-wrap="wrap" min-width=0
+          text lead font="type.reading" color="ink.primary" overflow-wrap="anywhere"
+          RuleChip(word=RuleWord(id="start", text=t("choose what to check"), label=t("What to check"), value="", choices=rule.start, literal="", typed="", template="", unit=""), opened=(active == "start"), press=toggle, busy=busy)
+        if active == "start"
+          RulePicker(anchor=field.key, word=RuleWord(id="start", text="", label=t("What to check"), value="", choices=rule.start, literal="", typed="", template="", unit=""), problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+      else
+        for line in rule.lines key=line.id
+          column gap="expression.spacing" min-width=0 padding-inline-start=(line.depth == 0 ? "0" : line.depth == 1 ? "rule.nest" : "rule.nestDeep")
+            row gap="expression.spacing" align-items="center" flex-wrap="wrap" min-width=0
+              if line.id == "c" or line.id == "c.0" or line.id == "v"
+                text lead font="type.reading" color="ink.primary" overflow-wrap="anywhere"
+              for word in line.join key=word.id
+                RuleChip(word=word, opened=(active == word.id), press=toggle, busy=busy)
+              for word in line.words key=word.id
+                if word.label == ""
+                  text word.text font="type.reading" color="ink.primary"
+                else
+                  RuleChip(word=word, opened=(active == word.id), press=toggle, busy=busy)
+              if line.add.length > 0
+                button class=StudioLink id=("rule-word-" + line.id) press=toggle(line.id) disabled=busy aria-haspopup="listbox" aria-expanded=(active == line.id) testId=("rule-add-" + line.id)
+                  image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
+                  text t("Add to this group") font="type.meta" color="ink.muted"
+              if line.branches.length > 0
+                button class=StudioLink id=("rule-word-" + line.id + "/branch") press=toggle(line.id + "/branch") disabled=busy aria-haspopup="listbox" aria-expanded=(active == line.id + "/branch") aria-label=(t("Group with another condition") + " · " + line.branch) title=t("Group with another condition") testId=("rule-branch-" + line.id)
+                  image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
+                  text line.branch font="type.meta" color="ink.muted"
+              if line.remove != ""
+                button class=StudioLink press=removeLine(line.remove) disabled=busy aria-label=(t("Remove condition") + " · " + line.words.map(w => w.text).join(" ")) title=t("Remove condition") testId=("rule-remove-" + line.id)
+                  image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+            for word in line.join.filter(w => w.id == active) key=word.id
+              RulePicker(anchor=field.key, word=word, problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+            for word in line.words.filter(w => w.id == active) key=word.id
+              RulePicker(anchor=field.key, word=word, problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+            if active == line.id
+              RulePicker(anchor=field.key, word=RuleWord(id=line.id, text="", label=t("What to check"), value="", choices=line.add, literal="", typed="", template="", unit=""), problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+            if active == line.id + "/branch"
+              RulePicker(anchor=field.key, word=RuleWord(id=line.id, text="", label=t("What to check"), value="", choices=line.branches, literal="", typed="", template="", unit=""), problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+      if !formula and wording and field.hint.startsWith("!")
+        text field.hint font="type.meta" color="ink.rose" role="status" overflow-wrap="anywhere"
+      row gap="expression.toolbar" align-items="center" flex-wrap="wrap" min-width=0
+        if !formula
+          for entry in rule.adds key=entry.id
+            button class=StudioLink id=("rule-word-add-" + entry.id) press=toggle("add-" + entry.id) disabled=busy aria-haspopup="listbox" aria-expanded=(active == "add-" + entry.id) testId=("rule-add-" + entry.id)
+              image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
+              text entry.label font="type.row" color="ink.primary"
+        if wording
+          button class=StudioLink press=showFormula padding-inline=0 disabled=busy aria-pressed=formula testId=("rule-formula-" + field.key)
+            text (formula ? t("Back to the sentence") : t("Edit as formula")) font="type.meta" color="ink.muted"
+        else if rule.kind == "formula"
+          text t("This rule is written as a formula. A sentence cannot say it exactly.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      for entry in rule.adds.filter(a => active == "add-" + a.id) key=entry.id
+        RulePicker(anchor=field.key, word=RuleWord(id=entry.id, text="", label=t("What to check"), value="", choices=entry.choices, literal="", typed="", template="", unit=""), problem=problem, write=typing, change=change, shut=shut, busy=busy, locale=locale)
+
+component RuleMessage
+  props
+    field: StudioInput
+    message: StudioInput
+    changeValue: action
+    busy: bool
+    locale: string
+  state opened = false
+  derive creating = field.value == "+"
+  action toggle(id: string)
+    if !opened
+      focus("rule-entry-" + field.key)
+    opened = !opened
+  action ignore(template: string, literal: string, text: string)
+    opened = true
+  action shut
+    opened = false
+    focus("rule-word-message")
+  action change(next: string)
+    changeValue(field.index, next)
+  action pressed(name: string)
+    if name == "Escape" and opened
+      shut()
+  view
+    column gap="expression.spacing" min-width=0 key=pressed tabindex=-1
+      row gap="expression.spacing" align-items="center" flex-wrap="wrap" min-width=0
+        text t("and say") font="type.reading" color="ink.primary"
+        RuleChip(word=RuleWord(id="message", text=(creating ? t("a new message") : choiceLabel(field.options, field.value, t("choose a message"))), label=t("Message"), value=field.value, choices=[], literal="", typed="", template="", unit=""), opened=opened, press=toggle, busy=busy)
+      if opened
+        RulePicker(anchor=field.key, word=RuleWord(id="message", text="", label=t("Message"), value=field.value, choices=field.options.map(o => RuleChoice(id=o.id, label=(o.id == "+" ? t("Write a new message") : o.label), detail="")), literal="", typed="", template="", unit=""), problem="", write=ignore, change=change, shut=shut, busy=busy, locale=locale)
+      if creating
+        input class=StudioText value=message.value input=changeValue(message.index) aria-label=t("New message") placeholder=t("What people see when this is refused") disabled=busy testId="studio-field-message" max-width="rule.picker"
+
+component RuleBoard
+  props
+    overview: ActionOverview
+    groups: string[]
+    selected: string
+    fields: StudioInput[]
+    rules: RuleView[]
+    problem: string
+    typeWord: action
+    failure: string
+    editing: bool
+    outcome: string
+    stopped: string
+    busy: bool
+    canSave: bool
+    modified: bool
+    pick: action
+    cancel: action
+    visit: action
+    run: action
+    changeValue: action
+    locale: string
+  state adding = false
+  state at = 0
+  derive ordered = groups.filter(g => g == "guards").concat(groups.filter(g => g != "guards"))
+  derive guards = overview.item + "/guards/"
+  derive creating = selected == guards + "+"
+  derive fresh = creating and overview.checks.filter(c => c.id == stopped).length == 0 ? [stopped] : []
+  derive ids = "|" + overview.checks.filter(c => c.kind != "always").map(c => c.id).concat(fresh).concat(overview.checks.filter(c => c.kind == "always").map(c => c.id)).join("|") + "|"
+  action toggleAdd
+    if !adding
+      at = 0
+      focus("action-add-0")
+    adding = !adding
+  action add(id: string)
+    adding = false
+    pick(overview.item + "/" + id + "/+")
+  action pressed(name: string)
+    if name == "Escape" and adding
+      adding = false
+      focus("action-add")
+    else if name == "ArrowDown" and adding and at < ordered.length - 1
+      let next = at + 1
+      at = next
+      focus(`action-add-${next}`)
+    else if name == "ArrowUp" and adding and at > 0
+      let previous = at - 1
+      at = previous
+      focus(`action-add-${previous}`)
+  view
+    column gap=0 min-width=0 testId="model-declarations" direction=(locale == "ar" ? "rtl" : "ltr")
+      column padding-top="rule.block" padding-bottom="rule.block" padding-inline="action.inset" gap="expression.toolbar" flex-shrink=0 min-width=0 key=pressed tabindex=-1
+        row gap="expression.toolbar" align-items="center" min-width=0
+          text overview.label font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+          button class=StudioPress id="action-add" press=toggleAdd disabled=busy aria-haspopup="menu" aria-expanded=adding testId="action-add"
+            image glyph("plus") class=IconControl aria-hidden=true
+            text t("Add")
+        if adding
+          column align-self="flex-end" min-width=0 width="100%" max-width="expression.menu" padding="action.space" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" role="menu" aria-label=t("Add")
+            for id, i in ordered key=id
+              button class=StudioLink role="menuitem" press=add(id) disabled=busy id=`action-add-${i}` testId=("studio-member-" + overview.item + "/" + id + "/+")
+                text partGroup(id) font="type.row" color="ink.primary"
+      column min-width=0 role="table" aria-label=t("Checks")
+        row padding-top="expression.toolbar" padding-bottom="expression.toolbar" padding-inline="action.inset" gap="rule.column" background-color="surface.well" role="row"
+          @media (max-width: 819px)
+            display="none"
+          text t("Check") font="type.meta" color="ink.muted" width="24%" role="columnheader"
+          text t("Requirement") font="type.meta" color="ink.muted" flex=3 min-width=0 role="columnheader"
+          text t("If refused") font="type.meta" color="ink.muted" flex=2 min-width=0 role="columnheader"
+        for check in overview.checks.filter(c => c.kind != "always") key=check.id
+          if editing and selected == check.item
+            RuleEdit(label=overview.label, fields=fields, rules=rules, problem=problem, typeWord=typeWord, failure=failure, busy=busy, canSave=canSave, modified=modified, creating=false, shut=cancel, run=run, changeValue=changeValue, locale=locale)
+          else
+            CheckRow(check=check, mark=checkState(outcome, stopped, ids, check.id), busy=busy, visit=visit, locale=locale)
+        if creating
+          RuleEdit(label=overview.label, fields=fields, rules=rules, problem=problem, typeWord=typeWord, failure=failure, busy=busy, canSave=canSave, modified=modified, creating=true, shut=cancel, run=run, changeValue=changeValue, locale=locale)
+        for check in overview.checks.filter(c => c.kind == "always") key=check.id
+          CheckRow(check=check, mark=checkState(outcome, stopped, ids, check.id), busy=busy, visit=visit, locale=locale)
+      for group in groups.filter(g => overview.parts.filter(p => p.group == g).length > 0) key=group
+        column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+          text partTitle(group) font="type.meta" color="ink.muted" padding-inline="action.inset" padding-top="rule.block" padding-bottom="action.space" role="heading" aria-level=3
+          for part in overview.parts.filter(p => p.group == group) key=part.id
+            button class=StudioLink press=pick(part.id) disabled=busy aria-pressed=(selected == part.id or selected.startsWith(part.id + "/type")) testId=("studio-member-" + part.id)
+              padding-inline="action.inset" border-radius=0 flex-shrink=0 gap="rule.column" background-color=(selected == part.id or selected.startsWith(part.id + "/type") ? "surface.well" : "transparent")
+              :hover
+                background-color="fill.hover"
+              @media (max-width: 819px)
+                flex-wrap="wrap" gap="action.space"
+              text spoken(part.label, locale) font="type.row" color="ink.primary" width="40%" overflow-wrap="anywhere"
+                @media (max-width: 819px)
+                  width="100%"
+              text spoken(part.detail, locale) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+
+component CheckRow
+  props
+    check: ActionCheck
+    mark: string
+    busy: bool
+    visit: action
+    locale: string
+  view
+    button class=StudioLink role="row" press=visit(check.app, check.section, check.item) disabled=busy testId=("studio-member-" + check.item) aria-label=(spoken(check.name, locale) + " · " + spoken(check.requirement, locale) + " · " + spoken(check.reason, locale) + " · " + t("Edit"))
+      padding-top="rule.block" padding-bottom="rule.block" padding-inline="action.inset" gap="rule.column" border-radius=0 align-items="flex-start" flex-shrink=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+      background-color=(mark == "stopped" ? "viz.amber.soft" : "transparent")
+      :hover
+        background-color="fill.hover"
+      @media (max-width: 819px)
+        flex-direction="column" gap="action.space"
+      column width="24%" gap="action.space" min-width=0 role="cell"
+        @media (max-width: 819px)
+          width="100%"
+        text spoken(check.name, locale) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+        if mark != ""
+          row gap="expression.spacing" align-items="center"
+            image glyph(mark == "passed" ? "checkmark" : mark == "stopped" ? "close" : "dropdown") class=IconSmall color=(mark == "passed" ? "viz.emerald" : mark == "stopped" ? "viz.amber" : "ink.muted") aria-hidden=true
+            text (mark == "passed" ? t("Passed") : mark == "stopped" ? t("Refused here") : t("Not reached")) font="type.meta" color=(mark == "stopped" ? "ink.amber" : "ink.muted")
+      text spoken(check.requirement, locale) font="type.row" color="ink.primary" flex=3 min-width=0 overflow-wrap="anywhere" role="cell"
+        @media (max-width: 819px)
+          flex="none"
+      text spoken(check.reason, locale) font="type.row" color="ink.muted" flex=2 min-width=0 overflow-wrap="anywhere" role="cell"
+        @media (max-width: 819px)
+          flex="none"
+
+component RuleEdit
+  props
+    label: string
+    fields: StudioInput[]
+    rules: RuleView[]
+    problem: string
+    typeWord: action
+    failure: string
+    busy: bool
+    canSave: bool
+    modified: bool
+    creating: bool
+    shut: action
+    run: action
+    changeValue: action
+    locale: string
+  derive chosen = match first(fields.filter(f => f.key == "refusal")) { case some(f) => f.value, case none => "" }
+  view
+    column gap="rule.block" min-width=0 padding-top="rule.block" padding-bottom="rule.block" padding-inline="action.inset" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" background-color="surface.raised" testId="rule-editor" id="rule-editing" tabindex=-1 outline="none" role="group" aria-label=t("Edit rule")
+      column gap="expression.toolbar" min-width=0
+        for field in fields.filter(f => f.key == "condition") key=field.key
+          for rule in rules.filter(r => r.key == field.key) key=rule.key
+            RuleField(field=StudioInput(field, label=t("Formula"), hint=(failure == "" ? field.hint : "! " + failure)), value=field.value, rule=rule, problem=problem, typeWord=typeWord, lead=(t("Refuse") + " " + label + " " + t("when")), changeValue=changeValue, busy=busy, locale=locale)
+        for field in fields.filter(f => f.key == "refusal") key=field.key
+          for note in fields.filter(f => f.key == "message") key=note.key
+            RuleMessage(field=field, message=note, changeValue=changeValue, busy=busy, locale=locale)
+        for field in fields.filter(f => f.key.startsWith(chosen + ".")) key=field.key
+          for rule in rules.filter(r => r.key == field.key) key=rule.key
+            RuleField(field=field, value=field.value, rule=rule, problem=problem, typeWord=typeWord, lead=(t("with") + " " + field.key.split(".").slice(1).join(" ") + ":"), changeValue=changeValue, busy=busy, locale=locale)
+      row gap="expression.toolbar" align-items="center" flex-wrap="wrap"
+        button class=StudioPress press=run("save") disabled=(busy or !canSave or !modified) background-color="action.fill" color="action.text" testId="studio-action-save"
+          text t("Save rule")
+        button class=StudioLink press=shut disabled=busy testId="rule-close"
+          text (modified ? t("Cancel") : t("Close")) color="ink.muted"
+        view flex=1
+        if !creating
+          button class=StudioLink press=run("remove") disabled=busy testId="studio-action-remove"
+            text t("Remove rule") color="ink.rose"
+
+component TryPanel
+  props
+    overview: ActionOverview
+    fields: StudioInput[]
+    used: string[]
+    outcome: string
+    stopped: string
+    detail: string
+    problem: string
+    primary: bool
+    enabled: bool
+    busy: bool
+    running: bool
+    run: action
+    changeValue: action
+    locale: string
+  derive check = first(overview.checks.filter(c => c.id == stopped))
+  derive shown = fields.filter(f => f.key == "try.actor" or used.includes(f.key))
+  view
+    column gap="rule.block" min-width=0 testId="rule-try"
+      column gap="action.space"
+        text t("Try it") font="type.stat" role="heading" aria-level=2
+        text t("Runs the real checks on a sample record. Nothing is saved.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      for field in shown key=field.key
+        column gap="expression.spacing" min-width=0
+          text (field.key == "try.actor" ? t("Person") : field.label) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+          if field.options.length > 0
+            StudioOptions(field=StudioInput(field, options=field.options.map(o => StudioChoice(o, label=(o.id == "studio_visitor" ? t("Someone with no role") : o.id == "true" ? t("Yes") : o.id == "false" ? t("No") : o.id == "" ? t("Empty") : o.label)))), value=field.value, changeValue=changeValue, busy=busy, inspector=true, direct=false, locale=locale, describedBy="")
+          else
+            input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label placeholder=field.hint disabled=busy testId=("studio-field-" + field.key)
+      button class=StudioPress press=run("try") disabled=(busy or !enabled) align-self="flex-start" background-color=(primary ? "action.fill" : "surface.island") color=(primary ? "action.text" : "ink.primary") testId="studio-action-try"
+        text (running ? t("Trying…") : t("Try it"))
+      column gap="action.space" min-width=0 role="status" testId="rule-outcome"
+        if problem != ""
+          text problem font="type.row" color="ink.rose" overflow-wrap="anywhere"
+        else if outcome != ""
+          row gap="expression.spacing" align-items="center"
+            image glyph(outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(outcome == "allowed" ? "viz.emerald" : "viz.amber") aria-hidden=true
+            text (outcome == "allowed" ? t("Allowed") : outcome == "earlier" ? t("This record cannot exist") : t("Refused")) font="type.stat" color="ink.primary"
+          match check
+            case some(found)
+              text (outcome == "earlier" ? spoken(found.requirement, locale) : spoken(found.reason, locale)) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+              if outcome == "blocked"
+                text (spoken(found.name, locale) + " · " + spoken(found.requirement, locale)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            case none
+              if outcome == "allowed"
+                text t("Every check passed.") font="type.row" color="ink.muted"
+              else if stopped != ""
+                text t("The rule you are writing decided this.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              else if outcome == "earlier"
+                text t("The sample values break a rule that must always hold.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              else
+                text (detail == "" ? t("The action was refused before its checks ran.") : detail) font="type.row" color="ink.muted" overflow-wrap="anywhere"

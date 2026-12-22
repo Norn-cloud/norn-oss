@@ -277,7 +277,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   else if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
   else if (section === "releases") releases(f,ctx,host)
-  else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
+  else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (selectedDomain && (section === "security" || section === "separation" || section === "markings"))

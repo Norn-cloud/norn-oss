@@ -108,6 +108,13 @@ theme
   action.inset: length = 18px
   action.space: length = 4px
   expression.menu: length = 224px
+  rule.block: length = 12px
+  rule.chip: length = 30px
+  rule.chipInset: length = 9px
+  rule.column: length = 14px
+  rule.nest: length = 22px
+  rule.nestDeep: length = 44px
+  rule.picker: length = 380px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

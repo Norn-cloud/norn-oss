@@ -107,6 +107,10 @@ function optionLabel(section: string, key: string, id: string, value: string) {
     if ((key === "target" && !id) || key === "expect") return translate(value)
   } else if (section === "declarations") {
     if (key === "type") return parts(value)
+    if (key === "try.actor") {
+      const [person = "", ...roles] = id.includes(":") ? ["", value] : value.split(" · ")
+      return [person, ...roles.map((role) => role.split(", ").map(translate).join("، "))].filter(Boolean).join(" · ")
+    }
     if (["mode", "operation", "replay"].includes(key) || (key === "status" && id === value) || id === "@id")
       return translate(value)
   }
@@ -215,11 +219,11 @@ export function localizeOutcome(result: Outcome, locale: string, section: string
   return {
     ...result,
     message: translate(result.message),
-    lines: result.lines.map((line) =>
+    lines: result.lines.map((line) => translate(
       line
         .replace(/^(\d+ · )(advance_clock|reveal|get_object)( · )/, (_, n, op, sep) => n + translate(op) + sep)
         .replace(/ · Passed$/, " · " + translate("Passed")),
-    ),
+    )),
     checks: result.checks.map((check) => ({ ...check, tag: translate(check.tag) })),
   }
 }

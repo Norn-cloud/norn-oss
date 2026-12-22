@@ -60,11 +60,16 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   assert.equal(checked.stamp, before.stamp)
   assert.equal(checked.fields.find((f) => f.key === "condition")?.value, "(inspection.score < 60)")
   assert.equal(checked.actionOverview?.label, "Review inspection")
-  assert.match(checked.actionOverview?.arabic ?? "", /محرّر/)
-  assert.match(
-    checked.actionOverview?.english ?? "",
-    /Available to Editor \(member\)\..*Inspection in open.*creates Finding.*inspection score is below 60/,
+  assert.deepEqual(
+    checked.actionOverview?.checks.map((c) => [c.id, c.requirement.en, c.reason.en]),
+    [
+      ["who", "Editor", "Not allowed"],
+      ["stage:inspection", "Inspection is in Open", "Wrong stage"],
+      ["guard:0", "Refused when score is below 60", "Score below minimum"],
+      ["law:Inspection:within_range", "Inspection: score is at least 0", "Not saved"],
+    ],
   )
+  assert.equal(checked.actionOverview?.checks[0]?.requirement.ar, "محرّر")
   assert.equal(checked.fields.find((f) => f.key === "refusal")?.options[0]?.label, "Score below minimum")
   assert.deepEqual(
     checked.starters?.filter((r) => r.tag === "section").map((r) => r.detail),

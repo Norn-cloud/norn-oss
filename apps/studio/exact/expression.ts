@@ -1,8 +1,9 @@
 import type { DraftType } from "./studio-schema.ts"
+import type { RuleName } from "./rule-sentence.ts"
 
 export type Expression = { op: string; args: ExpressionArg[]; type?: DraftType["kind"] }
 export type ExpressionArg = Expression | string | number | boolean | null | ExpressionArg[]
-export type ExpressionScope = Record<string, { type: DraftType; source: string }>
+export type ExpressionScope = Record<string, { type: DraftType; source: string; name?: RuleName }>
 export class ExpressionError extends Error {
   constructor(
     message: string,

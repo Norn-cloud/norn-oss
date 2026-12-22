@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { actionSummary } from "./studio-action-overview.ts"
-import { actionSpec, actionSource } from "./studio-actions.ts"
+import { actionOverview } from "./studio-action-overview.ts"
+import { actionScope, actionSpec, actionSource } from "./studio-actions.ts"
 import type { DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import { projectOf } from "./studio-ontology.ts"
 import { definitionsDir, typedAccess } from "../test/typed-access-fixture.ts"
@@ -134,10 +134,12 @@ describe("action declarations", () => {
         { id: "observer", label: "Observer" },
         { id: "outsider", label: "Outsider" },
       )
-      const summary = actionSummary(project, definitionsDir, draft, actionSpec(approve), approve.id, false)
-      expect(summary).toContain("Available to Observer (member), Quality reviewer.")
-      expect(summary).toContain("a different person from Opened by")
-      expect(summary).toContain("Initial reviewer, Witness on Request")
+      const checks = actionOverview(project, definitionsDir, draft, actionSpec(approve), approve, actionScope(draft, actionSpec(approve))).checks
+      expect(checks[0]?.requirement.en).toBe("Observer, Quality reviewer")
+      expect(checks.filter((check) => check.kind === "people").map((check) => check.requirement.en)).toEqual([
+        "A different person from initial reviewer, witness",
+        "A different person from opened by",
+      ])
     }
   }, 60_000)
   test("the overview of a typed action lists its policy members and a conditional grantee from the compiled relation", () => {
@@ -145,11 +147,10 @@ describe("action declarations", () => {
     const draft = project.domains![0]!
     const approve = draft.declarations.find((item) => item.id === "approve")!
     const ship = draft.declarations.find((item) => item.id === "ship")!
-    expect(actionSummary(project, definitionsDir, draft, actionSpec(approve), "approve", false))
-      .toStartWith("Available to Clerk (member), Auditor when code = open.")
-    expect(actionSummary(project, definitionsDir, draft, actionSpec(ship), "ship", false)).toStartWith("Available to Clerk (member).")
-    expect(actionSummary(project, definitionsDir, draft, actionSpec(approve), "approve", true))
-      .toStartWith("متاح لـ Clerk (عضو)، Auditor عندما code = open.")
+    const who = (decl: typeof approve) =>
+      actionOverview(project, definitionsDir, draft, actionSpec(decl), decl, actionScope(draft, actionSpec(decl))).checks[0]!.requirement
+    expect(who(approve)).toEqual({ en: "Clerk, Auditor when code is Open", ar: "Clerk، Auditor عندما Code يساوي Open" })
+    expect(who(ship).en).toBe("Clerk")
   }, 60_000)
   test("lowers refusal with stable code and supported status", () => {
     expect(
