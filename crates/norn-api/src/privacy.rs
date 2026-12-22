@@ -6,7 +6,7 @@ pub(crate) mod row_visibility;
 
 pub use disclosure::{
     DisclosedDocument, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
-    DisclosedQueriedObject, serialize_disclosed,
+    DisclosedQueriedObject, DisclosedShownRecord, serialize_disclosed,
 };
 
 use std::collections::BTreeMap;

@@ -52,6 +52,9 @@ mod owned;
 #[path = "v2_transitions.rs"]
 mod transitions;
 
+#[path = "v2_seen.rs"]
+pub mod seen;
+
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
@@ -572,6 +575,27 @@ where
         && mandate::count_status(basis, decl, &bound).is_none()
     {
         return Err(denied(String::new()));
+    }
+    if call.seen != seen::SeenRecords::NotGiven {
+        authorize(&record).map_err(denied)?;
+        let action_rules = writes
+            .iter()
+            .chain(guards.iter().flat_map(|(_, rule, payload)| {
+                std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
+            }))
+            .chain(admitted_clauses.rules());
+        let effect_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
+        let written_fields = decl
+            .writes
+            .iter()
+            .map(|write| (write.binding.as_str(), write.property.as_str()));
+        let counted = seen::Counted::new(
+            written_fields.chain(admitted_clauses.counted_fields()),
+            action_rules
+                .flat_map(|rule| rule.reads.keys())
+                .chain(&effect_paths),
+        );
+        seen::unchanged(&call.seen, ids, &bound, &counted)?;
     }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl

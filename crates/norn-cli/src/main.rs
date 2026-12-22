@@ -9,6 +9,7 @@ mod check_grades;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
+mod companion_file;
 mod explain;
 mod explain_support;
 mod introspect;

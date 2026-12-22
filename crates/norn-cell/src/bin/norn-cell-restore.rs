@@ -46,6 +46,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                     Path::new(staging),
                     through,
                     options,
+                    None,
                 ))
                 .map_err(|error| error.to_string())?;
             Ok(json!({

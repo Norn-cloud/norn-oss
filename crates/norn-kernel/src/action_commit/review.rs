@@ -360,6 +360,7 @@ fn refusal<X>(error: ActionRefusal<X>) -> Finding {
         ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::TargetNotFound
         | ActionRefusal::PermissionDenied { .. }
         | ActionRefusal::IdempotencyConflict { .. }

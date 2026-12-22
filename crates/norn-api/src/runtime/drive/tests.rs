@@ -649,6 +649,7 @@ fn restored_pending_release_keeps_its_source_binding_and_dispatch_fence() -> Tes
         &restored,
         &fixture.path("staging"),
         None,
+        false,
     )?;
     assert_eq!(report["restored"]["fencedCommands"], 1);
     require_pack_seal_on_ordinary_reopen(&restored)?;

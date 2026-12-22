@@ -204,6 +204,7 @@ pub async fn restore_with_source_identity(
         scope,
         &expected,
         norn_cell::StoreOptions::default(),
+        norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
     )
     .await
 }

@@ -1312,6 +1312,14 @@ fn check_refusals<'a>(
             }
         }
         match object.get("code").and_then(Value::as_str) {
+            Some(norn_ir::v2::refusal::SEEN_CHANGED) => site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/code"),
+                format!(
+                    "refusal code {:?} is reserved",
+                    norn_ir::v2::refusal::SEEN_CHANGED
+                ),
+            ),
             Some(code) if !code.trim().is_empty() && code.trim() == code => {
                 let key = (crate::entity_scopes::scope_key(&artifact.scope), code);
                 if owners.insert(key, item).is_some_and(|prior| prior != item) {

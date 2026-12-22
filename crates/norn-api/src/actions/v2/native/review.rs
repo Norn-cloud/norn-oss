@@ -133,7 +133,7 @@ fn review<E: SqlEngine>(
     })?;
     let (artifact, action) = retained.actions.get(action_id).ok_or_else(not_found)?;
     readable(host, &cell, access, &subject, &request.evidence, true)?;
-    let msg = super::request(action_id, r#"{"ids":{}}"#, true)?;
+    let msg = super::unmarked(super::request(action_id, r#"{"ids":{}}"#, true)?)?;
     let mut call = super::build_call(host, artifact, action, msg, subject, now);
     call.input.clear();
     let model = cell.owner().model().clone();

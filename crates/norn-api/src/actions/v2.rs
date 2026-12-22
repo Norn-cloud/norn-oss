@@ -82,6 +82,10 @@ pub struct Mount {
     receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
+pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
+    getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
+}
+
 pub(crate) fn bind_receipt_key<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<(), crate::refusal::Refusal> {
@@ -90,9 +94,7 @@ pub(crate) fn bind_receipt_key<E: SqlEngine>(
     let key = host
         .cell()?
         .owner()
-        .receipt_handle_key(|bytes| {
-            getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
-        })
+        .receipt_handle_key(|bytes| entropy(bytes))
         .map_err(Refusal::host)?;
     mount.receipt_key = Some(key);
     Ok(())
@@ -110,6 +112,13 @@ impl Mount {
         {
             self.scenario = None;
         }
+    }
+
+    pub(crate) fn seen_secret(&mut self) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
+        if self.pinned.is_some() {
+            return Ok(None);
+        }
+        self.receipt_handle_key().map(Some)
     }
 
     fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
@@ -600,6 +609,8 @@ struct Body {
     input: RuntimeObject,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    seen: Option<BTreeMap<String, String>>,
 }
 
 fn handle_key(key: &SigningKey) -> [u8; 32] {
@@ -1172,6 +1183,16 @@ impl HostedCell {
 }
 
 fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<RefusalV2>> {
+    asked(action_id, verb, body)?.unmarked().ok_or_else(|| {
+        refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is not accepted here",
+        )
+    })
+}
+
+fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<RefusalV2>> {
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(refusal(
             "action.body_too_large",
@@ -1208,12 +1229,22 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
         }
         (key, _) => key.unwrap_or_default(),
     };
-    Ok(ActionMsg {
+    if let Some(seen) = &body.seen
+        && (!verb.is_empty() || seen.keys().any(|name| !body.ids.contains_key(name)))
+    {
+        return Err(refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is sent with a save, for records named in ids",
+        ));
+    }
+    let msg = ActionMsg {
         action_id: action_id.to_owned(),
         ids: body.ids,
         input: body.input,
         idempotency_key,
-    })
+    };
+    Ok(native::Asked::new(msg, body.seen))
 }
 
 fn receipt_unavailable() -> Box<RefusalV2> {

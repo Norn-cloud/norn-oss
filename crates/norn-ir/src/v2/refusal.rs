@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+pub const SEEN_CHANGED: &str = "action.seen_changed";
+
 pub const MAX_REFUSAL_MESSAGE_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

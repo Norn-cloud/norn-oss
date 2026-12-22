@@ -26,6 +26,9 @@ pub(crate) use optional_fields::{ExportInitialModelRef, is_legacy_storage_versio
 
 pub const EXPORT_FORMAT: &str = "norn.cell.export/5";
 pub const MANIFEST_PATH: &str = "manifest.json";
+pub const OMITTED_PATH: &str = "omitted.json";
+pub const OMITTED: &[&str] = &["actionSight"];
+const OMITTED_FORMAT: &str = "norn.cell.export.omitted/1";
 
 macro_rules! export_dto {
     ($( $(#[derive($($extra:path),*)])? pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? } )*) => {$(
@@ -402,6 +405,7 @@ pub struct StorageExporter<S> {
     storage: S,
     head: Option<ExportManifest>,
     staged: Option<(ExportManifest, u64)>,
+    omitted_stated: bool,
 }
 
 impl<S> std::fmt::Debug for StorageExporter<S> {
@@ -420,6 +424,7 @@ impl<S> StorageExporter<S> {
             storage,
             head: None,
             staged: None,
+            omitted_stated: false,
         }
     }
     #[must_use]
@@ -544,6 +549,20 @@ impl<S: ExportStorage> StorageExporter<S> {
         Ok(record)
     }
 
+    async fn state_omitted(&mut self) -> Result<(), ExportError> {
+        if !self.omitted_stated {
+            let stated = serde_json::json!({"format": OMITTED_FORMAT, "omitted": OMITTED});
+            let bytes = canonical_json(&stated)?.into_bytes();
+            let _created = self
+                .storage
+                .put(OMITTED_PATH, bytes, true)
+                .await
+                .map_err(ExportError::Storage)?;
+            self.omitted_stated = true;
+        }
+        Ok(())
+    }
+
     pub async fn append(&mut self, record: &ExportRecord) -> Result<ExportManifest, ExportError> {
         let published_head = match &self.head {
             Some(head) => head.clone(),
@@ -581,6 +600,7 @@ impl<S: ExportStorage> StorageExporter<S> {
                 ));
             }
         }
+        self.state_omitted().await?;
         if let Some(end) = next_pending {
             self.staged = Some((next, end));
             return Ok(published_head);
@@ -664,6 +684,30 @@ impl StorageExporter<NativeExportStorage> {
             .map_err(|e| ExportError::Storage(e.to_string()))?
             .with_fsync(true);
         Ok(Self::new(Arc::new(storage)))
+    }
+}
+
+#[cfg(feature = "native")]
+pub(crate) async fn create_beside(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| ObjectPath::from(*name).as_ref() == *name)
+        .ok_or_else(|| "the file name has characters it can't keep".to_owned())?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let storage = LocalFileSystem::new_with_prefix(parent)
+        .map_err(|error| error.to_string())?
+        .with_fsync(true);
+    let storage = NativeExportStorage {
+        storage: Arc::new(storage),
+    };
+    if storage.put(name, bytes, true).await? {
+        Ok(())
+    } else {
+        Err("it already exists".to_owned())
     }
 }
 

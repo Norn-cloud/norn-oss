@@ -492,6 +492,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(now);
         let model = f.cell.owner().model().clone();
@@ -811,6 +812,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(call.turn.now);
         commit_action(

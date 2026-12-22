@@ -110,6 +110,7 @@ fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> ActionCall<
             world: World::Main,
             consumes: None,
         },
+        seen: norn_kernel::SeenRecords::NotGiven,
     }
 }
 
