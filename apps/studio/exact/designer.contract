@@ -912,14 +912,14 @@ component Designer
                               image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
                               text t("Back") font="type.row" color="ink.muted"
                           if !formOpen
-                            row align-items="center" gap="space.md" min-width=0
-                              column flex=1 min-width=0 gap=4
-                                text modelTerm(modelHeading(panel.heading)) font="type.stat" role="heading" aria-level=1 overflow-wrap="anywhere"
-                                if panel.description != ""
-                                  text modelHint(panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                              if panel.controls.filter(c => c.id == "save").length > 0
-                                button class=StudioPress press=toggleModelForm disabled=busy testId="model-properties" flex-shrink=0
-                                  text t("Properties")
+                            column min-width=0 gap=4
+                              row align-items="center" gap="space.md" min-width=0
+                                text modelTerm(modelHeading(panel.heading)) font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
+                                if panel.controls.filter(c => c.id == "save").length > 0
+                                  button class=StudioPress press=toggleModelForm disabled=busy testId="model-properties" flex-shrink=0
+                                    text t("Properties")
+                              if panel.description != ""
+                                text modelHint(panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                             ModelGroups(items=panel.starters.filter(m => m.tag != "Properties"), selected=panel.item, busy=busy, pick=pickItem)
                         else if ontology and !wideModel and panel.starters.length > 0 and (!compact or modelPane == "members")
                           match panel.actionOverview

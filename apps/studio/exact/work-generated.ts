@@ -601,7 +601,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
-        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
+        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." }[emptyCode] }
     },
   }
 }

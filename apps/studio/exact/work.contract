@@ -291,7 +291,7 @@ fn noticeText(m: string, now: string, was: string): string = was != "" and m == 
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn activityGap(state: string): string = state == "protected" ? t("History can’t be shown for this record. It has protected fields, and history isn’t available for records that have them. The current values are on the Overview tab.") : state == "denied" ? t("Your access doesn’t include this record’s history. Ask a workspace admin if you need it.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")
 fn resultText(r: WorkResult): string = r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
-fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet.") : fallback
+fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, receipt=""))
 
@@ -981,6 +981,7 @@ component WorkBoard
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
+  derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
   derive shownView = selected == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
@@ -1249,7 +1250,8 @@ component WorkBoard
                   view class=Rule
                 if board.rows.length == 0
                   column gap="space.lg" padding=20 align-items="flex-start"
-                    text (board.incomplete ? t("No matching records are visible in this partial result.") : startHere and !compact ? t("No records yet.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
+                    if compact or !vacant
+                      text (board.incomplete ? t("No matching records are visible in this partial result.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
                     if board.all > 0
                       button class=WorkButton press=chooseFilter("all")
                         text t("Show all records")
@@ -1288,7 +1290,7 @@ component WorkBoard
           else if board.available and (!compact or showPane)
             scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
               column class=WorkCanvas
-                if mode != "create" and (!startHere or mode == "import")
+                if mode != "create" and !vacant
                   row align-items="center" gap="space.lg"
                     text (mode == "import" or autoImport ? board.sampleImport ? t("Import sample records") : t("Import records") : t("Queue overview")) font="type.stat" role="heading" aria-level=2 flex=1
                     if mode != "" and !autoImport
@@ -1304,19 +1306,17 @@ component WorkBoard
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
                         text t("Back to queue")
-                else if startHere
-                  for offer in board.offers key=offer.id
-                    column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
-                      row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
-                        image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
-                      column gap=7
-                        if compact
-                          text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
-                        text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                else if vacant
+                  column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
+                    row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
+                      image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
+                    text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere" role="status"
+                    if startHere
                       row gap=9 align-items="center" flex-wrap="wrap"
-                        button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                          image glyph("plus") class=IconControl aria-hidden=true
-                          text offer.label overflow-wrap="anywhere"
+                        for offer in board.offers key=offer.id
+                          button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
+                            image glyph("plus") class=IconControl aria-hidden=true
+                            text offer.label overflow-wrap="anywhere"
                         if board.imports
                           button class=WorkButton press=pane("import")
                             image glyph("document") class=IconControl aria-hidden=true

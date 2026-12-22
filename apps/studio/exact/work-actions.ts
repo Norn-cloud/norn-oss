@@ -141,7 +141,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const reason = !work.active.versionedReveal && row.reveals?.length
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
   const initials = recordInitials(title)
-  const reference = row.coded || id === title ? "" : id
+  const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }

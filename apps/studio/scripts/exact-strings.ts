@@ -1522,6 +1522,7 @@ export const messages = {
   "Nothing needs your attention here.": "لا شيء يحتاج إلى انتباهك هنا.",
   "No records yet. Record the first one.": "لا توجد سجلات بعد. سجّل أول سجل.",
   "No records yet.": "لا توجد سجلات بعد.",
+  "No records yet. They appear here when someone adds them.": "لا توجد سجلات بعد. ستظهر هنا عندما يضيفها أحد.",
   "Dismiss message": "إخفاء الرسالة",
   "Records unavailable": "السجلات غير متاحة",
   "These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.": "تعذّرت قراءة هذه السجلات، لذا لا يُعرض شيء منها. أعد التحميل للمحاولة مرة أخرى. وإذا تكرر ذلك، فاطلب من مسؤول مساحة العمل فحص التطبيق.",
