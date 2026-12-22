@@ -861,6 +861,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   return {
     id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
     reads: referenced, actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
+    refusalWritten: code => used.some(action => action.refusals.some(item => item.code === code && item.message)),
     refusalMessage: code => {
       const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)
       if (!refusal || refusal.message) return refusal?.message
@@ -983,6 +984,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
     adapter: { ...adapter, reads: [...adapter.reads ?? [], ...generated.reads ?? []], actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
       refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
+      refusalWritten: code => !!adapter.refusalMessage?.(code) || !!generated.refusalWritten?.(code),
       async load(context) {
         const reads = new Map<string, Promise<CellRow[]>>()
         const shared: WorkContext = { ...context, read: type => {

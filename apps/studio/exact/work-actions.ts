@@ -60,7 +60,7 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
 function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command) {
   const answer = refused(result, adapter)
   const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  return limit ? { ...answer, limit } : answer
+  return !limit ? answer : limit.kind.endsWith("-held") && adapter.refusalWritten?.(result.code) === false ? { ...answer, message: "", limit } : { ...answer, limit }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
