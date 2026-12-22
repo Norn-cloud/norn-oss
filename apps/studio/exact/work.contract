@@ -1624,15 +1624,13 @@ component WorkFactLine
 component WorkFacts
   props
     other: WorkDatum[]
-    explain: action
   view
     if other.length > 0
       column gap="space.lg"
         text t("Record details") font="type.strong" role="heading" aria-level=2
         for fact in other key=fact.id
           WorkFactLine(label=fact.label)
-            OriginValue(label=(fact.label + ": " + fact.value), press=explain(fact.id), tid=`origin-of-${fact.id}`)
-              text fact.value font="type.row" color="ink.primary" min-width=0 font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+            text fact.value font="type.row" color="ink.primary" flex=1 min-width=0 font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
 style WorkHighlightBox
   flex="1 1 152px" min-width=112 max-width="100%" gap="space.sm" padding="16px 18px" border-radius="radius.well" box-sizing="border-box" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
@@ -1670,7 +1668,13 @@ component WorkSummary
         view width=3 border-radius="radius.mark" background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
         text (record.waiting != "" ? record.waiting + " · " + t("Needs a different person.") : record.reason) font="type.row" overflow-wrap="anywhere" flex=1
     WorkBlocks(blocks=blocks)
-    WorkFacts(other=other, explain=explain)
+    if other.length > 0
+      column gap="space.lg"
+        text t("Record details") font="type.strong" role="heading" aria-level=2
+        for fact in other key=fact.id
+          WorkFactLine(label=fact.label)
+            OriginValue(label=(fact.label + ": " + fact.value), press=explain(fact.id), tid=`origin-of-${fact.id}`)
+              text fact.value font="type.row" color="ink.primary" min-width=0 font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
     FilePreviews(files=record.files, label=t("Files"), tid="record-files")
     if record.history.length > 0
       column gap=10
