@@ -54,10 +54,24 @@ test("an address opened by one person never opens for the next", () => {
   const app = read("app.contract")
   expect(app).toContain('state routeOwner = "" persist window')
   expect(app).toContain('derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner')
-  expect(app).toContain("derive painted = mounted and !foreignRoute")
+  expect(app).toContain("derive painted = mounted and !foreignRoute and !clearing")
   const claim = /^  action claimRoute\n([\s\S]*?)^  task /m.exec(app)![1]!
   expect(claim).toContain('if routeOwner != ""\n      clearLostWorkspace()\n      resetSessionView()')
   expect(/^  action clearLostWorkspace\n([\s\S]*?)^  task /m.exec(app)![1]).toContain('nav = open(nav, "/")')
+})
+
+test("signing out or losing access in one tab clears every other tab", () => {
+  const app = read("app.contract")
+  expect(app).toContain("state sessionNotice = 0 persist\n")
+  expect(app).toContain("derive signOutHeard = noticePending and sessionNotice % 2 == 1 and !identity.signedOut")
+  expect(app).toContain("derive clearing = signOutHeard or (rechecking and pending(identity))")
+  const body = (name: string) => new RegExp(`^  action ${name}(?:\\(.*\\))?\\n((?:    .*\\n)+)`, "m").exec(app)![1]!
+  expect(body("leaveSession")).toStartWith("    announce(leaving)\n")
+  expect(body("switchAccount")).toContain('leaving = target == ""')
+  expect(body("loseAccess")).toContain("announce(presence.signedOut)")
+  expect(body("hearNotice")).toContain("refresh identity")
+  expect(app).toContain("task watchAccount when awake and guarded\n    every(15000, askAccount)")
+  expect(app).toContain("task wake when awake and slept")
 })
 
 test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {

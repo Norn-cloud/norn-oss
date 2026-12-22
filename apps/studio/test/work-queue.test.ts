@@ -45,6 +45,26 @@ test("a page address belongs to one person in one organization, whatever session
   expect((await read("sam")).owner).toBe(owner("sam","team","any"))
 })
 
+test("asking who is signed in reads only the session and agrees with the full profile", async () => {
+  const calls:string[] = []
+  let status = 200
+  const ask = (locale:string) => studioIdentity(async path => {
+    calls.push(path)
+    if (path !== "/api/me") return new Response(null,{status:404})
+    return status === 200 ? Response.json({user:{id:"u",name:"User",email:"member@example.test"},operations:true,
+      organization:{id:"team",name:"Team"},sessionPin:"current",environmentId:"local",revision:"1",roles:["collector"],operationPages:[],practice:false,principal:"user:u"})
+      : new Response(null,{status})
+  }, "https://work.example.test", "https://work.example.test", locale)
+  const presence = await ask("")
+  expect(calls).toEqual(["/api/me"])
+  const full = await ask("en")
+  expect([presence.pin,presence.workspacePin,presence.signedOut]).toEqual([full.pin,full.workspacePin,false])
+  status = 401
+  expect(await ask("")).toMatchObject({signedOut:true,pin:""})
+  status = 503
+  await expect(ask("")).rejects.toThrow("Session unavailable")
+})
+
 test("a signed account without a Work service returns to the workspace picker on membership removal", async () => {
   const account = {user:{id:"u", name:"User", email:"member@example.test"}, organization:null}
   const calls:string[] = []

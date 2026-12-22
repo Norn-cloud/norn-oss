@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import type { Locator, Page } from "playwright-core"
+import type { BrowserContext, Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
 const sample = "http://127.0.0.1:8791"
@@ -53,6 +53,32 @@ export async function checkPersonSwitch(page:Page) {
     await move("/apps/receivables",page.getByTestId("work-refresh").filter({visible:true}),"alex","team")
     await landed("/",editor,inbox)
   }
+}
+
+export async function checkOpenTabs(context:BrowserContext) {
+  const [first,second] = [await context.newPage(),await context.newPage()]
+  for (const page of [first,second]) page.setDefaultTimeout(12000)
+  const entry = (page:Page) => page.getByTestId("sample-sam").filter({visible:true})
+  const queue = (page:Page) => page.getByTestId("work-refresh").filter({visible:true})
+  const open = async () => {
+    await enterWork(first)
+    for (const page of [first,second]) {
+      await page.goto(sample+"/apps/receivables")
+      await queue(page).waitFor()
+    }
+  }
+  const cleared = async (page:Page,timeout:number) => {
+    await entry(page).waitFor({timeout})
+    assert.equal(await queue(page).count(),0)
+  }
+  await open()
+  await first.getByRole("button",{name:/Switch organization$/}).filter({visible:true}).first().click()
+  await first.getByTestId("org-change-person").click()
+  await cleared(second,3000)
+  await cleared(first,3000)
+  await open()
+  await leaveSample(first)
+  await Promise.all([cleared(first,20000),cleared(second,20000)])
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {

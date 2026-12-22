@@ -103,7 +103,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut) return entry
+  if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
