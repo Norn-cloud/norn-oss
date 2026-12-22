@@ -4,7 +4,7 @@ import { installedCatalog, installedViews, lookupView } from "../exact/installed
 import { viewRow } from "../exact/view-present.ts"
 import { allowedNativeRoute } from "../scripts/operations-host.ts"
 
-const me = { user: { id: "reader" }, organization: { id: "shop", role: "member" }, environmentId: "dev", sessionPin: "s1", revision: "r1" }
+const me = { user: { id: "reader" }, organization: { id: "shop", role: "member" }, environmentId: "dev", sessionPin: "s1", revision: "r1", studioFeatures: { viewLookup: true } }
 const identity = JSON.stringify([me.user.id, me.organization.id])
 const query = "?orgId=shop&environmentId=dev"
 const column = (name: string, ty: object, property = name) => ({ name, ty, value: { kind: "field", path: { property } } })
@@ -79,4 +79,22 @@ test("the workspace host relays the lookup and nothing else under a view", () =>
   expect(allowedNativeRoute("POST", "/v1/views/shop.located/lookup")).toBe(true)
   for (const [method, path] of [["GET", "/v1/views/shop.located/lookup"], ["POST", "/v1/views/shop.located"], ["POST", "/v1/views/a/b/lookup"]] as const)
     expect(allowedNativeRoute(method, path)).toBe(false)
+})
+
+test("a host that does not offer the lookup shows none and is never asked for it", async () => {
+  for (const studioFeatures of [undefined, {}, { viewLookup: false }, { viewLookup: "true" }, { browserTools: true }]) {
+    const plain = { ...me, studioFeatures }
+    const pin = JSON.stringify([JSON.stringify(workspaceScope(plain)), "3", "a".repeat(64)])
+    const page = session(plain, catalog(), answer([row]), catalog(), plain)
+    expect((await installedViews(page.send, view.viewId, pin, identity))[0]).toMatchObject({ key: [], atLimit: true, denied: false })
+    expect(page.calls.some(([, init]) => init.method === "POST")).toBe(false)
+    const asked = session(plain, catalog())
+    await expect(viewRow(asked.send, view.viewId, pin, identity, key)).rejects.toThrow("View lookup unavailable")
+    expect(asked.calls).toHaveLength(2)
+  }
+})
+
+test("a host that refuses the route fails the lookup without an answer about the row", async () => {
+  for (const status of [404, 405, 501])
+    await expect(viewRow(session(me, catalog(), new Response(null, { status })).send, view.viewId, scope, identity, key)).rejects.toThrow()
 })

@@ -1,7 +1,7 @@
 import { memberDuties, sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string; accessMode?: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
+type Scope = { org: string; env: string; user: string; role: string; accessMode?: string; revision?: string; browserTools?:true; viewLookup?:true; assistant?: "cards" | "drafts" }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 function text(v: unknown): string {
   if (typeof v !== "string" || !v.trim() || /[\x00-\x1f\x7f]/.test(v)) throw Error("Invalid text")
@@ -156,6 +156,7 @@ export function workspaceScope(me: unknown): Scope {
   return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
     ...(me.workspaceContext && typeof me.accessMode === "string" ? {accessMode:me.accessMode} : {}),
     ...(binding ? {revision:binding.revision} : {}), ...(features.browserTools === true ? {browserTools:true} : {}),
+    ...(features.viewLookup === true ? {viewLookup:true} : {}),
     ...(assistant ? {assistant} : {}) }
 }
 

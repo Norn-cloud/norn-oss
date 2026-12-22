@@ -9,6 +9,16 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "Who can do what": "من يستطيع فعل ماذا",
+  "Reads every record": "يقرأ كل السجلات",
+  "Reads some records only": "يقرأ بعض السجلات فقط",
+  "No rule lets this role read records": "لا توجد قاعدة تسمح لهذا الدور بقراءة السجلات",
+  "Only under conditions:": "بشروط فقط:",
+  "first": "الأولى",
+  "last": "الأخيرة",
+  "to": "إلى",
+  "Not by the same person as:": "ليس من الشخص نفسه في:",
+  "Show fewer": "عرض أقل",
   "This view shows its first rows only. To open any other row, enter its reference.": "يعرض هذا العرض صفوفه الأولى فقط. لفتح أي صف آخر، أدخل مرجعه.",
   "Find row": "العثور على الصف",
   "Searching…": "جارٍ البحث…",

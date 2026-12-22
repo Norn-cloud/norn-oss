@@ -67,6 +67,7 @@ The cell and gateway still enforce grants for each request.
 | `recordAssistant` | Ask for a supported record summary |
 | `dashboardDrafts` | Propose a dashboard from that summary when the assistant is enabled |
 | `browserTools` | Offer tools for currently available pages to the browser agent |
+| `viewLookup` | Find one row by its reference in a view. Set it only where `POST /v1/views/{id}/lookup` is passed to the cell |
 
 ## Try a screen
 

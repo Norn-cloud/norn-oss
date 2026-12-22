@@ -392,6 +392,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
+          studioFeatures: { viewLookup: allowedNativeRoute("POST", "/v1/views/view/lookup") },
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {

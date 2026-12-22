@@ -309,7 +309,8 @@ const nothing = { snapshot: "", rows: [], limit: 0, atLimit: false }
 
 export async function lookupView(send: Transport, id: string, expected: string, identity: string, key: readonly KeyPart[]) {
   if (!id || !expected) throw Error("Missing view selection")
-  const { query, request, recheck, profile, defs, scope, allowed } = await viewSession(send, id, expected, identity, "")
+  const { active, query, request, recheck, profile, defs, scope, allowed } = await viewSession(send, id, expected, identity, "")
+  if (!active.viewLookup) throw Error("View lookup unavailable")
   const view = selected(defs, id)
   const parts = view.key.map(part => [part, key.find(item => item.id === part)?.value ?? ""] as const)
   if (id === caseView || !parts.length || key.length !== parts.length || parts.some(([, value]) => !value)) throw Error("Incomplete view key")
@@ -334,7 +335,7 @@ export async function installedViews(send: Transport, id: string, expected: stri
   const result = text === null ? nothing : projection(text, view)
   await recheck(defs,[id])
   return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, title: view.title,
-    key: id === caseView ? [] : view.key.map(part => ({ id: part, label: view.columns.find(c => c.name === part)!.label })),
+    key: id === caseView || !active.viewLookup ? [] : view.key.map(part => ({ id: part, label: view.columns.find(c => c.name === part)!.label })),
     widgets: text === null ? [] : pageWidgets(profile(), id), ...result,
     ...(text === null ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {
