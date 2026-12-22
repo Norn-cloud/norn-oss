@@ -1,0 +1,111 @@
+use glyph from "./controls.contract"
+use RailView, ShellCard, StatusPill from "./registry.contract"
+use Line from "./app-frame.contract"
+
+shape TypeRole
+  id: string
+  label: string
+  reads: string
+  actions: string
+  limited: string
+
+shape TypeStage
+  id: string
+  label: string
+  step: string
+
+shape TypeMove
+  id: string
+  label: string
+  from: string
+  to: string
+  roles: string
+
+shape TypeRule
+  id: string
+  action: string
+  label: string
+  person: string
+
+shape TypeFacts
+  roles: TypeRole[]
+  stages: TypeStage[]
+  moves: TypeMove[]
+  rules: TypeRule[]
+
+component FactBody
+  slot
+  view
+    column padding="0 10px 10px"
+      children
+
+component FactNote
+  props
+    value: string
+  view
+    text value font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component TypeRoles
+  props
+    roles: TypeRole[]
+  view
+    ShellCard(title=t("Who can do what"), icon=glyph("people"), meta=`${roles.length}`, tid="type-roles", grow=1)
+      FactBody()
+        for role in roles key=role.id
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-role-${role.id}`
+            text role.label font="type.strong" overflow-wrap="anywhere"
+            FactNote(value=(role.reads == "all" ? t("Reads every record") : role.reads == "some" ? t("Reads some records only") : t("No rule lets this role read records")))
+            if role.actions != ""
+              FactNote(value=role.actions)
+            if role.limited != ""
+              FactNote(value=(t("Only under conditions:") + " " + role.limited))
+
+component TypeStages
+  props
+    stages: TypeStage[]
+    moves: TypeMove[]
+  view
+    ShellCard(title=t("Stages"), icon=glyph("layers"), meta=`${stages.length}`, tid="type-stages", grow=1)
+      FactBody()
+        row gap=12 flex-wrap="wrap" padding="4px 0 8px"
+          for stage in stages key=stage.id
+            StatusPill(label=(stage.step == "first" ? stage.label + " · " + t("first") : stage.step == "last" ? stage.label + " · " + t("last") : stage.label), tone=(stage.step == "last" ? "emerald" : "indigo"), tid=`type-stage-${stage.id}`)
+        for move in moves key=move.id
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-move-${move.id}`
+            text move.label font="type.strong" overflow-wrap="anywhere"
+            FactNote(value=(t("From") + " " + move.from + " · " + t("to") + " " + move.to))
+            if move.roles != ""
+              FactNote(value=move.roles)
+
+component TypeRules
+  props
+    rules: TypeRule[]
+  state whole = false
+  action toggle
+    whole = !whole
+  view
+    ShellCard(title=t("Rules"), icon=glyph("checkmark"), meta=`${rules.length}`, tid="type-rules", grow=1)
+      FactBody()
+        for rule in (whole ? rules : rules.slice(0, 6)) key=rule.id
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-rule-${rule.id}`
+            text (rule.person == "" ? rule.label : t("Not by the same person as:") + " " + rule.person) font="type.row" overflow-wrap="anywhere"
+            if rule.action != ""
+              FactNote(value=rule.action)
+        if rules.length > 6
+          button class=RailView press=toggle aria-expanded=whole testId="type-rules-toggle" align-self="flex-start" height="segment.desktop"
+            text (whole ? t("Show fewer") : t("Show all")) font="type.meta" color="ink.muted"
+
+component InstalledFacts
+  props
+    facts: TypeFacts
+  view
+    if facts.roles.length + facts.stages.length + facts.rules.length > 0
+      row gap=12 flex-wrap="wrap" align-items="flex-start" testId="type-facts"
+        @media (max-width: 819px)
+          flex-direction="column" align-items="stretch"
+        if facts.roles.length > 0
+          TypeRoles(roles=facts.roles)
+        if facts.stages.length > 0
+          TypeStages(stages=facts.stages, moves=facts.moves)
+        if facts.rules.length > 0
+          TypeRules(rules=facts.rules)

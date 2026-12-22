@@ -277,6 +277,11 @@ test("x labels thin by a fixed step per layout tier, never by measuring", () => 
   expect([c.everyWide, c.everyMid, c.everyNarrow]).toEqual([1, 1, 1])
 })
 
+test("series without a tone never take a status colour and stay apart", () => {
+  const { series } = chartData({ kind: "line", format: { style: "number" }, points: [], series: Array.from({ length: 8 }, (_, i) => ({ id: "s" + i, label: "S" + i })) })
+  expect(series.filter(s => ["emerald", "amber", "rose"].includes(s.tone))).toEqual([])
+  expect(new Set(series.map(s => s.tone + s.hollow)).size).toBe(8)
+})
 
 const spread = { kind: "scatter" as const,
   series: [{ id: "fits", label: "Fits" }, { id: "breaks", label: "Breaks", hollow: true, shape: "square" as const }],

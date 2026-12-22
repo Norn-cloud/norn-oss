@@ -1,6 +1,7 @@
 fn glyph(name: string): string = `symbol:icon.${name}`
 fn iconSource(source: string): string = source.startsWith("symbol:") and !source.startsWith("symbol:icon.") ? glyph(source.slice(7)) : source
 fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "back" ? "chevronRight" : name == "forward" ? "chevronLeft" : name == "previous" ? "arrowRight" : name == "next" ? "arrowLeft" : name == "first" ? "chevronsRight" : name == "last" ? "chevronsLeft" : name == "sidebar" ? "panelRight" : name) : (name == "back" ? "chevronLeft" : name == "forward" ? "chevronRight" : name == "previous" ? "arrowLeft" : name == "next" ? "arrowRight" : name == "first" ? "chevronsLeft" : name == "last" ? "chevronsRight" : name == "sidebar" ? "panelLeft" : name))
+fn counted(n: number, lang: string, one: string, two: string, few: string, many: string, other: string): string = n == 1 ? one : !lang.startsWith("ar") ? `${formatNumber(n, "decimal")} ${other}` : n == 2 ? two : `${formatNumber(n, "decimal")} ${n % 100 >= 3 and n % 100 <= 10 ? few : n % 100 >= 11 ? many : other}`
 
 shape Writing
   dir: string

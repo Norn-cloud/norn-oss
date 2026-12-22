@@ -12,8 +12,7 @@ const git = (...args: string[]) => {
 }
 if (git("status", "--porcelain", "--untracked-files=no")) throw Error("Commit the changes first")
 mkdirSync(target, { recursive: true })
-for (const path of git("ls-files", "apps/studio/demo", "apps/studio/exact", "apps/studio/packs", "apps/studio/scripts", "apps/studio/src", "apps/studio/package.json",
-  "tools/norn-ts/src", "tools/norn-ts/generated", "tools/norn-ts/schema", "tools/norn-ts/package.json", "packs").split("\n")) {
+for (const path of git("ls-files", "apps/studio", ":!apps/studio/test", "tools/norn-ts", "packs", "registry", "norn.json").split("\n")) {
   mkdirSync(dirname(join(target, path)), { recursive: true })
   cpSync(join(root, path), join(target, path))
 }
