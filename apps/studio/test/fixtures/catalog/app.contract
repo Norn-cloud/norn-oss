@@ -2,6 +2,7 @@ use Chart, ChartData from "./chart.contract"
 use Grid, GridData, GridEvent from "./grid.contract"
 use LimitBar, LimitData, PartsBar, PartsData, TrendLine, TrendData, TwoMarks, MarksData, DateLine, DatesData from "./figure.contract"
 use Lanes, LanesData, LaneEvent from "./lanes.contract"
+use Schedule, ScheduleAnswer, ScheduleData, ScheduleEvent from "./schedule.contract"
 use Calendar, CalendarView, CalendarEvent from "./calendar.contract"
 use Timeline, TimelineData, TimelineEvent, ActivityStrip, StripData, StripEvent from "./timeline.contract"
 
@@ -21,6 +22,7 @@ shape Figures
   strip: StripData
   lanes: LanesData
   calendar: CalendarView
+  schedule: ScheduleData
 
 component Catalog
   resource charts = loadCharts() as shape Charts else empty()
@@ -47,6 +49,8 @@ component Catalog
     picked = e.kind
   action date(e: CalendarEvent)
     picked = e.kind
+  action shift(e: ScheduleEvent)
+    picked = e.kind
   action period(e: StripEvent)
     picked = e.kind
   view
@@ -63,6 +67,7 @@ component Catalog
           TwoMarks(data=figures.marks, label="Cash", expectedLabel="Expected", actualLabel="Counted", tid="marks")
           DateLine(data=figures.dates, label="Dates", tid="dates")
           Lanes(data=figures.lanes, label="Lanes", selected="", act=lane, tid="lanes")
+          Schedule(schedule=figures.schedule, label="People", selected=picked, compact=false, answer=ScheduleAnswer(id="", state="", text=""), act=shift, tid="schedule")
           Calendar(calendar=figures.calendar, label="Dates", selected=picked, compact=false, act=date, tid="calendar")
           ActivityStrip(data=figures.strip, label="Activity over time", from=0, to=0, act=period, tid="strip")
           Timeline(data=figures.line, label="Activity", selected=picked, against="", follow=false, fit=true, act=event, tid="line")

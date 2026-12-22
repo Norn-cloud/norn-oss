@@ -1,3 +1,4 @@
+import { dayMs, dayNumber as number, dayText as text, dayWords as words, localDay as local, weekFrom } from "./days.ts"
 import { localDate } from "./record-model.ts"
 
 export type DateChange = { step: string; startKey: string; endKey: string; available: boolean; reason: string }
@@ -9,29 +10,12 @@ export type CalendarDay = { at: number; label: string; full: string; inside: boo
 export type CalendarWeek = { id: string; lines: number; days: CalendarDay[]; pieces: CalendarPiece[] }
 export type CalendarView = { ready: boolean; month: string; title: string; before: string; after: string; names: string[]; today: number; items: CalendarItem[]; weeks: CalendarWeek[] }
 
-const dayMs = 86400000
 const linesShown = 3
-const dayOnly = /^\d{4}-\d{2}-\d{2}$/
 const monthOnly = /^\d{4}-(0[1-9]|1[0-2])$/
-const number = (day: string) => Date.parse(day + "T00:00:00Z") / dayMs
-const text = (value: number) => new Date(value * dayMs).toISOString().slice(0, 10)
-const words = (locale: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", ...options })
-
-function local(value: string) {
-  if (dayOnly.test(value)) {
-    if (text(number(value)) !== value) throw TypeError("Unreadable calendar day " + value)
-    return value
-  }
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) throw TypeError("Unreadable calendar day " + value)
-  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-")
-}
 
 export function monthWindow(month: string, weekStart: number) {
   if (!monthOnly.test(month)) throw RangeError("Unreadable calendar month " + month)
-  if (!Number.isInteger(weekStart) || weekStart < 0 || weekStart > 6) throw RangeError("A week starts on day 0 to 6")
-  const first = number(month + "-01"), next = shiftMonth(month, 1), last = number(next + "-01") - 1
-  const back = (new Date(first * dayMs).getUTCDay() - weekStart + 7) % 7, from = first - back
+  const last = number(shiftMonth(month, 1) + "-01") - 1, from = number(weekFrom(month + "-01", weekStart))
   return { from: text(from), to: text(from + Math.ceil((last - from + 1) / 7) * 7 - 1) }
 }
 
