@@ -126,7 +126,7 @@ function stateOf(object: GeneratedObject, row: CellRow) {
 }
 
 function toneOf(object: GeneratedObject, state: string): Tone {
-  if (roundOf(object.path, state) === "resting") return "neutral"
+  if (roundOf(object.path, state) === "resting") return "emerald"
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
   if (hint === "positive") return "emerald"
   if (hint === "critical") return "rose"
@@ -382,7 +382,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
   const last = settled && !acts.kind ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
-  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "",
+  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || (acts.kind === "mine" && state ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? ", ready to " + acts.step.toLowerCase() : " · " + acts.step) : acts.step), lead: leadText, leadLabel: lead?.label ?? "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" ? steps : [],
     dates,
     lines: incoming.lines,
@@ -416,6 +416,7 @@ function onwardOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
 }
 
 const stageOf = (object: GeneratedObject, row: CellRow) => object.path ? String(row.values[object.path.property] ?? "") : ""
+const finished = (object: GeneratedObject, state: string) => roundOf(object.path, state) === "resting" || !!object.lifecycle?.terminal.includes(state)
 const movesOn = (object: GeneratedObject, row: CellRow) => !!object.path?.moves.some(move => move.from === stageOf(object, row))
 
 const incomingOf = (model: MemberModel, object: GeneratedObject) => object.path || measureOf(object) ? [] : model.objects.flatMap(from =>
@@ -910,7 +911,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
       if (held) held.primary = true
     }
   }
-  const attention = tasks.length > 0 && roundOf(object.path, state) !== "resting"
+  const attention = tasks.length > 0 && !finished(object, state)
   const amountField = money_(object)
   const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({

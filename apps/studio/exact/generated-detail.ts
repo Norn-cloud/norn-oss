@@ -165,7 +165,7 @@ export function detailFigure(measure: Measure | undefined, labels: (type: string
   if (measure.kind === "pair") {
     const expected = read(measure.expected.type, measure.expected.property), actual = read(measure.actual.type, measure.actual.property)
     const marks = expected && actual ? twoMarks({ expected: expected.value, actual: actual.value, show: actual.show }) : emptyFigures.marks
-    return { ...none, visual: marks.ready ? "pair" as const : "" as const, label: labels(measure.expected.type, measure.expected.property), other: labels(measure.actual.type, measure.actual.property), marks }
+    return { ...none, visual: marks.ready ? "pair" as const : "" as const, label: labels(measure.expected.type, measure.expected.property), other: labels(measure.actual.type, measure.actual.property), marks: { ...marks, broken: marks.ready && marks.state !== "same" } }
   }
   const value = read("", measure.field)
   if (!value) return none
