@@ -546,41 +546,50 @@ component WorkspacePicker
     choose: action
     switchOrganization: action
   resource options = accounts(pin) as shape Membership[] else empty()
+  derive alone = sample and current(options) and options.length == 1
+  derive sole = match first(options) { case some(option) => option.id, case none => "" }
   action enter(id: string)
     choose(pin, id)
+  action enterSole
+    choose(pin, sole)
+  task single when alone
+    after(1, enterSole)
   action again
     refresh options
   view
-    scroll flex=1 min-height=0 background-color="surface.ground"
-      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
-          row align-items="center" gap="space.lg" flex-wrap="wrap"
-            image "assets/norn.png" height="segment.desktop" width="segment.desktop" aria-hidden=true
-            text "Norn Work" font="type.strong" flex=1
-            button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
-              text t("Switch organization")
-            button class=WorkButton press=choose(pin, "")
-              text (sample ? t("Change") : t("Sign out"))
-          column gap=7
-            text t("Choose a workspace") role="heading" aria-level=1 font="type.stat"
-            text (account != "" ? t("Continuing as {name}", name=account) : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-          if failed(options)
-            column gap="space.lg" align-items="flex-start"
-              text t("Couldn’t load your workspaces. Check your connection and try again, or sign in again.") font="type.row" role="alert"
-              row gap=9 flex-wrap="wrap"
-                button class=WorkPrimary press=again testId="workspaces-retry"
-                  text t("Try again")
-                button class=WorkButton press=choose(pin, "") testId="workspaces-sign-in"
-                  text (sample ? t("Change account") : t("Sign in again"))
-          else if !current(options)
-            WorkLoadingRows(label=t("Loading workspaces"), lead="")
-          else if options.length == 0
-            column gap="space.lg" align-items="flex-start"
-              text t("No workspace is assigned to this account yet. Ask your administrator to assign one, then check again.") font="type.row" role="status"
-              button class=WorkButton press=again
-                text t("Check again")
-          else
-            EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
+    if alone or (sample and !current(options) and !failed(options))
+      column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
+    else
+      scroll flex=1 min-height=0 background-color="surface.ground"
+        column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+          column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
+            row align-items="center" gap="space.lg" flex-wrap="wrap"
+              image "assets/norn.png" height="segment.desktop" width="segment.desktop" aria-hidden=true
+              text "Norn Work" font="type.strong" flex=1
+              button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
+                text t("Switch organization")
+              button class=WorkButton press=choose(pin, "")
+                text (sample ? t("Change") : t("Sign out"))
+            column gap=7
+              text t("Choose a workspace") role="heading" aria-level=1 font="type.stat"
+              text (account != "" ? t("Continuing as {name}", name=account) : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if failed(options)
+              column gap="space.lg" align-items="flex-start"
+                text t("Couldn’t load your workspaces. Check your connection and try again, or sign in again.") font="type.row" role="alert"
+                row gap=9 flex-wrap="wrap"
+                  button class=WorkPrimary press=again testId="workspaces-retry"
+                    text t("Try again")
+                  button class=WorkButton press=choose(pin, "") testId="workspaces-sign-in"
+                    text (sample ? t("Change account") : t("Sign in again"))
+            else if !current(options)
+              WorkLoadingRows(label=t("Loading workspaces"), lead="")
+            else if options.length == 0
+              column gap="space.lg" align-items="flex-start"
+                text t("No workspace is assigned to this account yet. Ask your administrator to assign one, then check again.") font="type.row" role="status"
+                button class=WorkButton press=again
+                  text t("Check again")
+            else
+              EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
 
 component WorkSpace
   props
