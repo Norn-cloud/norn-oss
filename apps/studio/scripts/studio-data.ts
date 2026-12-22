@@ -1,4 +1,4 @@
-import { additional } from "./studio-rules.ts"
+import { stepConditions } from "./studio-rules.ts"
 import { mappingSamples } from "./studio-mapping.ts"
 import { receivableColumns } from "../exact/receivables-import.ts"
 import type { TestImport } from "./studio-import.ts"
@@ -140,7 +140,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   f.select("operation","Operation",operations,step?.operation)
   f.field("value","Value or source field",step?.value,[],"For Copy field, use the field key. Leave Require value blank to require nonempty text.")
   f.field("replacement","Replace with",step?.replacement,[],"Only for the Replace operation.")
-  const when = app.kind==="records" ? additional(f,app.model.fields,"when",step?.when) : undefined
+  const when = app.kind==="records" ? stepConditions(f,app.model.fields,step?.when) : undefined
   function proposed(v:Values) {
     const guards=when?.(v)
     const next:DataStep = {key:step?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),label:fieldValue(v,"label"),field:fieldValue(v,"field"),

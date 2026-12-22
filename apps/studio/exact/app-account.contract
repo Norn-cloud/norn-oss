@@ -1,5 +1,5 @@
 use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryOption, WorkApp, PublishedSpace, Segment, SegmentTrack, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection from "./registry.contract"
+use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -111,10 +111,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("moon") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
-          row class=SegmentTrack role="group" aria-label=t("Appearance") testId="theme" align-self="stretch"
-            for mode in ["@panel.appearance.options"] key=mode
-              button class=Segment press=setAppearance(mode) aria-pressed=(scheme == mode) testId=`theme-${mode}` flex=1 background-color=(scheme == mode ? "segment.active" : "transparent") box-shadow=(scheme == mode ? "shadow.island" : "none")
-                text "@panel.appearance.label" font=(scheme == mode ? "type.strong" : "type.row") color=(scheme == mode ? "ink.primary" : "ink.muted")
+          PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
           text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
@@ -126,10 +123,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
-          row class=SegmentTrack role="group" aria-label=t("Language") testId="language" align-self="stretch"
-            for tag in ["@panel.language.options"] key=tag
-              button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
-                text "@panel.language.label" font=(language.lang == tag ? "type.strong" : "type.row") color=(language.lang == tag ? "ink.primary" : "ink.muted")
+          PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
         if canSignOut and leaving
           column gap=10 testId="preferences-sign-out-confirm"
             text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
@@ -216,13 +210,7 @@ component AccountEntry
             column gap=8
               text t("Choose a sample person") font="type.stat" role="heading" aria-level=1
               text t("Use sample records only. Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
-            column
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
+            EntryList(items=[EntryItem(id="alex", title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", tid="sample-alex"), EntryItem(id="sam", title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", tid="sample-sam"), EntryItem(id="kim", title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", tid="sample-kim")], label=t("Choose a sample person"), busy=pending(started), choose=choose)
             if failed(started)
               text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
           else

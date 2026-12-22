@@ -7,7 +7,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
@@ -158,9 +158,12 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
 
 const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_stage", "actor_id", "occurred_at"]
 
+const stepLog = (model: MemberModel, object: GeneratedObject) =>
+  model.objects.find(entry => entry.type === object.domain + ".StepEvent" && entry.links.some(link => link.target === object.type))
+
 function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
-  const events = object.type === object.domain + ".Record" ? model.objects.find(entry => entry.type === object.domain + ".StepEvent") : undefined
+  const events = stepLog(model, object)
   if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
   const prefix = object.domain + "."
@@ -240,7 +243,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
-    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), to: stateWord(object, t.to),
+    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), fromId: state, to: stateWord(object, t.to), toId: t.to,
       available: open, reason: open ? "" : action ? "separation" : "role" }
   })
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
@@ -399,7 +402,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
-  const produced = action.bindings.filter(b => b.mode === "produce" && !(object.type === object.domain + ".Record" && b.objectType === object.domain + ".StepEvent")).map(labelOf)
+  const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
   const move = transition ? undefined : action.moves.find(item => item.binding === own?.name)
   const outcomes: WorkOutcome[] = [
     ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
@@ -469,9 +472,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     if (input.money) return shownMoney(input, answers)
     return kind === "date" ? localDate(String(value), scope.context.locale) : kind === "instant" ? localInstant(String(value), scope.context.locale) : kind === "int" || kind === "decimal" ? formatNumber(String(value)) : input.supply === "entry" ? input.values[String(value)] ?? humanize(String(value)) : ""
   }
-  const amountText = (input: GeneratedInput, value: bigint, answers: Readonly<Record<string, string>>) => {
-    const currency = currencyFor(input, answers)
-    return !input.money ? formatNumber(String(value)) : currency ? money(value, currency) : ""
+  const amountText = (input: GeneratedInput, value: bigint | string, answers: Readonly<Record<string, string>>) => {
+    const currency = currencyFor(input, answers), minor = !currency ? undefined : typeof value === "string" ? minorUnits(value, currency) : value
+    return !input.money ? formatNumber(String(value)) : minor === undefined ? "" : money(minor, currency!)
   }
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
   const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
@@ -479,6 +482,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
       const type = action.input.find(item => item.key === key)?.type
+      if (type?.kind === "decimal") {
+        const scale = type.scale, edge = (value: unknown, open: bigint) => { const own = exactOf(value); return own && own.scale <= scale ? own.steps * 10n ** BigInt(scale - own.scale) : open }
+        return { lo: edge(type.lo, -(10n ** 18n)), hi: edge(type.hi, 10n ** 18n), scale }
+      }
       return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
     }
     for (const rule of action.limits) {
@@ -488,7 +495,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       const field = target?.fields.find(item => item.key === rule.field!.property)
       const own = "input" in rule.value ? action.input.find(item => item.key === (rule.value as { input: string }).input) : undefined
       const values = { ...row?.values, ...input }
-      const show = (value: bigint | string) => typeof value === "string" ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
+      const show = (value: bigint | string) => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
         : field && (!field.money || currencyIn(field, values)) ? cellText(field, String(value), values, scope.context.locale) : ""
       const name = own?.label ?? field?.label ?? "", value = show(broken.value), bound = show(broken.bound)
       if (!name || !value || !bound) continue
@@ -572,6 +579,16 @@ function separated(action: GeneratedAction, row: CellRow, context: WorkContext) 
   return action.separation.some(property => samePerson(row.values[property], context.actor))
 }
 
+function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, locale?: string) {
+  const status = object.lifecycle?.property ?? "status"
+  for (const key of object.columns) {
+    const field = object.fields.find(entry => entry.key === key)
+    const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
+    if (text && text !== row.id && !coded(text)) return text
+  }
+  return ""
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies">): WorkItem {
   const object = worded(given, row)
@@ -618,6 +635,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
@@ -695,6 +713,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       }), "", false, object.lifecycle?.property ?? "status", context.locale) }
       const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
       return { rows: items, records: plain, metrics, offers, table, emptyCode,
+        ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
+          object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
         empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
     },
@@ -730,6 +750,8 @@ function completed(own: readonly Offer[], generated: readonly Offer[], english: 
   return [...adopted, ...generated.filter(offer => !sameWork(own, offer.action).length).map(offer => ({ ...offer, primary: false, optional: true }))]
 }
 
+const laneOf = (row?: WorkItem) => row?.lane === undefined ? {} : { lane: row.lane, moves: row.moves ?? [], ...row.aside ? { aside: row.aside } : {} }
+
 function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): TableRow[] {
   const known = new Map(rows.map(row => [row.id, row]))
   const order = [...new Set(rows.map(row => row.status))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
@@ -762,8 +784,8 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const english = /^en(-|$)/i.test(context.locale ?? "en")
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
-        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
-          rows: [...list.rows.map(row => ({ ...row, offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
+        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lanes && !list.lanes ? { lanes: extra.lanes } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
+          rows: [...list.rows.map(row => ({ ...row, ...laneOf(rows.get(row.id)), offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
             ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
               offers: completed([], bound(row.offers, "record"), english) }))] }
       } },
@@ -778,19 +800,18 @@ function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAda
 }
 
 const icons = ["purchasing", "package", "document", "people", "chart", "calendar", "collections", "review", "timer", "book", "requests", "mapper", "mail", "list", "activity", "history"]
-const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],
+const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/purchase/i, "purchasing"], [/order/i, "purchasing"],
   [/product|item|stock|parcel|shipment/i, "package"], [/invoice|bill|payment|receipt|contract/i, "document"], [/shift|leave|booking|schedule/i, "calendar"], [/request|ticket/i, "requests"]]
 
-function distinctIcons(model: MemberModel, types: readonly string[]) {
-  const chosen = new Map<string, string>(), taken = new Set<string>()
+function distinctIcons(model: MemberModel, types: readonly string[], used: readonly string[]) {
+  const chosen = new Map<string, string>(), taken = new Set(used)
   const put = (type: string, icon: string) => { chosen.set(type, icon); taken.add(icon) }
   const icon = (type: string) => model.objects.find(object => object.type === type)!.icon
   const sorted = [...types].sort()
   for (const type of sorted) if (icon(type)) put(type, icon(type))
-  for (const type of sorted) {
-    const natural = meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))?.[1]
-    if (!chosen.has(type) && natural && !taken.has(natural)) put(type, natural)
-  }
+  const natural = new Map(sorted.map(type => [type, meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))]))
+  for (const meaning of meant) for (const type of sorted)
+    if (natural.get(type) === meaning && !chosen.has(type) && !taken.has(meaning[1])) put(type, meaning[1])
   for (const type of sorted) if (!chosen.has(type)) {
     const start = [...type].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 65521, 7) % icons.length
     const order = [...icons.slice(start), ...icons.slice(0, start)]
@@ -799,9 +820,9 @@ function distinctIcons(model: MemberModel, types: readonly string[]) {
   return chosen
 }
 
-export function generatedPages(model: MemberModel) {
+export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
-  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk))
+  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk), used)
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []

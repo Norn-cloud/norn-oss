@@ -101,8 +101,8 @@ theme
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
-  radius.segmentTrack: length = 14px
-  radius.segment: length = 11px
+  radius.segmentTrack: length = 25px
+  radius.segment: length = 22px
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
