@@ -1,164 +1,12 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use ActionToast, ActionRefusal, ActionStatus from "./action.contract"
+use ActionToast, ActionRefusal from "./action.contract"
+use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
-use Chart, ChartData from "./chart.contract"
+use Chart from "./chart.contract"
 use PlanCount, PlanBase from "./decide.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
-use Schedule, ScheduleData, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
-
-shape ScheduleWords
-  open: string
-  away: string
-  cost: string
-  changes: string
-  plan: string
-  broken: string
-  counts: string
-
-shape ScheduleAsk
-  week: string
-  chosen: string
-  cells: string
-  out: string[]
-  most: number
-  answer: string
-  reason: string
-  from: string
-  days: number
-  words: ScheduleWords
-  locale: string
-
-shape ScheduleOption
-  id: string
-  standing: string
-  gap: string
-  cost: string
-  costMore: string
-  costLess: string
-  changes: number
-  refused: number
-  wishes: number
-  burden: number
-  overtime: string
-  open: number
-  chosen: bool
-  edited: bool
-
-shape ScheduleFigure
-  id: string
-  text: string
-
-shape SchedulePhase
-  option: string
-  aim: string
-  status: string
-  figures: ScheduleFigure[]
-
-shape ScheduleRule
-  key: string
-  rule: string
-  name: string
-  day: string
-  shift: string
-  skill: string
-  otherDay: string
-  otherShift: string
-  hours: string
-  limit: string
-  busy: bool
-  count: number
-
-shape ScheduleFix
-  kind: string
-  amount: number
-  proved: bool
-  usable: bool
-  cells: string
-  where: ScheduleRule[]
-
-shape ScheduleWeek
-  id: string
-  label: string
-
-shape ScheduleDate
-  day: string
-  week: string
-
-shape ScheduleFamily
-  rule: string
-  rows: number
-
-shape SchedulePerson
-  id: string
-  name: string
-  out: bool
-
-shape SchedulePlan
-  state: string
-  week: string
-  weeks: ScheduleWeek[]
-  dates: ScheduleDate[]
-  stage: string
-  by: string
-  when: string
-  returned: string
-  gapReason: string
-  title: string
-  people: number
-  places: number
-  schedule: ScheduleData
-  current: ScheduleOption
-  shown: ScheduleOption
-  options: ScheduleOption[]
-  outcome: string
-  proved: bool
-  phases: SchedulePhase[]
-  variables: number
-  integers: number
-  rows: number
-  entries: number
-  families: ScheduleFamily[]
-  seconds: string
-  solves: number
-  engine: string
-  method: string
-  model: string
-  conflict: ScheduleRule[]
-  irreducible: bool
-  fixes: ScheduleFix[]
-  tradeoff: ChartData
-  problems: ScheduleRule[]
-  crew: SchedulePerson[]
-  most: number
-  reach: number
-  counts: number[]
-  rest: string
-  noRide: string
-  noBase: bool
-  timedOut: bool
-  nightMore: number
-  overMore: number
-  canMake: bool
-  canEdit: bool
-  canSend: bool
-  canPublish: bool
-  canReturn: bool
-  sentByYou: bool
-  seesPay: bool
-  paid: bool
-  planable: bool
-
-shape ScheduleResult
-  status: string
-  answer: string
-  cells: string
-  block: string
-  receipt: string
-  code: string
-  message: string
-  step: string
-  rule: ScheduleRule
+use Schedule, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
 
 fn scheduleMissing(reason: string): string = reason == "site" ? t("Add one site with its shifts first.") : reason == "people" ? t("Add the people who work here first.") : reason == "weeks" ? t("Open a week first.") : t("Some records are hidden from you, so a complete schedule can’t be shown.")
 fn methodName(method: string): string = method == "Mixed-integer linear program, branch and bound, one aim after another" ? t("Mixed-integer linear program, branch and bound, one aim after another") : method
@@ -325,10 +173,11 @@ component SchedulePage
   derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"))
   derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, from=from, days=days, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource plan = previewSchedule(base.facts, ask) as shape SchedulePlan else empty()
-  mutation solved as shape ScheduleResult then settleSolve
-  mutation moved as shape ScheduleResult then settleMove
-  mutation acted as shape ScheduleResult then settleAct
+  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[ask])) as shape PlanningView else empty()
+  derive plan = answered.schedule
+  mutation solved as shape PlanningResult then settleSolve
+  mutation moved as shape PlanningResult then settleMove
+  mutation acted as shape PlanningResult then settleAct
   derive making = pending(solved)
   derive busy = pending(acted) or making or pending(moved)
   derive ready = base.state == "ready" and plan.state == "ready"
@@ -387,7 +236,7 @@ component SchedulePage
     refresh base
   action make
     if steady and plan.canMake
-      send solved = actSchedule(page, pin, base.facts, ask, "solve", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "solve", "")
       forget()
   action retry
     if trouble == "stale"
@@ -397,7 +246,7 @@ component SchedulePage
   action openCost
     if steady
       clearOutcome()
-      send solved = actSchedule(page, pin, base.facts, ask, "pay", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "pay", "")
   action settleSolve
     match solved
       case some(r)
@@ -424,7 +273,7 @@ component SchedulePage
           days = event.days
     if event.kind == "move" and steady
       checking = event.id
-      send moved = actSchedule(page, pin, base.facts, ask, "move", `${event.id} ${event.row} ${event.start}`)
+      send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "move", `${event.id} ${event.row} ${event.start}`)
   action settleMove
     checking = ""
     match moved
@@ -445,7 +294,7 @@ component SchedulePage
   action perform(id: string)
     if steady
       step = id
-      send acted = actSchedule(page, pin, base.facts, ask, id, "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), id, "")
   action settleAct
     match acted
       case some(r)
@@ -502,7 +351,7 @@ component SchedulePage
               text scheduleMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="schedule-missing"
               button class=PillAction press=again
                 text t("Check again")
-          else if failed(base) or failed(plan)
+          else if failed(base) or failed(answered)
             ActionRefusal(status="failed", reason=t("The schedule couldn’t be loaded."), code="", busy=false, again=again, tid="schedule-failed")
           else if !ready
             Skeleton(still=false, tid="schedule-loading")

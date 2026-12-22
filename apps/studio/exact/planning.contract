@@ -1,0 +1,274 @@
+use ChartData from "./chart.contract"
+use Explanation from "./explain.contract"
+use ScheduleData from "./schedule.contract"
+
+shape BudgetChange
+  line: string
+  text: string
+
+shape BudgetWords
+  budget: string
+  result: string
+
+shape BudgetWhy
+  open: bool
+  line: string
+  month: string
+
+shape BudgetAsk
+  version: string
+  against: string
+  line: string
+  changes: BudgetChange[]
+  words: BudgetWords
+  why: BudgetWhy
+  locale: string
+
+shape ScheduleWords
+  open: string
+  away: string
+  cost: string
+  changes: string
+  plan: string
+  broken: string
+  counts: string
+
+shape ScheduleAsk
+  week: string
+  chosen: string
+  cells: string
+  out: string[]
+  most: number
+  answer: string
+  reason: string
+  from: string
+  days: number
+  words: ScheduleWords
+  locale: string
+
+shape PlanningAsk
+  budget: BudgetAsk[]
+  schedule: ScheduleAsk[]
+
+shape BudgetVersion
+  id: string
+  name: string
+  stage: string
+  locked: bool
+  chosen: bool
+
+shape BudgetRow
+  line: string
+  label: string
+  kind: string
+  soFar: string
+  ahead: string
+  year: string
+  budget: string
+  gap: string
+  side: number
+  share: string
+  exact: string
+  tone: string
+  picked: bool
+
+shape BudgetSlider
+  line: string
+  label: string
+  income: bool
+  change: number
+  low: number
+  high: number
+  text: string
+  shown: string
+  ahead: string
+  effect: string
+  helps: string
+  dirty: bool
+  bad: bool
+
+shape BudgetNote
+  id: string
+  text: string
+  by: string
+  when: string
+
+shape BudgetView
+  state: string
+  version: string
+  name: string
+  stage: string
+  locked: bool
+  by: string
+  when: string
+  currency: string
+  closed: number
+  open: number
+  versions: BudgetVersion[]
+  rows: BudgetRow[]
+  sliders: BudgetSlider[]
+  dirty: number
+  bad: bool
+  year: string
+  budget: string
+  gap: string
+  gapSide: number
+  exact: string
+  closedGap: string
+  closedSide: number
+  openGap: string
+  openSide: number
+  line: string
+  lineLabel: string
+  against: string
+  difference: string
+  differenceSide: number
+  chart: ChartData
+  steps: ChartData
+  notes: BudgetNote[]
+  canSet: bool
+  still: bool
+  canLock: bool
+  canUnlock: bool
+  canSend: bool
+  canApprove: bool
+  canReturn: bool
+  canNote: bool
+  sentByYou: bool
+  why: Explanation
+
+shape ScheduleOption
+  id: string
+  standing: string
+  gap: string
+  cost: string
+  costMore: string
+  costLess: string
+  changes: number
+  refused: number
+  wishes: number
+  burden: number
+  overtime: string
+  open: number
+  chosen: bool
+  edited: bool
+
+shape ScheduleFigure
+  id: string
+  text: string
+
+shape SchedulePhase
+  option: string
+  aim: string
+  status: string
+  figures: ScheduleFigure[]
+
+shape ScheduleRule
+  key: string
+  rule: string
+  name: string
+  day: string
+  shift: string
+  skill: string
+  otherDay: string
+  otherShift: string
+  hours: string
+  limit: string
+  busy: bool
+  count: number
+
+shape ScheduleFix
+  kind: string
+  amount: number
+  proved: bool
+  usable: bool
+  cells: string
+  where: ScheduleRule[]
+
+shape ScheduleWeek
+  id: string
+  label: string
+
+shape ScheduleDate
+  day: string
+  week: string
+
+shape ScheduleFamily
+  rule: string
+  rows: number
+
+shape SchedulePerson
+  id: string
+  name: string
+  out: bool
+
+shape SchedulePlan
+  state: string
+  week: string
+  weeks: ScheduleWeek[]
+  dates: ScheduleDate[]
+  stage: string
+  by: string
+  when: string
+  returned: string
+  gapReason: string
+  title: string
+  people: number
+  places: number
+  schedule: ScheduleData
+  current: ScheduleOption
+  shown: ScheduleOption
+  options: ScheduleOption[]
+  outcome: string
+  proved: bool
+  phases: SchedulePhase[]
+  variables: number
+  integers: number
+  rows: number
+  entries: number
+  families: ScheduleFamily[]
+  seconds: string
+  solves: number
+  engine: string
+  method: string
+  model: string
+  conflict: ScheduleRule[]
+  irreducible: bool
+  fixes: ScheduleFix[]
+  tradeoff: ChartData
+  problems: ScheduleRule[]
+  crew: SchedulePerson[]
+  most: number
+  reach: number
+  counts: number[]
+  rest: string
+  noRide: string
+  noBase: bool
+  timedOut: bool
+  nightMore: number
+  overMore: number
+  canMake: bool
+  canEdit: bool
+  canSend: bool
+  canPublish: bool
+  canReturn: bool
+  sentByYou: bool
+  seesPay: bool
+  paid: bool
+  planable: bool
+
+shape PlanningView
+  budget: BudgetView
+  schedule: SchedulePlan
+
+shape PlanningResult
+  status: string
+  answer: string
+  cells: string
+  block: string
+  receipt: string
+  code: string
+  message: string
+  step: string
+  rule: ScheduleRule
+  saved: number

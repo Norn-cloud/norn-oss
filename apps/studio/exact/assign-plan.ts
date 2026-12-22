@@ -108,13 +108,3 @@ export function score(p: AssignProblem, cells: readonly AssignCell[]): AssignSco
   const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!)))
   return { cost: cost === null ? null : Math.round(cost / 600000), overtime, changes: cells.length - kept(p, cells), burden, wishes: p.wishes.length, refused: refused.length, missed: refused.reduce((sum, wish) => sum + wish.strength, 0), open: p.places.length - new Set(cells.map(cell => cell.place)).size }
 }
-
-export function greedy(p: AssignProblem): AssignCell[] {
-  const cells: AssignCell[] = []
-  for (const at of p.places.map((_, place) => place).sort((a, b) => p.places[a]!.starts - p.places[b]!.starts || a - b)) {
-    const fit = p.people.filter(person => !breaks(p, [...cells.filter(cell => cell.person === person.number), { person: person.number, place: at }])
-      .some(item => item.rule !== "every_place_counted")).sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0) || a.number - b.number)
-    if (fit[0]) cells.push({ person: fit[0].number, place: at })
-  }
-  return cells
-}

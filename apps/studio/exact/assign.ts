@@ -57,7 +57,7 @@ type Answered = Partial<ScheduleResult> & { status: string }
 
 const weekMinutes = 10080
 const openRow = "@open"
-const noRule = (): ScheduleRule => ({ key: "", rule: "", name: "", day: "", shift: "", skill: "", otherDay: "", otherShift: "", hours: "", limit: "", busy: false, count: 0 })
+export const noRule = (): ScheduleRule => ({ key: "", rule: "", name: "", day: "", shift: "", skill: "", otherDay: "", otherShift: "", hours: "", limit: "", busy: false, count: 0 })
 
 const wholeOf = (row: CellRow, key: string) => {
   const value = row.values[key]
@@ -211,7 +211,7 @@ function sayGroup(group: AssignGroup, p: AssignProblem, say: Speaker): ScheduleR
 }
 
 const blankOption = (): ScheduleOption => ({ id: "", standing: "", gap: "", cost: "", costMore: "", costLess: "", changes: 0, refused: 0, wishes: 0, burden: 0, overtime: "0", open: 0, chosen: false, edited: false })
-const blank = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
+export const blankSchedule = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
   tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, timedOut: false, nightMore: 0, overMore: 0,
@@ -251,7 +251,7 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
 
 export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const ask = decodeStrict(AskSchema, raw)
-  if (!text) return blank()
+  if (!text) return blankSchedule()
   const book = readBook(text), week = pick(book, ask.week), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
   const { before, after } = neighbours(book, week), planable = !!before && !!after
   const cash = (minor: number) => apart(money(minor, book.currency || "USD"), ask.locale), cells = shownCells(ask, week, p, result), base = score(p, p.base), found = breaks(p, cells, week.stage === "sent" ? week.gaps : p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)))
