@@ -260,20 +260,33 @@ component PillSwitch
     tid: string
   state room = 0
   state need = 0
+  state tall = false
+  state freed = ""
+  state chosen = ""
   derive tight = items.length > 6 or (room > 0 and need > room + 1)
+  derive strip = tabs and tall and items.length <= 6
+  derive listed = tight and !strip
+  derive held = tabs and selected != freed and selected != chosen
   derive track = rail ? "rail.wash" : "surface.well"
   derive raised = rail ? "rail.current" : "segment.active"
   action roomed(width: number, height: number)
     room = width
   action sized(width: number, height: number, box: DOMRectReadOnly)
     need = width + box.x + box.x
+    tall = height + box.x + box.x >= 50
+  action loosen
+    freed = selected
+  action choose(id: string)
+    chosen = id
+    pick(id)
+    scrollIntoView(`${tid}-tab-${id}`, block="nearest", inline="center", behavior="smooth")
   view
-    column min-width=0 max-width="100%" width=(fill ? "100%" : "auto") flex-shrink=1 align-self=(fill ? "stretch" : "flex-start") resize=roomed
-      column min-width=0 max-width="100%" height=(tight ? "0px" : "auto") visibility=(tight ? "hidden" : "visible") overflow="hidden" border-radius="radius.segmentTrack"
+    column min-width=0 max-width="100%" width=(fill ? "100%" : "fit-content") flex-shrink=1 resize=roomed
+      column min-width=0 max-width="100%" height=(listed ? "0px" : "auto") visibility=(listed ? "hidden" : "visible") overflow-x=(strip ? "auto" : "hidden") overflow-y="hidden" scrollbar-width="none" scroll-snap-type=(held ? "x mandatory" : "none") border-radius="radius.segmentTrack" pointerdown=loosen pointermove=loosen
         if tabs
           row class=PillTrack role="tablist" aria-label=label testId=tid background-color=track min-width="max-content" width=(fill ? "100%" : "max-content") resize=sized
             for o in items key=o.id
-              button class=PillOption role="tab" id=`${tid}-tab-${o.id}` aria-controls=(panel == "" ? "" : panel.endsWith("-") ? panel + o.id : panel) aria-selected=(selected == o.id) press=pick(o.id) disabled=busy testId=(o.tid == "" ? `${tid}-${o.id}` : o.tid) flex=(fill ? "1 0 auto" : "0 0 auto")
+              button class=PillOption role="tab" focus=loosen id=`${tid}-tab-${o.id}` aria-controls=(panel == "" ? "" : panel.endsWith("-") ? panel + o.id : panel) aria-selected=(selected == o.id) press=choose(o.id) disabled=busy testId=(o.tid == "" ? `${tid}-${o.id}` : o.tid) flex=(fill ? "1 0 auto" : "0 0 auto") scroll-snap-align=(held and selected == o.id ? "center" : "none")
                 background-color=(selected == o.id ? raised : "transparent") box-shadow=(selected == o.id ? "shadow.control" : "none") color=(selected == o.id ? "ink.primary" : "ink.muted")
                 PillFace(item=o)
         else
@@ -282,12 +295,12 @@ component PillSwitch
               button class=PillOption role="radio" aria-checked=(selected == o.id) press=pick(o.id) disabled=busy testId=(o.tid == "" ? `${tid}-${o.id}` : o.tid) flex=(fill ? "1 0 auto" : "0 0 auto")
                 background-color=(selected == o.id ? raised : "transparent") box-shadow=(selected == o.id ? "shadow.control" : "none") color=(selected == o.id ? "ink.primary" : "ink.muted")
                 PillFace(item=o)
-      if tight
+      if listed
         OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=busy, hintId=hintId, pick=pick, tid=`${tid}-picker`)
 
 style Swatch
-  display="flex" flex-direction="row" align-items="center" gap="space.md" cursor="pointer" min-height="size.head" max-width="100%"
-  padding="space.sm" padding-inline="space.md" border-radius="radius.search" border-width=1 border-style="solid" color="ink.primary"
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap="space.md" cursor="pointer" min-height="segment.desktop" min-width="segment.desktop" max-width="100%"
+  padding="0px" padding-inline="space.md" border-radius="radius.search" border-width=1 border-style="solid" color="ink.primary"
   :hover
     background-color="fill.hover"
   :focus-visible
@@ -295,7 +308,7 @@ style Swatch
   :disabled
     opacity=0.6
   @media (max-width: 819px)
-    min-height=44 min-width=44
+    min-height="segment.compact" min-width="segment.compact"
 
 component SwatchGroup
   props
@@ -968,6 +981,8 @@ style RailView
 
 fn recentKey(area: string, page: string): string = `${area.length}:${area}${page}`
 
+fn namesItself(pin: Applet, items: Choice[]): bool = items.filter(item => pin.pageIds.includes(item.id) and navTerm(item.label, item.owner).trim().toLowerCase() == navTerm(pin.label, pin.id).trim().toLowerCase()).length > 0
+
 component SpaceRail
   props
     orgName: string
@@ -1090,7 +1105,7 @@ component SpaceRail
                     row position="absolute" top=(narrow ? 0 : 5) inset-inline-end=(narrow ? 0 : 5) padding="0 5px" background-color="action.fill" border-radius="radius.pill"
                       text pin.badge id=`badge-${space}-${pin.id}` aria-label=t("{count} open", count=pin.badge) font="type.meta" color="action.text"
             if !narrow
-              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0) key=active.id
+              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1 and !namesItself(pin, items)) key=active.id
                 row gap=14 align-items="center" min-height="rail.row" padding="0 14px"
                   view class=IconSmall border-radius="radius.pill" background-color=vizColor(active.tone) aria-hidden=true
                   text navTerm(active.label, active.id) font="type.strong" color="space.caption" overflow-wrap="anywhere"

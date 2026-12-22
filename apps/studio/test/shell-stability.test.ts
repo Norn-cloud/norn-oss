@@ -205,3 +205,17 @@ test("the sidebar names a group only when its first page does not, and never lis
   expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
   expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
 })
+
+test("a space whose page has the same name is not named twice", () => {
+  const registry = read("registry.contract")
+  expect(registry).toContain("pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1 and !namesItself(pin, items))")
+})
+
+test("on a phone, tabs that do not fit scroll on one track and hold the chosen one in view", () => {
+  const pills = /^component PillSwitch\n([\s\S]*?)^style /m.exec(read("registry.contract"))![1]!
+  expect(pills).toContain("derive strip = tabs and tall and items.length <= 6")
+  expect(pills).toContain('overflow-x=(strip ? "auto" : "hidden")')
+  expect(pills).toContain('scroll-snap-type=(held ? "x mandatory" : "none")')
+  expect(pills).toContain('scroll-snap-align=(held and selected == o.id ? "center" : "none")')
+  expect(pills).not.toContain("flex-wrap")
+})
