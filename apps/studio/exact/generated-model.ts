@@ -471,11 +471,9 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
       (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
     const capped = limits.flatMap(({ value, bound, most }) => !most || !("input" in value) || !("binding" in bound) ? [] : (known?.writes ?? []).flatMap(item => {
-      const object = made.get(item.binding), cap = bound.binding
-      if (!object || item.slot?.kind !== "input" || item.slot.key !== value.input || !object.fields.some(field => field.key === item.property && !field.marking)) return []
-      const kinds = (makes.get(id) ?? []).filter(own => own.binding === item.binding && own.sum && "binding" in own.sum && own.sum.binding === cap &&
-        object.fields.some(field => field.key === own.property && field.type.kind === "enum" && !field.technical) && !object.fields.some(field => field.money?.currency === own.property))
-      return [{ type: object.type, field: item.property, by: kinds.length === 1 ? kinds[0]!.property : "" }]
+      const by = bindings.find(binding => binding.name === bound.binding)
+      return by && item.slot?.kind === "input" && item.slot.key === value.input && made.get(item.binding)?.fields.some(field => field.key === item.property && !field.marking)
+        ? [{ type: made.get(item.binding)!.type, field: item.property, by: by.objectType }] : []
     }))
     const moves = saved.flatMap(({ binding, property, value }) => {
       const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value

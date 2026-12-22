@@ -80,7 +80,7 @@ export const messages = {
   "Lowered from {value}, {date}": "خُفض من {value}، {date}",
   "Lowered from {value} by {name}, {date}": "خفضه {name} من {value}، {date}",
   "A separate limit also applies.": "يسري أيضًا حد منفصل.",
-  "A separate {kind} limit also applies.": "يسري أيضًا حد منفصل ({kind}).",
+  "The {name} also applies.": "يسري أيضًا {name}.",
   "Release of the earlier limit": "إصدار الحد السابق",
   "Release of the limit now": "إصدار الحد الحالي",
   "True as of": "صحيحة بتاريخ",

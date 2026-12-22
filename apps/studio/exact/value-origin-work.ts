@@ -264,7 +264,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const checked = act?.action ? work.active.model?.valueLimits?.find(entry => entry.object === type && entry.field === stored && entry.action === act.action) : undefined
   const limits = latest && !from && !hidden && value.state === "shown" ? limitLines(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : []
   const cap = latest && !from && !hidden && value.state === "shown" ? work.active.model?.actions.find(entry => entry.id === act?.action)?.capped?.find(entry => entry.type === type && entry.field === stored) : undefined
-  const kind = cap?.by ? object?.fields.find(entry => entry.key === cap.by)?.values[String(row?.values[cap.by])] ?? "" : ""
+  const capName = work.active.model?.objects.find(entry => entry.type === cap?.by)?.label ?? ""
   const entered = stored !== undefined && !hidden && !from && !concealed && !terms && !running && !ref.asOf &&
     (object?.fields.find(entry => entry.key === stored)?.entered ?? (!object && !!designOf(work)?.model.fields.some(entry => entry.key === stored)))
   const typed: OriginStep[] = !entered || !act ? [] : [...act.who ? [{ id: "who" as const, label: "", text: act.who }] : [], { id: "step", label: "", text: act.label }]
@@ -273,7 +273,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
-    limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, kind: /^en(-|$)/i.test(locale) ? kind.toLowerCase() : kind } : noCap,
+    limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),

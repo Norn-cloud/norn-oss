@@ -103,7 +103,7 @@ shape LimitLine
 
 shape OriginCap
   applies: bool
-  kind: string
+  name: string
 
 shape ValueOrigin
   available: bool
@@ -289,7 +289,7 @@ component ValueOriginPanel
                   for line in origin.limits.filter(l => l.place == "now") key=line.id
                     LimitRow(line=line, asked=origin.asked)
                   if origin.capped.applies
-                    text (origin.capped.kind == "" ? t("A separate limit also applies.") : t("A separate {kind} limit also applies.", kind=origin.capped.kind)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-limit-apart"
+                    text (origin.capped.name == "" ? t("A separate limit also applies.") : t("The {name} also applies.", name=origin.capped.name)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-limit-apart"
             if origin.trueAt.state == "shown" or place.kind != "count"
               OriginSection(title=t("When"), tid="origin-when")
                 if origin.trueAt.state == "shown"
