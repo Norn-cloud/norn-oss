@@ -9,7 +9,7 @@ export type ValueRef =
 export type KnownState = "shown" | "hidden" | "not-recorded" | "unavailable" | "empty"
 export type Known = { state: KnownState; text: string }
 
-export type OriginMethod = "stored" | "copied" | "count" | "total" | "difference" | "calculated" | "model" | "estimate"
+export type OriginMethod = "stored" | "copied" | "count" | "total" | "difference" | "product" | "sum" | "calculated" | "model" | "estimate"
 export type OriginStep = { id: "is" | "amount" | "from" | "rule" | "fields" | "add"; label: string; text: string }
 export type OriginInput = { id: string; label: string; detail: string; value: Known; ref: OriginRef }
 export type OriginSource = { id: string; field: string; system: string; record: string; version: string; fields: string; rule: string; at: Known }
@@ -18,6 +18,8 @@ export type OriginChange = {
   who: Known; act: Known; why: Known; before: Known; after: Known
 }
 export type OriginUse = { id: string; kind: "action" | "field" | "view" | "count"; label: string; how: "checks" | "reads" | "changes" | "currency" | "counts" | "shows" | "adds" | "calculates" }
+
+export type OriginDetail = { id: "type" | "record" | "field" | "action" | "version" | "commit"; text: string }
 
 type Section<T> = { state: KnownState; items: T[]; more: boolean }
 
@@ -34,6 +36,7 @@ export type ValueOrigin = {
   changes: Section<OriginChange>
   uses: Section<OriginUse>
   record: { type: string; id: string }
+  technical: OriginDetail[]
 }
 
 export type OriginRef = { kind: string; source: string; type: string; id: string; field: string; commit: number; at: string }
@@ -72,5 +75,5 @@ export function valueRef(raw: unknown): ValueRef {
 export function unavailableOrigin(): ValueOrigin {
   return { available: false, label: "", subject: "", value: known("unavailable"), trueAt: known("unavailable"), learnedAt: known("unavailable"),
     method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, inputs: section("unavailable"),
-    sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" } }
+    sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" }, technical: [] }
 }

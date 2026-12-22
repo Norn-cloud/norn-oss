@@ -33,6 +33,7 @@ const declared: readonly Declaration[] = [
   custom({ screen: "Studio", reason: "Editor for imported data and its mapping; a tool, not a business screen" }),
   custom({ screen: "OrderInbox", reason: "Sample order list, kept until the generated list covers purchasing" }),
   custom({ screen: "OrderDetail", reason: "Sample order record, kept until the generated record covers purchasing" }),
+  custom({ screen: "DashboardsEmpty", reason: "First step for saved dashboards, shown until one exists; it lists no records" }),
   custom({ screen: "Operations", reason: "Sample overview, kept until the generated dashboard covers its figures" }),
   custom({ screen: "CashDesk", reason: "Sample till page, kept until the generated cash count covers it" }),
 ]

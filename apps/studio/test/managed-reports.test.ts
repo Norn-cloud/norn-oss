@@ -138,8 +138,15 @@ test("the installed Cash Count pack exposes a separate report from one checked m
     host = await fixture.start()
     const owner = await login(host, "alex")
     await owner.run("apps", "+cash-count", "create", { title: "Cash count", space: "Finance" })
-    await owner.run("people", "+", "save", { user: "sam", duty: "cashier" }, "treasury")
-    await owner.run("people", "+", "save", { user: "kim", duty: "supervisor" }, "treasury")
+    await owner.run("access","person:sam","change",{duty:"cashier"}, "treasury")
+    await owner.run("access","person:kim","change",{duty:"supervisor"}, "treasury")
+
+    const unassigned = await owner.get("test", "jo", "cash-count")
+    expect(unassigned.controls.map((item: { id: string }) => item.id)).toEqual(["assign"])
+    expect(unassigned.notes.join(" ")).toContain("has no role in Cash count yet")
+    expect((await owner.get("test", "", "cash-count")).item).toBe("sam")
+    expect(await owner.run("test", "jo", "assign", {}, "cash-count")).toMatchObject({ section: "access", item: "person:jo" })
+    expect((await owner.get("access", "person:jo", "cash-count")).access[0].person).toHaveLength(1)
 
     await owner.run("test", "kim", "test", {}, "cash-count")
     await check(owner, "trial")
@@ -158,7 +165,8 @@ test("the installed Cash Count pack exposes a separate report from one checked m
     expect((await readView(owner, "tills", first.revision)).status).toBe(409)
     await owner.run("test", "kim", "stop", {}, "cash-count")
 
-    await owner.run("people", "grant:" + JSON.stringify(["kim", "supervisor"]), "save", { user: "jo", duty: "supervisor" }, "treasury")
+    await owner.run("access","person:kim","change",{duty:"supervisor"}, "treasury")
+    await owner.run("access","person:jo","change",{duty:"supervisor"}, "treasury")
     await owner.release()
     expect((await readView(reviewer, "tills", first.revision)).status).toBe(409)
     await check(reviewer, "none")

@@ -1,5 +1,5 @@
 use Chart, ChartData from "./chart.contract"
-use Grid, GridData from "./grid.contract"
+use Grid, GridData, GridEvent from "./grid.contract"
 
 routes nav
   home "/"
@@ -16,19 +16,22 @@ component Catalog
   state picked = ""
   action inspect(id: string)
     picked = id
-  action resort(column: string)
-    sortDir = sortBy == column and sortDir == "asc" ? "desc" : "asc"
-    sortBy = column
-    limit = 200
-  action page
-    limit = limit + 200
+  action act(e: GridEvent)
+    if e.kind == "sort"
+      sortDir = sortBy == e.column and sortDir == "asc" ? "desc" : "asc"
+      sortBy = e.column
+      limit = 200
+    else if e.kind == "rows"
+      limit = limit + 200
+    else if e.kind == "open"
+      picked = e.value
   view
     main testId="root" width="100%" height="100%"
       scroll height="100%"
         column padding=16 gap=16
           for c in charts.items key=c.kind
-            Chart(chart=c, title=c.kind, captions=[], height=320, inspect=inspect, tid=`chart-${c.kind}`)
-          Grid(grid=rows, label="Orders", height=480, selectable=true, emptyLabel="No orders", sort=resort, more=page, open=inspect, tid="orders")
+            Chart(chart=c, title=c.kind, captions=[], across="", upward="", inspect=inspect, tid=`chart-${c.kind}`)
+          Grid(grid=rows, label="Orders", height=480, selectable=true, emptyLabel="No orders", act=act, tid="orders")
             Bulk()
           text picked testId="picked"
 

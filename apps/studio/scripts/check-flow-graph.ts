@@ -1,5 +1,10 @@
 import { starterModel } from "./model-source.ts"
-import { workflowDiagnostics, workflowGraph } from "../exact/flow-graph.ts"
+import { layoutGraph, type Graph } from "../exact/graph.ts"
+import { workflowDiagnostics } from "../exact/flow-graph.ts"
+import { dataGraph } from "../exact/data-graph.ts"
+import { modelGraph } from "../exact/model-graph.ts"
+import { link, pill } from "../exact/graph.ts"
+import { workflowGraph } from "../exact/workflow-graph.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 
 function assert(ok: unknown, detail: string): asserts ok {
@@ -15,112 +20,95 @@ const app: AppDesign = {
   destinations:{},
 }
 app.sampleCsv = "reference,name\nrow-1,  Alice  \nrow-2"
-const workflow = workflowGraph(app,"workflow",model.steps[0]?.key ?? "@")
-assert(workflow.nodes.some(node => node.kind === "state"),"workflow states are rendered")
-assert(workflow.nodes.some(node => node.kind === "action"),"workflow transitions are rendered")
-assert(workflow.edges.length >= model.steps.length*2,"workflow transitions connect source and destination states")
-assert(workflow.edges.filter(edge => edge.active).length === 2,"selected transition highlights its configured path")
-assert(workflow.canConnect,"the author can connect two existing stages")
-const connectionId="connect/draft/pending"
-const observer = workflowGraph(app,"workflow",connectionId,undefined,false)
-assert(!observer.canConnect && !observer.nodes.some(n => n.kind==="add" || n.id===connectionId || n.context==="Add branch"),"read-only graphs do not advertise draft actions")
-const provisional=workflowGraph(app,"workflow",connectionId)
-assert(provisional.selected===connectionId,"provisional route selection remains visible")
-assert(provisional.nodes.some(node=>node.id===connectionId && node.detail==="Draft → Pending"),"a valid route renders a provisional action card")
-assert(provisional.edges.filter(edge=>edge.active).length===2,"provisional source and destination edges are highlighted")
-assert(provisional.edges.filter(edge=>edge.id.startsWith(connectionId+"/")).every(edge=>edge.label === ""),"provisional routes do not show ambiguous floating endpoint labels")
-assert(provisional.edges.some(edge=>edge.id===connectionId+"/from") && provisional.edges.some(edge=>edge.id===connectionId+"/to"),"the provisional action connects both existing stages")
-assert(provisional.nodes.find(node=>node.id==="+")!.y>=provisional.nodes.find(node=>node.id===connectionId)!.y+76,"the add-step card follows the provisional route")
-const invalidConnection=workflowGraph(app,"workflow","connect/draft/absent")
-assert(!invalidConnection.nodes.some(node=>node.id==="connect/draft/absent"),"a route to a nonexistent stage is not drawn")
-const sameStage=workflowGraph(app,"workflow","connect/draft/draft")
-assert(!sameStage.nodes.some(node=>node.id==="connect/draft/draft"),"a route cannot connect a stage to itself")
-function arrowheadsFaceEdges(edges: typeof workflow.edges) {
-  for (const edge of edges) {
-    const [tipX,tipY,leftX,leftY,rightX,rightY] = edge.arrow.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
-    const [startX,startY] = edge.d.match(/-?\d+(?:\.\d+)?/g)!.slice(0,2).map(Number)
-    assert(startX !== undefined && startY !== undefined,"edge starts at a parsed point")
-    const baseX=(leftX!+rightX!)/2,baseY=(leftY!+rightY!)/2
-    assert((tipX!-startX)*(tipX!-baseX)+(tipY!-startY)*(tipY!-baseY)>0,"arrowhead faces from the source toward the destination")
+const boxes = (graph: Graph) => graph.nodes.map(node => ({ ...node, right: node.x + node.width, bottom: node.y + node.height }))
+function tidy(graph: Graph) {
+  const placed = boxes(graph)
+  assert(new Set(placed.map(node => node.id)).size === placed.length,"every card is drawn once")
+  for (const [index, a] of placed.entries()) {
+    assert(a.x >= 0 && a.y >= 0 && a.right <= graph.width && a.bottom <= graph.height,"every card fits on the canvas")
+    for (const b of placed.slice(index + 1)) assert(a.right <= b.x || b.right <= a.x || a.bottom <= b.y || b.bottom <= a.y,`${a.id} and ${b.id} do not overlap`)
+  }
+  for (const edge of graph.edges) {
+    const from = placed.find(node => node.id === edge.from)!, to = placed.find(node => node.id === edge.to)!
+    assert(edge.arrow ? edge.startY === from.bottom && [to.y,to.bottom].includes(edge.endY) && edge.endX > to.x && edge.endX < to.right : edge.startX === from.right && edge.endX === to.x,"a line leaves on the right and arrives on the left, and a return line leaves below and arrives on its own side")
   }
 }
-arrowheadsFaceEdges(workflow.edges)
-assert(workflow.nodes.some(node => node.id === workflow.selected),"workflow selection is retained")
-assert(workflow.nodes.some(node => node.id === "@"),"new record maps to the initial state")
-assert(workflow.width >= 800,"workflow graph provides a wider route lane")
-assert(workflow.edges.filter(edge => edge.id.endsWith("/to")).every(edge => edge.label === ""),"destination edges do not repeat floating endpoint labels")
-assert(workflow.edges.some(edge => edge.id === "approve/from" && edge.label.includes("Name = Ready")),"route edges label role and guard conditions")
-assert(workflow.nodes.find(node => node.id === "approve")?.context.includes("Name = Ready"),"conditions appear on the transition")
+const drawn = workflowGraph(app,true)
+const workflow = layoutGraph(drawn)
+tidy(workflow)
+const cardFor = (id: string) => drawn.cards.find(card => card.id === id)
+const factOf = (id: string, label: string) => cardFor(id)?.facts.find(fact => fact.label === label)
+assert(["@",...model.steps.map(step => step.key)].every(id => cardFor(id)?.facts.length),"the start and every step have a card with facts")
+assert(factOf("approve","Status")?.value === "Pending" && factOf("approve","Status")?.next === "Approved","a card shows where the record goes")
+assert(factOf("approve","Requester")?.value === "Excluded","a card shows that the requester is excluded")
+assert(factOf("approve","Only if")?.value === "Name = Ready","a card shows its condition")
+assert(cardFor("approve")?.footValue === "Pending" && cardFor("@")?.foot === "If refused, nothing is saved","each step says what a refusal leaves behind")
+const columnOf = (graph: Graph, id: string) => graph.nodes.find(node => node.id === id)!.x
+assert(columnOf(workflow,"@") < columnOf(workflow,"submit") && columnOf(workflow,"submit") < columnOf(workflow,"approve"),"the path runs from left to right")
+assert(new Set(["@","submit","approve"].map(id => workflow.nodes.find(node => node.id === id)!.y)).size === 1,"one path stays on one row")
+assert(workflow.inserts.some(insert => insert.id === "insert/@") && workflow.inserts.some(insert => insert.id === "insert/submit"),"a step can be added on every line")
+const observer = workflowGraph(app,false)
+assert(!observer.links.some(link => link.insert) && !observer.forks.some(fork => fork.insert) && !observer.cards.some(card => card.icon === "plus"),"a read-only graph offers no edits")
+const folded = layoutGraph(drawn,760)
+tidy(folded)
+assert(folded.width <= 760 && folded.nodes.find(node => node.id === "approve")!.y > folded.nodes.find(node => node.id === "submit")!.y,"a long path continues on the next row instead of shrinking")
 model.steps.push({key:"send_back",label:"Return this record to the owner for a detailed correction",from:"pending",to:"draft",role:"reviewer",independent:true,
   when:[{field:"name",operator:"ne",value:"Ready after detailed validation"}]})
-const branched = workflowGraph(app,"workflow","send_back")
-arrowheadsFaceEdges(branched.edges)
-assert(branched.edges.some(edge => edge.id === "send_back/from" && edge.label.includes("Name ≠ Ready after detailed validation")),"guard conditions label the outgoing route edge")
-const actions = branched.nodes.filter(node => node.kind === "action")
-for (let i=0;i<actions.length;i++) for (let j=i+1;j<actions.length;j++) {
-  const a=actions[i]!,b=actions[j]!
-  assert(a.x+a.width <= b.x || b.x+b.width <= a.x || a.y+a.height+10 <= b.y || b.y+b.height+10 <= a.y,"workflow action cards do not overlap")
-}
-assert(branched.height >= Math.max(...branched.nodes.map(node => node.y+node.height)),"canvas contains long action cards")
-const pipeline = workflowGraph(app,"data","field/name")
-arrowheadsFaceEdges(pipeline.edges)
-const selectedCsv = workflowGraph(app,"data","@")
-assert(selectedCsv.edges.filter(edge => edge.active).length === 1 && selectedCsv.edges.find(edge => edge.active)?.id === `map/${model.fields[0]!.key}`,
-  "selecting the CSV source highlights its first outgoing mapping")
+const forked = workflowGraph(app,true)
+for (const room of [Infinity,1100,837,640]) tidy(layoutGraph(forked,room))
+const branched = layoutGraph(forked)
+assert(forked.links.filter(link => link.from === "submit").length === 2 && forked.links.filter(link => link.insert.startsWith("before/")).length === 2,"both outcomes leave the same step as branches")
+assert(forked.cards.find(card => card.id === "end/send_back")?.lead === "Back to","a path that returns says where it goes instead of drawing a line back")
+assert(branched.nodes.find(node => node.id === "send_back")!.y > branched.nodes.find(node => node.id === "approve")!.y,"the way back hangs under the way forward")
+const inserted = structuredClone(app)
+const draft = {key:"studio_draft",label:"",from:"approved",to:"",role:"",independent:false}
+inserted.model.steps.push(draft)
+const pending = workflowGraph(inserted,true,{step:draft,id:"path/approved"})
+assert(pending.cards.some(card => card.id === "path/approved" && card.form === "open") && pending.cards.some(card => card.lead === "Choose where it goes"),"a new step shows on the path before it is saved")
+const data = dataGraph(app)
+for (const room of [Infinity,837,560]) tidy(layoutGraph(data,room))
+const rowsOf = (graph: typeof data, id: string) => graph.cards.find(card => card.id === id)?.facts ?? []
+assert(rowsOf(data,"map").map(row => row.press).join() === app.pipeline!.fields.map(item => "field/" + item.field).join(),"every matched column opens its own settings")
+assert(rowsOf(data,"step/normalize").some(row => row.label === "Sample" && row.value.includes("Alice") && row.next === "Alice"),"a step shows what it did to the saved sample")
+assert(data.links.some(line => line.insert === "+" && line.to === "records"),"a data step can be added before the records")
+assert(["Matched rows","Held rows"].every(label => rowsOf(data,"records").some(row => row.label === label)),"the result says how many sample rows matched and how many are held")
 const origin: AppDesign = {...app,id:"source",title:"Expenses",views:[{key:"open",label:"Unpaid",stage:"",combine:"all",conditions:[]}]}
-const connected = workflowGraph({...app,feed:{app:"source",view:"open",columns:[{column:"name",field:"name"}]}},"data","field/name",origin)
-const linked = connected.nodes.find(node => node.id === "feed")
-assert(linked?.title === "Expenses" && linked.detail === "Unpaid","record sources retain the selected app and view")
-const selectedFeed = workflowGraph({...app,feed:{app:"source",view:"open",columns:[{column:"name",field:"name"}]}},"data","feed",origin)
-assert(selectedFeed.edges.filter(edge => edge.active).length === 1 && selectedFeed.edges.find(edge => edge.active)?.id === "feed/name",
-  "selecting a record source highlights its linked mapping")
-assert(connected.edges.filter(edge => edge.active).length === 2,"both inputs reach the selected mapping")
-assert(connected.nodes[0]!.y+connected.nodes[0]!.height <= linked.y || linked.y+linked.height <= connected.nodes[0]!.y,"the two sources remain distinct")
-assert(connected.edges[0]!.arrow !== connected.edges[1]!.arrow,"record and file input ports are distinct")
-arrowheadsFaceEdges(connected.edges)
-assert(pipeline.nodes.some(node => node.id === "field/name"),"pipeline mappings retain inspector ids")
-assert(pipeline.nodes.some(node => node.id === "step/normalize"),"pipeline transformations retain inspector ids")
-assert(pipeline.nodes.some(node => node.id === "?"),"pipeline test mapping action remains available")
-assert(pipeline.nodes.find(node => node.id === "field/name")?.context.includes("Alice"),"saved sample previews mapped values in the field node")
-assert(pipeline.nodes.find(node => node.id === "records")?.context.includes("Mapping sample"),"preview rows are labeled as mapping samples, not native test results")
-assert(pipeline.edges.filter(edge => edge.active).length === 1,"selected mapping highlights the path through that mapping")
-const changedSchema = structuredClone(app)
-changedSchema.pipeline!.fields = []
-assert(workflowGraph(changedSchema,"data","?").nodes.some(node => node.id === "records"),"stale saved input does not block Data")
-const selectedTransform = workflowGraph(app,"data","step/normalize")
-assert(selectedTransform.edges.filter(edge => edge.active).length === model.fields.length + 1,"selected transform highlights the pipeline through itself")
-assert(selectedTransform.nodes.find(node => node.id === "step/normalize")?.id === selectedTransform.selected,"selected off-screen transform remains identifiable")
-assert(pipeline.nodes.some(node => node.kind === "records"),"pipeline shows checked typed records")
-assert(pipeline.edges.length === pipeline.nodes.length-3,"pipeline stages are connected")
-const conditional=structuredClone(app)
+const fed = dataGraph({...app,feed:{app:"source",view:"open",columns:[{column:"name",field:"name"}]}},origin)
+tidy(layoutGraph(fed))
+assert(fed.cards.find(card => card.id === "feed")?.title === "Expenses" && rowsOf(fed,"feed")[0]?.value === "Unpaid" && fed.links.filter(line => line.to === "map").length === 2,"a file and a record source both reach the columns")
+const bare = structuredClone(app)
+bare.pipeline!.fields = []
+bare.pipeline!.steps = []
+delete bare.sampleCsv
+const empty = dataGraph(bare)
+tidy(layoutGraph(empty))
+assert(!empty.cards.some(card => card.facts.some(row => row.label.endsWith(" rows"))),"no row counts are shown before a sample is saved")
+const conditional = structuredClone(app)
 conditional.model.fields.push({key:"active",label:"Active",kind:"bool",required:false})
 conditional.pipeline!.fields.push({column:"active",field:"active",transform:"copy"})
-conditional.pipeline!.steps=[{key:"conditional",label:"Require Alice when active",field:"name",operation:"require",value:"Alice",replacement:"",
-  when:[{field:"active",operator:"eq",value:"true"}]}]
-conditional.sampleCsv="reference,name,active\nrow-1,Alice,true\nrow-2,Bob,false\nrow-3,Bob,true"
-const gated=workflowGraph(conditional,"data","step/conditional")
-const ids=gated.nodes.map(node=>node.id)
-assert(new Set(ids).size===ids.length,"conditional branch nodes have unique IDs")
-for(const id of ["condition/conditional","step/conditional","skip/conditional","join/conditional"])
-  assert(gated.nodes.some(node=>node.id===id),`conditional pipeline includes ${id}`)
-for(const id of ["true/conditional","false/conditional","run/conditional","bypass/conditional"])
-  assert(gated.edges.some(edge=>edge.id===id),`conditional pipeline connects ${id}`)
-const checked=gated.nodes.find(node=>node.id==="step/conditional")!
-assert(checked.context.includes("1 ran · 1 skipped · 1 held here"),"step summary counts observed run, skip and hold outcomes")
-assert(gated.nodes.find(node=>node.id==="condition/conditional")?.detail==="Active = Yes","the gate shows its typed condition")
-assert(gated.nodes.find(node=>node.id==="skip/conditional")?.context==="Conditions do not match","the bypass explains why it runs")
-assert(gated.selected==="step/conditional"&&gated.nodes.find(node=>node.id==="step/conditional")?.id===gated.selected,"existing step selection remains stable and editable")
-assert(gated.edges.filter(edge=>edge.active).length===conditional.pipeline!.fields.length+5,"selecting a conditional step highlights the gate and both possible lanes")
-const skippedNode=gated.nodes.find(node=>node.id==="skip/conditional")!
-assert(checked.x===skippedNode.x && (checked.y+checked.height<=skippedNode.y || skippedNode.y+skippedNode.height<=checked.y),"branch outcomes occupy separate vertical lanes")
-assert(gated.nodes.every(node=>node.x>=0&&node.x+node.width<=gated.width),"every branch card fits on the diagram")
-assert(gated.width===connected.width && gated.height>pipeline.height,"conditional paths use a taller compact grid without widening the canvas")
-for(const edge of gated.edges) for(const node of gated.nodes) if(edge.label){
-  const end=edge.labelX+90
-  assert(end<=node.x||edge.labelX>=node.x+node.width||edge.labelY+28<=node.y||edge.labelY>=node.y+node.height,
-    "branch labels do not cover pipeline cards")
+conditional.pipeline!.steps = [{key:"conditional",label:"Require Alice when active",field:"name",operation:"require",value:"Alice",replacement:"",when:[{field:"active",operator:"eq",value:"true"}]}]
+conditional.sampleCsv = "reference,name,active\nrow-1,Alice,true\nrow-2,Bob,false\nrow-3,Bob,true"
+const gated = Object.fromEntries(rowsOf(dataGraph(conditional),"step/conditional").map(row => [row.label,row.value]))
+assert(gated["Only if"] === "Active = Yes" && gated["Skipped rows"] === "1" && gated["Held rows"] === "1","a conditional step shows its condition and its skipped and held rows")
+
+const field = (name: string) => ({name,type:{kind:"date" as const}})
+const object = (name: string, links: [string, string][] = []) => ({name,fields:[field("site_name")],links:links.map(([name,target]) => ({name,target,cardinality:"one" as const})),unique:[],ownedRows:[],implements:[]})
+const drawnModel = modelGraph({objects:[],apps:[],domains:[{namespace:"quality",version:"1.0.0",scope:["org"],access:"quality.reader",interfaces:[],settings:[],declarations:[],
+  objects:[object("Site",[["last_inspection","Inspection"]]),object("Inspection",[["site","quality.Site"],["follow_up","Inspection"]]),object("CorrectiveAction",[["inspection","Inspection"],["owner","people.Person"]]),object("Calendar")]}]})
+assert(drawnModel.cards.map(card => card.title).join() === "Site,Inspection,Corrective action,Calendar","objects show plain names")
+assert(drawnModel.links.length === 4 && drawnModel.links[0]!.label === "Last inspection · One","each link between two drawn objects is one labelled line")
+assert(rowsOf(drawnModel,"quality/object/CorrectiveAction").some(row => row.label === "Owner" && row.value === "Person"),"a link to an object outside the draft stays visible as a row")
+for (const room of [Infinity,837,560]) {
+  const laid = layoutGraph(drawnModel,room)
+  tidy(laid)
+  assert(laid.edges.length === 4 && laid.edges.filter(line => line.arrow).length === 2,"loops are drawn as return lines")
+  for (const a of laid.edges.filter(line => line.arrow)) assert(!laid.edges.some(b => b !== a && b.endX === a.endX && b.endY === a.endY),"a return line does not arrive where another line does")
+  for (const [index, a] of laid.labels.entries()) for (const b of laid.labels.slice(index + 1))
+    assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,`${a.text} and ${b.text} do not overlap`)
+  for (const label of laid.labels) for (const box of boxes(laid)) assert(label.x + label.width <= box.x || box.right <= label.x || label.y + label.height <= box.y || box.bottom <= label.y,`${label.text} does not cover ${box.title}`)
 }
-arrowheadsFaceEdges(gated.edges)
+const process = layoutGraph({forks:[],cards:["a","b","c"].map(id => pill(id,{title:id,press:id})),links:[link("ab","a","b",{label:"12 · 2 d",weight:0.8,press:"ab"}),link("bc","b","c"),link("ca","c","a",{back:true,label:"3 went back",press:"ca"})]})
+assert(process.edges.find(line => line.id === "ab")?.weight === 0.8 && process.labels.filter(label => label.reads && label.press).length === 2,"a line keeps its weight and can be opened from its label")
 const analysis=structuredClone(app)
 analysis.model.fields.push({key:"amount",label:"Amount",kind:"int",required:true})
 analysis.model.steps=analysis.model.steps.filter(step=>step.from!=="draft")
@@ -140,10 +128,7 @@ assert(orphanFindings.some(note=>note.includes("no assigned duty")),"missing dut
 assert(workflowDiagnostics(analysis,"approved").some(note=>note.includes("stopping point")),"stages without outgoing transitions are identified")
 const manyRoutes=structuredClone(app)
 manyRoutes.model.steps=Array.from({length:20},(_,index)=>({key:`route_${index}`,label:`Route ${index}`,from:"draft",to:`stage_${index}`,role:"reviewer",independent:false}))
-const wideBranches=workflowGraph(manyRoutes,"workflow","")
-const start=wideBranches.nodes.find(node=>node.id==="@")!
-for (const edge of wideBranches.edges.filter(edge=>edge.id.endsWith("/from"))) {
-  const startY=Number(edge.d.match(/M\s*[-\d.]+\s+([-\d.]+)/)?.[1])
-  assert(startY>=start.y && startY<=start.y+start.height,"high-branch-count ports remain on the state card")
-}
-console.log(`structural · ${workflow.nodes.length} workflow nodes · ${pipeline.nodes.length} pipeline nodes`)
+const wideBranches=layoutGraph(workflowGraph(manyRoutes,true),837)
+tidy(wideBranches)
+assert(wideBranches.edges.filter(edge=>edge.from==="@").every(edge=>edge.startY===wideBranches.edges[0]!.startY),"many branches leave the start at one point")
+console.log(`structural · ${workflow.nodes.length} workflow nodes · ${data.cards.length} data cards · ${drawnModel.cards.length} objects`)

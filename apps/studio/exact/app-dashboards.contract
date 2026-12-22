@@ -1,12 +1,15 @@
-use IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill, pageTitle from "./registry.contract"
+use PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, Metric, Options, OptionControl, pageTitle from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Line, Title, Tool from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
 use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
 use Chart, ChartData from "./chart.contract"
+use Grid, GridCell, GridColumn, GridEvent, GridRow, gridRow, gridTable from "./grid.contract"
 
 shape Order
+  cells: GridCell[]
+  ranks: number[]
   reported: string
   reference: string
   canReview: bool
@@ -44,6 +47,7 @@ shape SavedPage
   tiles: SavedTile[]
 
 shape Book
+  columns: GridColumn[]
   currency: string
   pin: string
   details: bool
@@ -106,7 +110,7 @@ component SavedDashboards
         for p in pages key=p.id
           if selected == ""
             if p.choices.length == 0
-              text "No saved dashboards"
+              PageNotice(title=t("No saved dashboards"), detail=t("Dashboards your team saves appear here."), urgent=false, tid="saved-empty")
             scroll max-height=500
               column gap=4
                 for c in p.choices key=c.id
@@ -143,7 +147,7 @@ component Operations
       PageHeader(title=pageTitle(page), subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
-            text `Review outstanding (${book.open})`
+            text `${t("Review outstanding")} (${book.open})`
       if page == "@route.summary"
         match first(book.overview.filter(plan => plan.id == layout))
           case none
@@ -153,7 +157,7 @@ component Operations
           case some(plan)
             DashboardContent(plan=plan, book=book, overview=true, layout=layout, changeLayout=changeLayout, pick=pick, inspect=inspect)
       else
-        OrderRows(limit=book.previewRows, rows=rows, inspect=inspect, pick=pick, destination="")
+        OrderRows(limit=book.previewRows, columns=book.columns, rows=rows, inspect=inspect, pick=pick, destination="", blank=(page == "@route.flagged" ? t("No flagged orders") : t("No orders")))
 
 component DashboardContent
   props
@@ -181,23 +185,23 @@ component DashboardContent
                 text "Purchasing data unavailable" font="type.row" color="ink.muted"
               else if block.kind == "row"
                 if !overview
-                  text (t("All purchase orders") + " · " + book.range + (book.currency == "" ? "" : " · " + book.currency)) font="type.meta" color="ink.muted" direction="ltr"
+                  text (book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + t("All purchase orders")) font="type.meta" color="ink.muted" direction="ltr" align-self="flex-start"
                 row gap=16 flex-wrap="wrap"
                   for tile in block.tiles key=tile.id
                     match first(book.metrics.filter(m => m.id == tile.id))
                       case some(metric)
-                        button press=explain(metric.id) aria-label=`Trace ${metric.label} · ${metric.value}` aria-pressed=(traceKey == metric.id) title="Show contributing orders" flex=1 min-width=96 display="flex" text-align="start" background-color="transparent" border-width=0 color="ink.primary" padding=0 cursor="pointer"
+                        button press=explain(metric.id) aria-label=`${t("Trace")} ${metricLabel(metric.id, metric.label)} · ${metric.value}` aria-pressed=(traceKey == metric.id) title=t("Show contributing orders") flex=1 min-width=96 display="flex" text-align="start" background-color="transparent" border-width=0 color="ink.primary" padding=0 cursor="pointer"
                           :focus-visible
                             outline="2px solid rail.focus" outline-offset=-2
-                          Metric(label=metric.label, value=metric.value, tone=(tile.tone == "norn" ? metric.tone : tile.tone), share=metric.share, tid=(overview ? metric.id : `${block.id}-${metric.id}`))
+                          Metric(label=metricLabel(metric.id, metric.label), value=metric.value, tone=(tile.tone == "norn" ? metric.tone : tile.tone), share=metric.share, tid=(overview ? metric.id : `${block.id}-${metric.id}`))
                       case none
-                        text "Metric unavailable" font="type.row" color="ink.muted"
+                        text t("Metric unavailable") font="type.row" color="ink.muted"
                 for trace in block.tiles.filter(tile => tile.id == traceKey) key=trace.id
                   column padding=16 gap=10 background-color="surface.well" border-radius="radius.island" testId="metric-trace"
                     row align-items="center" gap=12
-                      text (trace.id == "total" ? "Total order value" : trace.id == "received" ? "Receipts in the ledger" : trace.id == "due" ? "Order value less recorded receipts" : "Orders with an outstanding balance") flex=1 font="type.strong"
-                      button class=PillAction press=explain("") aria-label="Close breakdown"
-                        text "Done"
+                      text (trace.id == "total" ? t("Total order value") : trace.id == "received" ? t("Receipts in the ledger") : trace.id == "due" ? t("Order value less recorded receipts") : t("Orders with an outstanding balance")) flex=1 font="type.strong"
+                      button class=PillAction press=explain("") aria-label=t("Close breakdown")
+                        text t("Done")
                     scroll max-height=260
                       column gap=4
                         for o in book.rows.filter(order => (trace.id == "due" or trace.id == "unpaid") ? order.open : true) key=o.id
@@ -210,74 +214,84 @@ component DashboardContent
                 text block.text color="ink.muted" font="type.row"
               else if block.kind == "review"
                 button class=PillAction press=pick("@route.outstanding")
-                  text "Review outstanding orders"
+                  text t("Review outstanding orders")
               else if block.kind == "chart"
-                Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], height=320, inspect=inspect, tid="orders-chart")
+                Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], across="", upward="", inspect=inspect, tid="orders-chart")
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
-                    text `${book.share}% received · ${book.range}` font="type.meta" color="ink.muted" testId="collection-share" flex=1 direction="ltr"
-                    OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout")
+                    text `${book.share}% ${t("received")}` font="type.meta" color="ink.muted" testId="collection-share" flex=1
+                    OptionControl(options=book.layouts, selected=layout, label=t("Dashboard view"), pick=changeLayout, tid="layout")
               else if block.kind == "orders"
-                OrderRows(limit=book.previewRows, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
+                OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"), blank=(block.text == "flagged" ? t("No flagged orders") : t("No orders")))
+
+fn metricLabel(id: string, fallback: string): string = id == "total" ? t("Order value") : id == "received" ? t("Received") : id == "due" ? t("Outstanding") : id == "unpaid" ? t("Open orders") : fallback
+fn orderColumn(id: string): string = id == "order" ? t("Order") : id == "customer" ? t("Customer") : id == "day" ? t("Date") : id == "status" ? t("Status") : id == "amount" ? t("Order value") : t("Balance")
+fn orderStatus(status: string): string = status == "Paid" ? t("Paid") : status == "Part paid" ? t("Part paid") : t("Awaiting receipt")
+fn orderRank(o: Order, column: number): number = match first(o.ranks.slice(column, column + 1)) { case some(rank) => rank, case none => 0 }
+fn orderCells(o: Order): GridCell[] = o.cells.map(c => c.kind == "status" ? GridCell(c, label=orderColumn(c.id), text=orderStatus(o.status), full=orderStatus(o.status)) : GridCell(c, label=orderColumn(c.id)))
+fn orderLine(cells: GridCell[]): string = cells.map(c => `${orderColumn(c.id)}: ${c.text}`).join(", ")
+fn orderRow(key: string, cells: GridCell[]): GridRow = gridRow(key, orderLine(cells), cells)
 
 component OrderRows
   props
     limit: number
+    columns: GridColumn[]
     rows: Order[]
     inspect: action
     pick: action
     destination: string
-  resource writing = exactPage() as shape Writing
+    blank: string
   state term = ""
+  state sorted = ""
+  state falling = false
+  state reached = 100
   action search(value: string)
     term = value
-  derive visibleOrders = rows.filter(o => (o.customer + " " + o.id).toLowerCase().includes(term.toLowerCase()))
+  action act(e: GridEvent)
+    if e.kind == "sort"
+      falling = sorted == e.column and !falling
+      sorted = e.column
+    else if e.kind == "rows"
+      reached = reached + 100
+    else if e.kind == "open"
+      inspect(e.value)
+  action all
+    pick(destination)
+  derive found = rows.filter(o => (o.customer + " " + o.id).toLowerCase().includes(term.toLowerCase()))
+  derive place = columns.map(c => c.id).indexOf(sorted)
+  derive ordered = sorted == "" ? found : falling ? sortBy(found, o => orderRank(o, place), "desc") : sortBy(found, o => orderRank(o, place))
+  derive listed = ordered.slice(0, destination == "" ? reached : limit)
+  derive grid = gridTable(columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), listed.map(o => orderRow(o.id, orderCells(o))), found.length, destination == "" and found.length > reached, sorted, falling ? "desc" : "asc", 828)
+  derive title = destination == "@route.flagged" ? t("Flagged orders") : destination == "@route.outstanding" ? t("Outstanding orders") : t("Purchase orders")
   view
-    column gap=10
-      row align-items="center" gap=8 flex-wrap="wrap"
-        text (destination == "@route.flagged" ? "Flagged orders" : destination == "@route.outstanding" ? "Outstanding orders" : "Purchase orders") role="heading" aria-level=2 font="type.strong"
-        text `${visibleOrders.length}` color="ink.muted" font="type.meta" flex=1
-        input class=TextField value=term input=search placeholder="Order or customer" aria-label="Order or customer" width=210 max-width="100%"
-      row gap=12 align-items="center"
-        @media (max-width: 819px)
-          display="none"
-        row flex=1 gap=8
-          text "Customer" font="type.meta" color="ink.muted" flex=1
-          text "Status" width="40%" font="type.meta" color="ink.muted"
-        row width="32%" gap=12
-          text "Order value" flex=1 font="type.meta" color="ink.muted"
-          text "Balance" font="type.meta" color="ink.muted"
-          view width=34
-      HairlineTable()
-        if visibleOrders.length == 0
-          text "No matching orders" font="type.row" testId="empty-orders"
-        for o in (destination == "" ? visibleOrders : visibleOrders.slice(0, limit)) key=o.id
-          button class=Line width="100%" box-sizing="border-box" press=inspect(o.id) testId=`order-${o.id}` display="flex" flex-direction="row" text-align="start" background-color="transparent" color="ink.primary" border-width=0 border-bottom-width=1 cursor="pointer"
-            :hover
-              background-color="fill.hover"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            row flex=1 gap=8 align-items="center" min-width=0
-              @media (max-width: 819px)
-                flex-basis="100%"
-              row width=32 height=32 align-items="center" justify-content="center" border-radius="radius.pill" background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
-                text o.initials font="type.meta" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
-              column flex=1 min-width=0 gap=4
-                text o.customer font="type.strong"
-                text `${o.id} · ${o.day}` font="type.meta" color="ink.muted" direction="ltr"
-              row width="40%"
-                StatusPill(label=o.status, tone=o.tone, tid=`status-${o.id}`)
-            row gap=12 align-items="center" justify-content="space-between" width="32%"
-              @media (max-width: 819px)
-                width="100%"
-              row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
-                text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
-                text (o.open ? `${o.due} ${t("due")}` : t("Paid in full")) font="type.meta" color="ink.muted" direction=(o.open ? "ltr" : "inherit")
-              row width=34 flex-shrink=0 justify-content="center"
-                image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
-      if destination != "" and visibleOrders.length > limit
-        button class=PillAction press=pick(destination)
-          text (destination == "@route.orders" ? "View all orders" : destination == "@route.flagged" ? "View flagged orders" : "View outstanding orders")
+    column gap="space.md" min-width=0 testId=(found.length == 0 ? "empty-orders" : "orders-grid")
+      row align-items="center" gap="space.md" flex-wrap="wrap"
+        text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
+        input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%" testId="order-search"
+      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=(term != "" ? t("No matching orders") : blank), act=act, tid="order")
+      if destination != "" and found.length > limit
+        button class=PillAction press=all
+          text (destination == "@route.orders" ? t("View all orders") : destination == "@route.flagged" ? t("View flagged orders") : t("View outstanding orders"))
+
+component DashboardsEmpty
+  props
+    canCreate: bool
+  state naming = false
+  action begin
+    naming = true
+  action cancel
+    naming = false
+  view
+    if naming and canCreate
+      column width="100%" max-width=480
+        LocalComposer()
+          button class=PillAction press=cancel testId="new-dashboard-cancel"
+            text t("Cancel")
+    else
+      PageNotice(title=t("No dashboards yet"), detail=(canCreate ? t("A dashboard keeps the totals and orders you check often on one page.") : t("Dashboards your team saves appear here.")), urgent=false, tid="screens-empty")
+        if canCreate
+          button class=PrimaryAction press=begin testId="new-dashboard"
+            text t("New dashboard")
 
 shape ProposedTile
   id: string
@@ -296,6 +310,7 @@ shape LocalScreen
   revision: number
 
 component LocalComposer
+  slot
   state title = ""
   state outstanding = true
   state charted = true
@@ -315,21 +330,23 @@ component LocalComposer
     hidden = true
   view
     column flex=1 gap=16 padding="12px 0"
-      text "New dashboard" font="type.stat"
-      text "Choose which sample orders to show in your new dashboard." font="type.row" color="ink.muted"
-      input class=TextField value=title input=write placeholder="Dashboard name" aria-label="Dashboard name"
+      text t("New dashboard") font="type.stat"
+      text t("Choose which sample orders to show in your new dashboard.") font="type.row" color="ink.muted"
+      input class=TextField value=title input=write placeholder=t("Dashboard name") aria-label=t("Dashboard name")
       row align-items="center" gap=12
-        text "Orders" flex=1 font="type.row"
+        text t("Orders") flex=1 font="type.row"
         button class=PillAction press=toggleOrders
-          text (outstanding ? "Outstanding only" : "All orders")
+          text (outstanding ? t("Outstanding only") : t("All orders"))
       row align-items="center" gap=12
-        text "Daily chart" flex=1 font="type.row"
+        text t("Daily chart") flex=1 font="type.row"
         button class=PillAction press=toggleChart aria-pressed=charted
-          text (charted ? "Included" : "Hidden")
-      button class=PrimaryAction press=create disabled=(title == "" or pending(created))
-        text "Preview page"
+          text (charted ? t("Included") : t("Hidden"))
+      row gap="space.md" align-items="center" justify-content="flex-end" flex-wrap="wrap"
+        children
+        button class=PrimaryAction press=create disabled=(title == "" or pending(created))
+          text t("Preview page")
       if failed(created)
-        ActionRefusal(status="invalid", reason="Couldn’t create this screen. Check the name and existing dashboards.", code="", busy=pending(created), again=create, tid="compose-refused")
+        ActionRefusal(status="invalid", reason=t("Couldn’t create this dashboard. Check the name and try again."), code="", busy=pending(created), again=create, tid="compose-refused")
       else if !pending(created) and !hidden
         match created
           case none

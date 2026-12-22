@@ -3,11 +3,14 @@ import { overview as defaultOverview, shell, explorer, recordSupport, shellSuppo
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
+import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
+import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workReturn } from "./work-session.ts"
+import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -24,18 +27,16 @@ import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { workOrigin } from "./value-origin-work.ts"
-import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
-import { chartData, chartSurfaces, drawChart } from "./chart.ts"
-import type { Draw, Result, Storage } from "./app.contract.d.ts"
+import { chartData } from "./chart.ts"
+import { gridData, gridRanks, type GridSource } from "./grid.ts"
+import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
-export const surfaces = chartSurfaces
-export const draw: Draw = (surface, args, ctx, frame) => drawChart(surface, args, ctx, frame)
 
 const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
@@ -92,7 +93,19 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     due: { label: "Outstanding", value: money(total - received), tone: "amber", share: 100 - Math.round(received / Math.max(1, total) * 100) },
     unpaid: { label: "Open orders", value: String(unpaid), tone: "violet", share: Math.round(unpaid / Math.max(1, orders.length) * 100) },
   } satisfies MetricValues
+  const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
+    : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
+  const table: GridSource = {
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+      { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
+      { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
+    rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
+      amount: { value: o.amount, text: money(o.amount) }, due: { value: o.amount - o.received, text: money(o.amount - o.received) } } })),
+  }
+  const grid = gridData(table, { limit: Math.max(1, orders.length) })
+  const ranks = gridRanks(table)
   return {
+    columns: grid.columns,
     pin, details, currency, connected: !!snapshot, local: preview, range,
     overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
     ...workspaceNavigation(spaces,"operations",preview,{
@@ -108,14 +121,14 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     layouts: declaredOptions(limits, defaultOverview, plan => choice(plan.title, "chart", "indigo", plan.title, plan.id)),
     scopes: fixedOptions(limits, choice("All", "list", "indigo"), choice(`Open · ${unpaid}`, "timer", "amber", "Open", "Open")),
     open: String(unpaid),
-    rows: orders.map(o => ({
+    rows: orders.map((o, i) => ({
+      cells: grid.rows[i]!.cells, ranks: ranks[i]!,
       id: o.id, version: o.version, flagged: o.flagged, customer: o.customer, day: dateLabel(o.placed),
       reported: o.reported > o.received ? money(o.reported) : "", reference: o.reference, canReview: preview, amount: money(o.amount),
       initials: o.customer.split(" ").map(part => part[0]).join(""),
       receivedShare: Math.round(o.received / o.amount * 100),
       received: money(o.received), due: money(o.amount - o.received), open: o.amount > o.received,
-      status: o.received === 0 ? "Awaiting receipt" : o.received === o.amount ? "Paid" : "Part paid",
-      tone: o.received === 0 ? "amber" : o.received === o.amount ? "emerald" : "indigo",
+      status: statusOf(o).value, tone: statusOf(o).tone,
     })),
   }
 }
@@ -359,13 +372,14 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioAppFile" && typeof args[0] === "string")
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
+    if (name === "drawGraph") return layoutGraph(...args as Parameters<typeof layoutGraph>)
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
-        starters: panel.starters.map(entry => studioEntry(entry)) }))
+        starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
@@ -374,8 +388,15 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
+  if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
+  if (name === "previewPlan") return previewPlan(...args as [string,unknown])
+  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
+  if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
@@ -511,10 +532,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "pipelineShowcase" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return pipelineShowcase(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

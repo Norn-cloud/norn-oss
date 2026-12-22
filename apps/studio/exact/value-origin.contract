@@ -87,6 +87,10 @@ shape OriginPlace
   type: string
   id: string
 
+shape OriginDetail
+  id: string
+  text: string
+
 shape ValueOrigin
   available: bool
   label: string
@@ -100,11 +104,14 @@ shape ValueOrigin
   changes: OriginChanges
   uses: OriginUses
   record: OriginPlace
+  technical: OriginDetail[]
 
 fn knownText(item: Known): string = item.state == "shown" ? item.text : item.state == "hidden" ? t("Hidden from you") : item.state == "empty" ? t("Blank") : item.state == "not-recorded" ? t("Not recorded") : t("Not available yet")
 fn knownInk(item: Known): string = item.state == "shown" ? "ink.primary" : "ink.muted"
-fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : t("Saved on the record. No calculation is recorded for it.")
+fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : t("Saved on the record. No calculation is recorded for it.")
 fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn detailText(id: string): string = id == "type" ? t("Record type") : id == "record" ? t("Record ID") : id == "field" ? t("Field ID") : id == "action" ? t("Action ID") : id == "version" ? t("Record version") : t("Change number")
+fn gapText(changes: OriginChange[]): string = changes.filter(c => c.who.state == "unavailable").length > 0 ? t("Who made each change, why, and the value before it aren’t available here yet.") : changes.filter(c => c.before.state == "unavailable").length > 0 ? t("The value before each change isn’t available here yet.") : ""
 fn useText(entry: OriginUse): string = entry.how == "checks" ? t("Checks it before running") : entry.how == "reads" ? t("Uses it") : entry.how == "changes" ? t("Can change this record") : entry.how == "currency" ? t("Shown in this currency") : entry.how == "adds" ? t("Adds it up") : entry.how == "calculates" ? t("Worked out from it") : t("Shows it")
 fn useIcon(kind: string): string = kind == "view" ? "chart" : kind == "action" ? "activity" : "list"
 
@@ -193,7 +200,10 @@ component ValueOriginPanel
   resource writing = exactPage() as shape Writing
   state take = 12
   resource origin = valueOrigin(pin, place, writing.lang) as shape ValueOrigin else empty()
-  derive partial = current(origin) and origin.changes.items.filter(c => c.who.state == "unavailable" or c.before.state == "unavailable").length > 0
+  state technical = false
+  derive missing = current(origin) ? gapText(origin.changes.items) : ""
+  action toggleTechnical
+    technical = !technical
   action showMore
     take = take + 12
   action again
@@ -259,7 +269,7 @@ component ValueOriginPanel
             if place.kind == "field"
               OriginSection(title=t("Original source"), tid="origin-sources")
                 if origin.sources.items.length == 0
-                  text (origin.sources.state == "not-recorded" ? t("No origin to show.") : knownText(Known(state=origin.sources.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                  text (origin.sources.state == "not-recorded" ? t("Unknown. No outside source is shown for it.") : knownText(Known(state=origin.sources.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                 for source in origin.sources.items.slice(0, take) key=source.id
                   column gap="space.sm" min-width=0
                     if source.field != ""
@@ -277,8 +287,8 @@ component ValueOriginPanel
                 column gap="space.xl" min-width=0 role="list" aria-label=t("Changes")
                   for change in origin.changes.items.slice(0, take) key=change.id
                     OriginChangeRow(change=change)
-                if partial
-                  text t("Who made each change, why, and the value before it aren’t available here yet.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-changes-gap"
+                if missing != ""
+                  text missing font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-changes-gap"
                 if origin.changes.items.length > take
                   button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-changes"
                     text t("Show more")
@@ -296,6 +306,14 @@ component ValueOriginPanel
               if origin.uses.items.length > take
                 button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-uses"
                   text t("Show more")
+            if origin.technical.length > 0
+              column gap="space.lg" padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" align-items="flex-start"
+                button class=WorkLink press=toggleTechnical aria-expanded=technical testId="origin-technical"
+                  text (technical ? t("Hide technical details") : t("Show technical details"))
+                if technical
+                  column gap="space.md" width="100%" min-width=0
+                    for entry in origin.technical key=(entry.id + entry.text)
+                      OriginFact(label=detailText(entry.id), value=Known(state="shown", text=entry.text))
             if depth > 1 and origin.record.type != ""
               row padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                 button class=PillAction press=openRecord(origin.record.type, origin.record.id) testId="origin-open-record"

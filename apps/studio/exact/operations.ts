@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 }
 
 export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string})[], ...workNavigation([],false) }
+  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
@@ -81,12 +81,14 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
-  const listed = active.pages.map(({id,title,accent}) => {
+  const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
+    space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "budget" ? "chart" : "flows"}))
+  const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
-    if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
+    if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
-  })
+    return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+  })]
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))

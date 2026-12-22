@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { formatDay, formatNumeric, gridData, gridKind, nextSort, sortOrder, type GridSource } from "../exact/grid.ts"
+import { billOfMaterials, formatDay, formatNumeric, gridData, gridKind, gridRanks, moveRow, nextSort, sortOrder, type GridSource } from "../exact/grid.ts"
 
 function random(seed: number) {
   let s = seed >>> 0
@@ -110,6 +110,19 @@ test("every sort is a stable permutation ordered by its column", () => {
   }
 })
 
+test("column ranks order rows exactly as the grid sorts them, with equal values sharing a rank", () => {
+  const source = orders(500, 21)
+  const ranks = gridRanks(source)
+  source.columns.forEach((column, at) => {
+    if (column.sortable === false) return
+    const byRank = source.rows.map((_, i) => i).sort((a, b) => ranks[a]![at]! - ranks[b]![at]! || a - b)
+    expect(byRank).toEqual([...sortOrder(source, column.id, "asc")])
+  })
+  const tied = gridRanks({ columns: [{ id: "n", label: "N", kind: "number" }], rows: [3, 1, 3].map((n, i) => ({ key: "k" + i, values: { n } })) })
+  expect(tied).toEqual([[1], [0], [1]])
+  expect(gridRanks({ ...source, rows: [] })).toEqual([])
+})
+
 test("100k rows sort once and page by slicing the cached order", () => {
   const source = orders(100_000, 3)
   const started = performance.now()
@@ -158,4 +171,89 @@ test("sorting a column twice flips its direction", () => {
   expect(nextSort({ sortBy: "amount", sortDir: "asc" }, "amount")).toEqual({ sortBy: "amount", sortDir: "desc" })
   expect(nextSort({ sortBy: "amount", sortDir: "desc" }, "amount")).toEqual({ sortBy: "amount", sortDir: "asc" })
   expect(nextSort({ sortBy: "amount", sortDir: "desc" }, "placed")).toEqual({ sortBy: "placed", sortDir: "asc" })
+})
+
+const tree: GridSource = {
+  columns: [{ id: "name", label: "Name", kind: "text" }, { id: "cost", label: "Cost", kind: "currency", currency: "USD", total: "sum" }],
+  rows: [
+    { key: "a", values: { name: "Beta" } }, { key: "a1", parent: "a", values: { name: "Two", cost: "0.2" } }, { key: "a2", parent: "a", values: { name: "One", cost: "0.1" } },
+    { key: "b", values: { name: "Alpha", cost: "5" } }, { key: "c", values: { name: "Gamma" } }, { key: "c1", parent: "c", values: { name: "Unknown" } },
+  ],
+}
+
+test("trees keep children under their parent, fold, sort among siblings and total exactly", () => {
+  const g = gridData(tree, { limit: 10 })
+  expect(g.tree).toBe(true)
+  expect(g.rows.map(r => [r.key, r.level, r.fold])).toEqual([["a", 0, "open"], ["a1", 1, ""], ["a2", 1, ""], ["b", 0, ""], ["c", 0, "open"], ["c1", 1, ""]])
+  expect(g.rows[0]!.cells[1]!.text).toBe("0.30 USD")
+  expect(g.rows[4]!.cells[1]).toMatchObject({ text: "—", full: "" })
+  expect(gridData(tree, { limit: 10, folded: ["a"] }).rows.map(r => r.key)).toEqual(["a", "b", "c", "c1"])
+  expect(gridData(tree, { limit: 10, sortBy: "name" }).rows.map(r => r.key)).toEqual(["b", "a", "a2", "a1", "c", "c1"])
+  const known = { ...tree, rows: tree.rows.slice(0, 4) }
+  const total = gridData(known, { limit: 10, total: "Total" })
+  expect(total.foot.map(r => r.cells.map(c => c.text))).toEqual([["Total", "5.30 USD"]])
+  expect(gridData(tree, { limit: 10, total: "Total" }).foot[0]!.cells[1]!.text).toBe("—")
+  expect(() => gridData({ ...tree, rows: [{ key: "x", parent: "y", values: {} }, { key: "y", parent: "x", values: {} }] }, { limit: 1 })).toThrow("loop")
+  expect(() => gridData({ ...tree, rows: [{ key: "x", parent: "z", values: {} }] }, { limit: 1 })).toThrow("Unknown parent")
+})
+
+test("a bill of materials multiplies quantities down each level and rolls cost up", () => {
+  const source = billOfMaterials([
+    { key: "desk", item: "Desk", quantity: 2, unit: "pcs" }, { key: "leg", parent: "desk", item: "Leg", quantity: 4, unit: "pcs" },
+    { key: "tube", parent: "leg", item: "Tube", quantity: "1.4", unit: "m", cost: "6.35" }, { key: "bolt", parent: "leg", item: "Bolt", quantity: 3, unit: "pcs", cost: "0.085" },
+  ], "USD", { item: "Item", each: "Per unit", needed: "Needed", price: "Unit cost", cost: "Cost" })
+  const rows = gridData(source, { limit: 10 }).rows
+  expect(rows.map(r => [r.level, r.cells[2]!.text, r.cells[4]!.text])).toEqual([[0, "2 pcs", "73.16 USD"], [1, "8 pcs", "73.16 USD"], [2, "11.2 m", "71.12 USD"], [2, "24 pcs", "2.04 USD"]])
+})
+
+test("groups are headings that hold rows without counting as rows", () => {
+  const source: GridSource = { columns: [{ id: "what", label: "Action", kind: "text" }, { id: "buyer", label: "Buyer", note: "3 people", kind: "action", press: true }],
+    rows: [{ key: "g", heading: "Orders", tag: "Set by the app", values: {} }, { key: "v", parent: "g", values: { what: "View", buyer: { value: "Can do", tone: "emerald", note: "Own orders only", mark: "added" } } },
+      { key: "x", parent: "g", values: { what: "Cancel", buyer: { value: "No access", disabled: true, reason: "Set by the app" } } }] }
+  const g = gridData(source, { limit: 10, fit: "content", row: "v", column: "buyer" })
+  expect(g).toMatchObject({ total: 2, shown: 2, extent: 3, tree: false, fit: "content", row: "v", column: "buyer" })
+  expect(g.rows[0]).toMatchObject({ kind: "group", label: "Orders", tag: "Set by the app", fold: "open", cells: [] })
+  expect(g.rows[1]).toMatchObject({ level: 0 })
+  expect(g.rows[1]!.cells[1]).toMatchObject({ text: "Can do", tone: "emerald", note: "Own orders only", mark: "added", disabled: false })
+  expect(g.rows[2]!.cells[1]).toMatchObject({ tone: "neutral", disabled: true, reason: "Set by the app" })
+})
+
+test("editable rows carry their editors, keep fixed last rows and move", () => {
+  const source: GridSource = { columns: [{ id: "over", label: "Over", kind: "number", editor: "number" }, { id: "then", label: "Then", kind: "text", editor: "choice", options: [{ value: "ask", label: "Ask the manager" }] }],
+    rows: ["a", "b", "c"].map(key => ({ key, lit: key === "b", values: { over: 1500, then: "ask" } })), foot: [{ key: "else", values: { over: { value: null, text: "", editor: "" }, then: "ask" } }] }
+  const g = gridData(source, { limit: 10, movable: true })
+  expect(g.rows.map(r => [r.movable, r.lit])).toEqual([[true, false], [true, true], [true, false]])
+  expect(g.rows[0]!.cells[0]).toMatchObject({ text: "1,500", value: "1500", editor: "number", label: "Over" })
+  expect(g.rows[0]!.cells[1]).toMatchObject({ text: "Ask the manager", value: "ask" })
+  expect(g.foot[0]).toMatchObject({ key: "else", movable: false })
+  expect(g.columns.every(c => !c.sortable)).toBe(true)
+  expect(() => gridData(source, { limit: 10, movable: true, sortBy: "over" })).toThrow("own order")
+  const keys = (key: string, before: string) => moveRow(source.rows, key, before).map(r => r.key).join("")
+  expect([keys("a", "c"), keys("c", "a"), keys("a", ""), keys("b", "b")]).toEqual(["bac", "cab", "bca", "abc"])
+  expect(() => gridData({ ...source, columns: [{ id: "then", label: "Then", kind: "text", editor: "choice" }] }, { limit: 1 })).toThrow("options")
+})
+
+test("a window of a long table says where it starts and how long the table is", () => {
+  const source = orders(50_000, 5)
+  const g = gridData(source, { start: 40_000, limit: 160, sortBy: "amount" })
+  expect(g).toMatchObject({ start: 40_000, extent: 50_000, total: 50_000, shown: 160, hasMore: true })
+  expect(g.rows[0]!.key).toBe(source.rows[sortOrder(source, "amount", "asc")[40_000]!]!.key)
+  expect(gridData(source, { start: 49_999, limit: 160 })).toMatchObject({ start: 49_840, shown: 160, hasMore: false })
+  expect(() => gridData(source, { limit: 1000, fit: "content" })).toThrow("stop at 500")
+})
+
+test("a grid without rows says why, and only an error offers another try", () => {
+  const source = orders(5)
+  expect(gridData(source, { limit: 5, part: { kind: "error", text: "Orders could not be read", retry: true } })).toMatchObject({ state: "error", text: "Orders could not be read", retry: true, rows: [], hasMore: false })
+  for (const kind of ["empty", "refused", "no-access"] as const)
+    expect(gridData(source, { limit: 5, part: { kind, text: "Nothing to show" } })).toMatchObject({ state: kind, text: "Nothing to show", retry: false, rows: [] })
+  expect(() => gridData(source, { limit: 5, part: { kind: "refused", text: " " } })).toThrow("says why")
+})
+
+test("a row whose children are not loaded yet stays closed until they arrive", () => {
+  const source: GridSource = { columns: [{ id: "name", label: "Name", kind: "text" }], rows: [{ key: "a", unloaded: true, values: { name: "A" } }] }
+  const before = gridData(source, { limit: 5 })
+  expect([before.tree, before.rows[0]!.fold]).toEqual([true, "closed"])
+  const after = gridData({ ...source, rows: [...source.rows, { key: "b", parent: "a", values: { name: "B" } }] }, { limit: 5 })
+  expect(after.rows.map(r => [r.key, r.fold])).toEqual([["a", "open"], ["b", ""]])
 })

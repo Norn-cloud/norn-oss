@@ -120,7 +120,7 @@ shape TableLine
 fn activityTone(kind: string): string = kind == "approval" ? "emerald" : kind == "receipt" ? "indigo" : kind == "refusal" ? "rose" : kind == "timer" ? "amber" : kind == "import" ? "sky" : kind == "created" ? "violet" : "neutral"
 fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kind == "receipt" ? t("Receipt") : kind == "refusal" ? t("Refused") : kind == "timer" ? t("Timer") : kind == "import" ? t("Import") : kind == "created" ? t("Created") : t("Edit")
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
-fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed), (entry.version > 0 ? t("Version") + ` ${entry.version}` : "")].filter(part => part != "").join(" · ")
+fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
 fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
@@ -295,7 +295,7 @@ component RecordActivity
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                   text shortHash(entry.receipt) font="type.mono" color="ink.muted" title=entry.receipt aria-label=(t("Receipt") + " " + entry.receipt) overflow-wrap="anywhere" direction="ltr"
         if more
-          text t("Older activity is not shown.") font="type.meta" color="ink.muted" padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+          text t("Older changes may exist.") font="type.meta" color="ink.muted" padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
 
 component RelatedRecords
   props

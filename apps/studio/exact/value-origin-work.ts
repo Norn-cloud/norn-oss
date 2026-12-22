@@ -5,6 +5,8 @@ import { formatNumber, humanize } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
+import { appSteps, type VersionStep } from "./record-versions.ts"
+import { fieldRule, followsRule } from "./rule-limits.ts"
 import { cellText } from "./work-generated.ts"
 import { currencyDigits, isCurrency, moneyTotals, type CellRow, type Fact, type WorkAdapter, type WorkItem, type WorkList } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
@@ -45,15 +47,26 @@ export function dayChanges(history: History, fields: readonly string[] | undefin
 }
 
 export function fieldChanges(history: History, version: number, fields: readonly string[] | undefined, value: Known, object: GeneratedObject | undefined,
-  at: (ms: number) => string, limit = Infinity): OriginChange[] {
+  at: (ms: number) => string, limit = Infinity, steps: readonly (VersionStep & { who: string })[] = [], stage = false): OriginChange[] {
   const own = history.versions.filter(row => row.commit <= limit && (!fields || row.version === 1 || row.fields.some(key => fields.includes(key))))
-  return own.map((row, index) => ({
-    id: "v" + row.version, version: row.version, commit: row.commit, at: at(row.logicalTime), first: row.version === 1,
-    fields: fields?.length !== 1 && row.version > 1 ? listed(row.fields.filter(key => !fields || fields.includes(key)).map(key => named(object, key))) : "",
-    who: known("unavailable"), act: known("unavailable"), why: known("unavailable"),
-    before: row.version === 1 ? known("empty") : known("unavailable"),
-    after: fields && index === 0 && history.versions[0]?.version === version ? value : known("unavailable"),
-  }))
+  return own.map((row, index) => {
+    const step = steps.find(entry => entry.version === row.version && entry.at === row.logicalTime)
+    return {
+      id: "v" + row.version, version: row.version, commit: row.commit, at: at(row.logicalTime), first: row.version === 1,
+      fields: fields?.length !== 1 && row.version > 1 ? listed(row.fields.filter(key => !fields || fields.includes(key)).map(key => named(object, key))) : "",
+      who: step?.who ? shown(step.who) : known("unavailable"), act: step && step.label !== "Created" ? shown(step.label) : known("unavailable"), why: known("unavailable"),
+      before: row.version === 1 ? known("empty") : stage && step?.from ? shown(step.from) : known("unavailable"),
+      after: fields && index === 0 && history.versions[0]?.version === version ? value : stage && step ? shown(step.to) : known("unavailable"),
+    }
+  })
+}
+
+async function recordSteps(work: Work, item: WorkItem, history: History | undefined) {
+  if (!item.steps || !history || history.days) return []
+  const { reference, revision } = item.steps, names = work.context.names ?? new Map<string, string>()
+  const events = await work.timeline(reference).catch(() => undefined)
+  return (events?.rows ?? []).flatMap(event => appSteps([event], reference, revision, item.version, names, item.steps)
+    .map(step => ({ ...step, who: names.get(String(event.values.actor_id)) ?? "" })))
 }
 
 export function sourceConcealed(history: History, fields: readonly string[]): boolean {
@@ -108,7 +121,16 @@ async function recordChanges(work: Work, type: string, item: WorkItem, guarded: 
   } catch { return { state: "unavailable" } }
 }
 
-type Held = { label: string; value: Known; stored: string | undefined; terms: { how: "minus"; fields: readonly string[] } | undefined }
+type Held = { label: string; value: Known; stored: string | undefined; terms: { how: "difference" | "product" | "sum"; fields: readonly string[]; actions: readonly string[] } | undefined }
+
+const ruleKinds = { add: "sum", sub: "difference", mul: "product" } as const
+const ruleSigns = { sum: " + ", difference: " − ", product: " × " } as const
+
+function savedRule(work: Work, object: GeneratedObject | undefined, row: CellRow | undefined, field: string, locale: string): Held["terms"] {
+  const rule = object && row && work.active.model ? fieldRule(work.active.model.actions, object.type, field) : undefined
+  if (!rule || !followsRule(rule, field, row!.values) || [rule.left, rule.right].some(key => rawValue(object, row, key, locale).state !== "shown")) return undefined
+  return { how: ruleKinds[rule.op], fields: [rule.left, rule.right], actions: rule.actions }
+}
 
 function rawValue(object: GeneratedObject | undefined, row: CellRow | undefined, field: string, locale: string): Known {
   const declared = object?.fields.find(entry => entry.key === field)
@@ -129,7 +151,7 @@ function heldValue(object: GeneratedObject | undefined, item: WorkItem, row: Cel
   const stored = item.activity && declared ? field : from?.how === "same" ? from.fields[0] : !fact && declared ? field : undefined
   const raw = stored === undefined ? undefined : rawValue(object, row, stored, locale)
   if (raw?.state === "hidden") return { label: fact?.label ?? named(object, field), value: raw, stored, terms: undefined }
-  if (fact) return { label: fact.label, value: plain(fact.value), stored, terms: from?.how === "minus" ? { how: from.how, fields: from.fields } : undefined }
+  if (fact) return { label: fact.label, value: plain(fact.value), stored, terms: from?.how === "minus" ? { how: "difference", fields: from.fields, actions: [] } : undefined }
   if (declared && raw) return { label: partName(item, object, field), value: object?.title === field && item.activity ? plain(item.title) : raw, stored, terms: undefined }
   return undefined
 }
@@ -142,42 +164,52 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const row = (list.records ?? await work.context.read(type)).find(entry => entry.id === ref.id)
   const held = heldValue(object, item, row, field, locale)
   if (!held) return unavailableOrigin()
-  const { stored, terms } = held
+  const { stored } = held
   const at = (ms: number) => displayText("instant", new Date(ms).toISOString(), [], locale)
   const guarded = item.guarded ?? !!object?.fields.some(entry => entry.marking)
   const hidden = held.value.state === "hidden"
   const { history, state } = hidden ? { history: undefined, state: "hidden" as const } : await recordChanges(work, type, item, guarded)
   const limit = ref.asOf?.commit ?? Infinity
-  const watched = stored === undefined ? terms?.fields : [stored]
+  const watched = stored === undefined ? held.terms?.fields : [stored]
   const touches = (entry: History["versions"][number]) => !watched || watched.some(key => entry.fields.includes(key))
   const settled = !!history && history.versions[0]?.version === item.version
   const later = !!history?.versions.some(entry => entry.commit > limit && touches(entry))
   const value = ref.asOf && !hidden && (!settled || later) ? known("unavailable") : held.value
   const days = history ? dayChanges(history, watched, object, day => displayText("date", day, [], locale), ref.asOf?.at.slice(0, 10)) : []
-  const changes = history ? [...fieldChanges(history, later ? -1 : item.version, watched, value, object, at, limit), ...days] : []
+  const steps = hidden ? [] : await recordSteps(work, item, history)
+  const changes = history ? [...fieldChanges(history, later ? -1 : item.version, watched, value, object, at, limit, steps, stored !== undefined && stored === (object?.lifecycle?.property ?? item.stateField)), ...days] : []
   const upTo = history && { ...history, versions: history.versions.filter(entry => entry.commit <= limit) }
   const sources = upTo && watched ? sourcesOf(upTo, watched, object, at) : []
   const concealed = !!upTo && !!watched && sourceConcealed(upTo, watched)
   const from = stored === undefined ? undefined : sources[0]
-  const steps: OriginStep[] = from ? [...from.fields ? [{ id: "fields" as const, label: "", text: from.fields }] : [], ...from.rule ? [{ id: "rule" as const, label: "", text: from.rule }] : []] : []
+  const terms = held.terms ?? (stored === undefined || hidden || from || ref.asOf ? undefined : savedRule(work, object, row, stored, locale))
+  const rule: OriginStep[] = from ? [...from.fields ? [{ id: "fields" as const, label: "", text: from.fields }] : [], ...from.rule ? [{ id: "rule" as const, label: "", text: from.rule }] : []]
+    : terms ? [{ id: "rule", label: "", text: terms.fields.map(key => partName(item, object, key)).join(ruleSigns[terms.how]) }] : []
   const inputs = (terms && !ref.asOf ? terms.fields : []).map((key): OriginInput => ({ id: key, label: partName(item, object, key), detail: "", value: rawValue(object, row, key, locale),
     ref: flatRef({ kind: "field", source: ref.source, type: "", id: ref.id, field: key, asOf: ref.asOf }) }))
   const uses = object && stored !== undefined && work.active.model ? modelUses(work.active.model, object, stored) : []
   const parts = stored === undefined ? [] : item.facts.flatMap((fact): OriginUse[] => fact.from?.how === "minus" && fact.from.fields.includes(stored) ?
     [{ id: "fact-" + fact.id, kind: "field", label: fact.label, how: "calculates" }] : [])
+  const worked = !object || !row || stored === undefined || !work.active.model ? [] : object.fields.flatMap((entry): OriginUse[] => {
+    const found = entry.key === stored || entry.technical ? undefined : savedRule(work, object, row, entry.key, locale)
+    return found?.fields.includes(stored) && !parts.some(part => part.id === "fact-" + entry.key) ? [{ id: "rule-" + entry.key, kind: "field", label: partName(item, object, entry.key), how: "calculates" }] : []
+  })
   const views = stored === undefined ? [] : await viewUses(work, type, stored).catch(() => undefined)
-  const used = [...parts, ...uses, ...views ?? []]
+  const used = [...parts, ...worked, ...uses, ...views ?? []]
   const latest = watched && history?.versions.find(entry => entry.commit <= limit && touches(entry))
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
     learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
-      : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? "difference" : stored === undefined ? "calculated" : "stored", name: "", version: "", steps },
+      : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : stored === undefined ? "calculated" : "stored", name: "", version: "", steps: rule },
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs),
     sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
     uses: hidden ? section("hidden") : section(used.length ? "shown" : stored === undefined ? "not-recorded" : views ? "empty" : "unavailable", used.slice(0, originLimit), used.length > originLimit),
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },
+    technical: hidden ? [] : [{ id: "type", text: type }, { id: "record", text: item.id }, ...(watched ?? []).map(key => ({ id: "field" as const, text: key })),
+      ...(terms?.actions ?? []).map(action => ({ id: "action" as const, text: action })),
+      ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) }] : []],
   }
 }
 
@@ -213,13 +245,14 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
+    technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],
   }
 }
 
 export async function workOrigin(send: Send, adapters: readonly WorkAdapter[], pin: string, raw: unknown, locale = "en"): Promise<ValueOrigin> {
   const ref = valueRef(raw)
   if (ref.kind !== "field" && ref.kind !== "count") return unavailableOrigin()
-  const work = await openWork(send, adapters, ref.source, pin, { detail: ref.kind === "field" ? ref.id : "", locale })
+  const work = await openWork(send, adapters, ref.source, pin, { detail: ref.kind === "field" ? ref.id : "", locale, settled: true })
   const list = await work.adapter.load(work.context)
   const object = work.active.model?.objects.find(entry => entry.type === work.page.source)
   const scope = { work, list, object, locale }
