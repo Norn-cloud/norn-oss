@@ -85,7 +85,7 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
   if (!people!.rows.length) throw new Missing("people")
   if (!weeks!.rows.length) throw new Missing("weeks")
   const currency = pay!.rows[0]?.values.currency
-  const ids = [...new Set(weeks!.rows.map(row => textOf(row, "sent_by")))].filter(id => /^user:[^\s]{1,250}$/.test(id)).sort().slice(0, 40)
+  const ids = [...new Set(weeks!.rows.flatMap(row => [textOf(row, "sent_by"), textOf(row, "published_by")]))].filter(id => /^user:[^\s]{1,250}$/.test(id)).sort().slice(0, 40)
   const names = ids.length ? await send("/api/work/people?" + ids.map(id => "id=" + encodeURIComponent(id)).join("&"), { cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } }).then(async response => {
     const value: unknown = response.ok ? await response.json() : null
@@ -96,7 +96,7 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
     site: { id: site.id, name: textOf(site, "name"), rest: wholeOf(site, "rest"), nightShift: wholeOf(site, "night_shift"), shifts: readList(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole }), site.values.shifts), skillNames,
       skills: readList(Schema.Struct({ person: Whole, skill: Whole }), site.values.skills), away: readList(Schema.Struct({ person: Whole, day: Whole }), site.values.away), offs: readList(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole }), site.values.offs) },
     weeks: weeks!.rows.map(row => ({ id: row.id, monday: textOf(row, "monday"), firstDay: wholeOf(row, "first_day"), revision: wholeOf(row, "revision"), stage: textOf(row, "stage"), places: readList(Place, row.values.places),
-      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, "sent_by"), at: textOf(row, "sent_at") }))
+      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, textOf(row, "stage") === "published" ? "published_by" : "sent_by"), at: textOf(row, textOf(row, "stage") === "published" ? "published_at" : "sent_at") }))
       .sort((a, b) => a.firstDay - b.firstDay),
     people: people!.rows.map(row => ({ id: row.id, number: wholeOf(row, "number"), name: textOf(row, "name"), nameAr: textOf(row, "name_ar"), contract: wholeOf(row, "contract"), most: wholeOf(row, "most"), nights: wholeOf(row, "nights") })).sort((a, b) => a.number - b.number),
     wishes: wishes!.rows.filter(row => row.values.state === "confirmed").map(row => ({ person: wholeOf(row, "number"), want: row.values.wish === "want", weekday: maybe(row.values.weekday), shift: maybe(row.values.shift), strength: wholeOf(row, "strength") }))

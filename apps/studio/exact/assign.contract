@@ -530,6 +530,8 @@ component SchedulePage
               ScheduleOptions(plan=plan, choose=choose)
             if plan.outcome != ""
               ScheduleProof(plan=plan, choose=choose)
+            if plan.stage == "published" and plan.when != ""
+              text (plan.by == "" ? t("Published {when}", when=plan.when) : t("Published by {name}, {when}", name=plan.by, when=plan.when)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-published-by"
             if plan.stage == "sent"
               column class=Panel gap="space.lg" testId="schedule-sent"
                 text (plan.sentByYou ? t("You sent this week, so someone else must publish it.") : plan.by == "" ? t("Sent {when}. Publishing puts the whole week in place at once.", when=plan.when) : t("Sent by {name}, {when}. Publishing puts the whole week in place at once.", name=plan.by, when=plan.when)) font="type.row" overflow-wrap="anywhere" testId="schedule-sent-by"

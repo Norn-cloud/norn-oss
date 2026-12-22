@@ -89,6 +89,8 @@ export const messages = {
   "Schedule now": "الجدول الحالي",
   "Schedules to choose from": "جداول للاختيار منها",
   "Seconds": "الثواني",
+  "Published by {name}, {when}": "نشره {name}، {when}",
+  "Published {when}": "نُشر {when}",
   "Sent by {name}, {when}. Publishing puts the whole week in place at once.": "أرسله {name}، {when}. يضع النشر الأسبوع كله قيد العمل دفعة واحدة.",
   "Sent {when}. Publishing puts the whole week in place at once.": "أُرسل {when}. يضع النشر الأسبوع كله قيد العمل دفعة واحدة.",
   "Shifts by person, {week}": "الورديات حسب الشخص، {week}",
