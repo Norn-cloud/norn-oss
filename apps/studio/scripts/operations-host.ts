@@ -487,10 +487,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
 
       if (assigning) {
-        if (!activeUser || !workspace || !session || !userRoles.length || runtime) return denied(403)
+        if (!activeUser || !workspace || !session || !userRoles.length) return denied(403)
+        if (blocked()) return json({status:"stale"},409)
         if (request.headers.get("x-norn-session") !== session.pin || request.headers.get("x-norn-revision") !== currentRevision) return json({status:"stale"},409)
-        const cell=cells.get(workspace.id)
-        const installed=cell && await installedModel(workspace,session,currentRevision,cell.origin)
+        const origin=managed?.origin ?? cells.get(workspace.id)?.origin, installed=origin ? await installedModel(workspace,session,currentRevision,origin) : null
         if (!installed) return denied(503)
         if (!memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).schedules.some(item => item.can.includes("send"))) return denied(403)
         const solved=await assign.solve(activeUser.id,bodyBytes ?? new Uint8Array())
