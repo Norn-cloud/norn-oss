@@ -60,6 +60,7 @@ export type StudioHost = {
   current: () => Promise<boolean>
   install: () => Promise<void>
   test: TestSession
+  leftOut?: readonly string[]
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -285,6 +286,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       {id:panel.item,kind:"current",flag:false},
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))
+
+  if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
+    f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
