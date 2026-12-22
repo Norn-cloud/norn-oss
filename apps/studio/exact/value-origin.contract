@@ -123,7 +123,7 @@ style OriginLink
   :focus-visible
     text-decoration-color="ink.primary" outline="2px solid rail.focus"
   @media (max-width: 819px)
-    padding="space.lg 0" margin-block=-12
+    padding="space.lg 0" margin="-12px 0"
 
 style OriginRow
   display="flex" align-items="center" gap="space.lg" width="100%" min-width=0 padding="space.lg 0" border-width=0 background-color="transparent" color="ink.primary" text-align="start" cursor="pointer"

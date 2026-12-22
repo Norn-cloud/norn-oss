@@ -54,14 +54,16 @@ export function dayChanges(history: History, fields: readonly string[] | undefin
 export function fieldChanges(history: History, version: number, fields: readonly string[] | undefined, value: Known, object: GeneratedObject | undefined,
   at: (ms: number) => string, limit = Infinity, steps: readonly RecordedStep[] = [], stage = false): OriginChange[] {
   const own = history.versions.filter(row => row.commit <= limit && (!fields || row.version === 1 || row.fields.some(key => fields.includes(key))))
+  const stepOf = (row: History["versions"][number] | undefined) => row && steps.find(entry => entry.version === row.version && coversTime(history, row, entry.at))
+  const noted = (step: RecordedStep | undefined) => fields?.length !== 1 || step?.recorded[fields[0]!] === undefined ? known("unavailable") : plain(step.recorded[fields[0]!]!)
   return own.map((row, index) => {
-    const step = steps.find(entry => entry.version === row.version && coversTime(history, row, entry.at))
+    const step = stepOf(row)
     return {
       id: "v" + row.version, version: row.version, commit: row.commit, at: at(row.logicalTime), first: row.version === 1,
       fields: fields?.length !== 1 && row.version > 1 ? listed(row.fields.filter(key => !fields || fields.includes(key)).map(key => named(object, key))) : "",
       who: step?.who ? shown(step.who) : known("unavailable"), act: step ? shown(step.label) : known("unavailable"), why: known("unavailable"),
-      before: row.version === 1 ? known("empty") : stage && step?.from ? shown(step.from) : known("unavailable"),
-      after: fields && index === 0 && history.versions[0]?.version === version ? value : stage && step ? shown(step.to) : known("unavailable"),
+      before: row.version === 1 ? known("empty") : stage && step?.from ? shown(step.from) : noted(stepOf(own[index + 1])),
+      after: fields && index === 0 && history.versions[0]?.version === version ? value : stage && step ? shown(step.to) : noted(step),
     }
   })
 }
@@ -204,7 +206,7 @@ async function runningTotal(work: Work, object: GeneratedObject | undefined, row
   const recorded = events.flat().flatMap(({ values }): RecordedStep[] => {
     const at = typeof values.occurred_at === "string" ? Date.parse(values.occurred_at) : NaN, version = history!.versions.find(entry => coversTime(history!, entry, at))?.version
     return version === undefined || by!.id !== work.adapter.namespace + "." + values.step_key ? [] :
-      [{ version, at, label: by!.label, action: by!.id, who: nameOf(work, values.actor_id), by: "", from: "", to: "", stage: "" }]
+      [{ version, at, label: by!.label, action: by!.id, who: nameOf(work, values.actor_id), by: "", from: "", to: "", stage: "", recorded: {} }]
   })
   const clear = recorded.filter(step => recorded.filter(other => other.version === step.version).length === 1)
   return { steps, recorded: clear, inputs: found.slice(0, originLimit + 1).map((entry): OriginInput => {
