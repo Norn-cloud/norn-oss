@@ -678,9 +678,10 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
 }
 
 export function missingLabels(artifacts: readonly unknown[], locale: string, spec?: AppletSpec[]): { key: string; english: string }[] {
-  const { access, words } = projectModel(artifacts, spec)
+  const shown = spec?.map(applet => ({ ...applet, ...applet.objects ? { objects: Object.fromEntries(Object.entries(applet.objects).map(([type, item]) => [type, { ...item, hidden: false }])) } : {} }))
+  const { access, words } = projectModel(artifacts, shown)
   const roles = [...new Set([...access.grants.values(), ...access.reads.values(), ...access.reveals.values()].flatMap(set => [...set]))]
-  const model = memberModel(artifacts, roles, "", spec), missing = new Map<string, string>()
+  const model = memberModel(artifacts, roles, "", shown), missing = new Map<string, string>()
   for (const area of ["", ...model.domains.map(domain => domain.id)]) for (const { english, sources } of labelKeys(model, area))
     if (english && !worded(words, sources, locale)) missing.set(sources[0]!, english)
   return [...missing].map(([key, english]) => ({ key, english })).sort((a, b) => a.key < b.key ? -1 : 1)
