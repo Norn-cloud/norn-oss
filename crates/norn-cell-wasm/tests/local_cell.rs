@@ -173,17 +173,23 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
     let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
     let mut defs = Definitions::from_json(&definitions)?;
     let own = |op: &str| json!({"resource": {"name": "drawer", "op": op, "value": {"principalAttribute": "drawer"}}});
-    for (action, condition, scoped) in [
-        ("treasury.reconcile_count", Some(own("eq")), true),
-        ("treasury.reconcile_count", Some(own("ne")), false),
-        ("norn.read", Some(own("in")), true),
-        ("norn.read", None, false),
+    let fixed = json!({"resource": {"name": "drawer", "op": "eq", "value": "d1"}});
+    let shift = "treasury.CashShift";
+    for (action, resource_type, condition, scoped) in [
+        ("treasury.reconcile_count", shift, Some(own("eq")), true),
+        ("treasury.reconcile_count", shift, Some(fixed.clone()), true),
+        ("treasury.reconcile_count", shift, Some(own("ne")), false),
+        ("norn.read", shift, Some(own("in")), true),
+        ("norn.read", shift, Some(fixed), true),
+        ("norn.read", shift, None, false),
+        ("norn.read", "finance.Session", Some(own("in")), true),
+        ("norn.read", "finance.Undeclared", Some(own("in")), true),
     ] {
         let mut all_of = vec![json!({"role": {"anyOf": ["supervisor"]}})];
         all_of.extend(condition);
         let access = serde_json::from_value(json!([{
             "accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{
-                "ruleId": "own", "actions": [action], "resourceType": "treasury.CashShift",
+                "ruleId": "own", "actions": [action], "resourceType": resource_type,
                 "scope": {"dimensions": ["org"]}, "allOf": all_of
             }]
         }]))
@@ -194,7 +200,7 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
         assert_eq!(
             defs.authz.scoped.contains("treasury.reconcile_count"),
             scoped,
-            "{action}"
+            "{action} {resource_type}"
         );
         let cell = seeded()?;
         let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;

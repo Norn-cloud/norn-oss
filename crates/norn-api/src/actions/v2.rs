@@ -15,7 +15,7 @@ use norn_cell_wasm::{
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
 use norn_ir::RuntimeObject;
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
@@ -361,7 +361,8 @@ impl SharedV2Pack {
     ) -> Result<Option<Self>, String> {
         let envelopes: Vec<Value> =
             serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
-        let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut definitions, mut markings) = (Vec::new(), Vec::new());
+        let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
@@ -370,12 +371,19 @@ impl SharedV2Pack {
             if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
                 markings.extend(catalog.iter().cloned());
             }
+            let is_policy = envelope.get("kind").and_then(Value::as_str) == Some("policy");
             let Some(extension) = payload.get("extensions").and_then(|extensions| {
                 extensions.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION)
             }) else {
+                if is_policy
+                    && let PolicyRoot::Access(policy) = serde_json::from_value(payload.clone())
+                        .map_err(|error| error.to_string())?
+                {
+                    unserved.push(policy);
+                }
                 continue;
             };
-            if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
+            if is_policy {
                 let mut policy = payload.clone();
                 if let Some(fields) = policy.as_object_mut() {
                     fields.remove("extensions");
@@ -428,9 +436,22 @@ impl SharedV2Pack {
             "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
         );
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
-        let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
+        let policies = Policies::for_definitions(&defs, &access)
+            .map_err(|error| error.0)?
+            .scoping(&unserved);
         defs.authz.policies = policies.hashes();
-        defs.authz.scoped = policies.scoped(&defs);
+        let model = if policies.scopes_reads() {
+            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
+            crate::kernel_set::kernel_model(&artifacts).ok()
+        } else {
+            None
+        };
+        defs.authz.scoped = policies.scoped_by(&defs, |object_type, ancestor| {
+            model
+                .as_ref()
+                .filter(|model| model.has_type(object_type))
+                .map(|model| model.is_a(object_type, ancestor))
+        });
         let policies_json =
             serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
         let scoped_json = if defs.authz.scoped.is_empty() {

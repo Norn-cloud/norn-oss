@@ -37,10 +37,23 @@ impl AccessRule {
             .filter(|(_, op)| *op != ResourceCompareOp::Ne)
     }
 
+    fn reads(&self) -> bool {
+        self.actions.iter().any(|action| is_read(action))
+    }
+
     #[must_use]
     pub fn scopes_rows(&self) -> bool {
+        self.all_of.iter().any(|condition| {
+            condition.reads_row()
+                && (self.reads()
+                    || principal_match(condition).is_none_or(|(_, op)| op != ResourceCompareOp::Ne))
+        })
+    }
+
+    fn confines(&self, authored: bool) -> bool {
         self.scope_matches().next().is_some()
-            || (self.actions.iter().any(|action| is_read(action))
+            || (authored
+                && self.reads()
                 && self
                     .all_of
                     .iter()
@@ -85,6 +98,20 @@ impl AccessRule {
             .filter(move |role| self.admits_role(role))
     }
 
+    fn shared_role(&self, wide: &Self) -> Option<String> {
+        let names_role = self
+            .all_of
+            .iter()
+            .any(|condition| matches!(condition, AccessCondition::Role(_)));
+        if names_role {
+            return self
+                .roles()
+                .find(|role| wide.admits_role(role))
+                .map(|role| format!("role {role:?}"));
+        }
+        Some("every role".to_owned())
+    }
+
     fn admits_action(&self, action: &str) -> bool {
         self.actions
             .iter()
@@ -94,13 +121,17 @@ impl AccessRule {
 
 impl AccessIr {
     pub fn scoped_rules(&self) -> impl Iterator<Item = &AccessRule> {
+        self.rules.iter().filter(|rule| rule.scopes_rows())
+    }
+
+    fn confining_rules(&self) -> impl Iterator<Item = &AccessRule> {
         let authored = self
             .extensions
             .as_ref()
             .is_some_and(|slots| slots.keys().any(|slot| slot.starts_with(V2_SURFACE)));
         self.rules
             .iter()
-            .filter(move |rule| authored && rule.scopes_rows())
+            .filter(move |rule| rule.confines(authored))
     }
 }
 
@@ -108,7 +139,7 @@ impl AccessIr {
 pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
     let mut matched: BTreeMap<&str, (bool, &str)> = BTreeMap::new();
     for policy in policies {
-        for (name, op) in policy.scoped_rules().flat_map(AccessRule::scope_matches) {
+        for (name, op) in policy.confining_rules().flat_map(AccessRule::scope_matches) {
             let set = op == ResourceCompareOp::In;
             let (first, owner) = *matched
                 .entry(name)
@@ -121,8 +152,20 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
             }
         }
     }
+    let templated = policies
+        .iter()
+        .find(|policy| !policy.generic_rules.is_empty());
     for (at, policy) in policies.iter().enumerate() {
-        for rule in policy.scoped_rules() {
+        for rule in policy.confining_rules() {
+            if let Some(other) = templated {
+                return Some(format!(
+                    "rule {} of {} scopes {}, and {} holds generic rules that no scope narrows",
+                    rule.rule_id,
+                    policy.policy_id,
+                    rule.resource_type.as_str(),
+                    other.policy_id
+                ));
+            }
             for action in &rule.actions {
                 for (from, other) in policies.iter().enumerate() {
                     if from != at && !is_read(action) {
@@ -135,9 +178,9 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
                         {
                             continue;
                         }
-                        if let Some(role) = rule.roles().find(|role| wide.admits_role(role)) {
+                        if let Some(role) = rule.shared_role(wide) {
                             return Some(format!(
-                                "rule {} of {} scopes {action} on {} for role {role:?}, and rule {} of {} permits it on every record",
+                                "rule {} of {} scopes {action} on {} for {role}, and rule {} of {} permits it on every record",
                                 rule.rule_id,
                                 policy.policy_id,
                                 rule.resource_type.as_str(),
@@ -173,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_scoped_rule_of_the_typed_surface_can_conflict() {
+    fn a_wide_rule_beside_a_caller_match_conflicts_on_every_surface() {
         let compare = |op: &str, value: Value| json!({"resource": {"name": "company", "op": op, "value": value}});
         let own = compare("eq", json!({"principalAttribute": "company"}));
         let set = compare("in", json!({"principalAttribute": "company"}));
@@ -184,7 +227,8 @@ mod tests {
             (&own, true, "norn.read", Some(&maker), true),
             (&own, true, "norn.read", Some(&fixed), false),
             (&fixed, true, "norn.read", None, true),
-            (&own, false, "norn.read", None, false),
+            (&own, false, "norn.read", None, true),
+            (&fixed, false, "norn.read", None, false),
             (&own, true, "floor.approve", None, false),
         ] {
             let wide: Vec<Value> = wide.into_iter().cloned().collect();
@@ -198,10 +242,52 @@ mod tests {
                 "{policies:?}"
             );
         }
+        let mut open = policy("floor.desk", false, "norn.read", std::slice::from_ref(&own));
+        open.rules[0].all_of.remove(0);
+        let wide = policy("floor.wide", false, "norn.read", &[]);
+        assert!(scope_conflict(&[open, wide]).is_some_and(|reason| reason.contains("every role")));
+        let mut templated = policy("floor.wide", false, "norn.read", std::slice::from_ref(&own));
+        templated.generic_rules = serde_json::from_value(json!([{
+            "ruleId": "any", "target": {"kind": "allAdmittedObjectTypes"},
+            "actions": {"kind": "allAdmittedActions"}, "scope": {"dimensions": ["org"]},
+            "allOf": [{"entitlement": {"kind": "none"}}]
+        }]))
+        .unwrap();
+        assert!(scope_conflict(&[templated]).is_some_and(|reason| reason.contains("generic")));
         let mixed = [
             policy("floor.desk", true, "norn.read", &[own]),
             policy("depot.yard", true, "norn.read", &[set]),
         ];
         assert!(scope_conflict(&mixed).is_some_and(|reason| reason.contains("as a set")));
+    }
+
+    #[test]
+    fn a_rule_scopes_rows_by_its_conditions_alone() {
+        let compare = |op: &str, value: Value| json!({"resource": {"name": "company", "op": op, "value": value}});
+        let own = |op: &str| compare(op, json!({"principalAttribute": "company"}));
+        let rel = json!({"rel": {"from": "resource", "role": "owner"}});
+        let conditions = [
+            (vec![], false, false),
+            (vec![own("eq")], true, true),
+            (vec![own("in")], true, true),
+            (vec![own("ne")], true, false),
+            (vec![compare("eq", json!("north"))], true, true),
+            (vec![compare("ne", json!("north"))], true, true),
+            (vec![rel], true, true),
+            (vec![own("ne"), compare("eq", json!("north"))], true, true),
+        ];
+        for (conditions, reads, acts) in &conditions {
+            for authored in [false, true] {
+                for (action, scopes) in [
+                    ("norn.read", *reads),
+                    ("norn.read.slice", *reads),
+                    ("floor.approve", *acts),
+                ] {
+                    let policy = policy("floor.desk", authored, action, conditions);
+                    let found = policy.scoped_rules().next().is_some();
+                    assert_eq!(found, scopes, "{authored} {policy:?}");
+                }
+            }
+        }
     }
 }
