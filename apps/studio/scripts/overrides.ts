@@ -57,6 +57,9 @@ export const offered = {
   Lanes: "Shared lanes; Activity and Process take it next",
   LaneBar: "Shared lanes; Activity and Process take it next",
   LaneMark: "Shared lanes; Activity and Process take it next",
+  Calendar: "Shared month calendar; collections with dates take it next",
+  CalendarCell: "Shared month calendar; collections with dates take it next",
+  CalendarBar: "Shared month calendar; collections with dates take it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",
   RailSection: "Shell part for another app's own root, used by the second-root fixture",
 } as const satisfies Readonly<Record<string, string>>
