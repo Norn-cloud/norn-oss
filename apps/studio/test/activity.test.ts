@@ -119,6 +119,8 @@ test("refused attempts appear in order for an auditor only", async () => {
   expect((await plain.load()).refusals).toBe(false)
   expect(plain.tried).toEqual([])
   expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, count: 0 }] }))).toThrow()
+  expect(readRefused(JSON.stringify({ entries: [{ ...attempt, code: undefined, partial: true }] })).entries[0]!.code).toBe("")
+  expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, code: undefined }] }))).toThrow()
   expect(readRefused(JSON.stringify({ entries: [{ ...attempt, id: undefined }] })).entries).toEqual([])
 })
 

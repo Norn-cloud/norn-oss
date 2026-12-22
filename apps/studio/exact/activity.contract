@@ -87,7 +87,7 @@ fn kindWord(kind: string): string = kind == "created" ? t("Created") : kind == "
 fn stepsWord(row: ActivityRow): string = row.count > 1 ? `${row.count} ` + t("actions") : row.action != "" ? row.action : kindWord(row.kind)
 fn rowTitle(row: ActivityRow): string = row.sentence != "" ? row.sentence : (row.by == "" ? "" : row.by + " · ") + stepsWord(row) + " · " + row.subject
 fn fieldCount(count: number): string = count == 1 ? t("1 field") : `${count} ` + t("fields")
-fn refusedWhy(code: string): string = code == "action.permission_denied" ? t("This person is not allowed to do this") : code.startsWith("action.") or code.startsWith("norn.") ? t("The request was not accepted") : t("A rule stopped it")
+fn refusedWhy(code: string): string = code == "" ? t("Some details are hidden from you") : code == "action.permission_denied" or code == "authz.denied" ? t("This person is not allowed to do this") : code.startsWith("action.") or code.startsWith("norn.") ? t("The request was not accepted") : t("A rule stopped it")
 fn doubtWord(doubt: string): string = doubt == "unclear" ? t("More than one action wrote this change, so no person is shown.") : t("No action or person was recorded for this change.")
 fn valueWord(value: string): string = value == "" ? t("Not set") : cellWord(value)
 fn arrowWord(dir: string): string = dir == "rtl" ? " ← " : " → "
@@ -281,7 +281,8 @@ component ActivityPane
               ActivityFact(label=t("Why"))
                 column flex=1 min-width=0
                   text refusedWhy(detail.row.code) font="type.row" overflow-wrap="anywhere"
-                  text detail.row.code font="type.mono" color="ink.muted" direction="ltr" align-self="flex-start" overflow-wrap="anywhere"
+                  if detail.row.code != ""
+                    text detail.row.code font="type.mono" color="ink.muted" direction="ltr" align-self="flex-start" overflow-wrap="anywhere"
               if detail.row.count > 1
                 ActivityFact(label=t("Attempts"))
                   text `${detail.row.count}` font="type.row" flex=1
