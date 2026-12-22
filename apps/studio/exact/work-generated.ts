@@ -809,7 +809,7 @@ export function generatedPages(model: MemberModel) {
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
     const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: marks.get(type)!,
-      tasks: model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
+      tasks: !model.decisions.some(decision => decision.plan.object === type) && model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
         (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
     return [{ adapter, page, app }]
