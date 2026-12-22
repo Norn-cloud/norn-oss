@@ -234,7 +234,7 @@ describe("generated record surfaces", () => {
     expect(list.table!.columns.map(column => column.id)).toEqual(order.columns)
     const row = list.table!.rows.find(line => line.id === "O-1")!
     const status = row.cells.find(cell => cell.status)!
-    expect([status.id, status.value, row.tone]).toEqual(["status", "Draft", "amber"])
+    expect([status.id, status.value, row.tone]).toEqual(["status", "Draft", "neutral"])
     const amount = list.table!.rows.map(line => [line.id, line.cells.find(cell => cell.id === "amount_minor")!])
     expect(amount.map(([id, cell]) => [id, (cell as { value: string }).value, (cell as { rank: number }).rank]))
       .toEqual([["O-1", "$2,500.00", 1], ["O-2", "$12.00", 0]])
