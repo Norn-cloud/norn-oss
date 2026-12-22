@@ -1786,6 +1786,7 @@ export const messages = {
   "outside the allowed": "خارج المسموح",
   "over the": "فوق",
   "since": "منذ",
+  "Nothing here is saved.": "لا يُحفظ شيء هنا.",
   "late": "متأخر",
   "of the last": "من آخر",
   "came late": "وصلت متأخرة",
