@@ -221,9 +221,9 @@ async function runningTotal(work: Work, object: GeneratedObject | undefined, row
 async function madeIn(work: Work, object: GeneratedObject | undefined, row: CellRow | undefined, field: string | undefined, locale: string) {
   const once = object?.fields.find(entry => entry.key === field)?.once, trace = object?.traces.find(entry => entry.action === once)
   if (!once || !row) return undefined
-  if (!trace) return { label: work.active.model?.actions.find(entry => entry.id === once)?.label ?? "", done: false, who: "", at: "" }
+  if (!trace?.join.length) return { label: trace?.label ?? work.active.model?.actions.find(entry => entry.id === once)?.label ?? "", done: false, who: "", at: "" }
   const by = work.active.model?.objects.find(entry => entry.type === trace.type)?.fields.find(entry => entry.key === trace.by)
-  const rows = trace.join.length ? await work.context.read(trace.type).catch((): CellRow[] => []) : []
+  const rows = await work.context.read(trace.type).catch((): CellRow[] => [])
   const found = traceEvents(row, [trace], () => rows, (id, from) => nameOf(work, id) || (by ? cellText(by, id, from.values, locale) : ""))
   const event = found.length === 1 ? found[0] : undefined
   return { label: trace.label, done: !!event, who: event?.by ?? "", at: !event?.at ? "" : event.at.includes("T") ? localInstant(event.at, locale) : localDate(event.at, locale) }
@@ -280,7 +280,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     (object?.fields.find(entry => entry.key === stored)?.entered ?? (!object && !!designOf(work)?.model.fields.some(entry => entry.key === stored)))
   const plainly = !!watched && value.state === "shown" && !hidden && !from && !terms && !running && !ref.asOf && (entered || !changes.length)
   const failed = !history && state === "unavailable"
-  const made = plainly && !concealed && !failed && !act?.who ? await madeIn(work, object, row, stored, locale) : undefined
+  const first = !history || latest?.version === 1 || (!!act?.action && act.action === declared?.once)
+  const made = plainly && !concealed && !failed && !act?.who && first ? await madeIn(work, object, row, stored, locale) : undefined
   const who = act?.who || made?.who || "", label = act?.label ?? made?.label ?? ""
   const typed: OriginStep[] = [...who ? [{ id: "who" as const, label: "", text: who }] : [], ...label ? [{ id: act || made?.done ? "step" as const : "filled" as const, label: "", text: label }] : []]
   const learnedAt = latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : made?.at ? shown(made.at) : known(history ? "not-recorded" : state)
