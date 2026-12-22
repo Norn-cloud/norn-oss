@@ -63,6 +63,7 @@ function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: R
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
+const sent = (after: string) => response("sent", "Sent. You can’t see the result of this one.", "", "", after)
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
@@ -475,6 +476,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "sent") return { ...sent(row ? "record" : "queue"), ...row ? { page: work.page.id, record: row.id } : {} }
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
     if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }

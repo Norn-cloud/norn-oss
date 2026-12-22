@@ -3,7 +3,7 @@ use tagInk, vizColor, softColor from "./registry.contract"
 
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
 
-fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
+fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" or status == "sent" ? "neutral" : "amber"
 
 fn actionTitle(status: string): string = status == "confirmed" ? t("Recorded") : status == "replay" ? t("Already recorded") : status == "replayed" ? t("Original receipt") : status == "accepted" ? t("Accepted · pending") : status == "partial" ? t("Partly recorded") : status == "denied" ? t("Not allowed") : status == "refused" ? t("Not accepted") : status == "stale" ? t("Record changed") : status == "unknown" ? t("Not confirmed") : status == "unchecked" ? t("Not checked") : status == "failed" ? t("Couldn’t finish") : status == "offline" ? t("Connection problem") : status == "expired" ? t("Session ended") : status == "updating" ? t("Still updating") : status == "invalid" ? t("Check the values") : ""
 
@@ -84,7 +84,7 @@ component ActionReceipt
   view
     column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
       row align-items="center" gap=10 min-width=0 role="status"
-        image glyph("checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
+        image glyph(status == "sent" ? "send" : "checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
         column flex=1 min-width=0
           if actionTitle(status) != ""
             text actionTitle(status) font="type.strong" overflow-wrap="anywhere"
