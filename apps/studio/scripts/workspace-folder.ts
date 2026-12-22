@@ -11,11 +11,11 @@ const Label = Schema.String.check(Schema.isPattern(/^\S(?:[^\r\n]{0,78}\S)?$/))
 const Duty = Schema.Literals(["author", "publisher", "manager"])
 const Workspace = Schema.Struct({
   format: Schema.Literal("norn-workspace/1"), id: Name, name: Label,
-  packs: Schema.optionalKey(Schema.Array(Schema.String)),
+  packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name),
   people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; opens?: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -46,7 +46,8 @@ function projectFiles(folder: string) {
 }
 
 export function readWorkspace(path: string): WorkspaceFolder {
-  const root = realpathSync(path), { id, name, people, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
+  const root = realpathSync(path), { id, name, people, opens, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
+  if (opens && !people.some(person => person.id === opens)) throw Error(join(root, "workspace.json") + " opens as someone who is not in its people")
   const folders = [root, ...packs.map(pack => realpathSync(resolve(root, pack)))]
   const sourcePaths: Record<string, string> = {}
   for (const file of folders.flatMap(projectFiles)) {
@@ -59,14 +60,14 @@ export function readWorkspace(path: string): WorkspaceFolder {
     try { appletSpec(JSON.parse(readFileSync(file, "utf8"))) }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
-  return { root, id, name, people, folders, sourcePaths }
+  return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {} }
 }
 
 type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string }
-export function openWorkspace({ id, name, people, sourcePaths }: WorkspaceFolder, { assets, ...place }: Place) {
+export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens }: WorkspaceFolder, { assets, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
-  return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => id,
-    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {} })),
-    workspaces: [{ id, name, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])),
+  return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
+    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
+    workspaces: [{ id: workspace, name: title, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])),
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }
