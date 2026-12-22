@@ -28,13 +28,13 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 ## Before a new engine version
 
-Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin and pass the file to the new CLI:
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell, from a folder outside any `norn.json` project:
 
 ```sh
-norn check --artifacts installed.json
+norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
-The file holds the app definitions and their foundation, so no `--foundation` is needed. The check lists every problem at once. Do not upgrade while it reports an error. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
 
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
@@ -48,6 +48,8 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
 A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+
+An access rule is checked against the record as it was before the action, so an action that changes a field the rule uses can move the record out of the caller's own reach. Add a `refuse` rule where that must not happen.
 
 ## Reading an installed view
 
