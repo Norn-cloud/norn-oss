@@ -515,7 +515,10 @@ mod tests {
         let model = Model::from_definitions(&types, &[])?;
         let actions = [from_value::<ActionRoot>(json!({
             "actionId": "floor.approve", "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true, "ledgered": true, "inputSchema": {}, "outputSchema": {}
+            "idempotent": true, "ledgered": true, "inputSchema": {}, "outputSchema": {},
+            "extensions": {"norn.v2/1.0.0": {"action": {"contract": {"bindings": [
+                {"name": "expense", "objectType": "floor.Expense", "mode": "pin"}
+            ]}}}}
         }))?];
         let named = BTreeSet::from(["floor.approve".to_owned()]);
         let conditions = [
