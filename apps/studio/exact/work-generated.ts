@@ -834,6 +834,10 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
     if (to && ahead.length === 1) ahead[0]!.primary = true
     else if (tasks.length === 1) tasks[0]!.primary = true
+    else if (!tasks.length) {
+      const held = offers.find(offer => offer.blocked && offer.label === waiting[0])
+      if (held) held.primary = true
+    }
   }
   const attention = tasks.length > 0 && roundOf(object.path, state) !== "resting"
   const amountField = money_(object)

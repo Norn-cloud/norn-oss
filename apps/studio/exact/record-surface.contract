@@ -314,7 +314,7 @@ component RecordSteps
               if step.by != "" or step.at != ""
                 text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? t("Next step:") + " " + step : turn == "other" ? t("Waiting for someone else:") + " " + step : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? t("Next step:") + " " + step : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props

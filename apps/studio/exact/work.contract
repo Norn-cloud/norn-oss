@@ -1423,7 +1423,7 @@ component RecordActions
     visit: action
     explore: action
   state open = false
-  derive ahead = steps.map(s => s.primary).includes(true) ? [] : onward
+  derive ahead = steps.map(s => s.primary and !s.blocked).includes(true) ? [] : onward
   derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary and !s.blocked)).concat(steps.filter(s => !s.primary and s.blocked))
   derive shown = ready.slice(0, 2 - ahead.length).filter(s => s.primary or !s.blocked)
   derive rest = ready.slice(shown.length)
@@ -1441,8 +1441,11 @@ component RecordActions
         button class=WorkPrimary press=visit(next.page, next.record) testId=`onward-${next.id}`
           text next.label overflow-wrap="anywhere"
       for step in shown key=step.id
-        if step.primary
+        if step.primary and !step.blocked
           button class=WorkPrimary press=choose(step.id) testId=`offer-${step.id}`
+            text step.label overflow-wrap="anywhere"
+        else if step.blocked
+          button class=WorkButton disabled=true title=t("Needs a different person.") aria-label=`${step.label}. ${t("Needs a different person.")}` color="ink.muted" testId=`offer-${step.id}`
             text step.label overflow-wrap="anywhere"
         else
           button class=WorkButton press=choose(step.id) testId=`offer-${step.id}`

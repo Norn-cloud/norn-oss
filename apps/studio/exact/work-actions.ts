@@ -132,7 +132,7 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const primary = direct.find(o => o.primary)?.id ?? (direct.length === 1 ? direct[0]!.id : undefined)
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary || !primary && !!o.blocked && !!o.primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
     outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
   }))
 }
