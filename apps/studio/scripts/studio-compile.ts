@@ -3,13 +3,14 @@ import { draftRefusal } from "./studio-refusal.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
+import { markLabels } from "./studio-marks.ts"
 import { nativeCli } from "./native-cli.ts"
 import { applySourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
-import { appIcon, type AppDesign, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
+import { appIcon, appMark, type AppDesign, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
@@ -405,7 +406,8 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       if (before.title !== app.title) add("Rename " + text(before.title) + " to " + title + ".")
       if (before.space !== app.space) add(title + " · Space · " + text(before.space) + " → " + text(app.space))
       if (before.size !== app.size) add(title + " · Rows per page · " + before.size + " → " + app.size)
-      if (appIcon(before) !== appIcon(app)) add(title + " · Icon · " + text(appIcon(before)) + " → " + text(appIcon(app)))
+      if (appIcon(before) !== appIcon(app)) add(title + " · Page icon · " + text(appIcon(before)) + " → " + text(appIcon(app)))
+      if (appMark(before) !== appMark(app)) add(title + " · App icon · " + markLabels[appMark(before)] + " → " + markLabels[appMark(app)])
       if (before.accent !== app.accent) add(title + " · Accent · " + text(before.accent) + " → " + text(app.accent))
       for (const [field,label] of [["titleField","Record title"],["summaryField","Summary"]] as const) {
         const from=before[field], to=app[field]

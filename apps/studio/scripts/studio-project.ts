@@ -3,6 +3,7 @@ import { stableKey } from "./studio-form.ts"
 import { objectGrants, objectPolicy } from "./studio-permissions.ts"
 import { WorkCatalogSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
+import { appMarks } from "../exact/navigation.ts"
 import { bindNewObject, companyGrants, dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
 export { rolesOf } from "./studio-ontology.ts"
 import { adapters } from "../exact/operations.ts"
@@ -233,6 +234,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     safeName(app.space,"space name",32)
     if (["studio","my work"].includes(app.space.trim().toLowerCase())) throw Error("Use a distinct name for this space.")
     if (app.icon !== undefined && !appIcons.includes(app.icon)) throw Error("Choose an icon from the app palette.")
+    if (app.mark !== undefined && !appMarks.includes(app.mark)) throw Error("Choose one of the app icons.")
     workQueue(app.size)
     if (!["indigo","emerald","amber","violet"].includes(app.accent)) throw Error("Choose a supported color.")
     if (app.kind === "records") {

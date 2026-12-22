@@ -64,7 +64,7 @@ export type GeneratedObject = {
   detail: DetailSpec
 }
 
-export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string }
+export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
   from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
@@ -351,6 +351,9 @@ export function appPlaces(spec: readonly AppletSpec[], domains: readonly Generat
         space: claimed(app.id) ?? claimed(domain.id) ?? (known.has(hint) ? hint : spaces[0]?.id ?? firstSpace.id) }
     })
   })
+  const claims = declared.flatMap(space => space.apps ?? [])
+  const place = (app: { id: string; domain: string }) => claims.indexOf(app.id) + 1 || claims.indexOf(app.domain) + 1 || claims.length + 1
+  apps.sort((a, b) => place(a) - place(b))
   return { apps, spaces: spaces.length ? spaces.map(({ id, icon }) => ({ id, icon: icon ?? "" })) : [{ id: firstSpace.id, icon: firstSpace.icon }] }
 }
 
@@ -495,10 +498,12 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     return [{ id, payload, ext, action, contract: contract ?? {} }]
   })
   const access = readPolicies(rows, actionAccess)
+  const told = (id: string, name: string) => { const label = word("input:" + id + "." + name); return label ? { label } : {} }
   const actions = parsed.map(({ id, payload, ext, action, contract }): GeneratedAction => {
     const bindings = (Array.isArray(contract.bindings) ? contract.bindings : []).flatMap(binding =>
       dict(binding) && ["pin", "consume", "produce"].includes(text(binding.mode)) && text(binding.name) && objects.has(text(binding.objectType))
-        ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType) }] : [])
+        ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType),
+          ...told(id, text(binding.name)) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
     const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
@@ -801,6 +806,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       }
       add(key)
     }
+    for (const binding of action.bindings) if (binding.label) add("input:" + action.id + "." + binding.name)
     for (const refusal of action.refusals) add("refusal:" + refusal.code)
   }
   return { format: "norn-member-labels/1", revision, area, locale, labels }
@@ -827,6 +833,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       lifecycle: object.lifecycle && { ...object.lifecycle,
         labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),
     actions: model.actions.map(action => ({ ...action, label: word("action:" + action.id, action.label),
+      bindings: action.bindings.map(binding => binding.label ? { ...binding, label: word("input:" + action.id + "." + binding.name, binding.label) } : binding),
       input: action.input.map(input => ({ ...input, label: word("input:" + action.id + "." + input.key, input.label),
         values: values("input:" + action.id + "." + input.key, enumValues(input.type), input.values) })),
       refusals: action.refusals.map(refusal => ({ ...refusal, message: word("refusal:" + refusal.code, refusal.message) })) })),
@@ -907,7 +914,7 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
     for (const [id, item] of Object.entries(spec.actions ?? {})) {
       const action = ids.has(id) && full.actions.find(entry => entry.id === id)
       if (!action) throw Error("The applet names an action that is not installed: " + id)
-      if (Object.keys(item.inputs ?? {}).some(key => !action.input.some(input => input.key === key))) throw Error("The applet names a value that " + id + " does not take")
+      if (Object.keys(item.inputs ?? {}).some(key => !action.input.some(input => input.key === key) && !action.bindings.some(binding => binding.name === key && binding.mode !== "produce"))) throw Error("The applet names a value that " + id + " does not take")
     }
     const hidden = new Set(Object.entries(spec.objects ?? {}).flatMap(([type, item]) => item.hidden ? [type] : []))
     for (const action of full.actions) if (action.bindings.length && action.bindings.every(binding => hidden.has(binding.objectType)))
