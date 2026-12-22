@@ -426,6 +426,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
+  for (const log of objects.values()) {
+    const told = local(log.type) === "StepEvent" ? objects.get(log.links.find(link => link.name === "record")?.target ?? "") : undefined
+    const stages = told?.fields.find(field => field.key === (told.lifecycle?.property ?? "stage"))?.values
+    if (stages) for (const field of log.fields) if (field.type.kind === "text" && (field.key === "from_stage" || field.key === "to_stage")) field.values = { ...stages, ...field.values }
+  }
   for (const object of objects.values()) for (const field of object.fields)
     field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()
