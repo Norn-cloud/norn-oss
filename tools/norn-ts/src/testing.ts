@@ -5,7 +5,8 @@ import { Effect } from "effect"
 
 import { createHttpTransport, type NornTransport } from "./client/http.ts"
 import { environment } from "./environment.ts"
-import { mkdtempSync, rmSync } from "./file-system.ts"
+import { rmSync } from "./file-system.ts"
+import { ownedProcess, ownedScratch } from "./owned-process.ts"
 
 /** Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`. */
 export interface SignedCellOptions {
@@ -88,15 +89,13 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
     try {
       await stop()
       if (closed) throw Error("The test cell is closed")
-      const child = Bun.spawn([
+      const child = ownedProcess([
         options.executable ?? "norn", "serve", "--org", orgId, "--env", environmentId,
         "--data-dir", root, "--cache-dir", join(root, "cache"), "--bind", "127.0.0.1:0",
         "--oidc-issuer", signer.issuer,
         ...(install ? ["--base", "foundation", "--source", options.source ?? "."] : []),
       ], {
         cwd: project,
-        stdout: "pipe",
-        stderr: "pipe",
         env: { HOME: root, PATH: PATH ?? "", XDG_CACHE_HOME: join(root, "cache"), ...(NORN_REGISTRY ? { NORN_REGISTRY } : {}) },
       })
       host = child
@@ -151,7 +150,7 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
 export function withSignedCell<A>(options: SignedCellOptions, use: (cell: SignedCell) => Promise<A>): Promise<A> {
   return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const root = yield* Effect.acquireRelease(
-      Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-cell-"))),
+      Effect.sync(() => ownedScratch(join(tmpdir(), "norn-cell-"))),
       path => Effect.sync(() => rmSync(path, { recursive: true, force: true })),
     )
     const signer = yield* Effect.acquireRelease(Effect.sync(testIssuer), value => Effect.promise(value.stop))

@@ -1,5 +1,5 @@
-use glyph, iconSource, IconSmall, IconAction, Writing, glyphDir from "./controls.contract"
-use tagInk, softColor, StatusPill from "./registry.contract"
+use IconSmall, Writing, glyphDir from "./controls.contract"
+
 use ReviewSearch, ReviewRow, ReviewMinor from "./review.contract"
 
 shape ReviewIndexRow
@@ -23,22 +23,6 @@ shape ReviewMatches
   hits: ReviewHit[]
 
 fn reviewSelection(matches: ReviewMatches, id: string): string = matches.hits.map(item => item.id).includes(id) ? id : match first(matches.hits) { case some(item) => item.id, case none => "" }
-
-component ReviewDirectory
-  props
-    title: string
-    placeholder: string
-    query: string
-    matches: ReviewMatches
-    active: string
-    update: action
-    select: action
-    busy: bool
-    accent: string
-    emptyLabel: string
-    tid: string
-  view
-    ReviewPagedList(title=title, placeholder=placeholder, query=query, matches=matches, active=active, update=update, select=select, busy=busy, accent=accent, emptyLabel=emptyLabel, tid=tid, turnPage=select, searching=false)
 
 component ReviewPagedList
   props
@@ -137,39 +121,3 @@ component ReviewPager
           image glyphDir("back", writing.dir) class=IconSmall
         button class=ReviewMinor press=move(start + step) disabled=(busy or end >= total) aria-label=t("Next page") testId=`${tid}-next`
           image glyphDir("forward", writing.dir) class=IconSmall
-
-component ReviewDetailHead
-  props
-    title: string
-    subtitle: string
-    status: string
-    tone: string
-    icon: string
-    tid: string
-  view
-    row gap=12 flex-wrap="wrap" align-items="center"
-      if icon != ""
-        column width=36 height=36 align-items="center" justify-content="center" background-color=softColor(tone) border-radius="radius.card"
-          image iconSource(icon) class=IconAction color=tagInk(tone) aria-hidden=true
-      column gap=4 flex=1 min-width=136
-        text title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere" testId=`${tid}-title`
-        if subtitle != ""
-          text subtitle font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      if status != ""
-        StatusPill(label=status, tone=tone, tid=`${tid}-status`)
-
-component ReviewPair
-  props
-    firstLabel: string
-    firstValue: string
-    secondLabel: string
-    secondValue: string
-    emphasis: bool
-  view
-    row flex-wrap="wrap" gap=14 align-items="center"
-      column flex="1 1 124px" min-width=0 gap=4
-        text firstLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        text firstValue font=(emphasis ? "type.stat" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
-      column flex="1 1 124px" min-width=0 gap=4
-        text secondLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        text secondValue font=(emphasis ? "type.stat" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"

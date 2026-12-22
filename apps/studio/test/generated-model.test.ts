@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
-import { actionShape, fieldShape, objectShape, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
+import { actionShape, fieldShape, objectShape, periodOf, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
 import { completeDesk, filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
 import { digest, recordInitials, type CellRow, type Offer, type WorkAdapter } from "../exact/work-items.ts"
 import { speaker, spoken } from "../exact/work-words.ts"
@@ -101,13 +101,20 @@ describe("generated surfaces", () => {
       entity("shop.Case", { code: { type: text } }),
       entity("shop.CaseLink", { code: { type: text } }, { links: { prior: one("shop.Case"), next: one("shop.Case") } }),
       entity("shop.Scan", { code: { type: text }, scanned: { type: { kind: "date" } }, ...digest }),
+      entity("shop.Visit", { code: { type: text }, starts_on: { type: { kind: "date" } }, ends_on: { type: { kind: "date" } },
+        latitude: { type: { kind: "decimal", scale: 6 } }, longitude: { type: { kind: "decimal", scale: 6 } } }),
+      entity("shop.Tag", { code: { type: text }, status: { type: { kind: "enum", values: ["on", "off"] } }, starts_on: { type: { kind: "date" } }, seen_on: { type: { kind: "date" } } }),
       entity("shop.Page", { code: { type: text }, media_type: { type: text } }),
       ...artifacts,
     ], [])
     const object = (type: string) => model.objects.find(item => item.type === type)!
     expect(objectShape(object("shop.Unit"))).toEqual({ kind: "tree" })
-    expect(objectShape(object("shop.Order"))).toEqual({ kind: "collection", has: ["status", "dates"] })
-    expect(objectShape(object("shop.Scan"))).toEqual({ kind: "collection", has: ["dates", "files"] })
+    expect(objectShape(object("shop.Order"))).toEqual({ kind: "collection", has: ["status", "date"] })
+    expect(objectShape(object("shop.Order"), () => false)).toEqual({ kind: "collection", has: ["date"] })
+    expect(objectShape(object("shop.Visit"))).toEqual({ kind: "collection", has: ["date", "period", "place"] })
+    expect(periodOf(object("shop.Visit"))).toEqual({ start: "starts_on", end: "ends_on" })
+    expect(objectShape(object("shop.Tag"))).toEqual({ kind: "collection", has: ["date"] })
+    expect(objectShape(object("shop.Scan"))).toEqual({ kind: "collection", has: ["date", "files"] })
     expect(objectShape(object("shop.Page"))).toEqual({ kind: "collection" })
     expect([recordFile(object("shop.Scan")), recordFile(object("shop.Page"))]).toEqual([{ kind: "file", many: false }, null])
     expect(relationShapes(model.objects).sort((a, b) => a.through.localeCompare(b.through))).toEqual([

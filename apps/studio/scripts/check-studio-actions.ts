@@ -8,6 +8,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
     builder.run("ontology", item, command, values, "")
   const edit = (item: string, values: Record<string, string>, command = "save") =>
     builder.run("declarations", "quality/" + item, command, values, "")
+  await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
   await model("+", "save", { namespace: "quality", readerRoles: "company_register_editor" })
   for (const [name, field] of [
     ["Inspection", "score"],
@@ -15,14 +16,18 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   ] as const) {
     await model("quality/object/+", "save", { name })
     const path = "quality/object/" + name
-    await model(path + "/implements/+", "create", { interface: "core.Process" })
     await model(path + "/field/+", "add", { name: field, kind: "int" })
   }
-  await edit("refusal/+", { id: "low_score", message: "Increase the inspection score." })
-  await edit("refusal/+", { id: "wrong_stage", status: "conflict", message: "Review the inspection stage." })
+  await edit("refusal/+", { id: "low_score", label: "Score below minimum", message: "Increase the inspection score." })
+  await edit("refusal/+", {
+    id: "wrong_stage",
+    label: "Wrong stage",
+    status: "conflict",
+    message: "Review the inspection stage.",
+  })
   await edit("invariant/+/Inspection", { id: "within_range", expression: "item.score >= 0" })
   for (const id of ["open", "review", "close"]) {
-    await edit("action/+", { id })
+    await edit("action/+", { id, label: id === "review" ? "Review inspection" : "" })
     await edit("action/" + id + "/bindings/+", {
       name: "inspection",
       object: "Inspection",
@@ -48,6 +53,28 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   const checked = await builder.get("declarations", "quality/action/review/guards/0", "")
   assert.equal(checked.stamp, before.stamp)
   assert.equal(checked.fields.find((f) => f.key === "condition")?.value, "(inspection.score < 60)")
+  assert.equal(checked.actionOverview?.label, "Review inspection")
+  assert.deepEqual(
+    checked.actionOverview?.checks.map((c) => [c.id, c.requirement.en, c.reason.en]),
+    [
+      ["who", "Editor", "Not allowed"],
+      ["stage:inspection", "Inspection is in Open", "Wrong stage"],
+      ["guard:0", "Refused when score is below 60", "Score below minimum"],
+      ["law:Inspection:within_range", "Inspection: score is at least 0", "Not saved"],
+    ],
+  )
+  assert.equal(checked.actionOverview?.checks[0]?.requirement.ar, "محرّر")
+  assert.equal(checked.fields.find((f) => f.key === "refusal")?.options[0]?.label, "Score below minimum")
+  assert.deepEqual(
+    checked.starters?.filter((r) => r.tag === "section").map((r) => r.detail),
+    ["0", "2", "1", "1", "0", "0", "0", "0", "0"],
+  )
+  await edit("action/review", { "refusalOrder/0": "low_score", "refusalOrder/1": "wrong_stage" })
+  const updated = await builder.get("declarations", "quality/action/review", "")
+  assert.deepEqual(
+    updated.fields.filter((f) => f.key.startsWith("refusalOrder/")).map((f) => f.value),
+    ["low_score", "wrong_stage"],
+  )
   const machine = await builder.get("declarations", "quality/lifecycle/inspection_flow", "")
   assert.equal(machine.graphs[0]?.nodes.filter((n) => n.kind === "state").length, 3)
   await edit("scenario/+", { id: "review_case" })
@@ -89,7 +116,7 @@ export async function checkStudioActions() {
     const guard = await builder.get("declarations", "quality/action/review/guards/0", "")
     await assert.rejects(
       builder.submit(guard, "validate", { condition: 'inspection.status == "unknown"' }),
-      /Refuse when \[19–20\] == .*NORN-V2-TYPE/,
+      /Refuse when \[19–20\] == · A condition compares values that do not match/,
     )
     assert.equal((await builder.get("declarations", guard.item, "")).stamp, guard.stamp)
     await builder.run(
@@ -105,8 +132,7 @@ export async function checkStudioActions() {
     await builder.run("declarations", guard.item, "save", { "low_score.actual": "inspection.score" }, "")
     const updated = await builder.get("declarations", guard.item, "")
     assert.equal(updated.fields.find((field) => field.key === "low_score.actual")?.value, "inspection.score")
-    await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
-    await builder.run("people", "+", "save", { user: "sam", duty: "company_register_editor" }, "register")
+    await builder.run("access","person:sam","change",{duty:"company_register_editor"}, "register")
     const sample = "quality/scenario/review_case"
     await builder.run("declarations", sample + "/3", "save", { expect_observed: "27" }, "")
     await assert.rejects(

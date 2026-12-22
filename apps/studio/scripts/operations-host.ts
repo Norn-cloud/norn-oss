@@ -1,3 +1,4 @@
+import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
@@ -134,7 +135,8 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
-  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
+  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot|apply-capacity))?$/.test(path) ||
+    /^\/v1\/views\/[A-Za-z0-9._~-]+\/decision$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
 
@@ -161,11 +163,9 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   const root = resolve(options.home)
   const data = join(root, "cells", workspace.id)
   const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
-  const child = Bun.spawn([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
+  const child = ownedProcess([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     ...(workspace.studio ? [] : ["--source", sources]), "--data-dir", data, "--oidc-issuer", issuer], {
     env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
-    stdout: "pipe",
-    stderr: "pipe",
   })
   const ready = Promise.withResolvers<string>()
   const read = async (stream: ReadableStream<Uint8Array>) => {
@@ -264,6 +264,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (raw!==null) specs.push(appletSpec(JSON.parse(raw),artifacts))
     }
     return specs
+  }
+  const installedModel=(workspace:OperationsWorkspace,session:Parameters<typeof signJwt>[3],revision:string,origin:string) => {
+    const key=JSON.stringify([workspace.id,revision,origin])
+    let entry=installedModels.get(key)
+    if (!entry) {
+      const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
+      entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
+      if (installedModels.size>16) installedModels.clear()
+      installedModels.set(key,entry)
+      entry.catch(() => installedModels.delete(key))
+    }
+    return entry.catch(() => null)
   }
   const server = Bun.serve({
     hostname: host,
@@ -413,16 +425,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({status:"stale"},409)
         const origin = managed?.origin ?? cells.get(workspace.id)?.origin
         if (!origin) return json({status:"unavailable"},503)
-        const key=JSON.stringify([workspace.id,currentRevision,origin])
-        let entry=installedModels.get(key)
-        if (!entry) {
-          const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
-          entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
-          if (installedModels.size>16) installedModels.clear()
-          installedModels.set(key,entry)
-          entry.catch(() => installedModels.delete(key))
-        }
-        const installed=await entry.catch(() => null)
+        const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
         if (path === "/api/work/labels") {
@@ -473,7 +476,14 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
-        if (endpoint.startsWith("/v1/views/")) {
+        const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
+        const plans = planned && !runtime ? await installedModel(workspace,session,currentRevision,cell.origin)
+          .then(installed => installed ? memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).decisions : null) : []
+        if (!plans) return denied(503)
+        const plannedView = plans.some(plan => planned?.[1] === plan.view)
+        if (endpoint.endsWith("/decision") && !plannedView) return denied(403)
+        if (endpoint.endsWith("/apply-capacity") && !plans.some(plan => plan.canApply && planned?.[1] === plan.action)) return denied(403)
+        if (endpoint.startsWith("/v1/views/") && !plannedView) {
           const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
           if (!currentPages().some(page=>page.widgets?.some(links))) {
             const pages=await viewPages().catch(()=>null)

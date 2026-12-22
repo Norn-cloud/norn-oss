@@ -1,6 +1,7 @@
-import type { DraftDomain } from "../exact/studio-schema.ts"
+import type { Blueprint, DraftDomain } from "../exact/studio-schema.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
+import { declarationName } from "./studio-action-overview.ts"
 import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
 import { declarationItem, engineMessage } from "./studio-declarations.ts"
@@ -34,7 +35,7 @@ export function declarationSources(domain: DraftDomain) {
   return sources
 }
 
-export function declarations(f: Form, ctx: Context, compile: () => Compilation) {
+export function declarations(f: Form, ctx: Context, compile: (project?: Blueprint) => Compilation) {
   const domains = ctx.project.domains ?? []
   const selected = f.panel.item || domains[0]!.namespace
   const [ns, kind, id] = selected.split("/")
@@ -42,10 +43,11 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
   if (!domain) throw Error("Choose a domain.")
   const existing = domain.declarations.filter((d) => kinds.includes(d.kind))
   const rows = domains.flatMap((d) => [
-    entry(d.namespace, d.namespace, "", "Domain"),
+    entry(d.namespace, d.name || d.namespace, d.name && d.name !== d.namespace ? d.namespace : "", "Domain"),
     ...d.declarations
       .filter((x) => kinds.includes(x.kind))
-      .map((x) => entry(declarationItem(d, x), x.id, x.owner ?? d.namespace, x.kind)),
+      .sort((a, b) => Number(b.kind === "action") - Number(a.kind === "action"))
+      .map((x) => entry(declarationItem(d, x), declarationName(x), "", x.kind)),
   ])
   const count = rows.length
   f.list("Actions and rules", "Choose a declaration or add one to a domain.", "Model", rows)
@@ -63,7 +65,7 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
   } else {
     const current = existing.find((x) => x.kind === kind && x.id === id)
     if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
-    if (actionKinds.includes(kind)) actionForm(f, domain, kind, current)
+    if (actionKinds.includes(kind)) actionForm(f, domain, kind, ctx, compile, current)
     else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
     else scenarioForm(f, compile, domain, current)
     f.panel.starters = f.panel.rows.splice(count)

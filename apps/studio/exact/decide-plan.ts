@@ -1,0 +1,98 @@
+export type PlanGoal = "cost" | "served" | "changes"
+export type PlanProblem = {
+  paths: readonly (readonly number[])[]
+  current: readonly number[]
+  most: readonly number[]
+  locked: readonly boolean[]
+  perUnit: number
+  unitCost: number
+  changeCost: number
+  maxChange: number
+}
+export type PlanScore = { units: readonly number[]; cost: number; changes: number; uncovered: number; worst: number; covered: number }
+export type PlanLimits = { maxCost: number; minCovered: number }
+export type PlanFix = { kind: "budget" | "weeks" | "change" | "unlock"; value: number }
+
+export const planLimit = 256
+export const planKey = (units: readonly number[]) => units.join("-")
+
+export function scorePlan(problem: PlanProblem, units: readonly number[]): PlanScore {
+  const changes = units.reduce((sum, unit, day) => sum + Math.abs(unit - problem.current[day]!), 0)
+  const cost = units.reduce((sum, unit) => sum + unit, 0) * problem.unitCost + changes * problem.changeCost
+  let uncovered = 0, worst = 0, covered = 0
+  for (const path of problem.paths) {
+    const short = path.reduce((sum, count, day) => sum + Math.max(0, count - units[day]! * problem.perUnit), 0)
+    uncovered += short
+    worst = Math.max(worst, short)
+    if (!short) covered++
+  }
+  if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(uncovered)) throw RangeError("The plan is too large")
+  return { units, cost, changes, uncovered, worst, covered }
+}
+
+export const beats = (a: PlanScore, b: PlanScore) => a.cost <= b.cost && a.changes <= b.changes && a.uncovered <= b.uncovered && a.worst <= b.worst && a.covered >= b.covered &&
+  (a.cost < b.cost || a.changes < b.changes || a.uncovered < b.uncovered || a.worst < b.worst || a.covered > b.covered)
+
+export function planChoices(problem: PlanProblem): PlanScore[] {
+  const { paths, current, most, locked, perUnit } = problem
+  const days = current.map((_, day) => day)
+  if (!paths.length || paths.length > 8 || paths.some(path => path.length !== current.length) || most.length !== current.length || locked.length !== current.length)
+    throw RangeError("The plan needs up to 8 past periods of the same length")
+  const low = days.map(day => locked[day] ? current[day]! : Math.max(0, current[day]! - problem.maxChange))
+  const high = days.map(day => locked[day] ? current[day]! : Math.min(Math.max(most[day]!, current[day]!), current[day]! + problem.maxChange))
+  const fit = (value: number, day: number) => Math.min(high[day]!, Math.max(low[day]!, value))
+  const found = new Map<string, PlanScore>()
+  const add = (units: readonly number[]) => { if (!found.has(planKey(units))) found.set(planKey(units), scorePlan(problem, units)) }
+  add(current)
+  for (let mask = 1; mask < 1 << paths.length; mask++) {
+    const need = days.map(day => Math.ceil(paths.reduce((top, path, i) => mask >> i & 1 ? Math.max(top, path[day]!) : top, 0) / perUnit))
+    add(need.map((units, day) => problem.changeCost >= problem.unitCost ? fit(Math.max(units, current[day]!), day) : fit(units, day)))
+    add(need.map((units, day) => fit(Math.max(units, current[day]!), day)))
+  }
+  const all = [...found.values()]
+  if (all.length <= planLimit) return all
+  const kept = all.filter(plan => !all.some(other => beats(other, plan)))
+  const rest = all.filter(plan => !kept.includes(plan)).sort((a, b) => a.cost - b.cost)
+  return [all[0]!, ...[...kept, ...rest].filter(plan => plan !== all[0])].slice(0, planLimit)
+}
+
+const orders: Record<PlanGoal, readonly ((plan: PlanScore) => number)[]> = {
+  cost: [plan => plan.cost, plan => plan.uncovered, plan => plan.changes],
+  served: [plan => -plan.covered, plan => plan.uncovered, plan => plan.cost, plan => plan.changes],
+  changes: [plan => plan.changes, plan => plan.cost, plan => plan.uncovered],
+}
+
+export function pickPlan<P extends PlanScore>(plans: readonly P[], goal: PlanGoal): P | undefined {
+  return [...plans].sort((a, b) => {
+    for (const measure of orders[goal]) if (measure(a) !== measure(b)) return measure(a) - measure(b)
+    return planKey(a.units) < planKey(b.units) ? -1 : 1
+  })[0]
+}
+
+export const fitsLimits = (plan: PlanScore, limits: PlanLimits) => plan.cost <= limits.maxCost && plan.covered >= limits.minCovered
+
+export const bestPlans = (plans: readonly PlanScore[], limits: PlanLimits) => {
+  const fitting = plans.filter(plan => fitsLimits(plan, limits))
+  return fitting.filter(plan => !fitting.some(other => beats(other, plan)))
+}
+
+export function nearestPlan(plans: readonly PlanScore[], limits: PlanLimits): PlanScore | undefined {
+  const paid = plans.filter(plan => plan.cost <= limits.maxCost)
+  return paid.length ? pickPlan(paid, "served") : pickPlan(plans, "cost")
+}
+
+export function planFixes(problem: PlanProblem, limits: PlanLimits, reach: number): PlanFix[] {
+  const plans = planChoices(problem)
+  const least = (values: number[]) => values.length ? Math.min(...values) : undefined
+  const budget = least(plans.filter(plan => plan.covered >= limits.minCovered).map(plan => plan.cost))
+  const weeks = plans.filter(plan => plan.cost <= limits.maxCost).reduce((top, plan) => Math.max(top, plan.covered), -1)
+  let change: number | undefined
+  for (let step = problem.maxChange + 1; step <= reach && change === undefined; step++)
+    if (planChoices({ ...problem, maxChange: step }).some(plan => fitsLimits(plan, limits))) change = step
+  return [
+    ...budget === undefined ? [] : [{ kind: "budget" as const, value: budget }],
+    ...weeks < 1 ? [] : [{ kind: "weeks" as const, value: weeks }],
+    ...problem.locked.some(Boolean) && planChoices({ ...problem, locked: problem.locked.map(() => false) }).some(plan => fitsLimits(plan, limits)) ? [{ kind: "unlock" as const, value: 0 }] : [],
+    ...change === undefined ? [] : [{ kind: "change" as const, value: change }],
+  ]
+}

@@ -12,7 +12,7 @@ const editor={id:"alex",publish:true,assign:true}
 const panelFor=(app:AppDesign):StudioPanel=>({
   app:app.id,section:"feeds",item:"",stamp:"test",release:"Unpublished",state:"Private draft",stale:false,saved:true,
   apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",fields:[],controls:[],notes:[],
-  review:"",testing:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+  review:"",testing:"",graphs:[],layouts:[],terms:[],vocabulary:[],
 })
 function makeProject() {
   const source=makeDesign("records","Accounts","Finance","accounts")

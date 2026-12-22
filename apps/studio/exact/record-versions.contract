@@ -57,12 +57,6 @@ fn differs(before: VersionField[], after: VersionField, at: number, low: number,
 fn beforeText(before: VersionField[]): string = match first(before) { case some(b) => fieldText(b), case none => t("Not available") }
 fn figure(kind: string): string = ["money", "number", "date", "instant"].includes(kind) ? "ltr" : "auto"
 
-style VersionRow
-  display="grid" grid-template-columns="minmax(0, 1fr) minmax(0, 2fr)" column-gap="space.xl" row-gap="space.xs" align-items="baseline" min-width=0
-  padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
-  @media (max-width: 819px)
-    grid-template-columns="minmax(0, 1fr)"
-
 component RecordVersions
   props
     sets: VersionSet[]
@@ -181,10 +175,12 @@ component VersionLine
     now: string
     dir: string
   view
-    row class=VersionRow role="group" aria-label=fieldName(field) testId=`version-field-${field.id}`
+    row display="grid" grid-template-columns="minmax(0, 1fr) minmax(0, 2fr)" column-gap="space.xl" row-gap="space.xs" align-items="baseline" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=fieldName(field) testId=`version-field-${field.id}`
+      @media (max-width: 819px)
+        grid-template-columns="minmax(0, 1fr)"
       text fieldName(field) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
       row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
         if changed
           text beforeText(before) aria-label=(was + ": " + beforeText(before)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
-          image glyphDir("forward", dir) font-size=14 color="ink.muted" align-self="center" aria-hidden=true
+          image glyphDir("forward", dir) font-size="size.iconControl" color="ink.muted" align-self="center" aria-hidden=true
         text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)

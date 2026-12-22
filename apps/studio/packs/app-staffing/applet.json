@@ -1,0 +1,30 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "staffing", "label": { "en": "Staffing", "ar": "الموظفون" } },
+  "groups": [
+    { "label": { "en": "Staffing", "ar": "الموظفون" }, "objects": ["staffing.StaffDay", "staffing.StaffRate", "staffing.Visit"] }
+  ],
+  "objects": {
+    "staffing.StaffDay": { "label": { "en": "Staff day", "ar": "يوم عمل" }, "plural": { "en": "Staff days", "ar": "أيام العمل" }, "columns": ["date", "planned", "available"], "sort": { "field": "date" }, "icon": "calendar", "primary": "staffing.set_staff", "technical": ["day"] },
+    "staffing.StaffRate": { "label": { "en": "Staff rate", "ar": "تكلفة العمل" }, "plural": { "en": "Staff rates", "ar": "تكاليف العمل" }, "icon": "people" },
+    "staffing.Visit": { "label": { "en": "Visit", "ar": "زيارة" }, "plural": { "en": "Visits", "ar": "الزيارات" }, "icon": "list" }
+  },
+  "actions": {
+    "staffing.set_staff": { "label": { "en": "Set staff for a day", "ar": "تحديد عدد الموظفين ليوم" } }
+  },
+  "decisions": [
+    {
+      "id": "staff-plan",
+      "label": { "en": "Staff plan", "ar": "خطة الموظفين" },
+      "view": "staffing.visits_by_day",
+      "count": "visits",
+      "period": "day",
+      "plan": { "object": "staffing.StaffDay", "period": "day", "date": "date", "units": "planned", "most": "available" },
+      "action": "staffing.set_staff",
+      "input": "planned",
+      "rates": { "object": "staffing.StaffRate", "perUnit": "visits_per_person", "unitCost": "shift_cost", "changeCost": "change_cost", "currency": "currency" },
+      "horizon": 7,
+      "history": 8
+    }
+  ]
+}

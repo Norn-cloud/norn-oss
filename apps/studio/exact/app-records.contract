@@ -330,7 +330,7 @@ component AvatarDisc
     tint: string
   slot
   view
-    row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius=30 background-color=tint
+    row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=tint
       children
 
 component Avatar
@@ -349,13 +349,13 @@ component RecordRow
     select: action
   view
     button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? softColor(tone) : "surface.island")
-      view width=3 height=38 border-radius=3 background-color=(active ? vizColor(tone) : "transparent")
+      view width=3 height=38 border-radius="radius.chip" background-color=(active ? vizColor(tone) : "transparent")
       Avatar(item=item, size=36)
       RowText()
         text item.name class=RecordLabel font="type.strong"
         row gap=6 align-items="center" width="100%"
           if item.state != "Unknown"
-            view width=6 height=6 flex-shrink=0 border-radius=3 background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
+            view width=6 height=6 flex-shrink=0 border-radius="radius.chip" background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
             text item.stateLabel class=RecordLabel font="type.meta" color="ink.muted"
           if item.id != item.name
             text item.id class=RecordLabel font="type.meta" color="ink.muted" margin-inline-start=(item.state == "Unknown" ? "0" : "auto") max-width=(item.state == "Unknown" ? "100%" : "48%") direction="ltr"
@@ -499,7 +499,7 @@ component RecordExplorer
                       text `${s.count}` font="type.meta" color="ink.muted"
           RecordSearch()
             AvatarDisc(size=30, tint="surface.well")
-              image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
+              image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             input class=TextField value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0
             text `${found.length}` color="ink.muted" font="type.mono" testId="record-count" direction="ltr"
             if found.length > 1
@@ -507,7 +507,7 @@ component RecordExplorer
                 image glyph(reverse ? "up" : "down") class=IconAction aria-hidden=true
             if page.states.length > 1 or stage != ""
               button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
-                image glyph("adjust") font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
+                image glyph("adjust") font-size="size.iconAction" aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
           if stage != ""
             button class=PillAction press=setStage("") gap=6
               text (match first(page.states.filter(s => s.id == stage)) { case some(s) => s.label, case none => stage })
@@ -553,14 +553,14 @@ component RecordExplorer
                 text `${page.rows.length} ${page.rows.length == 1 ? "record" : "records"}` font="type.meta" color="ink.muted" flex=1
               if page.after != ""
                 button class=PageStep press=navigate(page.id, page.pin, "") aria-label=t("First page") title=t("First page") testId="first-records"
-                  image glyphDir("first", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
+                  image glyphDir("first", writing.dir) font-size="size.iconControl" color="ink.primary" aria-hidden=true
               button class=PageStep press=previous(page.previous) disabled=(page.after == "") aria-label=t("Previous page") title=t("Previous page") testId="previous-records"
-                image glyphDir("back", writing.dir) font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyphDir("back", writing.dir) font-size="size.iconAction" color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               button class=PageStep press=navigate(page.id, page.pin, page.next) disabled=(page.next == "") aria-label=t("Next page") title=t("Next page") testId="next-records"
-                image glyphDir("forward", writing.dir) font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyphDir("forward", writing.dir) font-size="size.iconControl" color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               if page.last != "" and page.last != page.after
                 button class=PageStep press=navigate(page.id, page.pin, page.last) aria-label=t("Last page") title=t("Last page") testId="last-records"
-                  image glyphDir("last", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
+                  image glyphDir("last", writing.dir) font-size="size.iconControl" color="ink.primary" aria-hidden=true
       if !small and activeId == ""
         column class=Island flex=1 padding=30 gap=12
           text (page.sample and page.id == "Order" ? "Orders" : page.id) role="heading" aria-level=1 font="type.stat"
@@ -601,7 +601,7 @@ component RecordExplorer
                   DetailBody(small=small)
                     if section == "Overview" and item.state != "Unknown"
                       row align-items="center" gap=8
-                        view width=8 height=8 border-radius=4 background-color="viz.violet"
+                        view width=8 height=8 border-radius="radius.chip" background-color="viz.violet"
                         text item.stateLabel font="type.row"
                     if !page.sample and section == "History"
                       if page.reads.history
@@ -630,23 +630,23 @@ component RecordExplorer
                               text t("Record value unavailable") font="type.row" color="ink.muted"
                             for v in overview.values key=v.id
                               button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
-                                image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                image glyph("link") font-size="size.iconAction" color=tagInk(page.tone) aria-hidden=true
                                 text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
                                 text v.value class=RecordLabel max-width="48%" font="type.strong"
-                                image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+                                image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
                     for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
                       column gap=5
                         text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
                         if section == "Overview"
                           row class=Line
                             text "Record ID" width="35%" color="ink.muted" font="type.row"
-                            text item.id testId="detail-id" font="type.mono" padding="4px 8px" background-color="surface.well" border-radius=7 overflow-wrap="anywhere" direction="ltr"
+                            text item.id testId="detail-id" font="type.mono" padding="4px 8px" background-color="surface.well" border-radius="radius.row" overflow-wrap="anywhere" direction="ltr"
                         if tab.values.length == 0
                           text "No additional information available." font="type.row" color="ink.muted"
                         for field in tab.values key=field.id
                           row class=Line
                             if page.sample and (section == "History" or section == "Lineage")
-                              view width=9 height=9 border-radius=5 background-color=(section == "History" ? "viz.violet" : "viz.indigo")
+                              view width=9 height=9 border-radius="radius.chip" background-color=(section == "History" ? "viz.violet" : "viz.indigo")
                             text (match first(members.filter(f => f.id == field.id)) { case some(f) => f.label, case none => field.id }) width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
                             text field.value testId=`detail-field-${field.id}` flex=1 font="type.row" overflow-wrap="anywhere"
                             if section == "Overview"
@@ -711,14 +711,14 @@ component SampleObjectGraph
                     view flex=1 height=2 background-color=(field.id == "Email" ? "transparent" : "line.border")
                     view flex=1 height=2 background-color=(field.id == "ERP" ? "transparent" : "line.border")
                   image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
-                  button class=GraphNode press=follow("Lineage") testId=`source-node-${field.id}` display="flex" flex-direction="column" gap=7 align-items="center" padding="14px 5px" width="93%" border-radius=14 background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
-                    row height=30 width=30 align-items="center" justify-content="center" border-radius=10 background-color=softColor(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo")
-                      image (field.id == "Email" ? glyph("mail") : field.id == "PDF" ? glyph("document") : glyph("layers")) font-size=16 color=tagInk(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo") aria-hidden=true
+                  button class=GraphNode press=follow("Lineage") testId=`source-node-${field.id}` display="flex" flex-direction="column" gap=7 align-items="center" padding="14px 5px" width="93%" border-radius="radius.island" background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
+                    row height=30 width=30 align-items="center" justify-content="center" border-radius="radius.card" background-color=softColor(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo")
+                      image (field.id == "Email" ? glyph("mail") : field.id == "PDF" ? glyph("document") : glyph("layers")) font-size="size.iconAction" color=tagInk(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo") aria-hidden=true
                     text field.id font="type.meta" color="ink.muted"
                     text field.value font="type.strong" overflow-wrap="anywhere"
         if detail.note != ""
           row align-items="center" gap=9 padding="6px 12px"
-            view width=7 height=7 border-radius=5 background-color="viz.amber"
+            view width=7 height=7 border-radius="radius.chip" background-color="viz.amber"
             text "Reported deposit differs from the ledger" font="type.row" color="ink.muted" flex=1
 
 component ModelRelationships
@@ -863,7 +863,7 @@ component RecordLinks
                     @media (max-width: 819px)
                       min-height="segment.compact"
                     row gap=8 align-items="center"
-                      image (collapsed.includes(group) ? glyphDir("forward", writing.dir) : glyph("dropdown")) font-size=13 color="ink.muted" aria-hidden=true
+                      image (collapsed.includes(group) ? glyphDir("forward", writing.dir) : glyph("dropdown")) font-size="size.iconControl" color="ink.muted" aria-hidden=true
                       text (group == "Incoming" ? t("Incoming") : group == "Outgoing" ? t("Outgoing") : t("Related")) font="type.strong"
                       text `${result.items.filter(link => link.direction == group).length}` direction="ltr" font="type.meta" color="ink.muted"
                   if !collapsed.includes(group)
@@ -974,9 +974,9 @@ component FieldTrace
       row align-items="center" gap=10 flex-wrap="wrap"
         text t("Where did this value come from?") font="type.stat" flex=1
         button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
-          image glyph("list") font-size=14 aria-hidden=true
+          image glyph("list") font-size="size.iconControl" aria-hidden=true
           text t("Other fields") font="type.meta"
-      column gap=10 padding=18 border-radius=16 background-color=softColor(page.tone)
+      column gap=10 padding=18 border-radius="radius.island" background-color=softColor(page.tone)
         row align-items="center" flex-wrap="wrap" gap=12
           column flex=1 gap=6 min-width=120
             text label font="type.strong" color=tagInk(page.tone)
@@ -1003,11 +1003,11 @@ component FieldTrace
       for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
         FieldRules(item=definition, field=field)
       button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
-        image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
+        image glyphDir("back", writing.dir) font-size="size.iconControl" aria-hidden=true
         text t("Back to record") font="type.meta"
       if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
         button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
-          image glyph("timer") font-size=14 aria-hidden=true
+          image glyph("timer") font-size="size.iconControl" aria-hidden=true
           text (!page.sample and !page.reads.history ? t("Current version") : t("View record history")) font="type.meta"
 
 component FieldRules
@@ -1023,20 +1023,20 @@ component FieldRules
     column gap=8
       row gap=8 align-items="center"
         text t("Mapping rules") font="type.strong"
-        text `${rules.length}` color="ink.muted" font="type.meta" background-color="surface.well" padding="2px 6px" border-radius=8
+        text `${rules.length}` color="ink.muted" font="type.meta" background-color="surface.well" padding="2px 6px" border-radius="radius.search"
       text t("These rules show how the field can be filled. They don’t identify which rule ran.") font="type.row" color="ink.muted"
       scroll max-height=262
         column gap=8 padding="4px 2px"
           for rule in rules key=rule.id
             column class=Well
               button class=SourceTile press=toggle(rule.id) aria-expanded=(expanded == rule.id) testId=`mapping-path-${rule.position}` min-width=0
-                row width=42 height=42 border-radius=12 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                row width=42 height=42 border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
                   SystemMark(system=rule.system, size=26)
                 column gap=4 flex=1 min-width=0
                   text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
                   text rule.source class=RecordLabel font="type.row" color="ink.muted"
                 text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
-                image (expanded == rule.id ? glyph("dropdown") : glyphDir("forward", writing.dir)) font-size=14 color="ink.muted" aria-hidden=true
+                image (expanded == rule.id ? glyph("dropdown") : glyphDir("forward", writing.dir)) font-size="size.iconControl" color="ink.muted" aria-hidden=true
               if expanded == rule.id
                 text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
 
@@ -1139,7 +1139,7 @@ component RecordAssistant
                 text "What would you like to know?" font="type.stat"
                 text `Ask about ${item.name} or compare the records on this page.` color="ink.muted" font="type.row"
             else
-              text asked align-self="flex-end" max-width="90%" font="type.row" background-color="space.studio" border-radius=17 padding="11px 15px" overflow-wrap="anywhere"
+              text asked align-self="flex-end" max-width="90%" font="type.row" background-color="space.studio" border-radius="radius.panel" padding="11px 15px" overflow-wrap="anywhere"
               if !current(blocks)
                 Skeleton(still=viewport.prefersReducedMotion, tid="answer-loading")
                   SkeletonLine(size="strong", width="52%")
@@ -1173,8 +1173,8 @@ component RecordAssistant
                           row
                             text s.id flex=1 font="type.row"
                             text `${s.count}` font="type.strong"
-                          row height=6 border-radius=6 background-color="viz.track"
-                            view width=`${s.share}%` border-radius=6 background-color="viz.violet"
+                          row height=6 border-radius="radius.row" background-color="viz.track"
+                            view width=`${s.share}%` border-radius="radius.row" background-color="viz.violet"
                   if (page.sample and block.kind == "Sources") or (block.kind == "Fields" and (page.sample or block.target != "History"))
                     if block.kind == "Sources" and detail.note != ""
                       text detail.note font="type.row"
@@ -1182,7 +1182,7 @@ component RecordAssistant
                       if tab.values.length == 0
                         text "No information available for this section." font="type.row" color="ink.muted"
                       else
-                        column gap=12 padding=15 background-color="surface.well" border-radius=16
+                        column gap=12 padding=15 background-color="surface.well" border-radius="radius.island"
                           text (detail.note != "" and tab.id == "Lineage" ? "Deposit by source" : tab.id) font="type.strong"
                           for field in tab.values key=field.id
                             row gap=8 align-items="center"
@@ -1200,11 +1200,11 @@ component RecordAssistant
           if page.sample or page.reads.lineage
             button class=PillAction press=ask(detail.note == "" ? "Show sources" : "Why is the deposit still outstanding?") testId="ask-sources"
               text (detail.note == "" ? "Sources" : "Check deposit") font="type.meta"
-        column background-color="surface.island" border-radius=22 box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
+        column background-color="surface.island" border-radius="radius.sheet" box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
           input class=TextField value=draft input=write submit=submit placeholder="Ask about this record" aria-label="Ask about this record" min-width=0
           row align-items="center" gap=8
-            row align-items="center" gap=6 background-color="space.studio" border-radius=14 padding="5px 10px" min-width=0
-              image glyph("layers") font-size=14 color="ink.violet" aria-hidden=true
+            row align-items="center" gap=6 background-color="space.studio" border-radius="radius.island" padding="5px 10px" min-width=0
+              image glyph("layers") font-size="size.iconControl" color="ink.violet" aria-hidden=true
               text item.id font="type.meta" color="ink.violet" overflow-wrap="anywhere" direction="ltr"
             button class=PrimaryAction width=36 height=36 padding=0 margin-inline-start="auto" press=submit aria-label="Send question" disabled=(draft == "")
               image glyph("send") class=IconAction aria-hidden=true
