@@ -1,5 +1,5 @@
 import type { AppField, Blueprint, Comparison } from "../exact/blueprint.ts"
-import { currencies } from "../exact/record-fields.ts"
+import { currencies, isTyped } from "../exact/record-fields.ts"
 import { defaultPipeline } from "../exact/pipeline.ts"
 import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
@@ -55,7 +55,7 @@ export function modelFields(f: Form, {app,project}: Active, live?: Blueprint, un
   f.select("currency","Currency",kept(currencyChoices,settled?.currency ?? ""),target?.currency ?? "","Amounts in different currencies are never added together.")
   f.select("target","Record type",kept(records,settled?.target ?? records[0]!.id),target?.target ?? records.find(item => item.id !== app.source)?.id,"The other record lists every record that links to it. Records are never deleted here, so a link always has a record to open.")
   f.select("amount","How many",kept(amounts,settled?.many ? "many" : "one"),target?.many ? "many" : "one")
-  f.select("required","Required",yesNo,bool(target?.required ?? !released),released && !target ? "Existing records have no value yet, so start with an optional field." : "Dates are always required. Blank optional numbers become zero and switches default to no.")
+  f.select("required","Required",yesNo,bool(target?.required ?? !released),released && !target ? "Existing records have no value yet, so start with an optional field." : settled && isTyped(settled) ? "" : "Dates are always required. Blank optional numbers become zero and switches default to no.")
   const sync = () => {
     const defaults=defaultPipeline(app).fields
     for (const page of project.apps) if (page.source===app.source && page.pipeline) {

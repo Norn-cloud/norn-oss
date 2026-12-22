@@ -211,9 +211,10 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
+  const named = (value: unknown) => typeof value === "string" && choices.names.person?.(value) || actor(value) || "Unknown"
   const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, storedValue(field, row.values), choices.names) || "—" }))
-  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
-    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
+  facts.push({ label: "Created by", value: named(row.values.created_by) },
+    { label: "Last updated by", value: named(row.values.updated_by) },
     { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
@@ -254,8 +255,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     highlights,
     progress:progressForRecord(app,stage),
     history: [
-      { label: "Created", value: actor(row.values.created_by) || "Unknown" },
-      { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +
+      { label: "Created", value: named(row.values.created_by) },
+      { label: "Last updated", value: named(row.values.updated_by) +
         (typeof row.values.updated_at === "string" ? " · " + formatInstant(row.values.updated_at) : "") },
     ], offers,
   }

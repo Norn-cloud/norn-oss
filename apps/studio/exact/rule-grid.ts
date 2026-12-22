@@ -1,6 +1,6 @@
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
-import { amountText, recordCurrency } from "./formula.ts"
+import { amountText, chosenCurrency, recordCurrency } from "./formula.ts"
 import { ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
@@ -116,7 +116,9 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
       row: row.key, state: origin?.state ?? "", needs: sole ? say((measured(only.field).kind === "date" && dateAllows[only.operator]) || allows[only.operator], { name: measured(only.field).label, value: against(measured(only.field), only) }) : "",
       story: !origin || origin.state === "source" ? "" : origin.state === "clash" ? source ? say("The source changed this rule too. It now says: {rule}. Publishing waits until you choose.", { rule: source }) : say("The source no longer has this rule. Publishing waits until you choose.")
         : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (source ? " " + say("The source says: {rule}.", { rule: source }) : "") + (before && before !== source ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
-      money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.") : "",
+      money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.")
+        : row.parts.some(part => part.other && [part.field, part.value].some(key => measured(key).currency === chosenCurrency)) ? say("Two amounts are compared only when they are in the same currency. Records where the currencies differ are not limited by this row.")
+        : row.parts.some(part => measured(part.field).currency === chosenCurrency) ? say("A limit in one currency checks only records in that currency. Records in any other currency are not limited by this row.") : "",
     }
   })
   const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))

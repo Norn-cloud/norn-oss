@@ -68,6 +68,18 @@ function comparison(): Comparison {
   const peers = fields.filter(peer => peer.key !== field.key && peer.kind === field.kind && !(peer.currency && field.currency && peer.currency !== field.currency))
   return peers.length && random(3) === 0 ? { field: field.key, operator, value: pick(peers).key, other: true } : { field: field.key, operator, value: value({ ...field, required: true }) }
 }
+let apart = 0
+for (let round = 0; round < 4000; round++) {
+  const test = comparison(), field = fields.find(item => item.key === test.field)!, other = fields.find(item => test.other && item.key === test.value)
+  if (field.kind !== "money" || test.operator === "present") continue
+  const row = Object.fromEntries(fields.map(item => [item.key, value({ ...item, required: true })]))
+  const stored = Object.assign({}, ...fields.map(item => fieldEntry(item, row[item.key]!)))
+  if (amountOf(field, row[field.key])!.currency === (other ? amountOf(other, row[other.key]) : amountOf(field, test.value))!.currency) continue
+  assert.ok(holdsForRecord(fields, stored, test) && !matchesRecord(fields, stored, test), "a limit reaches only amounts in its own currency " + JSON.stringify({ seed, test, row }))
+  apart++
+}
+assert.ok(apart > 100, "few sampled comparisons crossed currencies")
+
 function allowed(app: AppDesign, rule: Rule, row: Row, user: string) {
   const stored = Object.assign({}, ...fields.map(field => fieldEntry(field, row[field.key]!)))
   if (!(rule.when ?? []).every(test => matchesRecord(fields, stored, test))) return true
@@ -99,4 +111,4 @@ if (process.argv.includes("--engine")) for (let round = 0; round < 6; round++) {
     compared++
   }
 }
-console.log(`Record field checks passed: ${currencies.length} currencies known to the engine, 4000 sampled values read back${compared ? `, ${compared} sampled rule decisions equal to the engine's` : ""} (seed ${seed}).`)
+console.log(`Record field checks passed: ${currencies.length} currencies known to the engine, 4000 sampled values read back, ${apart} comparisons across currencies limit nothing${compared ? `, ${compared} sampled rule decisions equal to the engine's` : ""} (seed ${seed}).`)

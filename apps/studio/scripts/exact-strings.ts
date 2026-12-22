@@ -77,6 +77,8 @@ export const messages = {
   "Changed by {name} on {date}.": "غيّرها {name} في {date}.",
   "The source says: {rule}.": "نص المصدر: {rule}.",
   "Before this change: {rule}.": "قبل هذا التغيير: {rule}.",
+  "Two amounts are compared only when they are in the same currency. Records where the currencies differ are not limited by this row.": "يُقارَن المبلغان فقط إذا كانا بالعملة نفسها، ولا يشمل هذا الصف السجلات التي تختلف فيها العملتان.",
+  "A limit in one currency checks only records in that currency. Records in any other currency are not limited by this row.": "يفحص الحد السجلات المسجّلة بعملته فقط، ولا يشمل هذا الصف السجلات بأي عملة أخرى.",
   "Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.": "لكل سجل عملته، لذلك يُحسب هذا المبلغ بعملة السجل نفسه. أضف قاعدة ترفض العملات الأخرى لتثبيته على عملة واحدة.",
   "Also checked, but not editable here: {rules}.": "تُفحص أيضًا ولا يمكن تعديلها هنا: {rules}.",
   "Added": "مضافة",

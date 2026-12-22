@@ -82,8 +82,7 @@ function lowered(test: Comparison, fields: readonly AppField[], source: string):
   if (field.kind === "money") {
     const limit = other ? undefined : splitAmount(test.value)!, against = other ? currency(other, source) : limit!.currency ? quote(limit!.currency) : ""
     const own = currency(field, source)
-    return { known: both, test: [
-      ...(against && own !== against ? [`${own} === ${against}`] : []),
+    return { known: [...both, ...(against && own !== against ? [`${own} === ${against}`] : [])], test: [
       `E.${test.operator}(${amount(field, source)}, ${other ? amount(other, source) : `E.dec(${quote(limit!.amount)})`})`,
     ] }
   }

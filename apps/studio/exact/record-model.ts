@@ -267,8 +267,10 @@ export function matchesRecord(fields: AppField[], values: Record<string,unknown>
 }
 
 export function holdsForRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison, read:ReadField = storedValue) {
-  const missing = (key:string) => fields.some(field => field.key === key && isTyped(field) && !read(field,values))
-  return (test.operator !== "present" && (missing(test.field) || (!!test.other && missing(test.value)))) || matchesRecord(fields,values,test,read)
+  const field = fields.find(item => item.key === test.field), other = test.other ? fields.find(item => item.key === test.value) : undefined
+  const unset = [field,other].some(item => item && isTyped(item) && !read(item,values))
+  const left = field?.kind === "money" && amountOf(field,read(field,values)), right = field && left && (other ? amountOf(other,read(other,values)) : amountOf(field,test.value))
+  return (test.operator !== "present" && (unset || (!!left && !!right && left.currency !== right.currency))) || matchesRecord(fields,values,test,read)
 }
 
 function ruleValue(rule: Comparison, field: AppField, path: string, fields: Map<string, AppField>) {
