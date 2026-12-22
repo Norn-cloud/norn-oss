@@ -26,7 +26,7 @@ const title = w => `(document.querySelector('[data-testid="work-title"]')?.textC
 const rows = `[...document.querySelectorAll('[data-testid^="order-row-"]')].some(e => e.offsetParent)`
 servers.push(serve(here + "blank", 4874, () => null))
 sites["Blank page"] = 4874
-const copies = { 4875: "v2b", 4878: "v2b+", 4880: "v2k" }
+const copies = { 4875: "v2b", 4878: "v2b+", 4880: "v2k", 4884: "v2~", 4885: "v2b~" }
 const open = port => browser.newContext({ viewport: { width: 1280, height: 800 }, ...(copies[port] ? { extraHTTPHeaders: { "x-copy": copies[port] } } : {}) })
 const at = port => `http://127.0.0.1:${copies[port] ? 4872 : port}`
 sites["Exact 2 with table in TypeScript"] = 4875
@@ -134,7 +134,8 @@ for (const [site, port] of Object.entries(slow)) for (const again of [false, tru
   console.log(`SLOW ${site}, ${again ? "second document" : "first visit"}: first paint ${mid(paint)}, rows ${mid(shown)}`)
 } catch (e) { console.log("SLOW", site, e.message.slice(0, 200)); process.exitCode = 1 }
 const kinds = { FunctionCall: "script", EvaluateScript: "script", "v8.run": "script", EventDispatch: "script", FireAnimationFrame: "script", RunMicrotasks: "script", TimerFire: "script", MinorGC: "memory", MajorGC: "memory", "V8.GCScavenger": "memory", UpdateLayoutTree: "style", ParseHTML: "script", Layout: "layout", PrePaint: "paint", Paint: "paint", Layerize: "paint", Commit: "paint", UpdateLayer: "paint", CompositeLayers: "paint", HitTest: "layout" }
-const files = { "Exact 2": 4872, "Exact 3 with table in TypeScript": 4873, "Exact 3 split, data in a package": 4881 }
+servers.push(serve(here + "v3b", 4883, pages3, false, true), serve(here + "v3g", 4886, pages3, false, true))
+const files = { "Exact 2": 4872, "Exact 2 with 24 orders sent": 4884, "Exact 2 in TypeScript with 24 orders sent": 4885, "Exact 3 with table in TypeScript": 4873, "Exact 3 with 24 orders sent": 4883, "Exact 3 split with 24 orders sent": 4886, "Exact 3 split, data in a package": 4881 }
 for (const [site, port] of Object.entries(files)) {
   const sums = {}
   for (let run = 0; run < 12; run++) {
@@ -148,7 +149,8 @@ for (const [site, port] of Object.entries(files)) {
     const ended = new Promise(r => cdp.once("Tracing.tracingComplete", r)); await cdp.send("Tracing.end"); await ended
     const inPage = await page.evaluate(() => globalThis.inPage ?? 0); (sums["rows in page"] ??= []).push(inPage); (sums["rows ready to paint"] ??= []).push(s1At)
     const s1 = events.find(e => e.name === "s1"), zero = s1.ts - s1At * 1000, names = { ...kinds, "v8.compile": "compile", "v8.compileModule": "compile", ParseHTML: "parse", ParseAuthorStyleSheet: "parse" }
-    if (run === 3) {
+    { const longest = Math.max(...events.filter(e => e.ph === "X" && e.name === "RunTask" && e.tid === s1.tid && e.pid === s1.pid && e.ts >= zero + got * 1000 && e.ts < s1.ts).map(e => e.dur / 1000)); (sums["after list: longest task"] ??= []).push(longest) }
+    if (run === 99) {
       const threads = new Map(events.filter(e => e.name === "thread_name").map(e => [`${e.pid}/${e.tid}`, e.args.name]))
       console.log("TIMELINE", site, "list", got.toFixed(1), "in page", inPage.toFixed(1), "s1", s1At.toFixed(1))
       for (const e of events.filter(e => e.ph === "X" && e.dur >= 3000 && e.ts >= zero && e.ts < s1.ts && e.pid === s1.pid).sort((a, b) => a.ts - b.ts)) console.log("  ", ((e.ts - zero) / 1000).toFixed(1), (e.dur / 1000).toFixed(1), e.tid === s1.tid ? "main" : threads.get(`${e.pid}/${e.tid}`) ?? e.tid, e.name, (e.args?.data?.url ?? e.args?.data?.functionName ?? "").slice(-60))
@@ -168,7 +170,7 @@ for (const [site, port] of Object.entries(files)) {
 }
 for (const [site, port] of Object.entries(files)) try {
   const sums = {}
-  for (let run = 0; run < 12; run++) {
+  for (let run = 0; run < 1; run++) {
     const context = await open(port), page = await context.newPage()
     const cdp = await context.newCDPSession(page)
     await page.goto(`${at(port)}/`); await page.waitForFunction(want => new Function("return " + want)(), rows); await page.waitForTimeout(300)
