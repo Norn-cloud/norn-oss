@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use http::StatusCode;
-use norn_cell::compute::lineage::keyed_receipt_handle;
+use norn_cell::compute::lineage::{keyed_lineage_handle, keyed_receipt_handle};
 use norn_cell::{ActionSight, MAIN_WORLD, SealBinding, SealPurpose, ShownSeal, engine::SqlEngine};
 use norn_ir::ActionRoot;
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{
-    Finding, Proposal, accept_stored, propose_current, propose_stored,
+    Accepted as AcceptedContent, Finding, Proposal, accept_stored, propose_current, propose_stored,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -283,9 +283,12 @@ fn review<E: SqlEngine>(
             let receipt = format!("sha256:{}", keyed_receipt_handle(key.as_slice(), hash));
             json!({"ok":true,"receiptHash":receipt}).to_string()
         };
+        let recorded_as = |digest: &str| {
+            keyed_lineage_handle(key.as_slice(), &format!("norn.review.accepted/1:{digest}"))
+        };
         if proposal.finding == Some(Finding::Replay) {
             if let Some((idempotency_key, original)) = proposal.replay_binding()
-                && original == shown.digest
+                && original == recorded_as(&shown.digest)
             {
                 let stored =
                     super::super::original_receipt(cell.owner(), action_id, idempotency_key)
@@ -315,7 +318,10 @@ fn review<E: SqlEngine>(
                     &call,
                     &authority,
                     &request.evidence,
-                    &digest,
+                    AcceptedContent {
+                        content: &digest,
+                        recorded_as: &recorded_as(&digest),
+                    },
                 )
             })
             .map_err(Refusal::host)?;
@@ -341,7 +347,11 @@ fn review<E: SqlEngine>(
         let fact = proposal.facts.get(binding).ok_or_else(not_found)?;
         let withheld = shown_now.withhold((fact.object_type.as_str(), &fact.key), values)?;
         if !withheld.is_empty() {
-            proposal.not_revealed.insert(binding.clone(), withheld);
+            proposal
+                .not_revealed
+                .entry(binding.clone())
+                .or_default()
+                .extend(withheld);
         }
     }
     proposal.acceptance = digest

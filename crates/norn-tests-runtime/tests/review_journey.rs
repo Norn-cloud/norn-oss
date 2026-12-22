@@ -9,7 +9,7 @@ use norn_cell::{
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
     V2Policy,
-    review::{Finding, accept_stored, propose_stored},
+    review::{Accepted, Finding, accept_stored, propose_stored},
 };
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
@@ -38,6 +38,9 @@ impl ActionAuthorizer for Reviewer {
     }
     fn reveals_marking(&self, actor: &str, id: &str) -> bool {
         actor == "reviewer" && id == "sample.restricted"
+    }
+    fn declassifies_marking(&self, actor: &str, id: &str) -> bool {
+        actor == "reviewer" && id == "sample.count"
     }
 }
 
@@ -112,6 +115,15 @@ pub(super) fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> 
             consumes: None,
         },
         seen: norn_kernel::SeenRecords::NotGiven,
+    }
+}
+
+pub(super) const RECORDED: &str = "keyed";
+
+pub(super) const fn accepted(content: &str) -> Accepted<'_> {
+    Accepted {
+        content,
+        recorded_as: RECORDED,
     }
 }
 
@@ -216,12 +228,19 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
     assert!(preflight_action(&mut cell, &catalog, &direct, &auth).is_err());
     assert!(commit_action(&mut cell, &catalog, &direct, &auth).is_err());
     assert!(matches!(
-        accept_stored(&mut cell, &catalog, &template, &auth, &pin, "wrong"),
+        accept_stored(
+            &mut cell,
+            &catalog,
+            &template,
+            &auth,
+            &pin,
+            accepted("wrong")
+        ),
         Err(Finding::StaleEvidence)
     ));
     assert_eq!(before, cell.load(&key)?);
     cell.with_definitions_version(1, |cell| {
-        accept_stored(cell, &catalog, &template, &auth, &pin, &token)
+        accept_stored(cell, &catalog, &template, &auth, &pin, accepted(&token))
     })?
     .map_err(|e| format!("{e:?}"))?;
     drop(cell);
@@ -233,14 +252,21 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         Some(&RuntimeValue::from(72000_i64))
     );
     assert!(matches!(
-        accept_stored(&mut reopened, &catalog, &template, &auth, &pin, &token),
+        accept_stored(
+            &mut reopened,
+            &catalog,
+            &template,
+            &auth,
+            &pin,
+            accepted(&token)
+        ),
         Err(Finding::Replay)
     ));
     let replay = propose_stored(&mut reopened, &catalog, &template, &auth, &pin)
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(
         replay.replay_binding().map(|(_, digest)| digest),
-        Some(token.as_str())
+        Some(RECORDED)
     );
     reopened.advance_to(LogicalTime::from_millis(100));
     submit(
@@ -257,10 +283,17 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(
         revised.replay_binding().map(|(_, digest)| digest),
-        Some(token.as_str())
+        Some(RECORDED)
     );
     assert!(matches!(
-        accept_stored(&mut reopened, &catalog, &template, &auth, &pin, &token),
+        accept_stored(
+            &mut reopened,
+            &catalog,
+            &template,
+            &auth,
+            &pin,
+            accepted(&token)
+        ),
         Err(Finding::Replay)
     ));
     assert_eq!(after, reopened.load(&key)?);

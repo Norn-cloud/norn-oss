@@ -1,5 +1,5 @@
-use norn_cell::StoreOptions;
-use norn_ir::{RuntimeObject, provenance::FactRef};
+use norn_cell::{InstalledDefinitionInput, Model, StoreOptions};
+use norn_ir::{RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
     V2Policy,
     review::{Finding, accept_stored, propose_current},
@@ -11,7 +11,9 @@ use norn_kernel::{
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, from_value, json};
 
-use super::review_journey::{Cell, ResultOf, Reviewer, action, call, claim, definitions};
+use super::review_journey::{
+    Cell, RECORDED, ResultOf, Reviewer, accepted, action, call, claim, definitions,
+};
 
 const FIXTURE: &str = include_str!("../../norn-authoring/tests/fixtures/v2/dx/review_linked.ts");
 
@@ -80,6 +82,38 @@ fn store(cell: &mut Cell, from: Option<&Values>, to: &Values) -> ResultOf<()> {
     Ok(())
 }
 
+fn stored(
+    dir: &tempfile::TempDir,
+    (model, install): (&Model, &InstalledDefinitionInput),
+    values: &Values,
+) -> ResultOf<Cell> {
+    let mut cell = Cell::open(
+        &dir.path().join("cell.db"),
+        model.clone(),
+        StoreOptions::default(),
+        "example/dev",
+        |_| RuntimeObject::new(),
+    )?;
+    cell.install_definitions(model.clone(), install.clone(), Some(0))?;
+    cell.advance_to(LogicalTime::from_millis(100));
+    store(&mut cell, None, values)?;
+    cell.commit(CellCommit {
+        links: vec![LinkWrite {
+            key: LinkKey::new(
+                FactKey::new("sample.Payment", "p"),
+                "tariff",
+                FactKey::new("sample.Tariff", "t"),
+            ),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: RuntimeObject::new(),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    Ok(cell)
+}
+
 #[test]
 fn an_acceptance_holds_exactly_while_what_it_shows_is_unchanged() -> ResultOf<()> {
     let (model, artifacts, install) = definitions(FIXTURE)?;
@@ -108,30 +142,7 @@ fn an_acceptance_holds_exactly_while_what_it_shows_is_unchanged() -> ResultOf<()
             .collect();
         let run = || -> ResultOf<(bool, bool, bool)> {
             let dir = tempfile::tempdir()?;
-            let mut cell = Cell::open(
-                &dir.path().join("cell.db"),
-                model.clone(),
-                StoreOptions::default(),
-                "example/dev",
-                |_| RuntimeObject::new(),
-            )?;
-            cell.install_definitions(model.clone(), install.clone(), Some(0))?;
-            cell.advance_to(LogicalTime::from_millis(100));
-            store(&mut cell, None, &shown)?;
-            cell.commit(CellCommit {
-                links: vec![LinkWrite {
-                    key: LinkKey::new(
-                        FactKey::new("sample.Payment", "p"),
-                        "tariff",
-                        FactKey::new("sample.Tariff", "t"),
-                    ),
-                    expected: FactVersion::ABSENT,
-                    mutation: LinkMutation::Add {
-                        values: RuntimeObject::new(),
-                    },
-                }],
-                ..CellCommit::empty()
-            })?;
+            let mut cell = stored(&dir, (&model, &install), &shown)?;
             let propose = |cell: &mut Cell| {
                 propose_current(cell, &catalog, &template, &auth, &source)
                     .map_err(|finding| format!("{finding:?}"))
@@ -145,12 +156,18 @@ fn an_acceptance_holds_exactly_while_what_it_shows_is_unchanged() -> ResultOf<()
             let second = propose(&mut cell)?;
             let same = first.acceptance == second.acceptance;
             let code = first.acceptance.ok_or("no acceptance")?;
-            let accepted =
-                match accept_stored(&mut cell, &catalog, &template, &auth, &source, &code) {
-                    Ok(_) => true,
-                    Err(Finding::StaleEvidence) => false,
-                    Err(finding) => return Err(format!("{finding:?}").into()),
-                };
+            let accepted = match accept_stored(
+                &mut cell,
+                &catalog,
+                &template,
+                &auth,
+                &source,
+                accepted(&code),
+            ) {
+                Ok(_) => true,
+                Err(Finding::StaleEvidence) => false,
+                Err(finding) => return Err(format!("{finding:?}").into()),
+            };
             let unchanged = (
                 now.amount,
                 now.tariff_fee,
@@ -172,13 +189,111 @@ fn an_acceptance_holds_exactly_while_what_it_shows_is_unchanged() -> ResultOf<()
             let answered = !accepted
                 || propose(&mut cell)?
                     .replay_binding()
-                    .is_some_and(|(_, digest)| digest == code);
+                    .is_some_and(|(_, recorded)| recorded == RECORDED);
             Ok((same == unchanged, accepted == unchanged, answered))
         };
         assert_eq!(
             run().map_err(|error| error.to_string()),
             Ok((true, true, true)),
             "{shown:?} {later:?}"
+        );
+    });
+    Ok(())
+}
+
+fn with_source(marked: bool, released: bool) -> ResultOf<String> {
+    let edits = [
+        ("import { Norn, T }", "import { Norn, T, marking }", true),
+        (
+            "hi: 9 }), note: T.int({ lo: 0, hi: 9 }) },\n})\n\nexport const Payment",
+            "hi: 9 }), note: marking(\"sample.count\", T.int({ lo: 0, hi: 9 })) },\n})\n\nexport const Payment",
+            true,
+        ),
+        (
+            "properties: { fee: T.int({ lo: 0, hi: 9 })",
+            "properties: { fee: marking(\"sample.count\", T.int({ lo: 0, hi: 9 }))",
+            marked,
+        ),
+        (
+            "fee: ctx.payment.tariff.fee",
+            "fee: Norn.declassify(ctx.payment.tariff.fee, \"sample.count\", \"scoring\")",
+            released,
+        ),
+        (
+            "roles: [\"reviewer\"]",
+            "roles: [\"reviewer\"], declassify: { reviewer: [\"sample.count\"] }",
+            true,
+        ),
+    ];
+    let mut source = FIXTURE.to_owned();
+    for (from, to, wanted) in edits {
+        if source.matches(from).count() != 1 {
+            return Err(format!("the fixture has no single {from}").into());
+        }
+        if wanted {
+            source = source.replace(from, to);
+        }
+    }
+    Ok(source)
+}
+
+#[test]
+fn a_result_is_shown_exactly_when_nothing_marked_went_into_it() -> ResultOf<()> {
+    let mut variants = Vec::new();
+    for (marked, released) in [(false, false), (false, true), (true, true), (true, false)] {
+        let (model, artifacts, install) = definitions(&with_source(marked, released)?)?;
+        let policy = V2Policy::from_artifacts(&artifacts)?;
+        variants.push((
+            (marked, released),
+            (model, install),
+            Reviewer(policy),
+            action(&artifacts, "allocate")?,
+        ));
+    }
+    let source = FactRef::new("sample.Scan", "scan", 1);
+    norn_testkit::assert_hegel(24, |tc| {
+        let at = tc.draw(
+            gs::integers::<usize>()
+                .min_value(0)
+                .max_value(variants.len().saturating_sub(1)),
+        );
+        let small = || tc.draw(gs::integers::<i64>().min_value(0).max_value(5));
+        let values = Values {
+            amount: small(),
+            tariff_fee: small(),
+            tariff_hold: small(),
+            tariff_note: small(),
+            payment_fee: small(),
+            payment_hold: small(),
+            payment_note: small(),
+            scan_note: small(),
+        };
+        let run = || -> ResultOf<_> {
+            let ((marked, released), (model, install), auth, spec) =
+                variants.get(at).ok_or("variant")?;
+            let catalog = model
+                .type_catalog()
+                .with_governing_laws(model.law_artifacts());
+            let template = call(spec, "sample.allocate.action", "review");
+            let dir = tempfile::tempdir()?;
+            let mut cell = stored(&dir, (model, install), &values)?;
+            let proposal = propose_current(&mut cell, &catalog, &template, auth, &source);
+            if *marked && !released {
+                return Ok(!proposal.is_ok_and(|proposal| proposal.acceptance.is_some()));
+            }
+            let proposal = proposal.map_err(|finding| format!("{finding:?}"))?;
+            let result = proposal.result.get("payment").ok_or("no result")?;
+            let withheld = proposal.not_revealed.get("payment");
+            let fee = (!marked).then(|| RuntimeValue::from(values.tariff_fee));
+            Ok(proposal.acceptance.is_some()
+                && result.get("allocated") == Some(&RuntimeValue::from(values.amount))
+                && result.get("fee") == fee.as_ref()
+                && withheld.is_some_and(|names| names.iter().any(|name| name == "fee")) == *marked)
+        };
+        assert_eq!(
+            run().map_err(|error| error.to_string()),
+            Ok(true),
+            "{at} {values:?}"
         );
     });
     Ok(())

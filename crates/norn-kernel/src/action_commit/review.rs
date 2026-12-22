@@ -75,7 +75,7 @@ impl Proposal {
     pub fn replay_binding(&self) -> Option<(&str, &str)> {
         self.replay
             .as_ref()
-            .map(|(key, digest)| (key.as_str(), digest.as_str()))
+            .map(|(key, recorded)| (key.as_str(), recorded.as_str()))
     }
 
     #[must_use]
@@ -604,9 +604,11 @@ where
         facts: &facts,
         markings: &markings,
         relied_on: RefCell::default(),
+        unmarked: RefCell::default(),
     };
     let mut replay = None;
     let mut result = BTreeMap::new();
+    let mut not_revealed = BTreeMap::new();
     let mut captured = None;
     let (finding, intent, acceptance) = match super::commit_v2_action(
         host,
@@ -630,18 +632,19 @@ where
                     )
                 })
                 .transpose()?;
+            not_revealed = withhold_released(&mut result, &admission.unmarked.take());
             (None, Some(prepared.digest), acceptance)
         }
         Ok(super::ActionOutcome::Replayed { record }) => {
             if source.is_some()
-                && let Some((_, digest)) = record
+                && let Some((_, recorded)) = record
                     .turn
                     .strip_prefix(&format!("{}/review/", call.turn.id))
                     .and_then(|accepted| accepted.split_once('/'))
                 && record.attribution.effect_kind.as_deref() == Some("v2")
                 && record.actor == call.actor
             {
-                replay = Some((call.idempotency_key.clone(), digest.to_owned()));
+                replay = Some((call.idempotency_key.clone(), recorded.to_owned()));
             }
             (Some(Finding::Replay), None, None)
         }
@@ -683,7 +686,7 @@ where
         frontier,
         finding,
         result,
-        not_revealed: BTreeMap::new(),
+        not_revealed,
         acceptance,
         replay,
         intent,
@@ -723,6 +726,25 @@ fn written(
             (binding.clone(), after)
         })
         .collect()
+}
+
+fn withhold_released(
+    result: &mut BTreeMap<String, JsonObject>,
+    unmarked: &BTreeSet<(String, String)>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut withheld = BTreeMap::new();
+    for (binding, values) in result {
+        let names: Vec<String> = values
+            .keys()
+            .filter(|field| !unmarked.contains(&(binding.clone(), (*field).clone())))
+            .cloned()
+            .collect();
+        values.retain(|field, _| !names.contains(field));
+        if !names.is_empty() {
+            withheld.insert(binding.clone(), names);
+        }
+    }
+    withheld
 }
 
 fn accepted_content(
@@ -767,18 +789,28 @@ fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<Action
 }
 
 pub(in crate::action_commit) struct Admission<'a> {
-    acceptance: Option<&'a str>,
+    acceptance: Option<Accepted<'a>>,
     source: Option<&'a FactRef>,
     mapping: &'a ReviewMapping,
     facts: &'a BTreeMap<String, FactRef>,
     pub(super) markings: &'a [MarkingId],
     pub(super) relied_on: RefCell<BTreeMap<String, JsonObject>>,
+    pub(super) unmarked: RefCell<BTreeSet<(String, String)>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Accepted<'a> {
+    pub content: &'a str,
+    pub recorded_as: &'a str,
 }
 
 impl Admission<'_> {
     pub(super) fn bind_turn(&self, turn: &mut String) {
         if let (Some(source), Some(acceptance)) = (self.source, self.acceptance) {
-            *turn = format!("{turn}/review/{}/{acceptance}", source.version);
+            *turn = format!(
+                "{turn}/review/{}/{}",
+                source.version, acceptance.recorded_as
+            );
         }
     }
 
@@ -838,7 +870,7 @@ pub fn accept_stored<H>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
-    acceptance: &str,
+    acceptance: Accepted<'_>,
 ) -> Result<super::ActionOutcome, Finding>
 where
     H: CellHost + ?Sized,
@@ -850,7 +882,7 @@ where
     if let Some(finding) = proposal.finding {
         return Err(finding);
     }
-    if proposal.acceptance.as_deref() != Some(acceptance) {
+    if proposal.acceptance.as_deref() != Some(acceptance.content) {
         return Err(Finding::StaleEvidence);
     }
     let compiled = validate_mapping(catalog, template)?;
@@ -870,6 +902,7 @@ where
         facts: &proposal.facts,
         markings: &proposal.markings,
         relied_on: RefCell::default(),
+        unmarked: RefCell::default(),
     };
     super::commit_v2_action(host, catalog, &call, auth, None, Some(&admission)).map_err(refusal)
 }
