@@ -96,16 +96,26 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
     store.commit(&batch(1, first)).expect("c1");
     store.commit(&batch(2, second)).expect("c2");
-    let record =
-        serde_json::to_string(&store.export_record(2).expect("r").expect("rec")).expect("s");
+    let records = inline.then(|| {
+        [1_u32, 2].map(|seq| {
+            let record = store
+                .export_record(u64::from(seq))
+                .expect("export")
+                .expect("record");
+            (seq, serde_json::to_string(&record).expect("serialize"))
+        })
+    });
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw");
-    if inline {
-        raw.execute(
-            "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2",
-            [record],
-        )
-        .expect("inl");
+    for (seq, record) in records.into_iter().flatten() {
+        assert_eq!(
+            raw.execute(
+                "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = ?2",
+                rusqlite::params![record, seq],
+            )
+            .expect("inline export"),
+            1
+        );
     }
     assert_eq!(raw.execute(sql, []).expect("tamper"), 1);
     drop(raw);
@@ -115,6 +125,17 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
 #[hegel::test(cases(8))]
 fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
     let (first, second, forged, event) = draw(&tc, (1u64..10, 1u64..10, 3u32..100_000, 0u64..20));
+    check_history_edits(first, second, forged, event);
+}
+
+#[test]
+fn either_commit_rejects_a_forged_event_at_both_validation_layers() {
+    for event in [0, 1] {
+        check_history_edits(1, 1, 3, event);
+    }
+}
+
+fn check_history_edits(first: u64, second: u64, forged: u32, event: u64) {
     let tamper = |sql: &str| reopen_after(sql, first, second, false);
     let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
     assert!(
@@ -124,14 +145,18 @@ fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
         matches!(reopen_after(delete, first, second, true), Err(CellError::LedgerCorrupt { seq, reason }) if seq == first + 1 && reason == "ledger events without a receipt")
     );
     let target = 1 + event % (first + second);
-    let wrong = if target <= first { 2 } else { 1 };
+    let commit = if target <= first { 1 } else { 2 };
+    let wrong = 3 - commit;
     let replace =
         format!(r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#);
     assert!(
         matches!(reopen_after(&replace, first, second, true), Err(CellError::LedgerCorrupt { seq, reason }) if seq == target && reason == "entry hash does not verify")
     );
+    assert!(
+        matches!(tamper(&replace), Err(CellError::LedgerCorrupt { seq, reason })
+            if seq == commit && reason == "export journal record does not verify")
+    );
     for sql in [
-        replace,
         format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
         format!("UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"),
         format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
