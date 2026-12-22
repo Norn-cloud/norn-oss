@@ -946,7 +946,11 @@ component ViewResults
                 text (result.title != "" ? result.title : t("Results")) role="heading" aria-level=3 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
               if result.sample != "" or (result.message != "" and result.state == "ready")
                 text (result.message == "" or result.state != "ready" ? result.sample : result.sample == "" ? resultMessage(result.message) : result.sample + " · " + resultMessage(result.message)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            if result.state == "idle"
+            if results.length > 1 and (result.state == "idle" or result.state == "empty")
+              row gap="view.space8" align-items="flex-start" min-width=0 role="status" testId=`view-result-${result.state}-${at}`
+                image glyph(result.state == "idle" ? "chart" : "inbox") class=IconControl color="ink.muted" aria-hidden=true
+                text resultMessage(result.message) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+            else if result.state == "idle"
               ViewEmpty(title=t("Preview"), message=resultMessage(result.message), icon="chart", tid=`view-result-idle-${at}`)
             else if result.state == "empty"
               ViewEmpty(title=t("No visible rows"), message=resultMessage(result.message), icon="inbox", tid=`view-result-empty-${at}`)

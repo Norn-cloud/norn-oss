@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema"
 import { decodeStrict, type Blueprint, type DraftDeclaration, type DraftDomain, type DraftObject, type DraftType } from "../exact/studio-schema.ts"
 import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
 import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
-import { domainSource, expressionField, objectSource, plain } from "./studio-declarations.ts"
+import { domainSource, expressionField, objectSource } from "./studio-declarations.ts"
 
 export const viewKinds=["view","metric","report"]
 export const aggregates=["count","sum","avg","min","max"] as const
@@ -140,6 +140,22 @@ export function checkView(d:DraftDomain,spec:ViewSpec) {
 }
 
 const words:Record<string,string>={count:"count of",sum:"total",avg:"average",min:"lowest",max:"highest"}
+function plain(tree:Expression) {
+  const text=formatExpression(tree)
+  if (!text.startsWith("(") || !text.endsWith(")")) return text
+  let depth=0
+  for (const [i,mark] of [...text].entries()) {
+    if (mark==="(") depth++
+    else if (mark===")" && --depth===0 && i<text.length-1) return text
+  }
+  return text.slice(1,-1)
+}
+function formula(...args:Parameters<typeof expressionField>) {
+  const [f,key,,,tree]=args
+  const parse=expressionField(...args)
+  if (tree) f.panel.fields.find(x=>x.key===key)!.value=plain(tree)
+  return parse
+}
 export function columnMeaning(c:ViewColumn) {
   if (c.measure==="count") return "count of records"
   if (c.measure==="expression") return c.expression ? plain(c.expression as Expression) : "…"
@@ -306,7 +322,7 @@ export function columnForm(f:Form,d:DraftDomain,decl:DraftDeclaration,index:stri
       choice("min","Lowest"),choice("max","Highest")],old?.measure ?? "value")
     f.select("field","Field",[choice("","None"),...fields.map(name=>choice(name,name.includes(".") ? name.replace("."," → ") : name))],old?.field ?? "","A count of records does not need a field.")
   }
-  const parse=computed ? expressionField(f,"expression","Computed value",scope,old?.expression as Expression|undefined) : undefined
+  const parse=computed ? formula(f,"expression","Computed value",scope,old?.expression as Expression|undefined) : undefined
   f.field("name","Column name",old?.name ?? "",[],computed ? "" : "Leave blank to name it after the field.")
   f.field("label","Label",old?.label ?? "",[],"Optional display label")
   const save=(next:ViewSpec)=>{
@@ -347,7 +363,7 @@ export function viewFields(f:Form,d:DraftDomain,spec:ViewSpec|undefined,objectNa
   f.select("from","From",d.objects.map(x=>choice(x.name,x.title || x.name)),o.name)
   if (!spec) return (v:Values):ViewSpec=>({from:fieldValue(v,"from"),groupBy:[],columns:[],orderBy:[]})
   const groupable=properties(d,o).filter(p=>scalar(p.type)).map(p=>p.name)
-  const parse=expressionField(f,"where","Filtered by",rowScope(d,o),spec.where as Expression|undefined,{kind:"bool"})
+  const parse=formula(f,"where","Filtered by",rowScope(d,o),spec.where as Expression|undefined,{kind:"bool"})
   f.panel.fields.at(-1)!.hint="Optional. Keeps only the records that match."
   f.chips("groupBy","Grouped by",groupable.map(name=>choice(name)),spec.groupBy,"Optional. Each combination of these fields becomes one row.")
   const sorts=[choice("","None"),...spec.columns.flatMap(c=>[choice(c.name,c.name+" · ascending"),choice(c.name+" desc",c.name+" · descending")])]
