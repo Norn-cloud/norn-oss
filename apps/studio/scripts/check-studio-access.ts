@@ -1,52 +1,118 @@
+import assert from "node:assert/strict"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
-import { makeDesign } from "./studio-project.ts"
-import { dutyOf, projectOf } from "./studio-ontology.ts"
+import { compileProject } from "./studio-compile.ts"
+import { accessChanges, accessGroups, accessObjects, accessRisks, cellKey, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
+import { access } from "./studio-access-page.ts"
+import { modelRoles } from "./studio-access.ts"
+import { createFinancePolicyReader } from "./studio-finance.ts"
 import { form, type Active } from "./studio-form.ts"
-import { accessMatrix, inspectPerson, modelRoles, people } from "./studio-access.ts"
+import { bindNewObject, dutyOf, projectOf } from "./studio-ontology.ts"
+import { makeDesign } from "./studio-project.ts"
 
-function assert(value:unknown,message:string):asserts value { if(!value) throw Error(message) }
-function panel(app:string,section:string,item=""):StudioPanel { return {app,section,item,stamp:"test",release:"",state:"Draft",stale:false,saved:false,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""} }
-const directory=[{id:"u1",name:"Rae Kim"},{id:"u2",name:"Sam Lee"},{id:"u3",name:"Sam Lee"}]
-const first=makeDesign("records","Requests","Operations","requests")
-const second=makeDesign("records","Reviews","Compliance","reviews")
-const project:Blueprint=projectOf([first,second])
-const secondDuty=dutyOf(second,"reviewer"), shared=dutyOf(first,"reviewer"), secondObject=project.objects.find(object=>object.source===second.source)!
-secondObject.bindings.reviewer=shared
-project.duties=project.duties.filter(duty=>duty.id!==secondDuty)
-project.assignments=[{user:"u1",duty:shared}]
-project.groups=[{key:"review_team",label:"Review team",members:["u2"],duties:[shared]}]
-const ctx:Active={dir:"/tmp",project,people:directory,editor:{id:"u1",publish:true,assign:true},app:first}
-const rows=accessMatrix(ctx,"people").rows
-const direct=rows.find(row=>row.id==="user:u1")!,inherited=rows.find(row=>row.id==="user:u2")!
-const approve=accessMatrix(ctx,"people").actions.findIndex(action=>action.id==="company_requests.approve")
-assert(approve>=0 && direct.cells[approve]?.state==="constrained","native action cells resolve the company duty to the object's bound capability")
-assert(inherited.tag==="Group" && inherited.detail.includes("Review team"),"effective person access reports the company group source")
-const secondCtx={...ctx,app:second}
-assert(accessMatrix(secondCtx,"people").rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="constrained","one company duty grants actions on every object bound to it")
-const projections=project.apps;project.apps=[]
-const objectOnly={...second,id:"object/"+second.source,title:second.name,space:"Company"}
-const withoutProjection=accessMatrix({...ctx,app:objectOnly},"people")
-assert(withoutProjection.rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="constrained","object access matrix derives grants directly from company object bindings without a page projection")
-project.apps=projections
-assert(inspectPerson(project,"grant:"+JSON.stringify(["u2",shared]))==="u2" && inspectPerson(project,"company:"+shared)===undefined,"person inspection resolves grant selections only")
-const assign=form(panel(first.id,"people","+"));people(assign,ctx)
-let ambiguous=false
-try { await assign.submit({command:"save",digest:"",values:["u3",shared,"Sam Lee"]}) } catch(error) { ambiguous=error instanceof Error&&error.message.includes("matches more than one person") }
-assert(ambiguous&&project.assignments.length===1,"bulk assignment rejects ambiguous names atomically")
-const role=form(panel(first.id,"roles","role:reviewer"));modelRoles(role,ctx)
-assert(role.panel.fields.find(field=>field.key==="binding")?.value===shared,"local capability editor selects a company duty by stable ID")
-assert(role.panel.notes.some(note=>note.includes("Company duty impact")),"binding editor previews company-wide assignment impact")
-const addDuty=form(panel(first.id,"roles","company:"+shared));modelRoles(addDuty,ctx)
-assert(addDuty.panel.description.includes("Company-wide duty")&&addDuty.panel.notes.some(note=>note.includes("Used by")),"global duty editor lists all object bindings")
-const noManager:Active={...ctx,editor:{...ctx.editor,assign:false}}
-const readOnly=form(panel(first.id,"people","+"));people(readOnly,noManager)
-assert(!readOnly.panel.controls.some(control=>control.id==="save"),"assignment controls require access management permission")
-const cash=makeDesign("cash-count","Cash count","Finance","")
-const cashProject=projectOf([cash],[{user:"u1",duty:dutyOf(cash,"cashier")}])
-const cashCtx={...ctx,app:cash,project:cashProject}
-const cashForm=form(panel(cash.id,"people","+"));people(cashForm,cashCtx)
-let separated=false
-try { await cashForm.submit({command:"save",digest:"",values:["u1","supervisor",""]}) } catch(error) { separated=error instanceof Error&&error.message.includes("different people") }
-assert(separated,"native cash authority still enforces separation across global duties")
-console.log("Studio access checks passed for global duty bindings, direct and group grants, impact preview, identity selection and native separation.")
+const studio = new URL("../exact",import.meta.url).pathname
+const readPolicy = createFinancePolicyReader(studio)
+const panel = (app: string,section: string,item = ""): StudioPanel => ({app,section,item,stamp:"test",release:"",state:"Draft",stale:false,saved:false,
+  apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""})
+const directory = [{id:"u1",name:"Rae Kim"},{id:"u2",name:"Sam Lee"},{id:"u3",name:"Sam Lee"}]
+const requests = makeDesign("records","Requests","Operations","requests"), reviews = makeDesign("records","Reviews","Compliance","reviews")
+const project: Blueprint = projectOf([requests,reviews])
+const editor = dutyOf(requests,"editor"), reviewer = dutyOf(requests,"reviewer"), object = project.objects[0]!
+project.assignments = [{user:"u1",duty:editor}]
+project.groups = [{key:"review_team",label:"Review team",members:["u2"],duties:[reviewer]}]
+const live = structuredClone(project)
+const ctx: Active = {dir:studio,project,people:directory,editor:{id:"u1",publish:true,assign:true},app:requests,financePolicy:readPolicy}
+const cell = (action: string,duty: string) => accessGroups(project,live,readPolicy,object.source,true).flatMap(group=>group.rows).flatMap(row=>row.cells)
+  .find(item=>item.id===cellKey(object.source,action,duty))!
+
+assert.equal(cell("create",editor).state,"allowed")
+assert.equal(cell("approve",editor).state,"none")
+assert.equal(cell("approve",reviewer).state,"checked")
+assert.deepEqual(cell("approve",reviewer).conditions.map(item=>item.kind),["both"])
+assert.equal(cell("create",reviewer).state,"none")
+
+const grid = form(panel(requests.id,"access"))
+access(grid,ctx,live)
+assert.equal(grid.panel.access?.[0]?.groups[0]?.label,"Requests")
+await grid.submit({command:"change",digest:"",values:[cellKey(object.source,"create",reviewer)]})
+assert.deepEqual([cell("create",reviewer).state,cell("create",reviewer).change],["allowed","added"])
+assert.deepEqual(accessChanges(live,project,directory,readPolicy,readPolicy),[{id:"u2",person:"Sam Lee",gains:[{action:"Create records",object:"Requests"}],loses:[]}])
+toggleAccess(project,directory,cellKey(object.source,"create",reviewer))
+assert.deepEqual(project,live)
+assert.throws(()=>toggleAccess(project,directory,cellKey(object.source,"create",editor)),/Someone has to create records/)
+assert.throws(()=>toggleAccess(project,directory,cellKey(object.source,"approve",reviewer)),/One role does this step/)
+assert.throws(()=>toggleAccess(project,directory,cellKey(object.source,"read",editor)),/still does a step|has to create/)
+assert.deepEqual(project,live)
+
+const outside = dutyOf(reviews,"reviewer")
+toggleAccess(project,directory,cellKey(object.source,"read",outside))
+assert.equal(cell("read",outside).change,"added")
+assert.equal(cell("create",outside).state,"none")
+toggleAccess(project,directory,cellKey(object.source,"read",outside))
+assert.deepEqual(project,live)
+toggleAccess(project,directory,cellKey(object.source,"approve",editor))
+assert.deepEqual([cell("approve",editor).change,cell("approve",reviewer).change],["added","removed"])
+assert.deepEqual(accessChanges(live,project,directory,readPolicy,readPolicy).map(item=>[item.id,item.gains.length,item.loses.length]),[["u1",1,0],["u2",0,1]])
+assert.deepEqual(accessRisks(project,directory,readPolicy).filter(item=>item.object==="Requests" && item.action==="Approve").map(item=>[item.kind,item.people]),[["stuck",["Rae Kim"]]])
+project.objects = structuredClone(live.objects)
+
+const approve = project.objects[0]!.model.steps.find(step=>step.key==="approve")!
+approve.independent = false
+project.assignments.push({user:"u1",duty:reviewer})
+assert.deepEqual(accessRisks(project,directory,readPolicy).filter(item=>item.kind==="self" && item.action==="Approve").map(item=>item.people),[["Rae Kim"]])
+approve.independent = true
+assert(!accessRisks(project,directory,readPolicy).some(item=>item.kind==="self" && item.action==="Approve"))
+project.assignments.pop()
+
+const inherited = personAccess(project,live,directory[1]!,readPolicy)
+assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Approve")?.sources,[{role:reviewer,label:"Reviewer",group:"Review team"}])
+assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Create records")?.givers,["Editor"])
+assert.match(togglePerson(project,directory,"u2",reviewer),/now has/)
+assert.match(togglePerson(project,directory,"u2",reviewer),/still has Reviewer through Review team/)
+assert.deepEqual(project,live)
+
+const viewer: Active = {...ctx,editor:{...ctx.editor,assign:false}}
+for (const item of ["people","person:u2"]) {
+  const closed = form(panel(requests.id,"access",item))
+  access(closed,viewer,live)
+  assert.equal(closed.panel.access?.[0]?.view,"roles")
+  assert.deepEqual([closed.panel.access?.[0]?.people,closed.panel.access?.[0]?.person,closed.panel.controls],[[],[],[]])
+}
+
+const duties = form(panel(requests.id,"roles","company:"+reviewer))
+modelRoles(duties,ctx)
+const give = (members: string) => duties.submit({command:"give",digest:"",values:duties.panel.fields.map(field=>field.key==="members" ? members : field.value)})
+await assert.rejects(give("Sam Lee"),/matches more than one person/)
+await assert.rejects(give("u3\nu2"),/already has/)
+assert.deepEqual(project,live)
+await give("u3")
+assert(project.assignments.some(grant=>grant.user==="u3" && grant.duty===reviewer))
+
+const cash = makeDesign("cash-count","Cash count","Finance","")
+const till = projectOf([cash],[{user:"u1",duty:dutyOf(cash,"cashier")}])
+assert.throws(()=>togglePerson(till,directory,"u1","supervisor"),/different people/)
+
+type Policy = {policyId:string;grants:Record<string,string[]>}
+function matchesInstalled(sample: Blueprint,label: string) {
+  const compiled: {payload:{extensions?:Record<string,{access?:Partial<Policy>}>}}[] = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
+  const policies = compiled.flatMap(item=>item.payload.extensions?.["norn.v2/1.0.0"]?.access ?? []).flatMap(policy=>policy.grants ? [policy.grants] : [])
+  const known = new Set(policies.flatMap(grants=>Object.values(grants).flat()))
+  let compared = 0
+  for (const {id:duty} of sample.duties) {
+    const person = {id:"u1",name:"Rae Kim"}
+    const only = {...sample,groups:[],assignments:[{user:"u1",duty}]}
+    const granted = new Set(policies.flatMap(grants=>grants[duty] ?? []))
+    for (const action of personAccess(only,only,person,readPolicy).objects.flatMap(item=>item.actions)) if (known.has(action.id)) {
+      assert.equal(action.allowed,granted.has(action.id),label+" · "+duty+" · "+action.id)
+      compared++
+    }
+  }
+  const listed = accessObjects(sample,readPolicy).flatMap(item=>item.actions).filter(action=>known.has(action.id)).length
+  assert.equal(compared,listed*sample.duties.length)
+  assert(listed>0)
+  return compared
+}
+const receivables = makeDesign("receivables","Receivables","Finance","")
+for (const design of [receivables,cash]) bindNewObject(design)
+const count = matchesInstalled(projectOf([requests,receivables]),"records and receivables")+matchesInstalled(projectOf([cash]),"cash count")
+console.log(`Studio access checks passed. The access page agrees with the compiled policy for ${count} role and action pairs.`)

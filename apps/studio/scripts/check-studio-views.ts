@@ -56,7 +56,7 @@ assert.throws(() => viewMetrics(app,[item("a")],[rows[0]!,rows[0]!]),/duplicate/
 
 function panel(itemKey:string):StudioPanel {
   return {app:app.id,section:"views",item:itemKey,stamp:"",release:"",state:"draft",stale:false,saved:false,
-    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",graphs:[],layouts:[],terms:[],vocabulary:[],
     fields:[],controls:[],notes:[],review:"",testing:""}
 }
 const editor = {dir:"",project:projectOf([app]),people:[],editor:{id:"tester",assign:true,publish:false}}

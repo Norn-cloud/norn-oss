@@ -367,22 +367,6 @@ export function studioIntent(section: string, locale: string, title: string, ter
     })
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     if (operation==="replace") visible.set("replacement",field("replacement"))
-  } else if (section === "people" && source.has("user") && source.has("duty")) {
-    const user = field("user")
-    const duty = field("duty")
-    const users = user.options.filter(item => item.id)
-    const duties = duty.options.filter(item => item.id)
-    const list = source.has("members") && get("members").trim() !== ""
-    if (!list) visible.set("user",user)
-    visible.set("duty",{...duty,options:duties.map(item=>option(item.id,localized("duty/"+item.id,item.label)))})
-    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("duty"))) warn(t.person)
-    say(t.assign)
-    choose("duty",duty.options.filter(item=>item.id).map(item=>option(item.id,localized("duty/"+item.id,item.label))))
-    say(t.duty)
-    if (list) say({en:"the people listed below",fr:"la liste ci-dessous",es:"las personas de la lista",ar:"الأشخاص في القائمة أدناه"}[language])
-    else choose("user",users,{en:"choose a person",fr:"choisir une personne",es:"elegir una persona",ar:"اختر شخصًا"}[language])
-    say(t.companyScope)
-    if (source.has("members")) visible.set("members",field("members"))
   } else if (section === "workflow" && source.has("role")) {
     const connecting = terms.some(term=>term.kind==="current" && term.id.startsWith("connect/"))
     const requiredGuards = guards.filter(f => f.value)

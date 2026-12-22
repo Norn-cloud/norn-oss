@@ -37,7 +37,7 @@ function decisionRows(app:AppDesign, action:string):DecisionRow[] {
   const actionLabel=action==="create"?"Create":action==="edit"?"Edit":step?.label??action
   rows.push({id:"duty",action:actionLabel,scope:"Duty",when:"",
     requirement:roles.length ? roles.map(role=>role.label).join(" or ") : "No duty grants this action",
-    reason:"No matching duty",section:roles.length?"people":"roles",item:"+",code:"action.permission_denied"})
+    reason:"No matching duty",section:"access",item:"",code:"action.permission_denied"})
   if (action==="edit") rows.push({id:"edit-locked",action:actionLabel,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(app.model.initial),reason:"Only records in the starting stage can be edited",section:"workflow",item:"@",code:code(app,"edit_locked")})
   if (step) {
     rows.push({id:"wrong-stage",action:step.label,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(step.from),reason:"This action is unavailable from the current stage",section:"workflow",item:step.key,code:code(app,"wrong_stage")})

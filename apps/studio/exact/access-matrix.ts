@@ -1,13 +1,48 @@
-export type AccessAction = { id: string; label: string; detail: string }
-export type AccessCell = { id: string; state: "granted" | "constrained" | "none"; label: string; detail: string }
-export type AccessRow = { id: string; label: string; detail: string; tag: string; cells: AccessCell[] }
-export type AccessMatrix = {
-  title: string
-  caption: string
-  scope: string
-  count: string
-  selected: string
-  empty: boolean
-  actions: AccessAction[]
-  rows: AccessRow[]
+export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "when" | "rule"; field: string; operator: string; value: string }
+export type AccessGridCell = {
+  id: string
+  row: string
+  column: string
+  state: "allowed" | "checked" | "none"
+  read: boolean
+  change: "none" | "added" | "removed" | "changed"
+  conditions: AccessCondition[]
+  locked: string
+}
+export type AccessGridRow = { id: string; label: string; detail: string; cells: AccessGridCell[] }
+export type AccessGridGroup = { id: string; label: string; fixed: boolean; rows: AccessGridRow[] }
+export type AccessGridColumn = { id: string; label: string; people: number }
+export type AccessRisk = {
+  id: string
+  kind: "self" | "partial" | "nobody" | "stuck"
+  object: string
+  action: string
+  people: string[]
+  conditions: AccessCondition[]
+}
+export type AccessSource = { role: string; label: string; group: string }
+export type PersonAction = {
+  id: string
+  label: string
+  read: boolean
+  allowed: boolean
+  sources: AccessSource[]
+  conditions: AccessCondition[]
+  givers: string[]
+}
+export type PersonObject = { id: string; label: string; actions: PersonAction[] }
+export type PersonRole = { id: string; label: string; direct: boolean; groups: string[]; change: string }
+export type PersonAccess = { id: string; name: string; apps: string[]; roles: PersonRole[]; objects: PersonObject[] }
+export type AccessPerson = { id: string; name: string; roles: string[]; groups: string[] }
+export type AccessChange = { id: string; person: string; gains: AccessGain[]; loses: AccessGain[] }
+export type AccessGain = { action: string; object: string }
+export type AccessPage = {
+  view: "roles" | "people" | "person"
+  editable: boolean
+  columns: AccessGridColumn[]
+  groups: AccessGridGroup[]
+  risks: AccessRisk[]
+  people: AccessPerson[]
+  person: PersonAccess[]
+  changes: AccessChange[]
 }

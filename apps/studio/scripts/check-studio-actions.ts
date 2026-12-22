@@ -106,7 +106,7 @@ export async function checkStudioActions() {
     const updated = await builder.get("declarations", guard.item, "")
     assert.equal(updated.fields.find((field) => field.key === "low_score.actual")?.value, "inspection.score")
     await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
-    await builder.run("people", "+", "save", { user: "sam", duty: "company_register_editor" }, "register")
+    await builder.run("access","person:sam","change",{duty:"company_register_editor"}, "register")
     const sample = "quality/scenario/review_case"
     await builder.run("declarations", sample + "/3", "save", { expect_observed: "27" }, "")
     await assert.rejects(

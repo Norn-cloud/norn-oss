@@ -1,0 +1,41 @@
+import type { AccessPage } from "../exact/access-matrix.ts"
+import type { Blueprint } from "../exact/blueprint.ts"
+import { accessChanges, accessColumns, accessGroups, accessPeople, accessRisks, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
+import { createFinancePolicyReader } from "./studio-finance.ts"
+import { fieldValue, type Active, type Form } from "./studio-form.ts"
+
+export function access(f: Form,ctx: Active,live: Blueprint) {
+  const {project,people,editor} = ctx
+  const readPolicy = ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
+  const requested = f.panel.item
+  const person = editor.assign && requested.startsWith("person:") ? people.find(item=>item.id===requested.slice(7)) : undefined
+  const view: AccessPage["view"] = person ? "person" : editor.assign && (requested==="people" || requested.startsWith("person:")) ? "people" : "roles"
+  f.panel.item = person ? requested : view==="people" ? view : ""
+  f.panel.title = "Access"
+  f.panel.caption = "What each role can do, who has it, and why."
+  const editable = editor.assign && !f.panel.stale
+  f.panel.access = [{
+    view,editable,
+    columns:view==="roles" ? accessColumns(project) : [],
+    groups:view==="roles" ? accessGroups(project,live,readPolicy,ctx.app.source,editable) : [],
+    risks:view==="roles" ? accessRisks(project,people,readPolicy) : [],
+    people:view==="people" ? accessPeople(project,people) : [],
+    person:person ? [personAccess(project,live,person,readPolicy)] : [],
+    changes:editor.assign && view!=="person" ? accessChanges(live,project,people,readPolicy,readPolicy) : [],
+  }]
+  if (!editor.assign) return
+  const guard = () => { if (!editor.assign) throw Error("Access management permission required.") }
+  if (view==="roles") {
+    f.field("cell","Access")
+    f.action("change","Change access",values=>{
+      guard()
+      return {item:"",message:toggleAccess(project,people,fieldValue(values,"cell"))}
+    })
+  } else if (person) {
+    f.field("duty","Role")
+    f.action("change","Change role",values=>{
+      guard()
+      return {item:requested,message:togglePerson(project,people,person.id,fieldValue(values,"duty"))}
+    })
+  }
+}
