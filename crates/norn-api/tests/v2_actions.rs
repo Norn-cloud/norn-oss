@@ -419,24 +419,26 @@ mod confidential_outcome {
                 e["refusals"],
             ) = (json!([]), json!([]), json!([]));
         }
-        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into()).expect("a");
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
+        let vault = put_row(
+            "treasury.Vault",
+            "v1",
+            [("label", "main".into()), ("balance", bal.into())],
+        );
+        fixture_from(&docs, &[ledger, vault])
+    }
+
+    fn fixture_from(docs: &[Value], rows: &[norn_cell::FactWriteRow]) -> TreasuryFixture {
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.to_vec().into()).expect("a");
         let policy = V2Policy::from_artifacts(&arts).expect("policy");
         let action_env = &arts[3];
         let action: ActionRoot = action_env.payload.to_json_value().decode().expect("action");
         let make_store = || {
             let mut s: HostStore<NativeEngine> =
-                super::super::action_cell::admitted_store(&docs, |m| {
+                super::super::action_cell::admitted_store(docs, |m| {
                     norn_api::kernel_set::prepare_action_model_for(m, &arts)
                 });
-            let rows = vec![
-                put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
-                put_row(
-                    "treasury.Vault",
-                    "v1",
-                    [("label", "main".into()), ("balance", bal.into())],
-                ),
-            ];
-            s.commit(&writes("org_demo/dev".into(), 2, rows))
+            s.commit(&writes("org_demo/dev".into(), 2, rows.to_vec()))
                 .expect("seed");
             s
         };
@@ -462,12 +464,13 @@ mod confidential_outcome {
         map
     }
 
-    fn disburse(
+    fn commit_vault(
         f: &mut TreasuryFixture,
         actor: &str,
         key: &str,
-        amount: i64,
-    ) -> Result<ActionReceipt, (u16, String)> {
+        input: BTreeMap<String, RuntimeValue>,
+        now: LogicalTime,
+    ) -> Result<ActionOutcome, Box<ActionRefusal<norn_cell::CellError>>> {
         let scope = BTreeMap::from([
             ("orgId".into(), "org_demo".into()),
             ("environmentId".into(), "dev".into()),
@@ -479,30 +482,40 @@ mod confidential_outcome {
             scope,
             actor: actor.into(),
             approved_intent: None,
-            input: disburse_input(amount),
+            input,
             idempotency_key: key.into(),
             object_type: None,
             turn: DecisionTurn {
                 id: format!("turn-{key}"),
-                now: LogicalTime::from_millis(10_000),
+                now,
                 world: World::Main,
                 consumes: None,
             },
             trace: None,
         };
-        f.cell.advance_to(LogicalTime::from_millis(10_000));
+        f.cell.advance_to(now);
         let model = f.cell.owner().model().clone();
-        let catalog = TypeCatalog::new(model.object_types());
+        let catalog = model.action_catalog();
         let authz = TreasuryPolicyAuthz {
             policy: &f.policy,
             actor_release: false,
         };
-        let outcome = commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| {
+        commit_action(&mut f.cell, &catalog, &call, &authz).map_err(Box::new)
+    }
+
+    fn disburse(
+        f: &mut TreasuryFixture,
+        actor: &str,
+        key: &str,
+        amount: i64,
+    ) -> Result<ActionReceipt, (u16, String)> {
+        let now = LogicalTime::from_millis(10_000);
+        let outcome = commit_vault(f, actor, key, disburse_input(amount), now).map_err(|err| {
             #[expect(
                 clippy::wildcard_enum_match_arm,
                 reason = "test harness only distinguishes 422/409/403 from unexpected 500 refusals"
             )]
-            match err {
+            match *err {
                 ActionRefusal::V2Domain { refusal, .. } => (422, refusal.code),
                 ActionRefusal::IdempotencyConflict { .. } => {
                     (409, "action.idempotency_conflict".into())
@@ -1341,6 +1354,273 @@ mod confidential_outcome {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["refusal"]["code"], "action.v2_refused");
         assert_ne!(body["refusal"]["message"], "Interpolated {band}");
+    }
+
+    const DAY_MS: u64 = 86_400_000;
+
+    type Revision = (u64, &'static str, i64, i64);
+
+    fn revise_documents(guarded: bool) -> Vec<Value> {
+        let mut docs: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json")).unwrap();
+        let number = json!({"kind": "int", "lo": 0, "hi": 1000});
+        *docs[2]
+            .pointer_mut("/payload/objectType/properties/0/type")
+            .unwrap() = json!({"kind": "integer"});
+        *docs[2]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties/label/type")
+            .unwrap() = number.clone();
+        docs[3]["payload"]["inputSchema"]["properties"]["input"] = json!({
+            "type": "object",
+            "properties": {"balance": {"type": "integer"}, "label": {"type": "integer"}},
+            "required": ["balance", "label"], "additionalProperties": false
+        });
+        let extension = docs[3]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0")
+            .unwrap();
+        let slice = extension["action"]["slice"].clone();
+        let rule = |id: &str, param: &str, output: Value, body: Value| {
+            json!({
+                "ruleId": id, "ruleVersion": "3", "params": {param: number}, "output": output,
+                "slice": slice,
+                "program": {"params": [{"name": param, "ty": number}], "body": body}
+            })
+        };
+        let writes: Vec<Value> = ["balance", "label"]
+            .iter()
+            .map(|property| {
+                json!({
+                    "binding": "vault", "objectType": "treasury.Vault", "property": property,
+                    "rule": rule(
+                        &format!("treasury.disburse.write.vault.{property}"), property, number.clone(),
+                        json!({"lets": [{"id": 0, "ty": number, "op": {"kind": "param", "param": 0}}], "result": 0})
+                    )
+                })
+            })
+            .collect();
+        let guard = rule(
+            "treasury.disburse.refuse.0",
+            "label",
+            json!({"kind": "bool"}),
+            json!({"lets": [
+                {"id": 0, "ty": number, "op": {"kind": "read", "path": {"alias": "vault", "property": "label"}}},
+                {"id": 1, "ty": number, "op": {"kind": "param", "param": 0}},
+                {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 0, "rhs": 1}}
+            ], "result": 2}),
+        );
+        let action = extension["action"].as_object_mut().unwrap();
+        action.remove("confidentialOutcome");
+        action["inputSchema"] = json!({"balance": number, "label": number});
+        action["writes"] = json!(writes);
+        if guarded {
+            action["preconditions"][0]["rule"] = guard;
+        } else {
+            action["preconditions"] = json!([]);
+            action["refusals"] = json!([]);
+            extension["refusals"] = json!([]);
+        }
+        docs
+    }
+
+    fn revised(guarded: bool, revisions: &[Revision]) -> DevHost<NativeEngine> {
+        let ((_, _, label, balance), later) = revisions.split_first().unwrap();
+        let vault = |key: &str| {
+            put_row(
+                "treasury.Vault",
+                key,
+                [("label", (*label).into()), ("balance", (*balance).into())],
+            )
+        };
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
+        let rows = [ledger, vault("till"), vault("other")];
+        let mut f = fixture_from(&revise_documents(guarded), &rows);
+        for (index, (day, key, label, balance)) in (3_u64..).zip(later) {
+            let RuntimeValue::Object(input) = serde_json::from_value(json!({
+                "ids": {"ledger": "l1", "vault": key},
+                "input": {"label": label, "balance": balance}
+            }))
+            .unwrap() else {
+                panic!("expected object");
+            };
+            let now = LogicalTime::from_millis(day.saturating_mul(DAY_MS).saturating_add(index));
+            let outcome = commit_vault(&mut f, "operator", &format!("r{index}"), input, now);
+            assert!(
+                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
+                "{outcome:?}"
+            );
+        }
+        dev_host(f.cell.into_store(), demo_scope(), TreasuryAuthz).unwrap()
+    }
+
+    fn history(host: &DevHost<NativeEngine>, actor: &str) -> Value {
+        let doc = norn_api::object_routes::lineage::get_object_lineage(
+            host,
+            &super::super::cell_fixture::demo_query(),
+            Some(actor),
+            "treasury.Vault",
+            "till",
+            &super::super::hosted_read::Mapping,
+        )
+        .unwrap();
+        serde_json::to_value(doc).unwrap()
+    }
+
+    fn partial(days: &[String], truncated: bool) -> Value {
+        let days: Vec<Value> = days
+            .iter()
+            .map(|day| {
+                json!({"day": day, "changedProperties": ["label"], "withheldProperties": ["balance"]})
+            })
+            .collect();
+        json!({"objectType": "treasury.Vault", "id": "till", "versions": [],
+            "truncated": truncated, "partial": true, "days": days})
+    }
+
+    fn changed(full: &Value) -> Vec<Value> {
+        let versions = full["versions"].as_array().unwrap();
+        versions
+            .iter()
+            .map(|version| version["changedProperties"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_withheld_property_leaves_no_trace_in_the_history() {
+        let base: &[Revision] = &[
+            (0, "till", 1, 70),
+            (2, "till", 2, 70),
+            (5, "till", 3, 71),
+            (5, "till", 4, 71),
+        ];
+        let shown = partial(
+            &["1970-01-06", "1970-01-03", "1970-01-01"].map(Into::into),
+            false,
+        );
+        let host = revised(true, base);
+        let full = history(&host, "auditor");
+        assert_eq!(history(&host, "operator"), shown);
+        assert_eq!(
+            (&full["partial"], &full["days"]),
+            (&json!(false), &json!([]))
+        );
+        let both = json!(["balance", "label"]);
+        assert_eq!(
+            changed(&full),
+            [json!(["label"]), both.clone(), json!(["label"]), both]
+        );
+        let leaks: [(&str, &[Revision]); 6] = [
+            (
+                "value",
+                &[
+                    (0, "till", 1, 90),
+                    (2, "till", 2, 90),
+                    (5, "till", 3, 91),
+                    (5, "till", 4, 91),
+                ],
+            ),
+            (
+                "whether it changed",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (5, "till", 3, 70),
+                    (5, "till", 4, 70),
+                ],
+            ),
+            (
+                "change beside a visible one",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 71),
+                    (5, "till", 3, 71),
+                    (5, "till", 4, 71),
+                ],
+            ),
+            (
+                "count of entries",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (2, "till", 2, 71),
+                    (2, "till", 2, 72),
+                    (5, "till", 4, 72),
+                ],
+            ),
+            (
+                "time of an entry",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (3, "till", 2, 71),
+                    (5, "till", 4, 71),
+                    (9, "till", 4, 72),
+                ],
+            ),
+            (
+                "commit and receipt",
+                &[
+                    (0, "till", 1, 70),
+                    (1, "other", 5, 80),
+                    (2, "till", 2, 70),
+                    (5, "till", 3, 71),
+                    (5, "till", 4, 71),
+                ],
+            ),
+        ];
+        for (leak, revisions) in leaks {
+            let host = revised(true, revisions);
+            assert_eq!(history(&host, "operator"), shown, "{leak}");
+            assert_eq!(history(&host, "auditor") == full, leak == "value", "{leak}");
+        }
+        assert_eq!(
+            history(&revised(false, base), "operator"),
+            partial(&[], false),
+            "an update that reads nothing marks every property it changes"
+        );
+    }
+
+    #[hegel::test(crate::hegel_cases(24))]
+    fn a_partial_history_is_a_function_of_the_visible_changes(tc: hegel::TestCase) {
+        let days = || crate::ints::<u64>(0, 58);
+        let visible: Vec<u64> = tc.draw(hegel::generators::vecs(days()).max_size(48));
+        let hidden: Vec<u64> = tc.draw(hegel::generators::vecs(days()).max_size(8));
+        let mut events: Vec<(u64, bool)> = visible.iter().map(|day| (*day, false)).collect();
+        events.extend(hidden.iter().map(|day| (*day, true)));
+        if tc.draw(hegel::generators::booleans()) {
+            events.reverse();
+        }
+        events.sort_by_key(|(day, _)| *day);
+        let (mut label, mut balance) = (1, 1);
+        let mut revisions: Vec<Revision> = vec![(0, "till", label, balance)];
+        let mut expected = vec![json!(["balance", "label"])];
+        for (day, protected) in events {
+            if protected {
+                balance = i64::saturating_add(balance, 1);
+                expected.push(json!(["balance"]));
+            } else {
+                label = i64::saturating_add(label, 1);
+                expected.push(json!(["label"]));
+            }
+            revisions.push((day, "till", label, balance));
+        }
+        let host = revised(true, &revisions);
+        let shown: std::collections::BTreeSet<u64> = visible.into_iter().chain([0]).collect();
+        let names: Vec<String> = shown
+            .iter()
+            .rev()
+            .take(32)
+            .map(|day| match day {
+                0..=30 => format!("1970-01-{:02}", day.saturating_add(1)),
+                _ => format!("1970-02-{:02}", day.saturating_sub(30)),
+            })
+            .collect();
+        assert_eq!(
+            history(&host, "operator"),
+            partial(&names, shown.len() > 32)
+        );
+        expected.reverse();
+        expected.truncate(32);
+        assert_eq!(changed(&history(&host, "auditor")), expected);
     }
 }
 
