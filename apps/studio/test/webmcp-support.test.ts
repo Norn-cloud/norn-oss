@@ -21,8 +21,10 @@ describe("WebMCP polyfill bootstrap", () => {
       configureWebMCP(appDir, tools)
       const manifest = JSON.parse(readFileSync(join(appDir, "app.json"), "utf8"))
       expect(manifest.intents.tools).toEqual(tools)
-      expect(manifest.host.web.head).toHaveLength(2)
+      expect(manifest.host.web.head).toHaveLength(3)
       expect(manifest.host.web.head[0].script).toEqual({ src: "./assets/webmcp-polyfill.js" })
+      expect(manifest.host.web.head[1].link).toEqual({ rel: "stylesheet", href: "./assets/type.css" })
+      expect(readFileSync(join(appDir, "assets/type.css"), "utf8")).toContain("text-rendering:geometricPrecision")
       expect(readFileSync(join(appDir, "assets/webmcp-polyfill.js"))).toEqual(
         readFileSync(join(import.meta.dir, "../node_modules/@w3c/webmcp-polyfill/dist/polyfill.js")))
     } finally {

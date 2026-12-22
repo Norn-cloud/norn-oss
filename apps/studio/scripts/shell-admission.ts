@@ -87,7 +87,7 @@ export function renderRoutes(template:string, shell:ReturnType<typeof admitShell
   const scoped = template.replace(/"@space\.([a-z]+)\.(icon|label)"/g,(_,id:string,key:string) => {
     const space = labels.get(id)
     if (!space || !space.label || /[\x00-\x1f]/.test(space.label)) throw Error("Invalid space label")
-    return JSON.stringify(key === "icon" ? "symbol:" + space.icon : space.label)
+    return key === "icon" ? JSON.stringify(space.icon) : "t(" + JSON.stringify(space.label) + ")"
   })
   if (scoped.includes("@space.")) throw Error("Invalid space slot")
   const rendered = scoped.replace(/"@route\.([a-z]+)"/g,(_,view:string) => {

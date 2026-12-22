@@ -192,13 +192,16 @@ test("renaming a route moves both its sidebar item and its Exact destination", (
   const definition = shellDefinition()
   const ontology = definition.spaces[1]!.apps[1]!.pages[0]!
   definition.spaces[1]!.label = "Data tools"
+  definition.spaces[1]!.icon = "chart"
   ontology.id = "Relations"
   ontology.label = "Object connections"
   const {projection} = admitShell(dir,definition)
   const nav = workspaceNavigation(projection.spaces,"studio",false,{})
   expect(nav.pages.find(p => p.id === "Relations")?.label).toBe("Object connections")
   const rendered = renderRoutes(template,projection)
-  expect(rendered).toContain('text "Data tools"')
+  expect(rendered).toContain('text t("Data tools")')
+  expect(rendered).toContain('image glyph("chart") class=IconAction color="ink.violet"')
+  expect(rendered).not.toMatch(/(?<!t\()"Data tools"/)
   expect(rendered).toContain('data == "Relations"')
   expect(() => renderRoutes(template.replaceAll("@route.ontology","@route.absent"),projection)).toThrow("Unknown renderer")
 })

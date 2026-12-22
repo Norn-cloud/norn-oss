@@ -777,9 +777,9 @@ component App
           FrameOverview()
             row role="tablist" aria-label=t("Spaces") testId="spaces" flex-wrap="wrap" align-items="center" gap=4
               button class=SpaceChoice role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" background-color=(nav.tab == "operations" ? "rail.current" : "transparent")
-                image glyph("list") class=IconAction color="ink.indigo" aria-hidden=true
+                image glyph("@space.operations.icon") class=IconAction color="ink.indigo" aria-hidden=true
                 text "@space.operations.label" font="type.strong"
               if canLaunch
                 button class=SpaceChoice role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" background-color=(nav.tab == "studio" ? "rail.current" : "transparent")
-                  image glyph("layers") class=IconAction color="ink.violet" aria-hidden=true
+                  image glyph("@space.studio.icon") class=IconAction color="ink.violet" aria-hidden=true
                   text "@space.studio.label" font="type.strong"

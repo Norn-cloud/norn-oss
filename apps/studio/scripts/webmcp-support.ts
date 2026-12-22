@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { join, resolve } from "node:path"
 
 const bootstrap = { script: { src: "./assets/webmcp-polyfill.js" } }
+const typeface = { link: { rel: "stylesheet", href: "./assets/type.css" } }
 
 export function configureWebMCP(appDir: string, tools: Record<string,unknown>) {
   const polyfillPath = resolve(import.meta.dir, "../node_modules/@w3c/webmcp-polyfill/dist/polyfill.js")
@@ -10,17 +11,15 @@ export function configureWebMCP(appDir: string, tools: Record<string,unknown>) {
   manifest.intents = {...manifest.intents,tools}
   const head = manifest.host?.web?.head ?? []
   if (!Array.isArray(head)) throw Error("host.web.head must be an array")
-  const retained = head.filter((entry: unknown) =>
-    !(typeof entry === "object" && entry !== null && "script" in entry
-      && typeof entry.script === "object" && entry.script !== null
-      && "src" in entry.script && entry.script.src === bootstrap.script.src),
-  )
+  const owned = [bootstrap, typeface].map(entry => JSON.stringify(entry))
+  const retained = head.filter((entry: unknown) => !owned.includes(JSON.stringify(entry)))
   manifest.host ??= {}
   manifest.host.web ??= {}
-  manifest.host.web.head = [bootstrap, ...retained]
+  manifest.host.web.head = [bootstrap, typeface, ...retained]
 
   const assets = join(appDir, "assets")
   mkdirSync(assets, { recursive: true })
+  writeFileSync(join(assets, "type.css"), "html{text-rendering:geometricPrecision}\n")
   const assetPath = join(assets, "webmcp-polyfill.js")
   const license = resolve(import.meta.dir, "../node_modules/@w3c/webmcp-polyfill/LICENSE")
   for (const [source,dest] of [[polyfillPath,assetPath],[license,join(assets,"webmcp-polyfill-LICENSE.txt")]] as const) {
