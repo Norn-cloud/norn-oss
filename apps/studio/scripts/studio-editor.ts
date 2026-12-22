@@ -66,7 +66,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
-      return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
+      return entry(p.id,p.name,quantity(grants.length,"company role","company roles"),p.id === test.person ? "In test" : "")
     }),test.person || people.find(p => able.has(p.id))?.id)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
@@ -236,7 +236,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
-  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (section === "transfer") reuse(f,ctx,app,store)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -263,7 +263,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx)
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }

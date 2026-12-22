@@ -1067,6 +1067,114 @@ fn assert_upgrade_rejects_conflicting_scope_headers(cell: &LocalCell, ws_key: &s
     }
 }
 
+fn required_upgrade_sources() -> (String, String) {
+    const SUBMIT: &str = r#"
+export const submit = Norn.action(serve, {
+  id: "submit",
+  pins: { note: Note },
+  decide: (ctx) => ({ write: { note: { weight: 2 } } }),
+})
+"#;
+    let old = format!("{SERVE_V2_TS}{SUBMIT}");
+    let new = old
+        .replace(
+            "created_on: T.date(),",
+            "created_on: T.date(), due: T.date(),",
+        )
+        .replace(
+            "created_on: ctx.today }",
+            "created_on: ctx.today, due: ctx.today }",
+        );
+    (old, new)
+}
+
+#[test]
+fn signed_upgrade_rechecks_required_fields_after_an_empty_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    const PLAN: &str = "/v1/cell/definitions:plan";
+    const APPLY: &str = "/v1/cell/definitions:apply";
+    const CREATE: &str = "/v2/actions/serve.create";
+    let dir = TempWorkspace::new("signed-required")?;
+    let db = prepare_data_dir(&dir.path().join("data"))?;
+    let (old, new) = required_upgrade_sources();
+    let previous = PackInput::Source(dir.write("old.ts", &old)?);
+    let next = PackInput::Source(dir.write("new.ts", &new)?);
+    let scope = ("org_demo", "dev");
+    let packs =
+        super::load_boot_packs(scope.0, scope.1, &[], Some(&next), None).map_err(boot_err)?;
+    let body = format!(
+        r#"{{"expectedVersion":2,"artifacts":{}}}"#,
+        serde_json::to_string(&packs.app_artifacts)?
+    );
+    let issuer = TestHostIssuer::from_seed([5_u8; 32], "required");
+    let keys = spawn_jwks_server(issuer.jwks_json())?;
+    let host = HostTokens::new(keys.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
+        .with_environment_scope();
+    let state = ServeState::new(
+        ServeAuth {
+            token: None,
+            host: Some(host),
+        },
+        "127.0.0.1:1".parse()?,
+    );
+    let claims = jwt_claims(ISSUER, HOST_AUDIENCE, scope.0, Some(scope.1), 240);
+    let bearer = format!("Bearer {}", issuer.sign_jwt(&claims));
+    let post = |cell: &LocalCell,
+                path: &str,
+                data: &str,
+                status: u16|
+     -> Result<Value, Box<dyn std::error::Error>> {
+        let request = make_request("POST", path, Q_DEV, &[("authorization", &bearer)], data);
+        let response = dispatch_serve(cell, &state, &request);
+        assert_eq!(response.status, status, "{path}: {}", response.body);
+        Ok(serde_json::from_str(&response.body)?)
+    };
+    let cell = boot_durable_cell(scope, None, &db, &[], Some(&previous), None).map_err(boot_err)?;
+    let plan = post(&cell, PLAN, &body, 200)?;
+    assert_eq!(plan.get("nextVersion"), Some(&json!(3)));
+    let create = r#"{"ids":{"note":"draft"},"input":{},"idempotencyKey":"create"}"#;
+    let original = post(&cell, CREATE, create, 200)?;
+    assert!(original.get("receiptHash").is_some());
+    let head = cell.head_commit_seq().ok_or("missing commit")?;
+    for path in [APPLY, PLAN] {
+        let denied = post(&cell, path, &body, 409)?;
+        assert_eq!(denied.get("code"), Some(&json!("defs.migration_refused")));
+        assert!(
+            denied
+                .get("explanation")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("serve.Note.due") && !s.contains("draft"))
+        );
+        assert_eq!(cell.head_commit_seq(), Some(head));
+    }
+    drop(cell);
+    let reopened = boot_durable_cell(scope, None, &db, &[], None, None).map_err(boot_err)?;
+    assert_eq!(
+        reopened.active_definitions_version().ok().flatten(),
+        Some(2)
+    );
+    assert_eq!(post(&reopened, CREATE, create, 200)?, original);
+    let submit = r#"{"ids":{"note":"draft"},"input":{},"idempotencyKey":"submit"}"#;
+    let result = post(&reopened, "/v2/actions/serve.submit", submit, 200)?;
+    assert_eq!(result.pointer("/output/note/weight"), Some(&json!(2)));
+    let blank = prepare_data_dir(&dir.path().join("blank"))?;
+    let empty =
+        boot_durable_cell(scope, None, &blank, &[], Some(&previous), None).map_err(boot_err)?;
+    post(&empty, APPLY, &body, 200)?;
+    let created = post(&empty, CREATE, create, 200)?;
+    let due = created
+        .pointer("/output/note/due")
+        .and_then(Value::as_str)
+        .ok_or("missing date")?;
+    assert_eq!(
+        created
+            .pointer("/output/note/created_on")
+            .and_then(Value::as_str),
+        Some(due)
+    );
+    Ok(())
+}
+
 #[test]
 fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let issuer = TestHostIssuer::from_seed([5_u8; 32], "receipt");

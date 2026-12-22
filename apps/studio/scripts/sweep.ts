@@ -218,7 +218,7 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
   const cases = [1440,390].flatMap(width => ["en","ar"].flatMap(locale =>
     ["light","dark"].map(theme => ({width,locale,theme,slow:false}))))
   for (const width of config.breakpoints ?? []) cases.push({width,locale:"ar",theme:"light",slow:false})
-  cases.push({width:390,locale:"en",theme:"light",slow:true})
+  cases.push({width:1280,locale:"en",theme:"light",slow:false},{width:390,locale:"en",theme:"light",slow:true})
   for (const {width,locale,theme,slow} of cases) {
     const viewport = {width,height:width < 820 ? 844 : 950}
     let page:Page|undefined

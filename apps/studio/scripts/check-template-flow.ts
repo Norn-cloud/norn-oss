@@ -80,7 +80,7 @@ const customPanel=makePanel(assignedCash,"treasury.submit_count")
 templateWorkflow(form(customPanel),assigned)
 const customFacts=new Map(customPanel.graphs[0]!.facts.map(fact=>[fact.label,fact.value]))
 assert.equal(customFacts.get("Who can act"),"Opening team")
-assert.equal(customFacts.get("Company duty IDs"),"duty_front_desk")
+assert.equal(customFacts.get("Company role IDs"),"duty_front_desk")
 assert(customPanel.graphs[0]!.nodes.find(node=>node.id==="treasury.submit_count")?.detail.includes("Opening team"))
 const cashEdges=cashPanel.graphs[0]!.edges
 for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]] as const)

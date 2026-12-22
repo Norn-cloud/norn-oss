@@ -97,7 +97,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
     : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
   const table: GridSource = {
-    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 200 },
       { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
       { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
     rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
@@ -389,9 +389,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
-  if (name === "previewPlan") return previewPlan(...args as [string,unknown])
+  if (name === "previewPlan") return (args[1] && typeof args[1] === "object" && "version" in args[1] ? previewBudget : previewPlan)(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])

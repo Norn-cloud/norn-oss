@@ -71,6 +71,7 @@ export type OperationsHostOptions = {
   identity: { kind: "sample" } | ({ kind: "studio" } & StudioService)
   host?: string
   port?: number
+  origins?: readonly string[]
   binary?: string
   tokenLifetimeSeconds?: number
 }
@@ -211,6 +212,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
   const studio = options.identity.kind === "studio" ? options.identity : null
   const shared = studio ? studioSession(studio) : null
+  const origins = options.origins
+  if (origins && (studio || !origins.length || origins.some(origin => {
+    const parsed = URL.canParse(origin) ? new URL(origin) : null
+    return parsed?.origin !== origin || (parsed.protocol !== "https:" && (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1"))
+  }))) throw Error("List the sample's browser addresses as https or loopback origins")
   const root = resolve(options.home)
   if (options.serviceOnly ? !studio || options.assets !== undefined : !options.assets || !isAbsolute(options.assets))
     throw Error("Use the signed-in service without web assets, or supply an absolute web directory")
@@ -285,16 +291,16 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     maxRequestBodySize: 1_048_576,
     async fetch(request) {
       const url = new URL(request.url)
-      const browserOrigin = studio?.origin ?? issuer
       const requestHost = request.headers.get("host")
+      const browserOrigin = studio?.origin ?? (origins ? origins.find(origin => new URL(origin).host === requestHost) : issuer)
       if (requestHost === new URL(issuer).host && request.method === "GET") {
         if (url.pathname === "/.well-known/openid-configuration")
           return json({ issuer, jwks_uri: issuer + "/.well-known/jwks.json", response_types_supported: [], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] })
         if (url.pathname === "/.well-known/jwks.json") return json(jwks)
       }
-      if (sample && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
+      if (sample && !origins && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
         return Response.redirect(issuer + url.pathname, 307)
-      if (requestHost !== new URL(browserOrigin).host) return denied(421)
+      if (!browserOrigin || requestHost !== new URL(browserOrigin).host) return denied(421)
       if (options.serviceOnly && !url.pathname.startsWith("/work/api/")) return denied(404)
       if (studio && url.pathname === "/work") return Response.redirect(browserOrigin + "/work/", 308)
       if (studio && !url.pathname.startsWith("/work/")) return denied(404)
@@ -308,7 +314,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
-      const local = sample?.handle(request, path)
+      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"))
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
@@ -628,6 +634,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   return {
     url: issuer,
     revision: options.revision(),
+    ended: Promise.race([...cells.values()].map(cell => cell.child.exited)),
     close: async () => {
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))

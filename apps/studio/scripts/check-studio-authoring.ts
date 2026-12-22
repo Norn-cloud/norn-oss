@@ -71,6 +71,7 @@ const workspaces = [{
   name:"Test company",id:"company",environmentId:"dev",practice:false,sourcePaths:{},
   studio:{members,authors:["alex","jo"],publishers:["alex"],managers:["alex","jo"]},
 }]
+const travelReason = "A trip request and an expense claim can share a reference but require independent reviews."
 const positive = "use_a_positive_amount"
 const scope = "?orgId=company&environmentId=dev"
 const panelUrl = (app: string,section: string,item: string) => "/api/studio?" + new URLSearchParams({app,section,item})
@@ -188,6 +189,10 @@ async function setup(host: Host) {
   await alex.submit(first,"create",{title:"Expenses"})
   await assert.rejects(alex.submit(first,"create",{title:"Stale"}),/access changed/)
   assert.equal((await jo.get("apps")).apps.length,0)
+  await jo.run("apps","+records","create",{title:"Expenses"})
+  await jo.run("apps","+records","create",{title:"Travel"})
+  await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
+  await jo.run("releases","@","discard",{discard:"confirm"})
   await jo.run("apps","+records","create",{title:"Private",workflow:"simple",firstField:"Supplier"})
   const simple=await jo.get("page","@","private")
   assert.equal(simple.layouts[0]?.initial,"active")
@@ -301,7 +306,9 @@ async function setup(host: Host) {
   await alex.run("groups","backups","add-duty",{duty:"company_expenses_reviewer"})
   await assert.rejects(alex.run("groups","backups","remove"),/Choose a group source/)
   const inherited = (await alex.get("access","person:pat")).access?.[0]?.person[0]?.roles.find(role=>role.id==="company_expenses_reviewer")
-  assert.deepEqual(inherited?.groups,["Relief reviewers"])
+  assert.deepEqual(inherited?.groups,[{id:"backups",label:"Relief reviewers"}])
+  const order = (await alex.get("access","person:pat")).access![0]!.person[0]!.roles.map(role=>role.direct || role.groups.length>0)
+  assert.deepEqual(order,[...order].sort((a,b)=>Number(b)-Number(a)),"roles the person has come first")
   assert.equal(inherited?.direct,false)
   const rules = await alex.get("rules")
   const attempt = {"try.action":"approve","try.who.create":"sam","try.who.submit":"sam","try.who.approve":"pat","try.value.name":"Test only","try.value.amount":"12"}
@@ -360,11 +367,22 @@ async function setup(host: Host) {
   assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("Permission denied"))
   const design=(await alex.get("transfer","export")).fields.find(f=>f.key==="exportText")!.value
   for (const privateKey of ["scenario","examples","sampleCsv","surfaces","assignments","expense-review","Approve nine","Test only"]) assert(!design.includes(privateKey))
-  const copy={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const travel={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const copy={...travel,separateFrom:"company_expenses",separationReason:travelReason}
+  const unrelated=(await jo.get("transfer","export","private")).fields.find(field=>field.key==="exportText")!.value
+  await assert.rejects(alex.run("transfer","import","import",{...copy,importText:unrelated}),/record type that matches/)
+  await alex.run("transfer","import","run",{...travel,importText:unrelated})
+  await assert.rejects(alex.run("transfer","import","import",travel),/matches Expenses/)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,separationReason:""}),/Explain why/)
   await assert.rejects(alex.run("transfer","import","import",{...copy,importText:"{}"}),/app file envelope is invalid/)
-  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned duties")))
+  const transferPreview=await alex.run("transfer","import","run",copy)
+  assert(transferPreview.lines.some(line=>line.includes("Unassigned roles")))
+  assert(transferPreview.lines.includes("company_travel.Record stays separate from company_expenses.Record · "+copy.separationReason))
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("transfer","import","import",copy)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,title:"Other",id:"other"}),/also matches Travel/)
+  const reexport=(await alex.get("transfer","export","travel")).fields.find(field=>field.key==="exportText")!.value
+  assert(!reexport.includes(travelReason) && !reexport.includes("company_expenses"))
   assert((await alex.get("access","","travel")).access?.[0]?.columns.filter(role=>role.id.startsWith("company_travel_")).every(role=>role.people===0))
   await alex.run("access","person:sam","change",{duty:"company_travel_editor"},"travel")
   await alex.run("access","person:kim","change",{duty:"company_travel_reviewer"},"travel")
@@ -495,7 +513,7 @@ async function setup(host: Host) {
   assert(!JSON.stringify(samMe).includes("Test only"))
   assert(!Object.hasOwn(samMe,"designs"))
   assert(samMe.workCatalog.apps.every(app=>!Object.hasOwn(app,"model") && !Object.hasOwn(app,"bindings")))
-  assert.equal(samMe.workCatalog.apps.find(app=>app.id==="expenses")?.surfaces?.length,0,"the expense review page is absent without its duty")
+  assert.equal(samMe.workCatalog.apps.find(app=>app.id==="expenses")?.surfaces?.length,0,"the expense review page is absent without its role")
   assert(!samMe.operationPages.some(page=>page.id==="expense-review"),"an unassigned person cannot use the page through the host")
   await assert.rejects(loadQueue(sam.send,adapters,"expense-review",(await sam.profile()).workPin,"","",0,"all"),/Application unavailable/)
   assert.equal((await sam.queue()).all,0)
@@ -724,6 +742,8 @@ export async function checkStudioAuthoring(shared = false) {
     assert.equal(recovered.blocks[0]?.value,"35")
     const alex = await login(host,"alex")
     assert.equal((await alex.get("releases")).release,"Release 3")
+    const travel=await alex.get("source","Record","object/company_travel")
+    assert(travel.notes.some(line=>line.includes("company_expenses.Record") && line.includes(travelReason)))
     const exported = (await alex.get("transfer","export")).fields.find(field=>field.key==="exportText")!.value
     const reuse = {id:"expenses",title:"New project",space:"People",importText:exported}
     await alex.run("apps","expenses","remove")
