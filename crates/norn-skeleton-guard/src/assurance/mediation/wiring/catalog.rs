@@ -191,10 +191,27 @@ fn valid_timer(block: &syn::Block) -> bool {
     native_catalog(block) && has_sink(block, "commit_action", 1)
 }
 
-fn valid_hosted_decision(block: &syn::Block) -> bool {
-    bound_once(block, "catalog", "cell.owner().model().action_catalog()")
-        && syn::parse_str::<syn::Expr>("Ok(decide_with_catalog(&ctx, msg, Some(&catalog)))")
-            .is_ok_and(|expected| tail(block) == Some(&expected))
+fn never_commits(file: &syn::File) -> bool {
+    struct Commits(bool);
+    impl Commits {
+        fn name(&mut self, name: &syn::Ident) {
+            let name = name.to_string();
+            self.0 |= name.starts_with("commit") || name.starts_with("decide");
+        }
+    }
+    impl<'ast> Visit<'ast> for Commits {
+        fn visit_path_segment(&mut self, node: &'ast syn::PathSegment) {
+            self.name(&node.ident);
+            visit::visit_path_segment(self, node);
+        }
+        fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+            self.name(&node.method);
+            visit::visit_expr_method_call(self, node);
+        }
+    }
+    let mut commits = Commits(false);
+    commits.visit_file(file);
+    !commits.0
 }
 
 fn ref_binding(expr: &syn::Expr, variable: &str) -> bool {
@@ -294,11 +311,11 @@ fn server_routes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), Strin
     }
 
     let hosted = parse(root, "crates/norn-api/src/actions/v2.rs")?;
-    if !body(&hosted, "decide").is_some_and(valid_hosted_decision) {
+    if !never_commits(&hosted) {
         fail(
             findings,
-            "hosted action catalog",
-            "pinned hosted decisions must pass the model action catalog",
+            "hosted action commit",
+            "the action routes must leave every decision and commit to the native path",
         );
     }
 
@@ -437,32 +454,15 @@ mod tests {
 
         let hosted_path = root.join("crates/norn-api/src/actions/v2.rs");
         let hosted_source = std::fs::read_to_string(&hosted_path).unwrap();
-        let binding = "let catalog = cell.owner().model().action_catalog();";
-        for (old, new) in [
-            (
-                binding,
-                "let catalog = cell.owner().model().type_catalog();",
-            ),
-            (
-                binding,
-                "let mut catalog = cell.owner().model().action_catalog(); catalog = cell.owner().model().type_catalog();",
-            ),
-            (
-                binding,
-                "let catalog = cell.owner().model().action_catalog(); let catalog = cell.owner().model().type_catalog();",
-            ),
-            (
-                "Some(&catalog)",
-                "Some(&cell.owner().model().type_catalog())",
-            ),
-            ("Some(&catalog)", "None"),
+        assert!(never_commits(&parsed(&hosted_source)));
+        for call in [
+            "cell.commit(writes)",
+            "cell.commit_v2(writes, &admitted, None, None, None)",
+            "norn_kernel::commit_action(cell, &catalog, &call, &authority)",
+            "decide_with_catalog(&ctx, msg, None)",
         ] {
-            let mutant = hosted_source.replacen(old, new, 1);
-            assert_ne!(hosted_source, mutant);
-            let file = parsed(&mutant);
-            assert!(!valid_hosted_decision(
-                super::body(&file, "decide").unwrap()
-            ));
+            let mutant = format!("{hosted_source}\nfn second_path() {{ let _done = {call}; }}");
+            assert!(!never_commits(&parsed(&mutant)), "{call}");
         }
 
         let path = root.join("crates/norn-cell/src/host.rs");
