@@ -249,12 +249,13 @@ jobs:
           listed=$(bun scripts/ci/affected.ts cargo-args)
           mapfile -t scope <<< "$listed"
           echo "Checking ${scope[*]}"
-          cargo clippy --locked --keep-going "${scope[@]}" --all-targets -- -D warnings
+          bun scripts/ci/task-env.ts clippy native --locked --keep-going "${scope[@]}" --all-targets
       - name: Check every crate for the shared cache
         if: ${{ !inputs.task && steps.rust.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
-          cargo clippy --locked --workspace --all-targets
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+          bun scripts/ci/task-env.ts clippy native --locked --workspace --all-targets
           cargo metadata --no-deps --format-version 1 --locked |
             jq -r '.packages[].targets[].name' | tr - _ | sort -u |
             while read -r name; do find target/debug/deps target/debug/.fingerprint -maxdepth 1 \( -name "$name-*" -o -name "lib$name-*" -o -name "${name//_/-}-*" \) -exec rm -rf {} +; done
