@@ -25,7 +25,7 @@ test("marks too close to tell apart join into one that opens its own time", () =
 test("a bar may share its id with the mark that started it, and every other id is unique", () => {
   expect(stops({ marks: [mark("x", time(3))], bars: [bar("x", time(3), time(5))] }).map(stop => stop.key)).toEqual(["bar:x", "mark:x"])
   expect(() => stops({ marks: [mark("x", time(3)), mark("x", time(4))] })).toThrow("unique among marks")
-  expect(() => stops({ marks: [mark("x", time(3), { lane: "z" })] })).toThrow("Unknown lane z")
+  expect(() => stops({ marks: [mark("x", time(3), { lane: "none" })] })).toThrow("Unknown lane none")
   expect(() => stops({ bars: [bar("x", time(5), time(3))] })).toThrow("ordered time")
   expect(() => laneData({ ...base, lanes: Array.from({ length: 13 }, (_, i) => lane("l" + i)) })).toThrow("at most 12")
 })
