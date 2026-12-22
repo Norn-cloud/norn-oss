@@ -305,9 +305,9 @@ fn stepNow(names: StepName[], id: string, was: string): string = match first(nam
 fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn activityGap(state: string): string = state == "protected" ? t("History can’t be shown for this record. It has protected fields, and history isn’t available for records that have them. The current values are on the Overview tab.") : state == "denied" ? t("Your access doesn’t include this record’s history. Ask a workspace admin if you need it.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")
-fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind == "latest" ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
+fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind.startsWith("latest") ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
-fn limitText(l: LimitText): string = t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
+fn limitText(l: LimitText): string = (l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) : t("{name} would be {value}.", name=l.name, value=l.value)) + " " + boundText(l) + passText(l)
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
@@ -1809,7 +1809,7 @@ component WorkRecord
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
                 match first(record.layers)
                   case some(l)
-                    RecordHeading(icon=l.icon, title=record.title, reference=record.reference, status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
+                    RecordHeading(icon=l.icon, title=record.title, reference=record.reference, status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) or l.bars.length > 0 ? "" : l.lead), leadLabel=l.leadLabel)
                   case none
                     WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0

@@ -34,7 +34,7 @@ function sumOf(program: Program, id: unknown, depth = 0): Sum | null {
 export const leaves = (sum: Sum): Leaf[] => "op" in sum ? [...leaves(sum.left), ...leaves(sum.right)] : [sum]
 const typed = (sum: Sum) => leaves(sum).some(leaf => "input" in leaf)
 
-export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string, string>): RuleLimit[] {
+export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string, string>, standing: RuleLimit[] = []): RuleLimit[] {
   const program = programOf(rule, types)
   if (!program || !code) return []
   const found: RuleLimit[] = []
@@ -54,8 +54,10 @@ export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string,
     const value = sumOf(program, op.lhs), bound = sumOf(program, op.rhs)
     if (!value || !bound) return
     const [most, shift] = compared[refuses ? op.fun : opposite[op.fun]]
-    if (typed(value)) found.push({ code, value, bound, most, shift, field: null })
-    else if (typed(bound)) found.push({ code, value: bound, bound: value, most: !most, shift: shift === 0 ? 0 : shift === 1 ? -1 : 1, field: null })
+    const straight: RuleLimit = { code, value, bound, most, shift, field: null }, turned: RuleLimit = { code, value: bound, bound: value, most: !most, shift: shift === 0 ? 0 : shift === 1 ? -1 : 1, field: null }
+    if (typed(value)) found.push(straight)
+    else if (typed(bound)) found.push(turned)
+    else standing.push(leaves(value).some(leaf => "binding" in leaf) ? straight : turned)
   }
   visit(program.result, true, 0)
   return found

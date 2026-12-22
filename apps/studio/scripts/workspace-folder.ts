@@ -12,10 +12,10 @@ const Duty = Schema.Literals(["author", "publisher", "manager"])
 const Workspace = Schema.Struct({
   format: Schema.Literal("norn-workspace/1"), id: Name, name: Label,
   packs: Schema.optionalKey(Schema.Array(Schema.String)),
-  people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
+  people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)), listed: Schema.optionalKey(Schema.Boolean) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[]; listed?: boolean }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -66,7 +66,7 @@ type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root"> &
 export function openWorkspace({ id, name, people, sourcePaths }: WorkspaceFolder, { assets, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => id,
-    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {} })),
+    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio, listed = true }) => ({ id, name, listed, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {} })),
     workspaces: [{ id, name, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])),
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }
