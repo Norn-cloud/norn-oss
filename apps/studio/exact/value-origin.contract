@@ -115,7 +115,7 @@ shape ValueOrigin
   method: OriginMethod
   limits: LimitLine[]
   asked: bool
-  unseen: bool
+  unseen: string
   capped: OriginCap
   inputs: OriginInputs
   sources: OriginSources
@@ -301,8 +301,8 @@ component ValueOriginPanel
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
               for step in origin.method.steps key=(step.id + step.text)
                 OriginFact(label=stepText(step), value=Known(state="shown", text=(step.id == "step" or step.id == "filled" ? stepName(step.text) : step.text)))
-              if origin.unseen
-                text t("Who entered this isn’t shown here.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="origin-unseen"
+              if origin.unseen != ""
+                text (origin.unseen == "who" ? t("Who entered this isn’t shown here.") : t("How this was last set isn’t shown here.")) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="origin-unseen"
               if origin.inputs.items.length > 0
                 column min-width=0 testId="origin-inputs"
                   for input in origin.inputs.items.slice(0, take) key=input.id

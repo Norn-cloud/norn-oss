@@ -289,7 +289,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     learnedAt,
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: plainly || (entered && act) ? typed : rule },
-    unseen: plainly && !!entered && !who && !failed,
+    unseen: !plainly || failed ? "" : entered ? who ? "" : "who" : label || changes.length ? "" : "how",
     limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
@@ -333,7 +333,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     available: true, label: metric.label, subject: work.page.title, value: partial || ref.asOf ? known("unavailable") : shown(metric.value),
     trueAt: proven ? { state: "shown", text: "" } : known("unavailable"), learnedAt: known("not-recorded"),
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
-    unseen: false, limits: [], asked: false, capped: noCap,
+    unseen: "", limits: [], asked: false, capped: noCap,
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
     technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],

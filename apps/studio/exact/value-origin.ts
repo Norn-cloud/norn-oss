@@ -35,7 +35,7 @@ export type ValueOrigin = {
   method: { state: KnownState; kind: OriginMethod; name: string; version: string; steps: OriginStep[] }
   limits: LimitLine[]
   asked: boolean
-  unseen: boolean
+  unseen: "" | "who" | "how"
   capped: { applies: boolean; name: string }
   inputs: Section<OriginInput>
   sources: Section<OriginSource>
@@ -81,6 +81,6 @@ export function valueRef(raw: unknown): ValueRef {
 
 export function unavailableOrigin(): ValueOrigin {
   return { available: false, label: "", subject: "", value: known("unavailable"), trueAt: known("unavailable"), learnedAt: known("unavailable"),
-    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, unseen: false, limits: [], asked: false, capped: noCap, inputs: section("unavailable"),
+    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, unseen: "", limits: [], asked: false, capped: noCap, inputs: section("unavailable"),
     sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" }, technical: [] }
 }

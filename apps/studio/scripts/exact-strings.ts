@@ -28,6 +28,7 @@ export const messages = {
   "Entered in a step, not calculated.": "أُدخلت في خطوة، وليست محسوبة.",
   "Entered by": "أدخلها",
   "Who entered this isn’t shown here.": "لا يظهر هنا من أدخلها.",
+  "How this was last set isn’t shown here.": "لا يظهر هنا كيف حُدِّدت آخر مرة.",
   "Filled in at": "تُملأ عند",
   "Edited": "عُدّل",
   "The two values below, multiplied.": "حاصل ضرب القيمتين أدناه.",
