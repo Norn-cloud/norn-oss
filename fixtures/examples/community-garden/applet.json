@@ -1,0 +1,41 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "garden", "label": { "en": "Garden", "ar": "الحديقة" } },
+  "groups": [
+    { "label": { "en": "Plantings", "ar": "الزراعات" }, "objects": ["garden.Planting", "garden.Grower", "garden.PlantingStep"] },
+    { "label": { "en": "Season", "ar": "الموسم" }, "objects": ["garden.SeasonLine", "garden.SeasonPlan", "garden.SeasonAssumption", "garden.SeasonNote"] },
+    { "label": { "en": "Helpers", "ar": "المساعدون" }, "objects": ["garden.HelperDay", "garden.HelperRate", "garden.GardenVisit"] }
+  ],
+  "objects": {
+    "garden.Planting": { "columns": ["reference", "grower", "crop", "total_cost", "stage"], "sort": { "field": "updated_at", "descending": true }, "icon": "requests", "detail": { "lead": "total_cost", "facts": ["crop", "beds", "bed_cost"] } },
+    "garden.Grower": { "columns": ["display_name", "phone", "agreed_cost"], "icon": "people" },
+    "garden.PlantingStep": { "icon": "history" },
+    "garden.HelperDay": { "columns": ["date", "planned", "available"], "sort": { "field": "date" }, "icon": "calendar", "primary": "garden.set_helpers", "technical": ["day"] }
+  },
+  "decisions": [
+    {
+      "id": "helper-plan",
+      "label": { "en": "Helper plan", "ar": "خطة المساعدين" },
+      "view": "garden.visits_by_day",
+      "count": "visits",
+      "period": "day",
+      "plan": { "object": "garden.HelperDay", "period": "day", "date": "date", "units": "planned", "most": "available" },
+      "action": "garden.set_helpers",
+      "input": "planned",
+      "rates": { "object": "garden.HelperRate", "perUnit": "visits_per_helper", "unitCost": "helper_cost", "changeCost": "change_cost", "currency": "currency" },
+      "horizon": 7,
+      "history": 8
+    }
+  ],
+  "budgets": [
+    {
+      "id": "season-plan",
+      "label": { "en": "Season plan", "ar": "خطة الموسم" },
+      "lines": { "object": "garden.SeasonLine", "line": "line", "label": "label", "position": "position", "income": "income", "month": "month", "currency": "currency", "budget": "budget", "closed": "closed", "actual": "actual" },
+      "versions": { "object": "garden.SeasonPlan", "name": "name", "position": "position", "stage": "stage", "locked": "locked", "by": "changed_by", "at": "changed_at" },
+      "assumptions": { "object": "garden.SeasonAssumption", "version": "version", "line": "line", "currency": "currency", "base": "base", "change": "change", "low": "low", "high": "high", "forecast": "forecast" },
+      "notes": { "object": "garden.SeasonNote", "version": "version", "text": "text", "by": "by", "at": "at" },
+      "actions": { "set": "garden.set_assumption", "lock": "garden.lock_plan", "unlock": "garden.unlock_plan", "send": "garden.send_plan", "approve": "garden.approve_plan", "giveBack": "garden.return_plan", "note": "garden.add_note" }
+    }
+  ]
+}
