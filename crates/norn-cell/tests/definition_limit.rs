@@ -262,52 +262,60 @@ fn answer(store: &HostStore, declared: &Declared) -> Outcome<Result<(), CellErro
         .map(|_| ()))
 }
 
+fn judge(
+    store: &HostStore,
+    shapes: &[Map<String, Value>],
+    edits: &BTreeSet<Edit>,
+) -> Outcome<Result<(), CellError>> {
+    let declared = Declared::edited(edits);
+    let said = answer(store, &declared)?;
+    let fits = shapes.iter().all(|shape| declared.holds(shape));
+    assert!(said.is_err() || fits, "{edits:?} accepted: {declared:?}");
+    Ok(said)
+}
+
 #[test]
-fn definitions_accepted_over_the_limit_fit_every_stored_record() -> Outcome<()> {
+fn every_single_change_accepted_over_the_limit_fits_every_stored_record() -> Outcome<()> {
     let (store, shapes) = full_yard()?;
-    let harmless = BTreeSet::from([
-        Edit::OptionalOnChild,
-        Edit::OptionalOnParent,
-        Edit::ParentWider,
-    ]);
-    let judge = |edits: &BTreeSet<Edit>| -> Outcome<Result<(), CellError>> {
-        let declared = Declared::edited(edits);
-        let said = answer(&store, &declared)?;
-        let fits = shapes.iter().all(|shape| declared.holds(shape));
-        assert!(said.is_err() || fits, "{edits:?} accepted: {declared:?}");
-        Ok(said)
-    };
     for edit in EDITS {
-        let said = judge(&BTreeSet::from([edit]))?;
-        assert_eq!(
-            said.is_ok(),
-            harmless.contains(&edit) || edit == Edit::InterfaceReworded,
-            "{edit:?}: {said:?}"
-        );
-        if matches!(
-            edit,
-            Edit::ChildNarrower | Edit::InheritedNarrower | Edit::ParentNarrower
-        ) {
-            assert!(
+        let said = judge(&store, &shapes, &BTreeSet::from([edit]))?;
+        let expected = match edit {
+            Edit::OptionalOnChild
+            | Edit::OptionalOnParent
+            | Edit::ParentWider
+            | Edit::InterfaceReworded => said.is_ok(),
+            Edit::DefaultOnChild
+            | Edit::InheritedNarrower
+            | Edit::InheritedOtherType
+            | Edit::ParentNarrower
+            | Edit::ParentShorter
+            | Edit::ChildNarrower => {
                 matches!(
                     said,
                     Err(CellError::DefinitionLawUnbounded { limit: 10_000, .. })
-                ),
-                "{edit:?}: {said:?}"
-            );
-        }
+                )
+            }
+            Edit::RequiredOnChild | Edit::ChildRenamed => {
+                matches!(said, Err(CellError::DefinitionMigrationRefused(_)))
+            }
+        };
+        assert!(expected, "{edit:?}: {said:?}");
     }
-    let both = judge(&BTreeSet::from([
-        Edit::OptionalOnChild,
-        Edit::OptionalOnParent,
-    ]))?;
-    assert!(both.is_ok(), "{both:?}");
+    let both = BTreeSet::from([Edit::OptionalOnChild, Edit::OptionalOnParent]);
+    let said = judge(&store, &shapes, &both)?;
+    assert!(said.is_ok(), "{said:?}");
+    Ok(())
+}
+
+#[test]
+fn combined_changes_accepted_over_the_limit_fit_every_stored_record() -> Outcome<()> {
+    let (store, shapes) = full_yard()?;
     assert_hegel(8, |tc| {
         let edits: BTreeSet<Edit> = draw(&tc, VecOf(0..EDITS.len(), 2_usize..=4))
             .into_iter()
             .filter_map(|at| EDITS.get(at).copied())
             .collect();
-        let said = judge(&edits);
+        let said = judge(&store, &shapes, &edits);
         assert!(said.is_ok(), "{edits:?}: {said:?}");
     });
     Ok(())
