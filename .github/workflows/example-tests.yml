@@ -1,0 +1,42 @@
+name: Example tests
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main, staging, "ui/**", "product/**"]
+permissions: {}
+concurrency:
+  group: example-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  count:
+    name: No example tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Compare this commit with the branch it merges into.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install the parser
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Refuse new example tests
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRAIN: refs/remotes/origin/ui/product-train
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_REF == refs/heads/product/* ]] && git rev-parse --verify --quiet "$TRAIN^{commit}" >/dev/null; then
+            BASE=$TRAIN
+          fi
+          if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
+            bun tools/norn-ts/test-policy.ts --base "$BASE"
+          else
+            bun tools/norn-ts/test-policy.ts
+          fi

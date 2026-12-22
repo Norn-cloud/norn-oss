@@ -48,7 +48,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsrs -p tsconfig.json --noEmit",
-    "lint": "../lint/node_modules/.bin/oxlint --config ../lint/oxlint.json --deny-warnings src test templates/agent-v2 test-policy.ts",
+    "lint": "../lint/node_modules/.bin/oxlint --config ../lint/oxlint.json --deny-warnings src test templates/agent-v2 test-budget.ts test-policy.ts",
     "codegen": "bun src/cli.ts codegen",
     "norn-ts": "bun src/cli.ts"
   },

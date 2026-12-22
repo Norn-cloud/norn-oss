@@ -34,6 +34,12 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
           "--disable-nested-config", "--no-ignore", "--", ...sources.stdout.split("\0").filter(Boolean),
         ], { cwd, env: pyEnv })
         if (commentCode !== 0) return commentCode
+        const base = baseEnv.NORN_CI_BASE
+        const exampleCode = yield* runInherit(
+          ["bun", "tools/norn-ts/test-policy.ts", ...(base ? ["--base", base] : [])],
+          { cwd, env: pyEnv },
+        )
+        if (exampleCode !== 0) return exampleCode
         const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),

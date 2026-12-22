@@ -236,6 +236,12 @@ function checkCandidate(oid: string, ctx: CandidateContext): Effect.Effect<numbe
     )
     if (nameGateCode !== 0) result = 1
 
+    const exampleCode = yield* runInherit(
+      ["bun", join(root, "tools/norn-ts/test-policy.ts"), "--base", pin],
+      { cwd: workDir, env: cleanEnv, stdin: "" },
+    )
+    if (exampleCode !== 0) result = 1
+
     const headAfter = (yield* runChecked(["git", "rev-parse", "HEAD"], { cwd: workDir, env: cleanEnv })).stdout.trim()
     const statusAfter = (
       yield* runChecked(["git", "status", "--porcelain", "--untracked-files=normal"], { cwd: workDir, env: cleanEnv })

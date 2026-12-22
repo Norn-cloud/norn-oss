@@ -227,6 +227,7 @@
     "tools/norn-ts/profile/norn-traits.d.ts",
     "tools/norn-ts/profile/norn-units.d.ts",
     "tools/norn-ts/templates/starter/src/product.ts",
+    "tools/norn-ts/test-budget.ts",
     "tools/norn-ts/test-policy.ts",
     "verification/exact-arith-v1/compare-exact-sum-ir.ts",
     "verification/ontology/scripts/build-company-commerce-pack.ts",

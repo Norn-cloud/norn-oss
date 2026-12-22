@@ -17,6 +17,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "test-budget.ts"
       - "test-policy.ts"
     deps:
       - "~:install"
@@ -27,6 +28,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "test-budget.ts"
       - "test-policy.ts"
       - "/tools/lint/oxlint.json"
     deps:
