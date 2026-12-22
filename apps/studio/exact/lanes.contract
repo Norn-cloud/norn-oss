@@ -144,7 +144,7 @@ component Lanes
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           for l, i in data.lanes key=l.id
-            row role="group" aria-label=l.label height="segment.compact" align-items="center" gap="space.lg" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
+            row role="group" aria-label=l.label height="segment.compact" padding-top=(l.stops.filter(s => s.kind == "bar").length > 0 ? "space.lg" : "0px") align-items="center" gap="space.lg" padding-inline-end="space.xl" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
               row flex="0 0 30%" max-width="rail.wide" min-width=0 gap="space.sm" align-items="center" aria-hidden=true
                 if hasMark(l.mark)
                   Identity(mark=l.mark, size="small")
@@ -158,7 +158,7 @@ component Lanes
                     LaneBar(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), rtl=rtl, lang=page.lang, pick=pick, press=open, tid=tid)
                   else
                     LaneMark(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), lang=page.lang, pick=pick, press=open, tid=tid)
-        row gap="space.lg" min-width=0 aria-hidden=true
+        row gap="space.lg" padding-inline-end="space.xl" min-width=0 aria-hidden=true
           view flex="0 0 30%" max-width="rail.wide" min-width=0
           row flex=1 min-width=0 justify-content="space-between" gap="space.sm"
             text data.first font="type.meta" color="ink.muted" white-space="nowrap"
@@ -179,6 +179,9 @@ component LaneBar
   view
     row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=`${stop.width}%` min-width="space.md" align-items="center" cursor="pointer" testId=`${tid}-${stop.key}`
       view position="relative" flex=1 height=(chosen or active ? "size.iconMicro" : "space.md") border-radius="radius.pill" background-color=chartInk(stop.tone) mask-image=fade(rtl ? stop.after : stop.before, rtl ? stop.before : stop.after)
+      row position="absolute" top="-12px" inset-inline-start=0 width="100%" height="size.line" flex-wrap="wrap" overflow="hidden" aria-hidden=true testId=`${tid}-word-${stop.key}`
+        view width=0 height="100%"
+        text stop.title flex="1 0 48px" min-width=0 max-width="100%" font="type.meta" color=(chosen or active ? "ink.primary" : "ink.muted") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
 
 component LaneMark
   props

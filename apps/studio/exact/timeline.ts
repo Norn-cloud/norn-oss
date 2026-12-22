@@ -126,8 +126,9 @@ export function timelineData(events: readonly TimelineInput[], options: Timeline
 }
 
 export type StripUnit = "hour" | "day" | "week" | "month"
-export type StripBar = { id: string; at: number; from: number; to: number; label: string; count: number; refused: number; y: number; h: number }
-export type StripData = { ready: boolean; from: number; to: number; first: string; last: string; bars: StripBar[] }
+export type StripBar = { id: string; at: number; from: number; to: number; label: string; day: string; until: string; count: number; refused: number; y: number; h: number }
+export type StripPick = { count: number; refused: number; first: string; last: string }
+export type StripData = { ready: boolean; from: number; to: number; first: string; last: string; picked: StripPick[]; bars: StripBar[] }
 
 function unitFor(span: number): StripUnit {
   return span <= 2 * dayMs ? "hour" : span <= 62 * dayMs ? "day" : span <= 400 * dayMs ? "week" : "month"
@@ -139,14 +140,16 @@ function edge(at: number, unit: StripUnit, step: number) {
     : unit === "week" ? new Date(year, month, day - (date.getDay() + 6) % 7 + 7 * step).getTime() : new Date(year, month + step, 1).getTime()
 }
 
-export function stripData(input: { events: readonly { at: number; refused: boolean }[]; from: number; to: number; locale: string }): StripData {
+export function stripData(input: { events: readonly { at: number; refused: boolean }[]; from: number; to: number; locale: string; picked?: StripPick | null }): StripData {
   if (!Number.isFinite(input.from) || !Number.isFinite(input.to) || input.from >= input.to) throw RangeError("A strip needs an ordered period")
   const unit = unitFor(input.to - input.from), label = (from: number) => localDate(localDay(from), input.locale) + (unit === "hour" ? `, ${two(new Date(from).getHours())}:00` : "")
+  const picked = input.picked ? [{ ...input.picked }] : []
+  if (picked.some(({ count, refused }) => ![count, refused].every(n => Number.isInteger(n) && n >= 0) || refused > count)) throw RangeError("A picked period needs whole counts")
   const bars: StripBar[] = []
   for (let from = edge(input.from, unit, 0); from < input.to;) {
     const to = edge(from, unit, 1)
     if (to <= from) { from += hourMs; continue }
-    bars.push({ id: String(from), at: bars.length, from, to, label: label(from), count: 0, refused: 0, y: 0, h: 0 })
+    bars.push({ id: String(from), at: bars.length, from, to, label: label(from), day: unit === "hour" ? localDate(localDay(from), input.locale) : "", until: label(unit === "hour" ? to : to - 1), count: 0, refused: 0, y: 0, h: 0 })
     from = to
   }
   let any = false
@@ -158,8 +161,8 @@ export function stripData(input: { events: readonly { at: number; refused: boole
     if (refused) bars[low]!.refused++
     any = true
   }
-  if (!any) return { ready: false, from: input.from, to: input.to, first: "", last: "", bars: [] }
+  if (!any) return { ready: false, from: input.from, to: input.to, first: "", last: "", picked: [], bars: [] }
   const chart = chartData({ kind: "bar", format: { style: "number" }, series: [{ id: "count", label: "" }], points: bars.map(bar => ({ id: bar.id, label: bar.label, values: [bar.count] })) })
   chart.points.forEach((point, i) => { bars[i]!.y = point.values[0]!.y; bars[i]!.h = point.values[0]!.h })
-  return { ready: true, from: input.from, to: input.to, first: bars[0]!.label, last: bars.at(-1)!.label, bars }
+  return { ready: true, from: input.from, to: input.to, first: bars[0]!.label, last: bars.at(-1)!.until, picked, bars }
 }

@@ -41,10 +41,18 @@ shape StripBar
   from: number
   to: number
   label: string
+  day: string
+  until: string
   count: number
   refused: number
   y: number
   h: number
+
+shape StripPick
+  count: number
+  refused: number
+  first: string
+  last: string
 
 shape StripData
   ready: bool
@@ -52,6 +60,7 @@ shape StripData
   to: number
   first: string
   last: string
+  picked: StripPick[]
   bars: StripBar[]
 
 shape StripEvent
@@ -65,7 +74,10 @@ fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayNa
 fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
 fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
 fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
-fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
+fn countsWord(count: number, refused: number, lang: string): string = [countWord(count, lang), refusedWord(refused, lang)].filter(part => part != "").join(" · ")
+fn stripWord(bars: StripBar[], lang: string): string = countsWord(sum(bars.map(b => b.count)), sum(bars.map(b => b.refused)), lang)
+fn reach(a: StripBar, b: StripBar): string = a.id == b.id and a.until == a.label ? a.label : `${a.label} – ${a.day != "" and b.until.startsWith(a.day + ", ") ? b.until.slice(a.day.length + 2) : b.until}`
+fn stripSpan(bars: StripBar[]): string = match first(bars) { case some(a) => (match bars.at(-1) { case some(b) => reach(a, b), case none => "" }), case none => "" }
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
 fn hasMark(mark: IdentityMark): bool = mark.picture != "" or mark.initials != "" or mark.icon != ""
@@ -329,6 +341,7 @@ component ActivityStrip
   derive ranged = dragging or to > from
   derive told = ranged ? data.bars.slice(low, high + 1) : active >= 0 ? data.bars.slice(active, active + 1) : data.bars
   derive heard = active >= 0 and !dragging ? data.bars.slice(active, active + 1) : told
+  derive picked = !dragging and to > from ? data.picked : []
   derive span = 100 / max(1, data.bars.length)
   action send(a: number, b: number)
     match first(data.bars.slice(min(a, b), min(a, b) + 1))
@@ -392,20 +405,17 @@ component ActivityStrip
       column gap="space.xs" min-width=0 testId=tid
         row gap="space.lg" justify-content="space-between" align-items="center" min-height="segment.desktop" min-width=0
           row column-gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 flex=1 aria-live="polite" testId=`${tid}-readout`
-            text stripWord(told, page.lang) font="type.strong" color="ink.primary"
-            match first(told)
-              case some(a)
-                match told.at(-1)
-                  case some(b)
-                    text (a.id == b.id ? a.label : `${a.label} – ${b.label}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                  case none
-                    text label font="type.meta"
+            match first(picked)
+              case some(p)
+                text countsWord(p.count, p.refused, page.lang) font="type.strong" color="ink.primary"
+                text (p.first == p.last ? p.first : `${p.first} – ${p.last}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               case none
-                text label font="type.meta"
+                text stripWord(told, page.lang) font="type.strong" color="ink.primary"
+                text stripSpan(told) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if to > from
             button class=PillAction press=clear testId=`${tid}-clear`
               text t("Clear")
-        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(heard) { case some(b) => b.label, case none => "" }}${match heard.at(-1) { case some(b) => (heard.length > 1 ? " – " + b.label : ""), case none => "" }}, ${stripWord(heard, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=(match first(picked.filter(p => active < 0)) { case some(p) => `${p.first} – ${p.last}, ${countsWord(p.count, p.refused, page.lang)}`, case none => `${stripSpan(heard)}, ${stripWord(heard, page.lang)}` }) aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           if ranged
