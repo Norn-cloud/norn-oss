@@ -2821,6 +2821,9 @@
   "d67444e3c9554fc180a260813eab05786687044a8f774fc72abd787a711a32d0": [
    "exact/cash-count.ts"
   ],
+  "71af0b77f01d6860320f0d57e5eeb353f5f87d27a9a1e71aa452e1838daaf1a4": [
+   "exact/cash-desk.screen.ts"
+  ],
   "9a2b94dd8ad61dcf496bde245a5d8733517234b728fdbcc6cf8f2e1837d0a65d": [
    "exact/chart.contract"
   ],
