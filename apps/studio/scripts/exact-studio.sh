@@ -64,6 +64,11 @@ case "$mode" in
       echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
       exit 2
     fi
+    export EXACT_STUDIO_BASE="${EXACT_STUDIO_BASE:-/}"
+    if [[ $EXACT_STUDIO_BASE != / && ! ( ${EXACT_STUDIO_SAMPLE:-} == 1 && $EXACT_STUDIO_BASE == /demo/ ) ]]; then
+      echo "Only the sample can move to /demo/" >&2
+      exit 2
+    fi
     ;;
   release)
     output="$PWD/dist/exact"
@@ -187,9 +192,10 @@ if [[ $mode == operations ]]; then
   bun -e '
     const app = await Bun.file("app.json").json()
     app.app.name = app.name = app.short_name = "Norn Work"
-    if (process.env.EXACT_STUDIO_ORIGIN.startsWith("https:")) {
+    const base = process.env.EXACT_STUDIO_SAMPLE === "1" ? process.env.EXACT_STUDIO_BASE : process.env.EXACT_STUDIO_ORIGIN.startsWith("https:") ? "/work/" : "/"
+    if (base !== "/") {
       app.app.origin = process.env.EXACT_STUDIO_ORIGIN
-      app.host.web.base = "/work/"
+      app.host.web.base = base
     }
     await Bun.write("app.json", JSON.stringify(app))
   '
@@ -281,7 +287,10 @@ bun -e '
         if (mode === "operations") {
           const mark = "const operationsOrigin: string = " + JSON.stringify("")
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
-          writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
+          const root = "const sampleRoot: string = " + JSON.stringify("")
+          if (configured.split(root).length !== 2) throw Error("Unexpected sample root")
+          writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin))
+            .replace(root, "const sampleRoot: string = " + JSON.stringify(process.env.EXACT_STUDIO_BASE.slice(0, -1))))
         } else writeFileSync(tmp, configured)
       } else if (file === "operations.ts" && mode === "operations" && process.env.EXACT_STUDIO_SAMPLE === "1") {
         const module = readFileSync(source, "utf8"), mark = "export const sampleOrigin = " + JSON.stringify("http://127.0.0.1:8791")
@@ -411,6 +420,7 @@ if [[ "$mode" == operations ]]; then
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
     [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    mkdir -p "$EXACT_PREVIEW_HOME"
     mv "$work/dist" "$target"
     exit 0
   fi

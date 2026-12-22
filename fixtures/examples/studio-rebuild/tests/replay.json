@@ -1,11 +1,11 @@
 {
-  "name": "purchase request submission and maker checker",
-  "org": "org_purchasing",
+  "name": "project request submission and maker checker",
+  "org": "org_projects",
   "env": "dev",
   "steps": [
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
+      "actionId": "projects.sponsor_create",
       "idempotencyKey": "blank-code-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -15,23 +15,23 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0002"
+          "sponsor": "SPN-0002"
         },
         "input": {
-          "id": "SUP-0002",
+          "id": "SPN-0002",
           "code": "  \t  ",
           "label": "Nile Paper Co.",
           "currency": "EGP"
         }
       },
       "expect": {
-        "refusalCode": "purchasing.missing_supplier_code"
+        "refusalCode": "projects.missing_sponsor_code"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "supplier-allowed",
+      "actionId": "projects.sponsor_create",
+      "idempotencyKey": "sponsor-allowed",
       "actor": {
         "userId": "amira@example.test",
         "roles": [
@@ -40,11 +40,11 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0002"
+          "sponsor": "SPN-0002"
         },
         "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
+          "id": "SPN-0002",
+          "code": "SPN-0002",
           "label": "Nile Paper Co.",
           "currency": "EGP"
         }
@@ -55,8 +55,8 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "supplier-allowed",
+      "actionId": "projects.sponsor_create",
+      "idempotencyKey": "sponsor-allowed",
       "actor": {
         "userId": "amira@example.test",
         "roles": [
@@ -65,11 +65,11 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0002"
+          "sponsor": "SPN-0002"
         },
         "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
+          "id": "SPN-0002",
+          "code": "SPN-0002",
           "label": "Nile Paper Co.",
           "currency": "EGP"
         }
@@ -80,8 +80,8 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "duplicate-supplier-refused",
+      "actionId": "projects.sponsor_create",
+      "idempotencyKey": "duplicate-sponsor-refused",
       "actor": {
         "userId": "amira@example.test",
         "roles": [
@@ -90,12 +90,12 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0003"
+          "sponsor": "SPN-0003"
         },
         "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
-          "label": "Duplicate supplier",
+          "id": "SPN-0002",
+          "code": "SPN-0002",
+          "label": "Duplicate sponsor",
           "currency": "EGP"
         }
       },
@@ -105,7 +105,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_create",
+      "actionId": "projects.request_create",
       "idempotencyKey": "currency-mismatch-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -116,7 +116,7 @@
       "input": {
         "ids": {
           "request": "MAT-MR-2026-00005",
-          "supplier": "SUP-0002"
+          "sponsor": "SPN-0002"
         },
         "input": {
           "label": "Mismatched currency request",
@@ -125,12 +125,12 @@
         }
       },
       "expect": {
-        "refusalCode": "purchasing.supplier_currency_mismatch"
+        "refusalCode": "projects.sponsor_currency_mismatch"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_create",
+      "actionId": "projects.request_create",
       "idempotencyKey": "create-allowed",
       "actor": {
         "userId": "amira@example.test",
@@ -141,7 +141,7 @@
       "input": {
         "ids": {
           "request": "MAT-MR-2026-00003",
-          "supplier": "SUP-0002"
+          "sponsor": "SPN-0002"
         },
         "input": {
           "label": "Nile paper stock",
@@ -155,7 +155,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "projects.request_submit",
       "idempotencyKey": "submit-denied",
       "actor": {
         "userId": "guest@example.test",
@@ -175,7 +175,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "projects.request_submit",
       "idempotencyKey": "other-member-denied",
       "actor": {
         "userId": "colleague@example.test",
@@ -190,12 +190,12 @@
         "input": {}
       },
       "expect": {
-        "refusalCode": "purchasing.not_requester"
+        "refusalCode": "projects.not_requester"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "projects.request_submit",
       "idempotencyKey": "submit-allowed",
       "actor": {
         "userId": "amira@example.test",
@@ -215,7 +215,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "projects.request_approve",
       "idempotencyKey": "approval-role-denied",
       "actor": {
         "userId": "buyer@example.test",
@@ -235,7 +235,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "projects.request_approve",
       "idempotencyKey": "self-approval-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -256,7 +256,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "projects.request_approve",
       "idempotencyKey": "approval-allowed",
       "actor": {
         "userId": "buyer@example.test",
@@ -280,7 +280,7 @@
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "projects.ProjectRequest",
       "id": "MAT-MR-2026-00003",
       "actor": {
         "userId": "amira@example.test",
@@ -296,7 +296,7 @@
     },
     {
       "op": "reveal",
-      "type": "purchasing.PurchaseRequest",
+      "type": "projects.ProjectRequest",
       "id": "MAT-MR-2026-00003",
       "property": "internal_note",
       "purpose": "review",
@@ -311,7 +311,7 @@
     },
     {
       "op": "reveal",
-      "type": "purchasing.PurchaseRequest",
+      "type": "projects.ProjectRequest",
       "id": "MAT-MR-2026-00003",
       "property": "internal_note",
       "purpose": "review",
@@ -324,13 +324,13 @@
       },
       "expectStatus": 200,
       "expectValue": "Limit reviewed",
-      "expectMarkings": ["purchasing.internal_note"]
+      "expectMarkings": ["projects.internal_note"]
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "projects.ProjectRequest",
       "id": "MAT-MR-2026-00003",
-      "org": "org_purchasing",
+      "org": "org_projects",
       "env": "other",
       "actor": {
         "userId": "amira@example.test",
@@ -344,7 +344,7 @@
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "projects.ProjectRequest",
       "id": "MAT-MR-2026-00003",
       "actor": {
         "userId": "amira@example.test",

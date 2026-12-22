@@ -1,0 +1,8 @@
+{
+  "format": "norn-project/1",
+  "name": "community-garden",
+  "foundation": true,
+  "strictAnchoring": true,
+  "sources": ["src"],
+  "scope": { "orgId": "org_demo", "environmentId": "dev" }
+}
