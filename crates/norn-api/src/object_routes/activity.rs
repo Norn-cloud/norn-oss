@@ -285,9 +285,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         if let Some(seen) = self.seen.get(&key) {
             return Ok(*seen);
         }
-        let truncated = self.truncated;
-        let seen = absent(self.examine(object_type, id, None, WINDOW))?.is_some();
-        self.truncated = truncated;
+        let seen = absent(self.visible(object_type, id))?.is_some();
         self.seen.insert(key, seen);
         Ok(seen)
     }
@@ -297,13 +295,11 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             .insert((object_type.to_owned(), id.to_owned()), known);
     }
 
-    fn examine(
+    fn visible(
         &mut self,
         object_type: &str,
         id: &str,
-        newest: Option<u64>,
-        depth: u64,
-    ) -> Result<Option<Known>, Refusal> {
+    ) -> Result<Option<(ObjectRecord, BTreeSet<String>)>, Refusal> {
         if !self.admits(object_type) {
             return Ok(None);
         }
@@ -326,13 +322,20 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             }
             Ok(withheld_fields(reader, &row, None, &revealed)?.map(|hidden| (row, hidden)))
         })?;
-        let Some((current, protected)) = found else {
+        Ok(found.filter(|(current, _protected)| self.history(current).readable(current)))
+    }
+
+    fn examine(
+        &mut self,
+        object_type: &str,
+        id: &str,
+        newest: Option<u64>,
+        depth: u64,
+    ) -> Result<Option<Known>, Refusal> {
+        let Some((current, protected)) = self.visible(object_type, id)? else {
             return Ok(None);
         };
         let history = self.history(&current);
-        if !history.readable(&current) {
-            return Ok(None);
-        }
         let newest = newest.unwrap_or(current.version).min(current.version);
         let trail = Trail::new(&history, &protected, newest, depth);
         self.look(current.version.min(WINDOW))?;
