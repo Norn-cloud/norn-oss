@@ -28,9 +28,12 @@ export function assertPackageFile(root:string,path:string) {
   } finally { closeSync(descriptor) }
 }
 
+export const solverFiles = { worker:"assign-worker.js", engine:"highs.wasm" } as const
+const solverPaths: readonly string[] = Object.values(solverFiles)
+
 function allowedReleasePath(path:string,catalog:ReadonlySet<string>) {
   return ["norn.json","work.js","README.md","WORK-HOST.md","LICENSE","NOTICE","bin/norn","web/index.html","web/routes.json",
-    "definitions/studio-ui/norn.json"].includes(path) ||
+    "definitions/studio-ui/norn.json",...solverPaths].includes(path) ||
     /^web\/(?:assets\/)?[a-zA-Z0-9._/-]+\.(?:js|mjs|css|json|html|map|svg|png|jpg|jpeg|webp|woff2?|ttf|ico|txt|plan|wasm)$/.test(path) ||
     /^definitions\/studio-ui\/exact\/[a-zA-Z0-9._-]+\.norn\.ts$/.test(path) ||
     catalog.has(path) ||
@@ -119,7 +122,7 @@ export async function checkFiles(root: string) {
   const hashes = release.hashes
   if (release.platform !== process.platform || release.arch !== process.arch)
     throw Error("Use a Work package built for " + process.platform + " " + process.arch)
-  const required = ["norn.json","bin/norn","work.js","definitions/studio-ui/norn.json",...(mode==="web"?["web/index.html","web/routes.json"]:[])]
+  const required = ["norn.json","bin/norn","work.js","definitions/studio-ui/norn.json",...solverPaths,...(mode==="web"?["web/index.html","web/routes.json"]:[])]
   if (!required.every(key => Object.hasOwn(hashes,key)))
     throw Error("Incomplete Work release manifest")
   const packs=checkedCatalog(join(root,"definitions"))
