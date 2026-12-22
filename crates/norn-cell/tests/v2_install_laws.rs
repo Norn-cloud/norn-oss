@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_ir::RuntimeValue;
@@ -239,12 +241,9 @@ fn replace(doc: &mut Value, at: &str, value: Value) -> Result<(), String> {
     Ok(())
 }
 
-fn check_narrower(
-    id: &str,
-    held: u64,
-    limit: u64,
-    refined_only: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+type Bundle = (Model, InstalledDefinitionInput);
+
+fn stock_entities() -> Result<(Value, Value), Box<dyn std::error::Error>> {
     let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
     let mut entities: Vec<Value> = serde_json::from_str(text)?;
     entities.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some("entity"));
@@ -255,42 +254,56 @@ fn check_narrower(
         return Err("expected stock.Bin and inventory.Location".into());
     };
     replace(bin, "/payload/objectType/invariants", json!([]))?;
-    let interface: norn_ir::InterfaceDef = from_value(part(location, "/payload/interface")?)?;
-    let bundle = |bin: &Value, at: u64| {
-        let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
-        defs.push(from_value(part(bin, "/payload/objectType")?)?);
-        let model =
-            Model::from_definitions_with_interfaces(&defs, &[], std::slice::from_ref(&interface))?;
-        let canonical =
-            String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
-        Ok::<_, Box<dyn std::error::Error>>((
-            model,
-            install_input(canonical, format!("narrower-{at}"), json!({}), at),
-        ))
-    };
+    Ok((bin.take(), location.take()))
+}
+
+fn stock_bundle(
+    bin: &Value,
+    location: &Value,
+    at: u64,
+) -> Result<Bundle, Box<dyn std::error::Error>> {
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    defs.push(from_value(part(bin, "/payload/objectType")?)?);
+    let interface = from_value(part(location, "/payload/interface")?)?;
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
+    let canonical =
+        String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
+    Ok((
+        model,
+        install_input(canonical, format!("stored-fit-{at}"), json!({}), at),
+    ))
+}
+
+fn check_narrower(
+    id: &str,
+    held: u64,
+    limit: u64,
+    refined_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut bin, location) = stock_entities()?;
     let scope = "example/dev";
-    let (model, first) = bundle(bin, 1)?;
+    let (model, first) = stock_bundle(&bin, &location, 1)?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     store.install_definitions(model, first, Some(0), scope)?;
     let row = from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
     store.commit(&writes_batch(scope, 2, vec![put_row("stock.Bin", id, row)]))?;
     replace(
-        bin,
+        &mut bin,
         "/payload/extensions/norn.v2~11.0.0/object/properties/reserved/type/hi",
         json!(limit),
     )?;
     if !refined_only {
         replace(
-            bin,
+            &mut bin,
             "/payload/objectType/properties/2/constraints/max",
             json!(limit.to_string()),
         )?;
     }
-    let (candidate, change) = bundle(bin, 3)?;
+    let (candidate, change) = stock_bundle(&bin, &location, 3)?;
     let before = store.verified_head()?;
     match store.install_definitions(candidate, change, Some(1), scope) {
         Ok(installed) => assert_eq!((held <= limit, installed.version), (true, 2)),
-        Err(CellError::DefinitionStoredMisfit { types }) => {
+        Err(CellError::DefinitionStoredMisfit { types, .. }) => {
             let named: Vec<_> = types
                 .iter()
                 .flat_map(|ty| ty.records.iter().map(|found| (&ty.members, &found.id)))
@@ -301,5 +314,55 @@ fn check_narrower(
         }
         Err(error) => return Err(error.into()),
     }
+    Ok(())
+}
+
+#[hegel::test(cases(16))]
+fn a_new_unique_rule_installs_exactly_when_no_value_repeats(tc: TestCase) {
+    let held = [draw(&tc, 0u64..3), draw(&tc, 0u64..3), draw(&tc, 0u64..3)];
+    let result = check_unique(held);
+    result.unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn check_unique(held: [u64; 3]) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut bin, location) = stock_entities()?;
+    let scope = "example/dev";
+    let (model, first) = stock_bundle(&bin, &location, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model, first, Some(0), scope)?;
+    let mut rows = Vec::new();
+    let mut sharing = BTreeMap::<u64, Vec<String>>::new();
+    for (at, reserved) in held.into_iter().enumerate() {
+        let id = format!("bin-{at}");
+        sharing.entry(reserved).or_default().push(id.clone());
+        let row = from_value(json!({"on_hand": 5, "reserved": reserved, "blocked": false}))?;
+        rows.push(put_row("stock.Bin", id, row));
+    }
+    store.commit(&writes_batch(scope, 2, rows))?;
+    let mut expected: Vec<Vec<String>> =
+        sharing.into_values().filter(|ids| ids.len() > 1).collect();
+    expected.sort();
+    bin.pointer_mut("/payload/objectType")
+        .and_then(Value::as_object_mut)
+        .ok_or("objectType")?
+        .insert(
+            "identity".to_owned(),
+            json!([{"name": "by_reserved", "properties": ["reserved"]}]),
+        );
+    let (candidate, change) = stock_bundle(&bin, &location, 3)?;
+    let before = store.verified_head()?;
+    let found = match store.install_definitions(candidate, change, Some(1), scope) {
+        Ok(_) => Vec::new(),
+        Err(CellError::DefinitionStoredMisfit { repeats, .. }) => {
+            assert_eq!(store.verified_head()?, before);
+            repeats
+                .into_iter()
+                .flat_map(|rule| rule.groups)
+                .map(|group| group.into_iter().map(|record| record.id).collect())
+                .collect()
+        }
+        Err(error) => return Err(error.into()),
+    };
+    assert_eq!(found, expected);
     Ok(())
 }

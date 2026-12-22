@@ -295,6 +295,10 @@ pub(crate) fn check_stored_records<E: SqlEngine>(
     scope: FitScope,
 ) -> Result<(), CellError> {
     let reader = HostReader::new(engine, previous.0);
+    let repeats = match scope {
+        FitScope::Current => super::repeated_keys::find(engine, previous.0, candidate.0)?,
+        FitScope::Replay => Vec::new(),
+    };
     let (mut checked, mut types) = (0_u64, Vec::new());
     for name in candidate
         .0
@@ -306,7 +310,7 @@ pub(crate) fn check_stored_records<E: SqlEngine>(
             continue;
         };
         let (records, complete) = scan(engine, &reader, candidate.0, &fit, scope, &mut checked)?;
-        if !complete && records.is_empty() && types.is_empty() {
+        if !complete && records.is_empty() && types.is_empty() && repeats.is_empty() {
             return Err(CellError::DefinitionLawUnbounded {
                 object_type: name.to_owned(),
                 limit: MAX_LAW_CHECKED_OBJECTS,
@@ -324,10 +328,10 @@ pub(crate) fn check_stored_records<E: SqlEngine>(
             break;
         }
     }
-    if types.is_empty() {
+    if types.is_empty() && repeats.is_empty() {
         Ok(())
     } else {
-        Err(CellError::DefinitionStoredMisfit { types })
+        Err(CellError::DefinitionStoredMisfit { types, repeats })
     }
 }
 

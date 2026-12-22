@@ -1073,7 +1073,7 @@ fn require_value_refused(
         cell.install_definitions(model.clone(), input, Some(version)),
     ] {
         assert!(
-            matches!(&result, Err(CellError::DefinitionStoredMisfit { types })
+            matches!(&result, Err(CellError::DefinitionStoredMisfit { types, .. })
                 if !types.is_empty() && types.iter().all(|found| model.is_a(&found.object_type, ty)
                     && found.members == ["note"]
                     && !found.records.is_empty())),

@@ -60,7 +60,7 @@ define_cell_error! {
     #[error("marking declassification refused: {0}")] MarkingDeclassificationInvalid(String),
     #[error("definition admission receipt refused: {0}")] DefinitionReceiptInvalid(String),
     #[error("definitions migration refused: {0}")] DefinitionMigrationRefused(String),
-    #[error("stored records do not fit the candidate definition of {}", types.iter().map(|t| t.object_type.as_str()).collect::<Vec<_>>().join(", "))] DefinitionStoredMisfit { types: Vec<TypeMisfits> },
+    #[error("stored records do not fit the candidate definition of {}", types.iter().map(|t| t.object_type.as_str()).chain(repeats.iter().map(|r| r.object_type.as_str())).collect::<Vec<_>>().join(", "))] DefinitionStoredMisfit { types: Vec<TypeMisfits>, repeats: Vec<RepeatedKey> },
     #[error("candidate governing laws refuse {} live object finding(s) of {checked} checked", findings.len())] DefinitionLawRefused { findings: Vec<DefinitionLawFinding>, checked: u64 },
     #[error("candidate governing laws would need more than {limit} live objects checked (at {object_type})")] DefinitionLawUnbounded { object_type: String, limit: u64 },
     #[error("unknown object type `{0}`")] UnknownObjectType(String),
@@ -103,6 +103,21 @@ pub struct TypeMisfits {
     pub members: Vec<String>,
     pub records: Vec<StoredMisfit>,
     pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatedKey {
+    pub object_type: String,
+    pub fields: Vec<String>,
+    pub groups: Vec<Vec<RepeatedRecord>>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatedRecord {
+    pub world: String,
+    pub id: String,
+    pub version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

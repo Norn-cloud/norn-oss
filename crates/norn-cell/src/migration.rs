@@ -1,3 +1,4 @@
+mod repeated_keys;
 pub(crate) mod stored_fit;
 pub(crate) mod v2_laws;
 
@@ -526,8 +527,14 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         };
         stored_fit::check_stored_records(engine, (previous, &before), (candidate, &after), scope)?;
     }
-    if retained.is_none() {
-        crate::identity::preflight(engine, previous, candidate)?;
+    if retained.is_none()
+        && let Err(error) = crate::identity::preflight(engine, previous, candidate)
+    {
+        let repeat = repeated_keys::from_collision(engine, previous, candidate, error)?;
+        return Err(CellError::DefinitionStoredMisfit {
+            types: Vec::new(),
+            repeats: vec![repeat],
+        });
     }
     let law_checked = match law_check_at {
         Some(at) => v2_laws::validate_candidate_v2_laws(
