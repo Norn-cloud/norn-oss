@@ -16,6 +16,7 @@ const maxLines = 60
 const firstWait = 500
 const longestWait = 15_000
 const sessionEnded = 4401
+const unfollowedFor = 30_000
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** Presents a stream that belongs to one screen source as the socket the live client expects. */
@@ -64,8 +65,7 @@ function exactText(value: unknown, exact: unknown): string {
   return JSON.stringify(value)
 }
 
-async function plainText(data: unknown) {
-  if (typeof data === "string") return data
+async function unpacked(data: unknown) {
   const bytes = new Response(data as BodyInit).body
   if (!bytes) throw Error("Unreadable live message")
   return new Response(bytes.pipeThrough(new DecompressionStream("deflate-raw"))).text()
@@ -74,7 +74,7 @@ async function plainText(data: unknown) {
 /** Answers a screen's reads from one connection that follows them, and says which screens to ask again when an answer moves. */
 export function liveAnswers() {
   const lines = new Map<string, Line>()
-  const loose = new Set<string>()
+  const loose = new Map<string, number>()
   let moved = new Set<string>()
   let scope: Scope | undefined
   let client: LiveClient | undefined
@@ -84,7 +84,7 @@ export function liveAnswers() {
   let wait = 0
   let attempt = 0
   let at = 0
-  let seen = 0
+  let ready = false
 
   function clear() {
     const former = client
@@ -96,7 +96,8 @@ export function liveAnswers() {
     moved = new Set()
     later = undefined
     socket = undefined
-    wait = at = seen = 0
+    ready = false
+    wait = at = 0
   }
 
   function follow(path: string) {
@@ -111,10 +112,11 @@ export function liveAnswers() {
     line.stop = client!.subscribe(path, snapshot => {
       const changed = line.last !== undefined && line.last.digest !== snapshot.digest
       line.last = snapshot
+      at = Math.max(at, snapshot.at ?? 0)
       line.waiting.resolve(snapshot)
       if (changed) for (const reader of line.readers) moved.add(reader)
     }, { onRefused: () => {
-      for (const reader of line.readers) loose.add(reader)
+      for (const reader of line.readers) loose.set(reader, at)
       lines.delete(path)
       line.stop()
       line.waiting.resolve(undefined)
@@ -136,7 +138,7 @@ export function liveAnswers() {
   function start(next: Scope) {
     clear()
     scope = next
-    client = new LiveClient({
+    const owner = client = new LiveClient({
       url: () => "",
       connect() {
         if (!socket || socket.readyState !== 0) throw Error("No stream yet")
@@ -154,7 +156,8 @@ export function liveAnswers() {
         retrying = false
       },
       onState(state) {
-        if (state === "open") return
+        ready = false
+        if (state === "open") return void owner.caughtUp().then(caughtUp => { if (client === owner) ready = caughtUp })
         for (const line of lines.values()) {
           if (line.last) continue
           line.waiting.resolve(undefined)
@@ -163,12 +166,15 @@ export function liveAnswers() {
       },
       onCurrent(point) {
         at = point.at
-        if (seen && point.seq > seen) for (const reader of loose) moved.add(reader)
-        seen = point.seq
+        for (const [reader, asked] of loose) {
+          if (at - asked < unfollowedFor) continue
+          loose.set(reader, at)
+          moved.add(reader)
+        }
       },
       onAccess() {
         for (const line of lines.values()) for (const reader of line.readers) moved.add(reader)
-        for (const reader of loose) moved.add(reader)
+        for (const reader of loose.keys()) moved.add(reader)
       },
     })
   }
@@ -202,7 +208,7 @@ export function liveAnswers() {
     },
     view(): LiveView {
       const open = client?.state === "open"
-      const state = !scope ? "off" : open && seen ? "live" : !open && at ? "behind" : "connecting"
+      const state = !scope ? "off" : open && ready ? "live" : !open && at ? "behind" : "connecting"
       return { state, at, attempt, wait: open || !scope ? 0 : wait || (socket?.readyState === 3 ? firstWait : 0) }
     },
     /** Must run before the source's first pause: the caller opens the stream with the address and the mapper it gets back. */
@@ -218,12 +224,13 @@ export function liveAnswers() {
       return {
         path: host + "/v1/subscribe?" + scope.query,
         take: async (signal: StreamSignal, handle?: StreamHandle) => {
-          const data = signal.type === "message" ? await plainText(signal.data) : undefined
+          const data = signal.type !== "message" ? undefined : typeof signal.data === "string" ? signal.data : await unpacked(signal.data)
           if (client !== owner || socket !== feed) return this.view()
           feed.take({ ...signal, data }, handle)
           if (signal.code === sessionEnded) moved.add("profile")
           for (const reader of moved) tell(reader)
           moved.clear()
+          await Promise.resolve()
           return this.view()
         },
       }
@@ -234,7 +241,7 @@ export function liveAnswers() {
         const target = hostRead.exec(path)?.[1]
         if (!target) return base(path, init)
         if ((init.method ?? "GET") !== "GET" || client?.state !== "open" || new TextEncoder().encode(target).byteLength > maxPath) {
-          loose.add(reader)
+          loose.set(reader, at)
           return base(path, init)
         }
         const line = follow(target)
