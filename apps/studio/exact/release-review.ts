@@ -56,15 +56,15 @@ export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
     ]
     if (waiting && waiting.fits.length + waiting.refused.length) {
       const { fits, refused, freed } = waiting, total = fits.length + refused.length
-      if (fits.length) lines.push(line(at("fits"), say("{count} of {total} waiting now fit the new rule: {names}.", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
-      if (refused.length) lines.push(line(at("held"), say("{count} of {total} waiting now do not fit it: {names}.", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
+      if (fits.length) lines.push(line(at("fits"), say("Waiting now: {count} of {total} fit the new rule ({names}).", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
+      if (refused.length) lines.push(line(at("held"), say("Waiting now: {count} of {total} do not fit the new rule ({names}).", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
       lines.push(freed.length ? line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }) : line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
     }
     return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
   })
   const reach = story.effects.flatMap(({ app, steps, people: names }) => [
-    ...(steps.length ? [line(app + "/who", names.length ? say("{names} can do these steps.", { names: joined(names) }) : say("Nobody has a role for these steps yet."), names.length ? {} : { tone: "wrong" }),
-      line(app + "/steps", say("The rule is checked at: {steps}.", { steps: steps.map(step => say(step)).join(", ") }), { tone: "quiet" })] : []),
+    ...(steps.length ? [line(app + "/steps", say("The rule is checked at: {steps}.", { steps: steps.map(step => say(step)).join(", ") })),
+      line(app + "/who", names.length ? say("{names} can do these steps.", { names: joined(names) }) : say("Nobody has a role for these steps yet."), names.length ? {} : { tone: "wrong" })] : []),
   ])
   const access = [
     ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
