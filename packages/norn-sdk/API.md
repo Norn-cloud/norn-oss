@@ -382,7 +382,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LIVE_UNAVAILABLE`](src/live.ts#L103) | Variable | `` LiveRefusal `` |
 | [`LiveAccess`](src/live.ts#L31) | Interface | Required fields: `scope`, `model`. |
 | [`LiveChangesClientMessage`](src/live.ts#L12) | TypeAlias | — |
-| [`LiveClient`](src/live.ts#L120) | Class | — |
+| [`LiveClient`](src/live.ts#L142) | Class | — |
 | [`LiveClientMessage`](src/live.ts#L10) | TypeAlias | `` components["schemas"]["LiveClientMessage"] `` |
 | [`LiveClientRefusal`](src/live.ts#L48) | Interface | Required fields: `id`, `path`. |
 | [`LiveListener`](src/live.ts#L55) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
@@ -528,7 +528,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LIVE_UNAVAILABLE`](src/live.ts#L103) | Variable | `` LiveRefusal `` |
 | [`LiveAccess`](src/live.ts#L31) | Interface | Required fields: `scope`, `model`. |
 | [`LiveChangesClientMessage`](src/live.ts#L12) | TypeAlias | — |
-| [`LiveClient`](src/live.ts#L120) | Class | — |
+| [`LiveClient`](src/live.ts#L142) | Class | — |
 | [`LiveClientMessage`](src/live.ts#L10) | TypeAlias | `` components["schemas"]["LiveClientMessage"] `` |
 | [`LiveClientRefusal`](src/live.ts#L48) | Interface | Required fields: `id`, `path`. |
 | [`LiveListener`](src/live.ts#L55) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |

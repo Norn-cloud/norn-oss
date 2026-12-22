@@ -53,7 +53,7 @@ function opsBetween(before: readonly Row[], after: readonly Row[]): string {
 }
 
 const step = Arbitrary.all({
-  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten", "ask", "askLost"]),
+  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten", "silent", "check", "ask", "askLost"]),
   packed: literals([true, false]),
   rows: Arbitrary.map(Arbitrary.array(Arbitrary.all({ id: literals(["a", "b", "c", "d", "e"]), amount: between(0, 9) }), { maxLength: 8 }),
     rows => rows.filter((row, index) => rows.findIndex(first => first.id === row.id) === index)),
@@ -116,16 +116,30 @@ test("a screen that follows changes holds exactly what the server holds, once an
         if (action === "ask") catchUp()
         continue
       }
-      if (action === "drop" || action === "forgotten") {
+      if (action === "check") {
         yield* settle()
-        sockets.at(-1)!.emit("close", { code: 1006 })
+        const held = sockets.length
+        client.check()
+        catchUp()
+        timers.splice(0).forEach(run => run())
+        yield* settle()
+        assert.equal(sockets.length, held)
+        continue
+      }
+      if (action === "drop" || action === "forgotten" || action === "silent") {
+        yield* settle()
+        if (action === "silent") {
+          client.check()
+          timers.splice(0).forEach(run => run())
+          assert.equal(sockets.at(-1)!.closed, 4000)
+        } else sockets.at(-1)!.emit("close", { code: 1006 })
         timers.splice(0).forEach(run => run())
         yield* settle()
         rows = next
         version += 1
         sockets.at(-1)!.emit("open")
         assert.equal(asked().since, `d${from}`)
-        deliver(action === "drop" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
+        deliver(action !== "forgotten" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
         catchUpAll()
       } else {
         rows = next

@@ -105,7 +105,29 @@ export const LIVE_UNAVAILABLE: LiveRefusal = { code: "live.unavailable", message
 const OPEN = 1
 const MAX_MESSAGE = 4096
 const SILENT_MS = 30_000
+const CHECK_MS = 5_000
+const QUIET_MS = 12_000
 const utf8 = new TextEncoder()
+
+interface Signals {
+  addEventListener(type: string, listener: () => void, options?: { readonly passive: boolean; readonly capture: boolean }): void
+  removeEventListener(type: string, listener: () => void, options?: { readonly capture: boolean }): void
+}
+
+function pageSignals(): readonly (readonly [Signals, string, boolean])[] {
+  const page = globalThis as { readonly document?: Signals; readonly navigator?: { readonly connection?: Partial<Signals> } } & Partial<Signals>
+  if (page.document === undefined || page.addEventListener === undefined) return []
+  const target = page as Signals
+  const network = page.navigator?.connection
+  return [
+    [page.document, "visibilitychange", true],
+    [target, "online", true],
+    [target, "offline", true],
+    ...network?.addEventListener === undefined ? [] : [[network as Signals, "change", true] as const],
+    [target, "pointerdown", false],
+    [target, "keydown", false],
+  ]
+}
 const isFrame = (frame: ExactJson | undefined): frame is { readonly [key: string]: ExactJson } => typeof frame === "object" && frame !== null && !Array.isArray(frame)
 
 const sortedFields = (fields: readonly string[] | undefined) => fields === undefined ? undefined : [...new Set(fields)].sort()
@@ -131,9 +153,12 @@ export class LiveClient {
   #timer: unknown = null
   #watch: unknown = null
   #heard = 0
+  #sequence = 0
   #point: LivePoint | undefined
   #access: LiveAccess | undefined
   #reading: Promise<void> | null = null
+  #checking: SocketLike | null = null
+  #unhook: (() => void) | null = null
   readonly #waiting = new Map<string, (caughtUp: boolean) => void>()
 
   constructor(options: LiveOptions) {
@@ -173,6 +198,40 @@ export class LiveClient {
       this.#waiting.set(id, resolve)
       if (open) this.#send({ type: "catchUp", id })
     })
+  }
+
+  check(): void {
+    if (this.#entries.size === 0) return
+    if (this.#state === "unavailable") return this.retry()
+    const socket = this.#socket
+    if (socket === null) {
+      if (this.#timer === null || this.#pending) return
+      this.#stopTimer()
+      return this.#ensure()
+    }
+    if (this.#state !== "open" || !this.#speaksChanges() || this.#checking === socket) return
+    this.#checking = socket
+    const asked = this.#sequence
+    this.#send({ type: "catchUp", id: `k${++this.#next}` })
+    this.#later(() => {
+      if (this.#checking === socket) this.#checking = null
+      if (this.#socket !== socket || this.#sequence !== asked) return
+      this.#socket = null
+      socket.close(4000, "silent")
+      this.#lost(1006)
+    }, CHECK_MS)
+  }
+
+  #hook() {
+    if (this.#unhook !== null) return
+    const signals = pageSignals().map(([target, type, always]) => {
+      const listener = () => {
+        if (always || Date.now() - this.#heard > QUIET_MS) this.check()
+      }
+      target.addEventListener(type, listener, { passive: true, capture: true })
+      return () => target.removeEventListener(type, listener, { capture: true })
+    })
+    this.#unhook = () => { for (const release of signals) release() }
   }
 
   #stopWaiting() {
@@ -246,6 +305,8 @@ export class LiveClient {
     this.#forgetSnapshots()
     for (const entry of this.#entries.values()) entry.held = undefined
     this.#stopWaiting()
+    this.#unhook?.()
+    this.#unhook = null
     this.#setState("idle")
   }
 
@@ -342,6 +403,7 @@ export class LiveClient {
     if (this.#socket !== null || this.#pending || this.#entries.size === 0 || this.#state === "unavailable") return
     const generation = this.#generation
     this.#pending = true
+    this.#hook()
     this.#setState("connecting")
     const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, [LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL]) as unknown as SocketLike)
     void Promise.resolve(this.#options.url()).then(url => generation === this.#generation ? connect(url) : undefined).then(
@@ -376,6 +438,7 @@ export class LiveClient {
         this.#failures = 0
         this.#authRetries = 0
         this.#heard = Date.now()
+        this.#sequence += 1
       }
     })
     socket.addEventListener("message", (event) => {

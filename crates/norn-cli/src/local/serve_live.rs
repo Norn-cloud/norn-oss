@@ -20,6 +20,7 @@ use serde::Deserialize;
 
 use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
+use super::serve::contained;
 
 const COMPRESS_FROM: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
@@ -361,18 +362,36 @@ pub(super) fn serve_live_socket(
         let _hangup = Hangup(ending);
         let reader = std::thread::Builder::new()
             .name("norn-live-read".to_owned())
-            .spawn_scoped(scope, move || read_frames(&mut conn, stop, &mailbox));
-        if reader.is_ok() {
+            .spawn_scoped(scope, move || {
+                let read = contained("reading a live connection", || {
+                    read_frames(&mut conn, stop, &mailbox);
+                });
+                if read.is_none() {
+                    let _delivered = mailbox.deliver(FrameRead::Broken);
+                }
+            });
+        if reader.is_err() {
+            close_broken(&mut stream);
+        } else {
             let mut socket = Socket {
                 runtime,
                 session: LiveSession::new(protocol, caller.actor.clone()),
                 caller,
                 changes: protocol == Some(CHANGES_PROTOCOL),
             };
-            write_answers(&mut socket, &mut stream, &permit.mailbox);
+            let answered = contained("answering a live connection", || {
+                write_answers(&mut socket, &mut stream, &permit.mailbox);
+            });
+            if answered.is_none() {
+                close_broken(&mut stream);
+            }
         }
         drop(permit);
     });
+}
+
+fn close_broken(stream: &mut TcpStream) {
+    let _closed = write_ws_close(stream, 1011, "internal error");
 }
 
 fn read_frames(conn: &mut BufferedStream, stop: &AtomicBool, mailbox: &Mailbox) {
@@ -482,6 +501,10 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 break;
             }
             FrameRead::Eof => break,
+            FrameRead::Broken => {
+                close_broken(stream);
+                break;
+            }
             FrameRead::TimedOut => {
                 let _closed = write_ws_close(stream, 4408, "message not finished in time");
                 break;
@@ -725,6 +748,7 @@ enum FrameRead {
     TimedOut,
     TooLarge,
     ProtocolError,
+    Broken,
     Frame {
         fin: bool,
         opcode: u8,

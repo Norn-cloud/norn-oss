@@ -174,6 +174,16 @@ pub(super) fn log(line: &str) {
     let _written = writeln!(stderr, "{line}");
 }
 
+pub(super) fn contained<T>(part: &str, work: impl FnOnce() -> T) -> Option<T> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    if done.is_err() {
+        log(&format!(
+            "norn serve: {part} stopped unexpectedly, its connection is closed"
+        ));
+    }
+    done.ok()
+}
+
 pub(super) fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(data_dir.join(BACKUPS_DIR))
         .map_err(|err| format!("failed to create `{}`: {err}", data_dir.display()))?;

@@ -17,6 +17,7 @@ use super::http_wire::{
     HttpRequest, HttpResponse, method_not_allowed, read_http_request, write_http_response,
 };
 use super::pack::PackInput;
+use super::serve::{contained, log};
 use super::serve_live::{
     LiveCaller, LiveHub, LiveRuntime, SUBSCRIBE_PATH, complete_handshake, is_websocket_upgrade,
     prepare_upgrade, serve_live_socket, upgrade_required_response,
@@ -196,7 +197,9 @@ pub(super) fn serve_listener(
                         let Some((stream, deadline)) = next else {
                             break;
                         };
-                        let _handled = handle_connection_by_deadline(stream, &ctx, deadline);
+                        let _handled = contained("answering a request", || {
+                            handle_connection_by_deadline(stream, &ctx, deadline)
+                        });
                     }
                 })
                 .is_ok()
@@ -299,7 +302,7 @@ fn handle_live_upgrade(
     let live_clock = ctx.live_clock;
     let live_auth = ctx.hooks.live_auth;
     let query = request.query.clone();
-    let _spawned = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("norn-live-ws".to_owned())
         .spawn_scoped(ctx.scope, move || {
             let authenticate = |token: &str| {
@@ -322,6 +325,11 @@ fn handle_live_upgrade(
             };
             serve_live_socket(&runtime, stream, initial_bytes, (caller, protocol), permit);
         });
+    if let Err(err) = spawned {
+        log(&format!(
+            "norn serve: no worker for a live connection, it is closed: {err}"
+        ));
+    }
     Ok(())
 }
 
