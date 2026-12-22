@@ -11,6 +11,7 @@ const placed = ({ object, row }: Row) => object + "/" + row.key
 
 export function limitHistory(sources: (project: Blueprint) => SourceModule[]) {
   const bySource = new Map<string, Row[]>(), series = new Map<string, ValueLimit>()
+  let start: ValueLimit["start"] = "installed"
   function rowsOf(project: Blueprint): Row[] {
     const key = (project.modules ?? []).map(module => module.digest).join(" ")
     let written = bySource.get(key)
@@ -20,22 +21,23 @@ export function limitHistory(sources: (project: Blueprint) => SourceModule[]) {
   }
   function add({ revision, author, at, blueprint }: Release) {
     let rows: Row[]
-    try { rows = rowsOf(blueprint) } catch { series.clear(); return }
+    try { rows = rowsOf(blueprint) } catch { series.clear(); start = "unread"; return }
     const found = new Map<string, Omit<ValueLimit, "versions"> & { most: string | null }>()
     for (const { object, row } of rows) {
       const [part, ...others] = row.parts
       if (row.off || !part || others.length || part.other || part.operator !== "gt") continue
       for (const name of row.on.split("+")) {
         const action = object.split(".")[0] + "." + name, key = JSON.stringify([object, part.field, action])
-        found.set(key, { object, field: part.field, action, rule: row.label, most: found.has(key) ? null : part.value })
+        found.set(key, { object, field: part.field, action, start, most: found.has(key) ? null : part.value })
       }
     }
     for (const key of new Set([...series.keys(), ...found.keys()])) {
       const now = found.get(key), before = series.get(key), most = now ? now.most : ""
       if (before && before.versions.at(-1)!.most === most) continue
       const { most: _, ...named } = now ?? { ...before!, most: "" }
-      series.set(key, { ...named, versions: [...before?.versions ?? [], { release: revision, at, by: author, most }] })
+      series.set(key, { ...named, start: before?.start ?? start, versions: [...before?.versions ?? [], { release: revision, at, by: author, most }] })
     }
+    start = "added"
   }
   return { add, all: (): readonly ValueLimit[] => [...series.values()] }
 }

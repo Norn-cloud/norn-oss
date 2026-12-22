@@ -1,4 +1,4 @@
-import { noLimit, type LimitCheck } from "./value-limit.ts"
+import type { LimitLine } from "./value-limit.ts"
 
 export type AsOf = { commit: number; at: string } | null
 
@@ -33,7 +33,7 @@ export type ValueOrigin = {
   trueAt: Known
   learnedAt: Known
   method: { state: KnownState; kind: OriginMethod; name: string; version: string; steps: OriginStep[] }
-  limit: LimitCheck
+  limits: LimitLine[]
   inputs: Section<OriginInput>
   sources: Section<OriginSource>
   changes: Section<OriginChange>
@@ -77,6 +77,6 @@ export function valueRef(raw: unknown): ValueRef {
 
 export function unavailableOrigin(): ValueOrigin {
   return { available: false, label: "", subject: "", value: known("unavailable"), trueAt: known("unavailable"), learnedAt: known("unavailable"),
-    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, limit: noLimit(), inputs: section("unavailable"),
+    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, limits: [], inputs: section("unavailable"),
     sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" }, technical: [] }
 }

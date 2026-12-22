@@ -1,12 +1,12 @@
 import { installedCatalog } from "./installed-views.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize } from "./record-model.ts"
+import { formatNumber, humanize, localInstant } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
 import { appSteps, type VersionStep } from "./record-versions.ts"
-import { limitAt, noLimit } from "./value-limit.ts"
+import { limitLines } from "./value-limit.ts"
 import { addsUp, followsRule, leaves, unchanged } from "./rule-limits.ts"
 import { cellText } from "./work-generated.ts"
 import { currencyDigits, isCurrency, moneyTotals, type CellRow, type Fact, type WorkAdapter, type WorkItem, type WorkList } from "./work-items.ts"
@@ -114,10 +114,10 @@ function actionUse(object: GeneratedObject, action: GeneratedAction, field: stri
   if (!own.size) return ""
   const at = (place: { binding: string; property: string } | null | undefined) => !!place && own.has(place.binding) && place.property === field
   if (action.needs.some(need => at(need) || at(need.other)) || action.separation.includes(field) ||
+      action.limits.some(limit => [...leaves(limit.value), ...leaves(limit.bound)].some(leaf => "binding" in leaf && at(leaf))) ||
       (object.lifecycle?.property === field && object.lifecycle.transitions.some(move => action.id.endsWith("." + move.action)))) return "checks"
   if (action.parts.some(part => at(part.from)) || action.input.some(input => at(input.follow) || at(input.money) ||
       (input.choice?.type === object.type && input.choice.property === field)) ||
-      action.limits.some(limit => [...leaves(limit.value), ...leaves(limit.bound)].some(leaf => "binding" in leaf && at(leaf))) ||
       action.saved.some(item => !unchanged(item) && item.sum && leaves(item.sum).some(leaf => "binding" in leaf && at(leaf)))) return "reads"
   return action.saved.some(item => at(item) && !unchanged(item)) ? "changes" : ""
 }
@@ -226,7 +226,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const held = heldValue(object, item, row, field, locale)
   if (!held) return unavailableOrigin()
   const { stored } = held
-  const at = (ms: number) => displayText("instant", new Date(ms).toISOString(), [], locale)
+  const at = (ms: number) => localInstant(new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, -1), locale)
   const guarded = item.guarded ?? !!object?.fields.some(entry => entry.marking)
   const hidden = held.value.state === "hidden"
   const { history, state } = hidden ? { history: undefined, state: "hidden" as const } : await recordChanges(work, type, item, guarded)
@@ -270,7 +270,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
-    limit: latest && !from && !hidden && value.state === "shown" ? limitAt(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : noLimit(),
+    limits: latest && !from && !hidden && value.state === "shown" ? limitLines(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : [],
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
@@ -312,7 +312,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     available: true, label: metric.label, subject: work.page.title, value: partial || ref.asOf ? known("unavailable") : shown(metric.value),
     trueAt: proven ? { state: "shown", text: "" } : known("unavailable"), learnedAt: known("not-recorded"),
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
-    limit: noLimit(),
+    limits: [],
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
     technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],
