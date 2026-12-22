@@ -1,6 +1,6 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
-import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type WorkClaims } from "./work-identity.ts"
+import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -84,7 +84,7 @@ export type OperationsHostOptions = {
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): WorkClaims {
+function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): MemberClaims {
   const subject = userSubject(session.user.id)
   return {
     iss: issuer,
@@ -105,7 +105,7 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
 
 function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
   const now = Math.floor(Date.now() / 1000)
-  const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
+  const claims: WorkClaims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
   if (definitions) claims.norn.role = "admin"
   return workToken(privateKey,claims)
 }
