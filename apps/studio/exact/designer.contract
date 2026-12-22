@@ -451,6 +451,13 @@ component Designer
   action backToAction
     goTo(panel.app, "declarations", origin)
     landing = true
+  state moreAsked = false
+  derive moreKeys = panel.starters.length > 0 and displayed.filter(v => v.key == "objectKey").length > 0 ? ["space", "mark", "objectName", "objectKey", "firstField", "id"] : []
+  derive moreFields = displayed.filter(v => moreKeys.includes(v.key) and placeAsked(v, panel.terms, inputText(values, "place"), inputText(values, "app")))
+  derive moreFirst = match first(moreFields) { case some(field) => field.key, case none => "" }
+  derive moreOpen = moreAsked or moreFields.filter(v => v.hint.startsWith("! ")).length > 0
+  action toggleMore
+    moreAsked = !moreAsked
   action toggleSettings
     settingsOpen = !settingsOpen
   action openCheck(target: string, area: string, entry: string)
@@ -1080,7 +1087,12 @@ component Designer
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
-                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
+                              if field.key == moreFirst
+                                button id="studio-more" class=StudioLink press=toggleMore aria-expanded=moreOpen testId="studio-more" align-self="flex-start" padding="5px 0"
+                                  image glyph("dropdown") class=IconControl rotate=(moreOpen ? "180deg" : "0deg") aria-hidden=true
+                                  text t("More options") font="type.strong"
+                              if moreOpen or !moreKeys.includes(field.key)
+                                StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
                           row flex-wrap="wrap" gap=9 align-items="center"
                             for ctl in actions.filter(c => !discarding and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
                               button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
@@ -1220,7 +1232,7 @@ component StarterPreview
             text (label == "" ? t("First field") : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             text t("Required text") font="type.meta" color="ink.muted"
       column gap=3
-        text t("Workflow") font="type.strong" padding-bottom=6 role="heading" aria-level=2
+        text t("How it works") font="type.strong" padding-bottom=6 role="heading" aria-level=2
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
             row width=25 height=25 border-radius="radius.search" flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
