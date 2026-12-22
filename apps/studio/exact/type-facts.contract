@@ -50,7 +50,7 @@ component TypeRoles
     roles: TypeRole[]
   view
     ShellCard(title=t("Who can do what"), icon=glyph("people"), meta=`${roles.length}`, tid="type-roles", grow=1)
-      FactBody
+      FactBody()
         for role in roles key=role.id
           column class=Line gap=2 padding="8px 0" testId=`type-role-${role.id}`
             text role.label font="type.strong" overflow-wrap="anywhere"
@@ -66,7 +66,7 @@ component TypeStages
     moves: TypeMove[]
   view
     ShellCard(title=t("Stages"), icon=glyph("layers"), meta=`${stages.length}`, tid="type-stages", grow=1)
-      FactBody
+      FactBody()
         row gap=12 flex-wrap="wrap" padding="4px 0 8px"
           for stage in stages key=stage.id
             StatusPill(label=(stage.step == "first" ? stage.label + " · " + t("first") : stage.step == "last" ? stage.label + " · " + t("last") : stage.label), tone=(stage.step == "last" ? "emerald" : "indigo"), tid=`type-stage-${stage.id}`)
@@ -85,7 +85,7 @@ component TypeRules
     whole = !whole
   view
     ShellCard(title=t("Rules"), icon=glyph("checkmark"), meta=`${rules.length}`, tid="type-rules", grow=1)
-      FactBody
+      FactBody()
         for rule in (whole ? rules : rules.slice(0, 6)) key=rule.id
           column class=Line gap=2 padding="8px 0" testId=`type-rule-${rule.id}`
             text (rule.person == "" ? rule.label : t("Not by the same person as:") + " " + rule.person) font="type.row" overflow-wrap="anywhere"

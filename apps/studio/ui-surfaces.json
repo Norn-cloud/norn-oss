@@ -540,15 +540,18 @@
   ],
   "exact/type-facts.contract#TypeRoles": [
    "exact/registry.contract#ShellCard",
+   "exact/type-facts.contract#FactBody",
    "exact/type-facts.contract#FactNote"
   ],
   "exact/type-facts.contract#TypeStages": [
    "exact/registry.contract#ShellCard",
    "exact/registry.contract#StatusPill",
+   "exact/type-facts.contract#FactBody",
    "exact/type-facts.contract#FactNote"
   ],
   "exact/type-facts.contract#TypeRules": [
    "exact/registry.contract#ShellCard",
+   "exact/type-facts.contract#FactBody",
    "exact/type-facts.contract#FactNote"
   ],
   "exact/type-facts.contract#InstalledFacts": [
@@ -2816,7 +2819,7 @@
   "exact/studio-navigation.ts": "c2eb88dfb51b1890b780c7705c1d37536cf8410c8bcba8f5971743c4bdf8d351",
   "exact/studio-schema.ts": "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7",
   "exact/studio-view.ts": "5e5522455e145f963d3e8a3119853dfa0ffcc4cfd546aa016c450d3a0c40e46d",
-  "exact/type-facts.contract": "601cf3cb10c94dd161342ca7f26c3e49d2efd73434e26de6234dd9d062c61512",
+  "exact/type-facts.contract": "da78c1256662b4b1675afd29792792def12ec6f508fde4d00e134bd12991f32e",
   "exact/type-facts.ts": "d88639899fb5d0084cfd488ad064c3dde1257b38744cd0148b3b03777cfb228a",
   "exact/view-chart.contract": "f6efd6039201acee6d6b36c9d58f0300fe3548f850e6d712a11d80c1c42bc44d",
   "exact/view-coverage.ts": "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2",
