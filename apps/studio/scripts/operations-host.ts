@@ -8,7 +8,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
@@ -212,6 +212,14 @@ function forwardHeaders(request: Request) {
   return headers
 }
 
+const iconsWarned=new Set<string>()
+export function warnIcons(file:string,applet:unknown) {
+  const icons=unknownIcons(applet)
+  if (!icons.length || iconsWarned.has(file)) return
+  iconsWarned.add(file)
+  console.warn(`${file}: these icon names are not known, so a default icon is shown: ${icons.join(", ")}`)
+}
+
 export async function runOperationsHost(options: OperationsHostOptions) {
   const host = options.host ?? "127.0.0.1"
   const port = options.port ?? 8791
@@ -280,7 +288,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     for (const file of found) {
       const raw=await readFile(file,"utf8").catch(() => null)
       if (raw===null) continue
-      try { specs.push(appletSpec(JSON.parse(raw),artifacts)) }
+      try {
+        const parsed:unknown=JSON.parse(raw)
+        specs.push(appletSpec(parsed,artifacts))
+        warnIcons(file,parsed)
+      }
       catch (cause) {
         const refused=Error(file+": "+(cause instanceof Error ? cause.message : "is not a valid applet"),{cause})
         console.error(refused.message)

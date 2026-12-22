@@ -4,7 +4,7 @@ import { Schema } from "effect"
 import ts from "typescript"
 import { appletSpec } from "../exact/generated-model.ts"
 import type { OperationsHostOptions } from "./operations-host.ts"
-import { runOperationsHost } from "./operations-host.ts"
+import { runOperationsHost, warnIcons } from "./operations-host.ts"
 
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/))
 const Label = Schema.String.check(Schema.isPattern(/^\S(?:[^\r\n]{0,78}\S)?$/))
@@ -57,7 +57,11 @@ export function readWorkspace(path: string): WorkspaceFolder {
     sourcePaths[namespace] = file
   }
   for (const file of folders.map(folder => join(folder, "applet.json")).filter(file => existsSync(file))) {
-    try { appletSpec(JSON.parse(readFileSync(file, "utf8"))) }
+    try {
+      const raw: unknown = JSON.parse(readFileSync(file, "utf8"))
+      appletSpec(raw)
+      warnIcons(file, raw)
+    }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
   return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {} }
