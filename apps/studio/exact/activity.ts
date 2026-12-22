@@ -9,15 +9,15 @@ export type ActivityQuery = { type: string; id: string; person: string; action: 
 export type FieldChange = { property: string; masked: boolean; before: unknown; after: unknown }
 export type Call = { action: string; actor: string }
 export type RecordChange = {
-  version: number; commit: number; at: number; kind: "created" | "changed"; attribution: "recorded" | "none" | "unclear"
+  commit: number; at: number; kind: "created" | "changed"; attribution: "recorded" | "none" | "unclear"
   calls: Call[]; fields: FieldChange[]
 }
 export type ActivityEntry = { type: string; id: string; day: string; partial: boolean; changed: string[]; change: RecordChange | null }
-export type RefusedAttempt = { type: string; id: string; action: string; actor: string; code: string; first: number; last: number; count: number }
+export type RefusedAttempt = { type: string; id: string; action: string; actor: string; reason: string; first: number; last: number; count: number }
 export type ActivityLine = { id: string; label: string; before: string; after: string; state: "set" | "changed" | "opaque" | "protected" }
 export type ActivityRow = {
   id: string; kind: string; sentence: string; subject: string; by: string; action: string; initials: string; doubt: string; time: string
-  partial: boolean; code: string; needs: string; count: number; outcome: string; names: string; label: string; before: string; after: string; fields: number
+  partial: boolean; reason: string; needs: string; count: number; outcome: string; names: string; label: string; before: string; after: string; fields: number
 }
 export type ActivityDay = { id: string; near: string; label: string; rows: ActivityRow[] }
 export type ActivityChoice = { id: string; label: string; note: string }
@@ -53,7 +53,7 @@ const nearDay = (day: string, now: number) => day === localDay(now) ? "today" : 
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
 
 function readChange(value: unknown, exact: (path: string, value: unknown) => unknown): RecordChange {
-  if (!record(value) || !count(value.version) || value.version < 1 || !count(value.commit) || !count(value.at) || value.at > 8640000000000000 ||
+  if (!record(value) || !count(value.commit) || !count(value.at) || value.at > 8640000000000000 ||
       (value.kind !== "created" && value.kind !== "changed") || !Array.isArray(value.fields) ||
       (value.attribution !== "recorded" && value.attribution !== "none" && value.attribution !== "unclear") ||
       !Array.isArray(value.actions) || (value.attribution === "recorded") !== value.actions.length > 0)
@@ -67,7 +67,7 @@ function readChange(value: unknown, exact: (path: string, value: unknown) => unk
     if (!record(call) || !words(call.actionId) || !words(call.actor)) throw Error("Invalid change")
     return { action: call.actionId, actor: call.actor }
   })
-  return { version: value.version, commit: value.commit, at: value.at, kind: value.kind, attribution: value.attribution, calls, fields }
+  return { commit: value.commit, at: value.at, kind: value.kind, attribution: value.attribution, calls, fields }
 }
 
 export function readActivity(source: string, query: Pick<ActivityQuery, "type" | "id" | "person" | "action">) {
@@ -92,6 +92,8 @@ export function readActivity(source: string, query: Pick<ActivityQuery, "type" |
   return { entries, next: document.nextCursor ?? "" }
 }
 
+const reasons = new Set<unknown>(["not_allowed", "rule_not_met", "limit_exceeded", "invalid_request"])
+
 export function readRefused(source: string, person = "") {
   const { document } = readDocument<unknown>(source, "live")
   if (!record(document) || !Array.isArray(document.entries) || document.entries.length > pageLimit || (document.current !== undefined && !Array.isArray(document.current)) ||
@@ -100,9 +102,9 @@ export function readRefused(source: string, person = "") {
     if (!record(entry)) throw Error("Invalid attempts")
     if (entry.kind !== "refused") return []
     if (!words(entry.actor) || (person && entry.actor !== person) || !count(entry.first) || !count(entry.last) || entry.last < entry.first || entry.last > 8640000000000000 ||
-        !count(entry.count) || entry.count < 1 || !(words(entry.code) || entry.code === undefined)) throw Error("Invalid attempts")
+        !count(entry.count) || entry.count < 1 || !(reasons.has(entry.reason) || entry.reason === undefined) || entry.partial !== (entry.reason === undefined)) throw Error("Invalid attempts")
     return words(entry.actionId) && words(entry.objectType) && words(entry.id)
-      ? [{ type: entry.objectType, id: entry.id, action: entry.actionId, actor: entry.actor, code: entry.code ?? "", first: entry.first, last: entry.last, count: entry.count }] : []
+      ? [{ type: entry.objectType, id: entry.id, action: entry.actionId, actor: entry.actor, reason: (entry.reason ?? "") as string, first: entry.first, last: entry.last, count: entry.count }] : []
   })
   return { entries, next: document.nextCursor ?? "" }
 }
@@ -115,9 +117,10 @@ const moneyField = (field: GeneratedField | undefined) => {
 export function currencyAt(entries: readonly ActivityEntry[], entry: ActivityEntry, property: string, held: unknown): string {
   const own = entry.change?.fields.find(field => field.property === property)
   if (own) return isCurrency(own.before) && own.before !== own.after ? "" : isCurrency(own.after) ? own.after : ""
-  const later = entries.filter(other => other.type === entry.type && other.id === entry.id && other.change && other.change.version > entry.change!.version)
-    .sort((a, b) => a.change!.version - b.change!.version)
-    .flatMap(other => other.change!.fields.filter(field => field.property === property))[0]
+  const chain = entries.filter(other => other.type === entry.type && other.id === entry.id && other.change)
+  const place = chain.includes(entry) ? chain.indexOf(entry) : chain.findIndex(other => JSON.stringify(other.change) === JSON.stringify(entry.change))
+  if (place < 0) return ""
+  const later = chain.slice(0, place).reverse().flatMap(other => other.change!.fields.filter(field => field.property === property))[0]
   const code = later ? later.before : held
   return isCurrency(code) ? code : ""
 }
@@ -171,12 +174,12 @@ function remembered(pin: string, found: readonly string[]) {
 
 const failures: Readonly<Record<number, string>> = { 403: "denied", 409: "moved", 413: "wide" }
 
-async function collect(request: Send, query: Pick<ActivityQuery, "type" | "id" | "person" | "action" | "pages">, from?: number, to?: number) {
+async function collect(request: Send, query: Pick<ActivityQuery, "type" | "id" | "person" | "action" | "pages">, from?: number, to?: number, size = pageLimit) {
   const entries: ActivityEntry[] = [], cursors = new Set<string>()
   const wanted = Math.min(pageMaximum, Math.max(1, Math.trunc(query.pages)))
   let cursor = ""
   for (let page = 0; page < wanted; page++) {
-    const params = new URLSearchParams({ limit: String(pageLimit) })
+    const params = new URLSearchParams({ limit: String(size) })
     for (const [key, value] of [["objectType", query.type], ["id", query.id], ["actor", query.person], ["actionId", query.action], ["cursor", cursor]] as const)
       if (value) params.set(key, value)
     if (from !== undefined) params.set("from", String(from))
@@ -208,33 +211,35 @@ async function heldValues(request: Send, entries: readonly ActivityEntry[], obje
     const response = await request("/v1/objects/" + encodeURIComponent(entry.type) + "/" + encodeURIComponent(entry.id), {}).catch(() => null)
     if (!response?.ok) return
     const row: unknown = await response.json().catch(() => null)
-    if (record(row) && row.objectType === entry.type && row.id === entry.id && row.version === entry.change!.version && record(row.values)) held.set(key, row.values)
+    const latest = await collect(request, { type: entry.type, id: entry.id, person: "", action: "", pages: 1 }, undefined, undefined, 1).catch(() => none)
+    if (record(row) && row.objectType === entry.type && row.id === entry.id && latest.entries[0]?.change?.commit === entry.change!.commit && record(row.values)) held.set(key, row.values)
   }))
   return held
 }
 
-async function attempts(request: Send, person: string, from: number | undefined, to: number | undefined, pages: number) {
-  const entries: RefusedAttempt[] = [], cursors = new Set<string>()
+async function attempts(send: Send, active: Active, person: string, from: number | undefined, to: number | undefined, pages: number) {
+  const entries: RefusedAttempt[] = [], cursors = new Set<string>(), duties: [string, string[]][] = [], request = hostRequest(send, active)
   let cursor = ""
   for (let page = 0; page < pages; page++) {
     const params = new URLSearchParams({ limit: String(pageLimit) })
     for (const [key, value] of [["actor", person], ["from", from], ["to", to], ["cursor", cursor]] as const) if (value !== undefined && value !== "") params.set(key, String(value))
     const response = await request("/v1/activity/refused?" + params, {})
-    if (!response.ok) return { entries, more: false, stopped: failures[response.status] ?? "unavailable" }
+    if (!response.ok) return { entries, duties, more: false, stopped: failures[response.status] ?? "unavailable" }
     const read = readRefused(await response.text(), person)
     entries.push(...read.entries)
-    if (!read.next) return { entries, more: false, stopped: "" }
+    if (read.entries.some(item => item.reason === "not_allowed")) duties.push(...await missingDuties(send, active, params))
+    if (!read.next) return { entries, duties, more: false, stopped: "" }
     if (cursors.has(read.next)) throw Error("Repeated attempts page")
     cursors.add(read.next)
     cursor = read.next
   }
-  return { entries, more: true, stopped: "" }
+  return { entries, duties, more: true, stopped: "" }
 }
 
 const base64 = (parts: readonly string[]) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(parts)))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
 const changeKey = (change: RecordChange) => "c" + change.at + "-" + change.commit
 const hiddenKey = (entry: ActivityEntry) => "h" + base64([entry.type, entry.id, entry.day])
-const refusedKey = (item: RefusedAttempt) => "r" + base64([item.actor, item.action, item.type, item.id, item.code, String(item.first)])
+const refusedKey = (item: RefusedAttempt) => "r" + base64([item.actor, item.action, item.type, item.id, item.reason, String(item.first)])
 
 export function readKey(key: string): { kind: "change"; at: number; commit: number } | { kind: "hidden" | "refused"; parts: string[] } | null {
   const change = /^c(\d{1,16})-(\d{1,16})$/.exec(key)
@@ -304,7 +309,7 @@ function leading(known: Known, written: readonly Written[]): Written {
   return written.map(item => ({ item, rank: rank(item) })).sort((a, b) => a.rank[0]! - b.rank[0]! || a.rank[1]! - b.rank[1]! || a.rank[2]! - b.rank[2]!)[0]!.item
 }
 
-const blank: ActivityRow = { id: "", kind: "", sentence: "", subject: "", by: "", action: "", initials: "", doubt: "", time: "", partial: false, code: "", needs: "", count: 0, outcome: "", names: "", label: "", before: "", after: "", fields: 0 }
+const blank: ActivityRow = { id: "", kind: "", sentence: "", subject: "", by: "", action: "", initials: "", doubt: "", time: "", partial: false, reason: "", needs: "", count: 0, outcome: "", names: "", label: "", before: "", after: "", fields: 0 }
 
 function changeRow(known: Known, written: readonly Written[]): ActivityRow {
   const { entry, lines } = leading(known, written), change = entry.change
@@ -323,29 +328,25 @@ function changeRow(known: Known, written: readonly Written[]): ActivityRow {
 function refusedRow(known: Known, item: RefusedAttempt): ActivityRow {
   const by = personName(known, item.actor), action = actionName(known, item.action)
   return { ...blank, id: refusedKey(item), kind: "refused", sentence: (english(known) ? action[0]!.toLowerCase() + action.slice(1) : action) + " " + item.id,
-    subject: item.id, by, action, initials: recordInitials(by), time: clock(item.last), code: item.code, needs: known.duties.get(dutyKey(item.action, item.actor)) ?? "", count: item.count }
+    subject: item.id, by, action, initials: recordInitials(by), time: clock(item.last), reason: item.reason, needs: known.duties.get(dutyKey(item.action, item.actor)) ?? "", count: item.count }
 }
 
-const notAllowed = new Set(["action.permission_denied", "authz.denied"])
-
-async function context(send: Send, active: Active, entries: readonly ActivityEntry[], refused: readonly RefusedAttempt[], more: { type: string; action: string; people: readonly string[] }, locale: string) {
+async function context(send: Send, active: Active, entries: readonly ActivityEntry[], refused: readonly RefusedAttempt[], more: { type: string; action: string; people: readonly string[]; duties?: readonly [string, string[]][] }, locale: string) {
   const { pages, kept } = targets(active), book = nameBook(send, active)
   const types = [more.type, more.action, ...entries.map(entry => entry.type), ...refused.map(item => item.type)].filter(Boolean)
   const model = await labelledModel(send, active, [...new Set(types.map(name => name.split(".")[0]!))], locale).catch(() => null)
   await book.resolve([...more.people, ...refused.map(item => item.actor), ...entries.flatMap(entry => entry.change?.calls.map(call => call.actor) ?? []),
     ...entries.flatMap(entry => entry.change?.fields.flatMap(field => [field.before, field.after]) ?? [])])
-  const denied = refused.filter(item => notAllowed.has(item.code))
-  const missing = denied.length ? await missingDuties(send, active, denied) : new Map<string, string[]>()
   const shared = new Set([...book.names.values()].filter((name, at, all) => all.indexOf(name) !== at))
   const known: Known = { objects: new Map((model?.objects ?? []).map(object => [object.type, object])), actions: new Map((model?.actions ?? []).map(action => [action.id, action])), named: new Map((model?.named ?? []).map(action => [action.id, action])),
-    duties: new Map([...missing].map(([key, roles]) => [key, roles.map(role => active.say(humanize(role))).join(" / ")])),
+    duties: new Map((more.duties ?? []).map(([key, roles]) => [key, roles.map(role => active.say(humanize(role))).join(" / ")])),
     names: new Map([...book.names].map(([id, name]) => [id, shared.has(name) ? name + " · " + plainName(id) : name])), pages, kept, locale,
     now: active.clock ? Date.parse(active.clock.asOf) : Date.now() }
   return { model, known }
 }
 
 const empty = { days: [], more: false, stopped: "", refusals: false, objects: [], actions: [], people: [] }
-const none = { entries: [], more: false, stopped: "" }
+const none = { entries: [], duties: [], more: false, stopped: "" }
 
 export async function loadActivity(send: Send, adapters: readonly WorkAdapter[], pin: string, query: ActivityQuery): Promise<ActivityFeed> {
   const active = await currentWork(send, adapters, pin, { locale: query.locale })
@@ -360,12 +361,12 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   const entries = read.entries.filter(entry => opened === undefined || (entry.change ? entry.change.at >= opened : entry.day >= localDay(opened)))
   const oldest = read.more || read.stopped ? entries.at(-1) : undefined
   const reach = oldest ? oldest.change?.at ?? Date.parse(oldest.day) : opened
-  const tried = asked ? await attempts(request, query.person, reach, undefined, query.result === "refused" ? Math.min(refusedPages, query.pages) : refusedPages) : none
+  const tried = asked ? await attempts(send, active, query.person, reach, undefined, query.result === "refused" ? Math.min(refusedPages, query.pages) : refusedPages) : none
   const refused = tried.entries.filter(item => (!type || item.type === type) && (!query.id || item.id === query.id) && (!query.action || item.action === query.action))
   const more = query.result === "refused" ? tried.more && query.pages < refusedPages : read.more
   const stopped = query.result === "refused" ? tried.stopped || (tried.more && !more ? "pages" : "") : read.stopped || (tried.more ? "pages" : "")
   const people = remembered(pin, [...entries.flatMap(entry => entry.change?.calls.map(call => call.actor) ?? []), ...refused.map(item => item.actor), ...query.person ? [query.person] : []])
-  const { model, known } = await context(send, active, entries, refused, { type, action: query.action, people }, query.locale)
+  const { model, known } = await context(send, active, entries, refused, { type, action: query.action, people, duties: tried.duties }, query.locale)
   const complete = !query.person && !query.action
   const held = complete ? await heldValues(request, entries, known.objects) : new Map<string, Record<string, unknown>>()
   await currentWork(send, adapters, pin)
@@ -405,10 +406,10 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
   if (wanted.kind === "refused") {
     if (!active.refusals || !whole) return missing("gone")
     const [actor, , type, , , first] = wanted.parts, start = Number(first)
-    const tried = await attempts(request, actor!, start, (Math.floor(start / 3600000) + 1) * 3600000, refusedPages)
+    const tried = await attempts(send, active, actor!, start, (Math.floor(start / 3600000) + 1) * 3600000, refusedPages)
     const item = tried.entries.find(entry => refusedKey(entry) === key)
     if (!item) return missing(tried.stopped || "gone")
-    const { known } = await context(send, active, [], [item], { type: type!, action: item.action, people: [item.actor] }, locale)
+    const { known } = await context(send, active, [], [item], { type: type!, action: item.action, people: [item.actor], duties: tried.duties }, locale)
     await currentWork(send, adapters, pin)
     return { ...missing("ready"), row: refusedRow(known, item), ...dated(known, item.last), until: item.count > 1 ? exactTime(item.first) : "", calls: [person(known, item, 0)],
       records: [{ id: item.type + "/" + item.id, object: objectName(known, item.type), record: item.id, page: known.pages.get(item.type) ?? "", kind: "refused", partial: false, names: "", lines: [] }] }

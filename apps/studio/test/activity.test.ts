@@ -8,7 +8,7 @@ import { listsActivity, listsRefusals } from "../scripts/work-reveals.ts"
 
 const day = 86400000
 const all = { type: "", id: "", person: "", action: "" }
-const change = (version: number, fields: unknown[], more = {}) => ({ version, commit: version + 10, at: 5 * day + version, definitionsVersion: 1,
+const change = (version: number, fields: unknown[], more = {}) => ({ commit: version + 10, at: 5 * day + version, definitionsVersion: 1,
   kind: version === 1 ? "created" : "changed", attribution: "recorded", actions: [{ actionId: "shop.approve", actor: "user:kim" }], fields, ...more })
 const row = (value: unknown, more = {}) => ({ objectType: "shop.Order", id: "O-1", day: "1970-01-06", partial: false, changedProperties: ["amount"], change: value, ...more })
 const hidden = { objectType: "shop.Order", id: "O-1", day: "1970-01-03", partial: true, changedProperties: ["amount"] }
@@ -105,7 +105,7 @@ test("one step is one row that names everyone who took part", async () => {
   expect(rest).toHaveLength(1)
 })
 
-const attempt = { kind: "refused", actor: "user:sam", actionId: "shop.close", objectType: "shop.Order", id: "O-1", code: "action.permission_denied", first: 5 * day + 1, last: 5 * day + 9, count: 2 }
+const attempt = { kind: "refused", actor: "user:sam", actionId: "shop.close", objectType: "shop.Order", id: "O-1", reason: "not_allowed", partial: false, first: 5 * day + 1, last: 5 * day + 9, count: 2 }
 const auditor = { ...me, refusals: true }
 
 test("refused attempts appear in order for an auditor only", async () => {
@@ -122,8 +122,8 @@ test("refused attempts appear in order for an auditor only", async () => {
   expect((await plain.load()).refusals).toBe(false)
   expect(plain.tried).toEqual([])
   expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, count: 0 }] }))).toThrow()
-  expect(readRefused(JSON.stringify({ entries: [{ ...attempt, code: undefined }] })).entries[0]!.code).toBe("")
-  expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, code: 7 }] }))).toThrow()
+  expect(readRefused(JSON.stringify({ entries: [{ ...attempt, reason: undefined, partial: true }] })).entries[0]!.reason).toBe("")
+  for (const wrong of [{ reason: "action.permission_denied" }, { reason: undefined }, { partial: true }]) expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, ...wrong }] }))).toThrow()
   expect(readRefused(JSON.stringify({ entries: [{ ...attempt, id: undefined }] })).entries).toEqual([])
 })
 
@@ -161,7 +161,7 @@ test("a record with an outcome shows it", () => {
 test("a refusal names the missing duty only when the workspace gives it", async () => {
   const read = (missing: Response) => cell([], auditor, [new Response(JSON.stringify({ entries: [attempt] }))], missing).load({ result: "refused" })
   const answer = (more = {}) => Response.json({ format: "norn-missing-duties/1", revision: "1", missing: [{ action: "shop.close", actor: "user:sam", roles: ["supervisor"] }], ...more })
-  expect((await read(answer())).days[0]!.rows[0]).toMatchObject({ needs: "Supervisor", code: "action.permission_denied" })
+  expect((await read(answer())).days[0]!.rows[0]).toMatchObject({ needs: "Supervisor", reason: "not_allowed" })
   for (const other of [new Response(null, { status: 403 }), answer({ revision: "2" }), answer({ missing: [] })]) expect((await read(other)).days[0]!.rows[0]!.needs).toBe("")
 })
 

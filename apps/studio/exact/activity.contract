@@ -32,7 +32,7 @@ shape ActivityRow
   doubt: string
   time: string
   partial: bool
-  code: string
+  reason: string
   needs: string
   count: number
   outcome: string
@@ -92,12 +92,12 @@ fn kindWord(kind: string): string = kind == "created" ? t("Created") : kind == "
 fn stepsWord(row: ActivityRow): string = row.count > 1 ? `${row.count} ` + t("actions") : row.action != "" ? row.action : kindWord(row.kind)
 fn rowTitle(row: ActivityRow): string = row.kind == "refused" ? t("{name} tried to {action}", name=row.by, action=row.sentence) : row.sentence != "" ? row.sentence : (row.by == "" ? "" : row.by + " · ") + stepsWord(row) + " · " + row.subject
 fn fieldCount(count: number): string = count == 1 ? t("1 field") : `${count} ` + t("fields")
-fn refusedWhy(code: string, needs: string): string = needs != "" ? t("Needs the {name} role", name=needs) : code == "" ? t("The reason is not shown") : code == "action.permission_denied" or code == "authz.denied" ? t("This person is not allowed to do this") : code.startsWith("action.") or code.startsWith("norn.") ? t("The request was not accepted") : t("A rule stopped it")
+fn refusedWhy(reason: string, needs: string): string = needs != "" ? t("This action needs the {name} role", name=needs) : reason == "not_allowed" ? t("This person is not allowed to do this") : reason == "rule_not_met" ? t("A rule was not met") : reason == "limit_exceeded" ? t("A limit was exceeded") : reason == "invalid_request" ? t("The request was not valid") : t("The reason is not shown")
 fn doubtWord(doubt: string): string = doubt == "unclear" ? t("More than one action wrote this change, so no person is shown.") : t("No action or person was recorded for this change.")
 fn valueWord(value: string): string = value == "" ? t("Not set") : cellWord(value)
 fn arrowWord(dir: string): string = dir == "rtl" ? " ← " : " → "
 fn dayWord(near: string, label: string): string = near == "today" ? t("Today") : near == "yesterday" ? t("Yesterday") : label
-fn rowNote(row: ActivityRow, dir: string): string = row.kind == "refused" ? refusedWhy(row.code, row.needs) + (row.count > 1 ? " · " + `${row.count} ` + t("times") : "") : row.outcome != "" or row.label != "" ? row.outcome + (row.outcome != "" and row.label != "" ? " · " : "") + (row.label == "" ? "" : row.label + ": " + valueWord(row.before) + arrowWord(dir) + valueWord(row.after)) : row.kind == "created" and row.fields > 0 ? t("Created") + " · " + fieldCount(row.fields) : row.names != "" ? t("Changed") + ": " + row.names : kindWord(row.kind)
+fn rowNote(row: ActivityRow, dir: string): string = row.kind == "refused" ? refusedWhy(row.reason, row.needs) + (row.count > 1 ? " · " + `${row.count} ` + t("times") : "") : row.outcome != "" or row.label != "" ? row.outcome + (row.outcome != "" and row.label != "" ? " · " : "") + (row.label == "" ? "" : row.label + ": " + valueWord(row.before) + arrowWord(dir) + valueWord(row.after)) : row.kind == "created" and row.fields > 0 ? t("Created") + " · " + fieldCount(row.fields) : row.names != "" ? t("Changed") + ": " + row.names : kindWord(row.kind)
 fn feedGap(state: string): string = state == "denied" ? t("Your access doesn’t include this activity. Ask a workspace admin if you need it.") : state == "wide" ? t("There are too many changes to check at once. Choose one object or a shorter time.") : t("Couldn’t load activity. Try again.")
 
 component ActivityFact
@@ -256,9 +256,6 @@ component ActivityPane
     retry: action
     openRecord: action
     explain: action
-  state opened = false
-  action toggle
-    opened = !opened
   view
     column width="100%" max-width="48rem" box-sizing="border-box" min-width=0 gap="space.xl" padding="space.xl" testId="activity-detail"
       if detail.state == "gone"
@@ -293,13 +290,7 @@ component ActivityPane
                 text detail.row.action font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             if detail.row.kind == "refused"
               ActivityFact(label=t("Why"))
-                column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
-                  text refusedWhy(detail.row.code, detail.row.needs) font="type.row" overflow-wrap="anywhere"
-                  if detail.row.code != ""
-                    button class=WorkLink press=toggle aria-expanded=opened testId="activity-code"
-                      text t("Details") font="type.meta"
-                    if opened
-                      text detail.row.code font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere"
+                text refusedWhy(detail.row.reason, detail.row.needs) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
               if detail.row.count > 1
                 ActivityFact(label=t("Attempts"))
                   text `${detail.row.count}` font="type.row" flex=1

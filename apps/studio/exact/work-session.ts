@@ -214,18 +214,12 @@ export function hostRequest(send: Send, active: Active): Send {
   })
 }
 
-export async function missingDuties(send: Send, active: Active, tries: readonly { action: string; actor: string }[]) {
-  const found = new Map<string, string[]>()
-  const wanted = [...new Map(tries.map(item => [dutyKey(item.action, item.actor), item])).values()]
-  await Promise.all(Array.from({ length: Math.ceil(wanted.length / 40) }, async (_, at) => {
-    const params = new URLSearchParams(wanted.slice(at * 40, at * 40 + 40).flatMap(item => [["action", item.action], ["actor", item.actor]]))
-    const response = await send("/api/work/duties?" + params, { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
-    const value: unknown = response.ok ? await response.json() : null
-    if (!record(value) || value.format !== "norn-missing-duties/1" || value.revision !== active.revision || !Array.isArray(value.missing)) return
-    for (const item of value.missing) if (record(item) && typeof item.action === "string" && typeof item.actor === "string" && Array.isArray(item.roles) &&
-        item.roles.every(role => typeof role === "string")) found.set(dutyKey(item.action, item.actor), item.roles as string[])
-  })).catch(() => {})
-  return found
+export async function missingDuties(send: Send, active: Active, page: URLSearchParams): Promise<[string, string[]][]> {
+  const response = await send("/api/work/duties?" + page, { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } }).catch(() => null)
+  const value: unknown = response?.ok ? await response.json().catch(() => null) : null
+  if (!record(value) || value.format !== "norn-missing-duties/1" || value.revision !== active.revision || !Array.isArray(value.missing)) return []
+  return value.missing.flatMap((item: unknown): [string, string[]][] => record(item) && typeof item.action === "string" && typeof item.actor === "string" && Array.isArray(item.roles) &&
+    item.roles.every(role => typeof role === "string") ? [[dutyKey(item.action, item.actor), item.roles as string[]]] : [])
 }
 
 export const dutyKey = (action: string, actor: string) => action + " " + actor

@@ -7,7 +7,8 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, missingDuties, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { dutiesOnPage } from "./work-duties.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
@@ -433,20 +434,14 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         }
         if (path === "/api/work/duties") {
           if (managed || !refusals) return denied(404)
-          const actions=url.searchParams.getAll("action"), actors=url.searchParams.getAll("actor")
-          if (!actions.length || actions.length>40 || actors.length !== actions.length || [...actions,...actors].some(text => text.length>256)) return denied(400)
           const bearer=signJwt(privateKey,issuer,workspace,session,userRoles,30)
-          const audited=await fetch(origin+"/v1/activity/refused?limit=1&orgId="+encodeURIComponent(workspace.id)+"&environmentId="+encodeURIComponent(workspace.environmentId),
-            {headers:{authorization:"Bearer "+bearer},redirect:"error",signal:AbortSignal.timeout(5000)}).catch(() => null)
-          await audited?.body?.cancel()
-          if (!audited) return denied(503)
-          if (!audited.ok) return denied(audited.status === 403 ? 403 : 503)
+          const scope={orgId:workspace.id,environmentId:workspace.environmentId}
           const held=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.workspaceRoles[workspace.id]!]))
+          const found=await dutiesOnPage(url.searchParams,query => fetch(origin+"/v1/activity/refused?"+new URLSearchParams([...query,...Object.entries(scope)]),
+            {headers:{authorization:"Bearer "+bearer},redirect:"error",signal:AbortSignal.timeout(5000)}),installed.artifacts,held).catch(() => ({status:503}))
+          if ("status" in found) return denied(found.status)
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
-          return json({format:"norn-missing-duties/1",revision:currentRevision,missing:actions.flatMap((action,at) => {
-            const roles=held.has(actors[at]!) ? missingDuties(installed.artifacts,action,held.get(actors[at]!)!) : []
-            return roles.length ? [{action,actor:actors[at]!,roles}] : []
-          })})
+          return json({format:"norn-missing-duties/1",revision:currentRevision,missing:found.missing})
         }
         if (path === "/api/work/people") {
           if (managed) return denied(404)

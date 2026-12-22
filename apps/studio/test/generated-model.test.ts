@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, missingDuties, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
+import { dutiesOnPage } from "../scripts/work-duties.ts"
 import { actionShape, fieldShape, objectShape, periodOf, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
 import { completeDesk, filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
 import { digest, recordInitials, type CellRow, type Offer, type WorkAdapter } from "../exact/work-items.ts"
@@ -665,4 +666,19 @@ test("record marks never mix two scripts", () => {
   expect(recordInitials("Delta Catering")).toBe("DC")
   expect(recordInitials("رقم الوردية")).toBe("رو")
   expect(recordInitials("")).toBe("")
+})
+
+test("the workspace names a duty only for attempts on the page the reader gets", async () => {
+  const held = new Map([["user:sam", ["clerk"]], ["user:kim", ["clerk"]]]), seen: string[] = []
+  const attempt = { kind: "refused", actor: "user:sam", actionId: "shop.approve", objectType: "shop.Order", id: "O-1", reason: "not_allowed", partial: false, first: 1, last: 1, count: 1 }
+  const ask = (entries: unknown[], params = "limit=50&cursor=c1", status = 200) => dutiesOnPage(new URLSearchParams(params), async asked => {
+    seen.push(String(asked))
+    return new Response(JSON.stringify({ entries }), { status })
+  }, artifacts, held)
+  expect(await ask([attempt, { ...attempt, actor: "user:kim", reason: "rule_not_met" }])).toEqual({ missing: [{ action: "shop.approve", actor: "user:sam", roles: ["lead"] }] })
+  expect(seen).toEqual(["limit=50&cursor=c1"])
+  expect(await ask([])).toEqual({ missing: [] })
+  expect(await ask([attempt], "limit=50", 403)).toEqual({ status: 403 })
+  for (const params of ["action=shop.approve&actor=user%3Asam", "actor=user%3Akim&actor=user%3Asam"]) expect(await ask([attempt], params)).toEqual({ status: 400 })
+  expect(seen).toHaveLength(3)
 })
