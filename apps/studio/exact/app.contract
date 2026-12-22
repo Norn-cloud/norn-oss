@@ -90,7 +90,7 @@ component App
   state preferencesOpen = false
   state changing = false
   state tabSelection = "" persist window
-  resource identity = profile(tabSelection) as shape Profile else empty()
+  resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
   state painted = false
   action markPainted
     painted = true

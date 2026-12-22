@@ -4,6 +4,7 @@ fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "
 
 shape Writing
   dir: string
+  lang: string
 
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0

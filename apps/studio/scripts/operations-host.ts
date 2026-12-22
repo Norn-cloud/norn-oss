@@ -6,7 +6,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
@@ -297,7 +297,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = path === "/api/work/model" && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
@@ -422,6 +422,27 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const installed=await entry.catch(() => null)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+        if (path === "/api/work/labels") {
+          const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
+          if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+        }
+        if (path === "/api/work/people") {
+          if (managed) return denied(404)
+          const action=url.searchParams.get("action") ?? ""
+          const members=options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
+            .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
+          const eligible=eligiblePeople(installed.artifacts,userRoles,action,members)
+          if (!eligible) return denied(403)
+          const people:Record<string,{id:string;name:string}[]>={}
+          for (const [key,candidates] of Object.entries(eligible)) {
+            const confirmed=studio ? await confirmedMembers(studio,request,session,candidates,privateKey).catch(() => null) : candidates
+            if (!confirmed) return denied(503)
+            people[key]=confirmed.map(person => ({id:userSubject(person.id).principal,name:person.name}))
+          }
+          if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+          return json({format:"norn-member-people/1",revision:currentRevision,action,people})
+        }
         return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
       }
 

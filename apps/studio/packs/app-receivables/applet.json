@@ -1,0 +1,11 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "receivables", "label": { "en": "Receivables", "ar": "المستحقات" } },
+  "objects": {
+    "receivables.AllocationProposal": { "icon": "review" },
+    "receivables.BankCredit": { "icon": "collections" },
+    "receivables.CreditSource": { "icon": "layers" },
+    "receivables.EvidenceRequest": { "icon": "mail" },
+    "receivables.Receivable": { "icon": "document" }
+  }
+}

@@ -70,12 +70,12 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
-async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
+async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
   const entry = { ...profile, ...ordinary, sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
-  const active = await withGenerated(send,workSession(data,adapters)).catch(() => workSession(data,adapters))
+  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
   const listed = active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
@@ -89,7 +89,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 
-export async function studioIdentity(send: Send, origin = "", accountOrigin = origin) {
+export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
   const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
@@ -98,14 +98,14 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut) return entry
-  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl)
+  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
   const managed = await readProfile(mountedWork(send)).catch(() => null)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
-  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl)
+  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
   if (!apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || JSON.stringify(workspaceScope(current.data)) !== workspacePin)

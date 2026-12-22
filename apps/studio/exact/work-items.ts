@@ -93,6 +93,7 @@ export type WorkContext = {
   clock?: WorkClock
   assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
+  people?: (action: string) => Promise<Record<string, { id: string; name: string }[]> | null>
 }
 
 export type Command = WorkCommand
@@ -169,6 +170,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   related?: RelatedGroup[]
   activity?: string
+  fieldNames?: Readonly<Record<string, string>>
   history: WorkEvent[]
   offers: Offer[]
 }

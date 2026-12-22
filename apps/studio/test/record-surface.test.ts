@@ -18,7 +18,7 @@ test("default grouping puts identity, amounts, dates, people and references befo
   const groups = fieldGroups(fields, { title: "Beacon", total: { amount: "1200.5", currency: "EUR" }, customer: "c-7", status: "open" }, [], [],
     { customer: { type: "crm.Customer" } })
   expect(groups.map(g => [g.code, g.label, g.values.map(v => v.id)])).toEqual([
-    ["identity", "Overview", ["title", "invoice_number"]],
+    ["identity", "Names and references", ["title", "invoice_number"]],
     ["amounts", "Amounts", ["total", "quantity"]],
     ["dates", "Dates and times", ["due_on", "created_at"]],
     ["people", "People", ["approved_by"]],
@@ -109,9 +109,9 @@ test("table rows sort stably, numerically and with blanks last", () => {
   expect(ids(tableRows(cols, records, "missing"))).toEqual(["a", "b", "c", "d"])
   const [first] = tableRows(cols, records, "")
   expect(first!.cells).toEqual([
-    { id: "name", value: "Item 10", align: "start", width: "wide", status: false, rank: 3 },
-    { id: "amount", value: "9", align: "end", width: "narrow", status: false, rank: 0 },
-    { id: "status", value: "Open", align: "start", width: "normal", status: true, rank: 0 },
+    { id: "name", value: "Item 10", align: "start", width: "wide", status: false, ltr: false, rank: 3 },
+    { id: "amount", value: "9", align: "end", width: "narrow", status: false, ltr: true, rank: 0 },
+    { id: "status", value: "Open", align: "start", width: "normal", status: true, ltr: false, rank: 0 },
   ])
   const byAmount = tableRows(cols, records, "").map(row => [row.id, row.cells[1]!.rank])
   expect(byAmount).toEqual([["a", 0], ["b", 2], ["c", 3], ["d", 1]])
