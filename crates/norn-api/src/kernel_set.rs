@@ -218,6 +218,34 @@ fn admit_with(
     })
 }
 
+#[must_use]
+pub fn project_scope_conflict(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Option<String> {
+    let named: BTreeSet<_> = artifacts.iter().map(|own| &own.artifact_id).collect();
+    let policies: Vec<_> = base
+        .iter()
+        .filter(|held| !named.contains(&held.artifact_id))
+        .chain(artifacts)
+        .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
+        .collect();
+    let mut scopes: Vec<&norn_ir::ScopeRef> = Vec::new();
+    for policy in &policies {
+        if !scopes.contains(&&policy.scope) {
+            scopes.push(&policy.scope);
+        }
+    }
+    scopes.into_iter().find_map(|scope| {
+        let view: Vec<_> = policies
+            .iter()
+            .filter(|policy| norn_checker::scope_conflict(scope, &policy.scope).is_none())
+            .map(|policy| (*policy).clone())
+            .collect();
+        scope_conflict(&view)
+    })
+}
+
 pub(crate) fn scope_conflict(artifacts: &[ArtifactEnvelope]) -> Option<String> {
     let policies: Vec<_> = artifacts
         .iter()

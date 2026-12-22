@@ -339,6 +339,26 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
             );
         }
     }
+    for (id, free) in [("e-se", false), ("e-ne", false), ("e-free", true)] {
+        for (role, expect) in [
+            (
+                "manager",
+                if free {
+                    json!({"ok":true})
+                } else {
+                    json!({"refusalCode":"action.id_unavailable"})
+                },
+            ),
+            ("auditor", json!({"refusalCode":"action.permission_denied"})),
+        ] {
+            steps.push(
+                json!({"op":"action","actionId":"floor.file","preflight":true,
+                "idempotencyKey":format!("reuse-{id}-{role}"),
+                "actor":{"userId":"probe","roles":[role],"attributes":{"company":"north","branch":"east"}},
+                "input":{"ids":{"expense":id},"input":{"company":"north","branch":"east"}},"expect":expect}),
+            );
+        }
+    }
     let path = ws.write("scoped.scenario.json", &doc.to_string())?;
     let mut args = args_for(vec![path]);
     args.pack.foundation.foundation = true;
