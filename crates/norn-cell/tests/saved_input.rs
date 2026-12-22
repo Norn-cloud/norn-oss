@@ -430,6 +430,40 @@ fn a_mark_inherited_from_another_row_covers_the_input_that_fills_the_new_one(tc:
 }
 
 #[hegel::test(cases(12))]
+fn a_source_is_judged_by_the_fields_it_lists_and_the_fields_its_call_filled(tc: TestCase) {
+    let mut case = draw_case(&tc);
+    if matches!(case.body, Body::Absent) {
+        case.body = Body::Copied;
+    }
+    for (marks, expected) in [(vec![SECRET], vec![SECRET]), (vec![], vec![])] {
+        let store = store(&case, &marks, &[], true);
+        let reader = store.read();
+        let row = |object_type: &str, id: &str| {
+            reader
+                .object(MAIN_WORLD, object_type, id)
+                .expect("read")
+                .expect("row")
+        };
+        let found = reader
+            .reported_markings(
+                MAIN_WORLD,
+                &row(ACTION_CALL_TYPE, CALL),
+                &row(ITEM, "i1"),
+                ["label", case.field, "gone"].into_iter(),
+            )
+            .expect("markings");
+        let labels = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let gone: &[&str] = if marks.is_empty() { &[] } else { &[UNKNOWN] };
+        assert_eq!(found.filled, labels(&expected), "{case:?}");
+        assert_eq!(found.listed["label"], labels(&[]));
+        assert_eq!(found.listed[case.field], labels(&expected));
+        assert_eq!(found.listed["gone"], labels(gone));
+    }
+}
+
+#[hegel::test(cases(12))]
 fn a_call_on_a_dropped_type_is_closed_to_everyone(tc: TestCase) {
     let case = draw_case(&tc);
     let mut store = store(&case, &[SECRET], &[], true);

@@ -24,12 +24,21 @@ fn policy(
     op: &Value,
     clause: Option<&str>,
 ) -> Result<SavedInputPolicy, Box<dyn std::error::Error>> {
+    let clause = clause.map(|clause| (clause, json!([])));
+    policy_with(op, &["value"], clause)
+}
+
+fn policy_with(
+    op: &Value,
+    inputs: &[&str],
+    clause: Option<(&str, Value)>,
+) -> Result<SavedInputPolicy, Box<dyn std::error::Error>> {
     let ty = json!({"kind": "text", "maxBytes": 40});
     let mut extension = json!({"refusals": [], "action": {
         "contract": {"actionId": "shop.add", "actionVersion": "2", "bindings": [
             {"mode": "produce", "name": "item", "objectType": ITEM}
         ]},
-        "inputSchema": {"value": ty},
+        "inputSchema": inputs.iter().map(|name| (*name, &ty)).collect::<BTreeMap<_, _>>(),
         "scope": ["org", "environment"],
         "writes": [{"binding": "item", "objectType": ITEM, "property": "price", "rule": {
             "ruleId": "shop.add.write.item.price", "ruleVersion": "3",
@@ -43,11 +52,11 @@ fn policy(
             }
         }}]
     }});
-    if let Some(clause) = clause {
+    if let Some((clause, content)) = clause {
         extension
             .as_object_mut()
             .ok_or("extension")?
-            .insert(clause.to_owned(), json!([]));
+            .insert(clause.to_owned(), content);
     }
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!([
         artifact(
@@ -108,6 +117,43 @@ fn an_input_is_traced_only_through_value_preserving_steps() -> Res {
         if traced {
             assert_eq!(sources.fields, BTreeSet::from([(item, "price".to_owned())]));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_source_mapping_that_fills_nothing_leaves_the_other_inputs_traced() -> Res {
+    let trim = json!({"kind": "un", "fun": "trim", "arg": 0});
+    let join = json!({"kind": "bin", "fun": "add", "lhs": 0, "rhs": 0});
+    let call = record(&json!({
+        "ids": {"item": "i1"}, "input": {"value": "a", "norn_source_mapping": "{}"}
+    }))?;
+    let stray = record(&json!({"ids": {"item": "i1"}, "input": {"value": "a", "other": "b"}}))?;
+    for (op, clause, call, traced) in [
+        (&trim, None, &call, true),
+        (&trim, None, &stray, false),
+        (
+            &trim,
+            Some(("unique", json!(["norn_source_mapping"]))),
+            &call,
+            false,
+        ),
+        (&join, None, &call, false),
+    ] {
+        let label = format!("{op} {clause:?}");
+        let policy = policy_with(op, &["value", "norn_source_mapping"], clause)?;
+        let flow = policy.flow("shop.add").ok_or("flow")?;
+        let found = flow.filled_fields(call).ok_or("filled")?;
+        assert!(found.confidential.is_empty());
+        assert!(found.sources.rows.is_empty());
+        assert_eq!(found.sources.types.is_empty(), traced, "{label}");
+        let price = (ObjectTypeName(ITEM.to_owned()), "price".to_owned());
+        assert_eq!(found.sources.fields.contains(&price), op == &trim);
+        let saved = saved_call_protections(call, Some(flow));
+        let Some(SavedProtection::Inherited(sources)) = saved.get("input") else {
+            return Err("input".into());
+        };
+        assert!(!sources.types.is_empty());
     }
     Ok(())
 }

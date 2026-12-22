@@ -39,6 +39,7 @@ pub use links::{
 };
 pub use objects::ObjectRecord;
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
+pub use saved_input::ReportedMarkings;
 
 #[derive(Debug, Clone)]
 pub struct ClassifiedRecord<'r, M = BTreeMap<String, Vec<String>>> {

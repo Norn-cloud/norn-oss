@@ -40,6 +40,34 @@ struct FieldChanges {
     definitions_version: u64,
     changed_properties: Vec<String>,
     reported_source: Option<ReportedSource>,
+    reported_source_hidden: bool,
+}
+
+struct FoundSource {
+    source: ReportedSource,
+    readable: BTreeSet<String>,
+    shown: bool,
+}
+
+impl FoundSource {
+    fn among(mut self, changed: &[String]) -> (Option<ReportedSource>, bool) {
+        self.source
+            .fields
+            .retain(|field, _| changed.binary_search(field).is_ok());
+        if self.shown {
+            (
+                (!self.source.fields.is_empty()).then_some(self.source),
+                false,
+            )
+        } else {
+            let hidden = self
+                .source
+                .fields
+                .keys()
+                .any(|field| self.readable.contains(field));
+            (None, hidden)
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -134,16 +162,29 @@ fn reported_source<E: SqlEngine>(
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
     revealed: &BTreeSet<String>,
-) -> Result<Option<ReportedSource>, Refusal> {
+) -> Result<Option<FoundSource>, Refusal> {
     let Some(call) = recorded_call(reader, row, receipt)? else {
         return Ok(None);
     };
-    if !is_clear(reader, &call, Some(call.version), revealed)?
-        || !is_clear(reader, &call, None, revealed)?
-    {
+    let Some(source) = parse_source(row, &call) else {
         return Ok(None);
-    }
-    Ok(parse_source(row, &call))
+    };
+    let fields = source.fields.keys().map(String::as_str);
+    let found = reader
+        .reported_markings(MAIN_WORLD, &call, row, fields)
+        .map_err(|_error| not_found())?;
+    let readable: BTreeSet<String> = found
+        .listed
+        .into_iter()
+        .filter(|(_, labels)| labels.is_subset(revealed))
+        .map(|(field, _)| field)
+        .collect();
+    let shown = readable.len() == source.fields.len() && found.filled.is_subset(revealed);
+    Ok(Some(FoundSource {
+        source,
+        readable,
+        shown,
+    }))
 }
 
 fn parse_source(row: &ObjectRecord, call: &ObjectRecord) -> Option<ReportedSource> {
@@ -236,15 +277,6 @@ pub(super) fn protection<E: SqlEngine>(
             .observation_is_quarantined(MAIN_WORLD, row)
             .map_err(|_error| not_found())?;
     Ok((!hidden).then_some(Protection { withheld, marked }))
-}
-
-fn is_clear<E: SqlEngine>(
-    reader: &HostReader<'_, E>,
-    row: &ObjectRecord,
-    version: Option<u64>,
-    revealed: &BTreeSet<String>,
-) -> Result<bool, Refusal> {
-    Ok(protection(reader, row, version, revealed)?.is_some_and(|found| found.withheld.is_empty()))
 }
 
 fn too_long() -> Refusal {
@@ -350,12 +382,8 @@ impl<E: SqlEngine> History<'_, E> {
                     })
                     .cloned()
                     .collect();
-                let reported_source = source.and_then(|mut source| {
-                    source
-                        .fields
-                        .retain(|field, _| changed_properties.binary_search(field).is_ok());
-                    (!source.fields.is_empty()).then_some(source)
-                });
+                let (reported_source, reported_source_hidden) =
+                    source.map_or((None, false), |found| found.among(&changed_properties));
                 versions.push(FieldChanges {
                     version,
                     commit: body.commit_seq,
@@ -363,6 +391,7 @@ impl<E: SqlEngine> History<'_, E> {
                     definitions_version: body.definitions_version,
                     changed_properties,
                     reported_source,
+                    reported_source_hidden,
                 });
             }
             previous = Some(row);
@@ -374,7 +403,7 @@ impl<E: SqlEngine> History<'_, E> {
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
-        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted. When the caller may not see every property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the protected properties and is the same for every day; it does not say whether one changed. Changes to protected properties are left out.", body = ObjectLineage),
+        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. `reportedSource` is shown when the caller may see every property it lists and every property the inputs of that action filled, on any record. Otherwise it is null, and `reportedSourceHidden` is true when the caller may see at least one of the listed properties that changed. A source can also contain a value that the action saved in no property. No property protects that value, so do not put private values in a source. Historical values are omitted. When the caller may not see every property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the protected properties and is the same for every day; it does not say whether one changed. Changes to protected properties are left out.", body = ObjectLineage),
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),

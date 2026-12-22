@@ -27,14 +27,39 @@ export const add = Norn.action(store, {
   decide: ctx => ({ write: { item: { label: ctx.input.label, price: ctx.input.price } } }),
 })
 "#;
+const AISLE: &str = r#"
+export const Aisle = Norn.object(store, {
+  name: "Aisle", implements: ["inventory.Location"],
+  properties: { label: T.text({ maxBytes: 40 }) },
+})
+export const Cost = Norn.object(store, {
+  name: "Cost", implements: ["inventory.Location"],
+  properties: { amount: marking("store.secret", T.int({ lo: 0, hi: 999999 })) },
+})
+export const stock = Norn.action(store, {
+  id: "stock", produces: { aisle: Aisle },
+  input: { label: Aisle.properties.label, norn_source_mapping: T.text({ maxBytes: 4096 }) },
+  decide: ctx => ({ write: { aisle: { label: ctx.input.label } } }),
+})
+export const load = Norn.action(store, {
+  id: "load", produces: { aisle: Aisle, cost: Cost },
+  input: {
+    label: Aisle.properties.label, amount: Cost.properties.amount,
+    norn_source_mapping: T.text({ maxBytes: 4096 }),
+  },
+  decide: ctx => ({
+    write: { aisle: { label: ctx.input.label }, cost: { amount: ctx.input.amount } },
+  }),
+})
+"#;
 const ADD: &str = "/v2/actions/store.add";
 const SNAPSHOT: &str = "/v2/actions/store.add/snapshot";
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn signed(issuer: &TestHostIssuer, subject: &str, role: &str) -> Test<String> {
+fn signed(issuer: &TestHostIssuer, subject: &str, standing: &str, role: &str) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
-    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!("member");
+    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!(standing);
     *claims
         .pointer_mut("/norn/domainRoles")
         .ok_or("no domain roles")? = json!([role]);
@@ -52,9 +77,9 @@ fn saved<'a>(snapshot: &'a Value, property: &str) -> Option<&'a Value> {
         .get(property)
 }
 
-type Post<'a> = &'a dyn Fn(&LocalCell, &str, &str, &str, &Value) -> Test<Value>;
+type Ask<'a> = &'a dyn Fn(&LocalCell, &str, &str, &str, &Value) -> Test<Value>;
 
-fn desk(run: impl FnOnce(&dyn Fn(&str) -> Test<LocalCell>, Post<'_>) -> Test) -> Test {
+fn desk(run: impl FnOnce(&dyn Fn(&str) -> Test<LocalCell>, Ask<'_>) -> Test) -> Test {
     let issuer = TestHostIssuer::from_seed([9_u8; 32], "saved-input");
     let jwks = spawn_jwks_server(issuer.jwks_json())?;
     let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
@@ -76,11 +101,16 @@ fn desk(run: impl FnOnce(&dyn Fn(&str) -> Test<LocalCell>, Post<'_>) -> Test) ->
                 .map_err(boot_err)?,
         )
     };
-    let post =
+    let ask =
         |cell: &LocalCell, subject: &str, role: &str, path: &str, body: &Value| -> Test<Value> {
-            let auth = signed(&issuer, subject, role)?;
+            let (method, standing, text) = if body.is_null() {
+                ("GET", "admin", String::new())
+            } else {
+                ("POST", "member", body.to_string())
+            };
+            let auth = signed(&issuer, subject, standing, role)?;
             let headers = [("authorization", auth.as_str())];
-            let request = make_request("POST", path, Q_DEV, &headers, &body.to_string());
+            let request = make_request(method, path, Q_DEV, &headers, &text);
             let response = dispatch_serve(cell, &state, &request);
             assert_eq!(
                 response.status, 200,
@@ -89,7 +119,7 @@ fn desk(run: impl FnOnce(&dyn Fn(&str) -> Test<LocalCell>, Post<'_>) -> Test) ->
             );
             Ok(serde_json::from_str(&response.body)?)
         };
-    run(&open, &post)
+    run(&open, &ask)
 }
 
 fn sent(price: u32) -> Value {
@@ -100,21 +130,21 @@ fn sent(price: u32) -> Value {
 
 #[test]
 fn a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it() -> Test {
-    desk(|open, post| {
+    desk(|open, ask| {
         let cell = open(STORE)?;
-        let first = post(&cell, "kai", "clerk", ADD, &sent(4242))?;
-        assert_eq!(post(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
+        let first = ask(&cell, "kai", "clerk", ADD, &sent(4242))?;
+        assert_eq!(ask(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
 
-        let own = post(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
+        let own = ask(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
         assert_eq!(
             saved(&own, "input").and_then(|input| input.pointer("/input/price")),
             Some(&json!(4242))
         );
         for (subject, role, price) in [("kai", "clerk", 1), ("ren", "porter", 4242)] {
-            let answer = post(&cell, subject, role, SNAPSHOT, &sent(price))?;
+            let answer = ask(&cell, subject, role, SNAPSHOT, &sent(price))?;
             assert_eq!(saved(&answer, "input"), None, "{subject} {price}");
         }
-        assert_eq!(post(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
+        assert_eq!(ask(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
         Ok(())
     })
 }
@@ -128,18 +158,85 @@ fn a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input(
         "marking(\"store.secret\", T.int({ lo: 0, hi: 999999 }))",
         "T.int({ lo: 0, hi: 999999 })",
     );
-    desk(|open, post| {
+    desk(|open, ask| {
         for (source, shown) in [(&open_price, true), (&later, false)] {
             let cell = open(source)?;
             if shown {
-                post(&cell, "kai", "clerk", ADD, &sent(4242))?;
+                ask(&cell, "kai", "clerk", ADD, &sent(4242))?;
             }
-            let own = post(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
+            let own = ask(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
             assert_eq!(
                 saved(&own, "input").and_then(|input| input.pointer("/input/price")),
                 Some(&json!(4242))
             );
             assert_eq!(saved(&own, "derivedValues").is_some(), shown);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_reported_source_is_hidden_when_its_call_filled_a_protected_field_it_does_not_list() -> Test {
+    let source = format!("{STORE}{AISLE}");
+    let mapping = |fields: &[&str]| {
+        let rules: serde_json::Map<String, Value> = fields
+            .iter()
+            .map(|field| {
+                let rule = json!({"sourceFields": ["name"], "transform": "copy"});
+                ((*field).to_owned(), rule)
+            })
+            .collect();
+        json!({
+            "sourceRecordRef": {"system": "erp", "record": "aisle/7"},
+            "sourceVersion": "1", "mappingVersion": "aisles@1", "fields": rules,
+        })
+        .to_string()
+    };
+    let label = mapping(&["label"]);
+    let stale = mapping(&["gone"]);
+    let mixed = mapping(&["gone", "label"]);
+    let cases = [
+        ("A1", "stock", label.as_str(), (true, false), (true, false)),
+        ("A2", "load", label.as_str(), (true, false), (false, true)),
+        ("A3", "load", stale.as_str(), (false, false), (false, false)),
+        ("A4", "stock", mixed.as_str(), (false, true), (false, true)),
+        ("A5", "load", "{}", (false, false), (false, false)),
+    ];
+    desk(|open, ask| {
+        let cell = open(&source)?;
+        for (id, action, mapping, auditor, porter) in cases {
+            let mut body = json!({
+                "ids": {"aisle": id}, "idempotencyKey": id,
+                "input": {"label": "Tea", "norn_source_mapping": mapping},
+            });
+            if action == "load" {
+                *body.pointer_mut("/ids").ok_or("ids")? = json!({"aisle": id, "cost": id});
+                body.pointer_mut("/input")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("input")?
+                    .insert("amount".into(), json!(4242));
+            }
+            ask(
+                &cell,
+                "kai",
+                "clerk",
+                &format!("/v2/actions/store.{action}"),
+                &body,
+            )?;
+            let path = format!("/v1/objects/store.Aisle/{id}/lineage");
+            for (role, expected) in [("auditor", auditor), ("porter", porter)] {
+                let history = ask(&cell, "ren", role, &path, &Value::Null)?;
+                let version = history.pointer("/versions/0").ok_or("version")?;
+                let shown = version
+                    .get("reportedSource")
+                    .is_some_and(|source| !source.is_null());
+                let hidden = version
+                    .get("reportedSourceHidden")
+                    .and_then(Value::as_bool)
+                    .ok_or("flag")?;
+                assert_eq!((shown, hidden), expected, "{id} {role}");
+                assert_eq!(history.to_string().contains("aisle/7"), shown);
+            }
         }
         Ok(())
     })

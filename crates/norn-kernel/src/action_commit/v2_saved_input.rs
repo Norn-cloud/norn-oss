@@ -13,6 +13,7 @@ use crate::cell_host::{FactKey, JsonObject};
 
 const STATUS: &str = "status";
 const OWNED_ROWS: &str = "ownedRows";
+const SOURCE_MAPPING: &str = "norn_source_mapping";
 const PLAIN_CLAUSES: &[&str] = &["action", "refusals", "unique", "noOverlap", "makerChecker"];
 const PLAIN_ACTION: &[&str] = &[
     "contract",
@@ -50,6 +51,14 @@ pub struct SavedInputFlow {
     filled: BTreeSet<(ObjectTypeName, String)>,
     touched: BTreeSet<ObjectTypeName>,
     traced: bool,
+    traced_beside_mapping: bool,
+    confidential: Option<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilledFields {
+    pub sources: SavedSources,
+    pub confidential: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +176,17 @@ fn mentioned<'a>(
     }
 }
 
+fn names_input(value: &JsonValue, name: &str) -> bool {
+    match value {
+        JsonValue::String(text) => text == name,
+        JsonValue::Array(items) => items.iter().any(|item| names_input(item, name)),
+        JsonValue::Object(fields) => fields
+            .iter()
+            .any(|(key, field)| key == name || names_input(field, name)),
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => false,
+    }
+}
+
 fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
     let clauses = raw.as_object()?;
     let action = clauses.get("action")?.as_object()?;
@@ -201,12 +221,35 @@ fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
     } else {
         plain && inputs.is_subset(&placed)
     };
+    let mapping_is_unused = !clauses
+        .iter()
+        .filter(|(clause, _)| clause.as_str() != "action")
+        .chain(
+            action
+                .iter()
+                .filter(|(member, _)| member.as_str() != "inputSchema"),
+        )
+        .any(|(_, value)| names_input(value, SOURCE_MAPPING));
+    let traced_beside_mapping = traced
+        || (plain
+            && mapping_is_unused
+            && inputs
+                .iter()
+                .all(|name| name == SOURCE_MAPPING || placed.contains(name)));
+    let confidential = decl
+        .confidential_outcome
+        .iter()
+        .flatten()
+        .map(|id| id.as_str().to_owned())
+        .collect();
     Some(SavedInputFlow {
         bindings,
         inputs,
         filled,
         touched: BTreeSet::new(),
         traced,
+        traced_beside_mapping,
+        confidential: Some(confidential),
     })
 }
 
@@ -248,6 +291,26 @@ fn copied_inputs(program: &CoreProgram) -> BTreeSet<String> {
 }
 
 impl SavedInputFlow {
+    #[must_use]
+    pub fn filled_fields(&self, call: &ActionCallRecord) -> Option<FilledFields> {
+        let confidential = self.confidential.clone()?;
+        let input = call.input.get("input")?.as_object()?;
+        let mut sources = SavedSources {
+            fields: self.filled.clone(),
+            ..SavedSources::default()
+        };
+        if !self.traced_beside_mapping || !input.keys().all(|name| self.inputs.contains(name)) {
+            if self.touched.is_empty() {
+                return None;
+            }
+            sources.types.clone_from(&self.touched);
+        }
+        Some(FilledFields {
+            sources,
+            confidential,
+        })
+    }
+
     fn input(&self, object: &FactKey, input: &JsonObject) -> SavedProtection {
         let mut fields = input.clone();
         let Some(mut sources) = self.identities(object, fields.remove("ids").as_ref()) else {

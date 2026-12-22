@@ -66,7 +66,8 @@ use rules::{
 };
 pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
 pub use saved_input::{
-    SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources, saved_call_protections,
+    FilledFields, SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources,
+    saved_call_protections,
 };
 pub use saved_record::SavedRecord;
 use transitions::{authorized, transitions};

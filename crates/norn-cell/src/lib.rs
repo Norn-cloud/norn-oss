@@ -100,7 +100,7 @@ pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapsh
 pub use observation_quality::AuthoritativePage;
 pub use read::{
     HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
-    PendingObservation, PendingTimer, RunRecord,
+    PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
 };
 #[cfg(feature = "native")]
 pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};

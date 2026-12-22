@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
+use norn_kernel::ActionCallRecord;
 use norn_kernel::action_commit::v2_exec::{
     SavedInputPolicy, SavedProtection, SavedRecord, SavedSources,
 };
@@ -10,7 +11,7 @@ use super::objects::{EffectiveMarkings, ObjectRecord};
 use super::{ClassifiedRecord, HostReader};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::store::Receipt;
+use crate::store::{Receipt, WrittenRow};
 
 const UNKNOWN: &str = "norn.unknown-lineage";
 const POLICY_CACHE_CAP: usize = 8;
@@ -27,6 +28,12 @@ impl StoredMarkings {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportedMarkings {
+    pub listed: BTreeMap<String, BTreeSet<String>>,
+    pub filled: BTreeSet<String>,
+}
+
 struct RowMarks {
     object_type: String,
     occurrence: Labels,
@@ -37,6 +44,14 @@ struct SavedCall<'c> {
     world: &'c str,
     policy: Option<&'c SavedInputPolicy>,
     written: Vec<RowMarks>,
+}
+
+fn business_rows(receipt: &Receipt) -> impl Iterator<Item = &WrittenRow> {
+    receipt
+        .body
+        .written
+        .iter()
+        .filter(|row| !row.object_type.starts_with("norn."))
 }
 
 fn unknown() -> Labels {
@@ -193,18 +208,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let pinned = receipt
             .as_ref()
             .map_or(0, |receipt| receipt.body.definitions_version);
-        let unmarked = !self.declares_markings()? && !self.stores_markings()?;
-        if unmarked
-            && self
-                .active_definitions_version()?
-                .is_none_or(|active| active == pinned)
-        {
+        if self.unprotected(pinned, policies)? {
             return Ok(markings);
         }
         let policy = self.policy_at(pinned, policies)?;
-        if unmarked && !policy.as_ref().is_some_and(|policy| policy.has_markings()) {
-            return Ok(markings);
-        }
         let Some(record) = record else {
             for labels in markings.values_mut() {
                 extend(labels, unknown());
@@ -234,6 +241,138 @@ impl<E: SqlEngine> HostReader<'_, E> {
             extend(markings.entry(property.clone()).or_default(), labels);
         }
         Ok(markings)
+    }
+
+    fn unprotected(
+        &self,
+        pinned: u64,
+        policies: &mut BTreeMap<u64, CachedPolicy>,
+    ) -> Result<bool, CellError> {
+        if self.declares_markings()? || self.stores_markings()? {
+            return Ok(false);
+        }
+        if self
+            .active_definitions_version()?
+            .is_none_or(|active| active == pinned)
+        {
+            return Ok(true);
+        }
+        Ok(!self
+            .policy_at(pinned, policies)?
+            .is_some_and(|policy| policy.has_markings()))
+    }
+
+    pub fn reported_markings<'f>(
+        &self,
+        world: &str,
+        call: &ObjectRecord,
+        row: &ObjectRecord,
+        fields: impl Iterator<Item = &'f str>,
+    ) -> Result<ReportedMarkings, CellError> {
+        let receipt =
+            self.receipt_for_fact_version(world, &call.object_type, &call.id, call.version)?;
+        let pinned = receipt.body.definitions_version;
+        let mut policies = BTreeMap::new();
+        if self.unprotected(pinned, &mut policies)? {
+            return Ok(ReportedMarkings {
+                listed: fields
+                    .map(|field| (field.to_owned(), Labels::new()))
+                    .collect(),
+                filled: Labels::new(),
+            });
+        }
+        let policy = self.policy_at(pinned, &mut policies)?;
+        let mut saved = SavedCall {
+            world,
+            policy: policy.as_deref(),
+            written: Vec::new(),
+        };
+        let declared = self.type_labels(&saved, &row.object_type)?;
+        let mut whole = self.object_labels(&saved, &row.object_type)?;
+        let mut versions = Vec::with_capacity(2);
+        for version in [Some(row.version), None] {
+            if let Some(marks) = self.row_marks(world, &row.object_type, &row.id, version)? {
+                whole.extend(marks.occurrence.iter().cloned());
+                versions.push(marks);
+            } else {
+                whole.extend(unknown());
+            }
+        }
+        let listed = fields
+            .map(|field| {
+                let mut labels = whole.clone();
+                if let Some(found) = declared.get(field) {
+                    labels.extend(found.iter().cloned());
+                } else {
+                    labels.extend(unknown());
+                }
+                for marks in &versions {
+                    labels.extend(marks.properties.get(field).into_iter().flatten().cloned());
+                }
+                (field.to_owned(), labels)
+            })
+            .collect();
+        let filled = self.filled_labels(&mut saved, call, &receipt)?;
+        Ok(ReportedMarkings { listed, filled })
+    }
+
+    fn filled_labels(
+        &self,
+        saved: &mut SavedCall<'_>,
+        call: &ObjectRecord,
+        receipt: &Receipt,
+    ) -> Result<Labels, CellError> {
+        let found = saved.policy.and_then(|policy| {
+            let record = ActionCallRecord::from_values(&call.values)?;
+            policy.flow(&record.action_id)?.filled_fields(&record)
+        });
+        let Some((found, mut written)) = found.zip(self.written_marks(saved.world, receipt)?)
+        else {
+            return Ok(unknown());
+        };
+        let mut labels = found.confidential;
+        for (row, marks) in business_rows(receipt).zip(&written) {
+            if row.version != 1 {
+                continue;
+            }
+            let Some(identity) = proven(self.identity_properties(&row.object_type).map(Some))?
+            else {
+                return Ok(unknown());
+            };
+            for property in identity {
+                labels.extend(
+                    marks
+                        .properties
+                        .get(&property)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+                labels.extend(self.declared_labels(saved, &row.object_type, &property)?.1);
+            }
+        }
+        for row in business_rows(receipt) {
+            let world = row.fork_world.as_deref().unwrap_or(saved.world);
+            let current = proven(self.root_row(world, &row.object_type, &row.key))?;
+            if let Some((concrete, _, _)) = current {
+                let Some(marks) = self.row_marks(world, &concrete, &row.key, None)? else {
+                    return Ok(unknown());
+                };
+                written.push(marks);
+            }
+        }
+        if found.sources.types.is_empty() {
+            written.retain(|row| {
+                found
+                    .sources
+                    .fields
+                    .iter()
+                    .any(|(_, property)| row.properties.contains_key(property))
+            });
+        }
+        saved.written = written;
+        labels.extend(self.source_labels(saved, &found.sources)?);
+        Ok(labels)
     }
 
     fn policy_at(
@@ -293,11 +432,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         receipt: &Receipt,
     ) -> Result<Option<Vec<RowMarks>>, CellError> {
-        receipt
-            .body
-            .written
-            .iter()
-            .filter(|row| !row.object_type.starts_with("norn."))
+        business_rows(receipt)
             .map(|row| {
                 let world = row.fork_world.as_deref().unwrap_or(world);
                 self.row_marks(world, &row.object_type, &row.key, Some(row.version))
