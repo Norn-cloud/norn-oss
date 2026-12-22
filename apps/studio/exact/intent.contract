@@ -28,7 +28,7 @@ fn noOptionsLabel(locale: string): string = locale == "fr" ? "Aucune option corr
 
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius=9 cursor="pointer"
+  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.card" cursor="pointer"
   font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
@@ -42,7 +42,7 @@ style StudioPress
 
 style StudioLink
   display="flex" flex-direction="row" align-items="center" gap=9 box-sizing="border-box" min-width=0 min-height=35
-  text-align="start" padding="8px 11px" cursor="pointer" border-width=0 border-radius=11
+  text-align="start" padding="8px 11px" cursor="pointer" border-width=0 border-radius="radius.card"
   font="type.row" color="ink.primary" background-color="transparent"
   :hover
     background-color="rail.wash"
@@ -54,7 +54,7 @@ style StudioLink
     min-height=44
 
 style StudioText
-  font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
   border-width=1 border-color="line.input" border-style="solid" padding="7px 10px" min-width=0
   width="100%" box-sizing="border-box"
   :focus-visible
@@ -96,15 +96,15 @@ component StudioOptions
     column gap=6 min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
       if menu
         button class=StudioLink press=toggle aria-expanded=opened disabled=busy aria-label=(field.label + " · " + selected) aria-describedby=describedBy testId=("studio-choice-" + field.key)
-          min-height=35 padding="6px 10px" border-width=1 border-style="solid" border-color=(opened ? "ink.muted" : "line.input") border-radius=8 background-color="surface.island"
+          min-height=35 padding="6px 10px" border-width=1 border-style="solid" border-color=(opened ? "ink.muted" : "line.input") border-radius="radius.search" background-color="surface.island"
           :focus-visible
             outline="2px solid rail.focus" outline-offset=2
           @media (max-width: 819px)
             min-height=44
           text selected font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-          image glyph("dropdown") font-size=11 rotate=(opened ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+          image glyph("dropdown") font-size="size.iconSmall" rotate=(opened ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
       if !menu or opened
-        column gap=5 min-width=0 padding=(menu ? 5 : 0) background-color=(menu ? "surface.raised" : "transparent") box-shadow=(menu ? "shadow.control" : "none") border-width=(menu ? 1 : 0) border-style="solid" border-color="line.hairline" border-radius=10
+        column gap=5 min-width=0 padding=(menu ? 5 : 0) background-color=(menu ? "surface.raised" : "transparent") box-shadow=(menu ? "shadow.control" : "none") border-width=(menu ? 1 : 0) border-style="solid" border-color="line.hairline" border-radius="radius.card"
           if field.options.length > 10
             input class=StudioText value=search input=searchOptions aria-label=findFieldLabel(locale, field.label) placeholder=findOptionLabel(locale) disabled=busy id=("studio-options-" + field.key)
             if matches.length > 32
@@ -114,7 +114,7 @@ component StudioOptions
           row flex-direction=(menu ? "column" : "row") flex-wrap=(menu ? "nowrap" : "wrap") role="radiogroup" aria-label=field.label aria-describedby=describedBy gap=(menu ? 1 : 4) min-width=0 max-height=(menu ? 254 : "none") overflow=(menu ? "auto" : "visible")
             for opt in matches.slice(0,32) key=opt.id
               button class=StudioLink role="radio" aria-label=opt.label title=opt.label aria-checked=(opt.id == value) press=choose(opt.id) disabled=busy flex-shrink=0 max-width="100%" gap=7
-                min-height=34 padding=(symbols ? "7px 9px" : "6px 10px") border-radius=8
+                min-height=34 padding=(symbols ? "7px 9px" : "6px 10px") border-radius="radius.search"
                 border-width=(menu ? 0 : 1) border-style="solid" border-color=(opt.id == value ? "ink.muted" : "line.hairline")
                 background-color=(opt.id == value ? "surface.well" : "transparent")
                 :focus-visible
@@ -122,14 +122,14 @@ component StudioOptions
                 @media (max-width: 819px)
                   min-height=44
                 if symbols
-                  image glyph(opt.id) font-size=16 color=(opt.id == value ? "ink.primary" : "ink.muted") aria-hidden=true
+                  image glyph(opt.id) font-size="size.iconAction" color=(opt.id == value ? "ink.primary" : "ink.muted") aria-hidden=true
                 else
                   if palette
-                    view width=11 height=11 border-radius=6 background-color=vizColor(opt.id) flex-shrink=0 aria-hidden=true
+                    view width=11 height=11 border-radius="radius.row" background-color=vizColor(opt.id) flex-shrink=0 aria-hidden=true
                   text opt.label font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
                   if menu and opt.id == value
                     view flex=1
-                    image glyph("checkmark") font-size=13 color="ink.primary" aria-hidden=true
+                    image glyph("checkmark") font-size="size.iconControl" color="ink.primary" aria-hidden=true
 
 shape CompanyTerm
   key: string
@@ -162,6 +162,14 @@ shape StudioIntent
   add: IntentAdd[]
   fields: StudioInput[]
 
+component FieldProblem
+  props
+    name: string
+    hint: string
+  view
+    if hint.startsWith("! ") and hint.length > 2
+      text hint.slice(2) id=("studio-problem-" + name) role="alert" width="100%" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId=("studio-problem-" + name)
+
 component StudioField
   props
     field: StudioInput
@@ -170,7 +178,8 @@ component StudioField
     inspector: bool
     inline: bool
   derive aligned = inline and !field.multiline
-  derive hintId = field.hint != "" ? ("studio-hint-" + field.key) : ""
+  derive wrong = field.hint.startsWith("! ")
+  derive hintId = field.hint == "" ? "" : ((wrong ? "studio-problem-" : "studio-hint-") + field.key)
   view
     row flex-direction=(aligned ? "row" : "column") align-items=(aligned ? "flex-start" : "stretch") gap=(aligned ? 16 : 6) min-width=0
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -178,10 +187,12 @@ component StudioField
         if field.options.length > 0
           StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, inspector=inspector, direct=false, locale="en", describedBy=hintId)
         else if field.multiline
-          textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId disabled=busy font="type.mono"
+          textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"
         else
-          input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId disabled=busy testId=("studio-field-" + field.key)
-        if field.hint != ""
+          input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy testId=("studio-field-" + field.key)
+        if wrong
+          FieldProblem(name=field.key, hint=field.hint)
+        else if field.hint != ""
           text field.hint id=("studio-hint-" + field.key) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component IntentLine
@@ -207,26 +218,26 @@ component IntentLine
         padding="13px 0"
       row align-items="center" gap=8 flex-wrap="wrap"
         text intent.label font="type.meta" color="ink.muted" flex=1 min-width=75
-        row align-items="center" gap=2 padding=3 border-radius=9 background-color="surface.well" role="group" aria-label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language")
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("en") aria-pressed=(locale == "en") background-color=(locale == "en" ? "surface.island" : "transparent") color=(locale == "en" ? "ink.primary" : "ink.muted") box-shadow=(locale == "en" ? "shadow.control" : "none") aria-label="English"
+        row align-items="center" gap=2 padding=3 border-radius="radius.card" background-color="surface.well" role="group" aria-label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language")
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("en") aria-pressed=(locale == "en") background-color=(locale == "en" ? "surface.island" : "transparent") color=(locale == "en" ? "ink.primary" : "ink.muted") box-shadow=(locale == "en" ? "shadow.control" : "none") aria-label="English"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
             text "EN" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("fr") aria-pressed=(locale == "fr") background-color=(locale == "fr" ? "surface.island" : "transparent") color=(locale == "fr" ? "ink.primary" : "ink.muted") box-shadow=(locale == "fr" ? "shadow.control" : "none") aria-label="Français"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("fr") aria-pressed=(locale == "fr") background-color=(locale == "fr" ? "surface.island" : "transparent") color=(locale == "fr" ? "ink.primary" : "ink.muted") box-shadow=(locale == "fr" ? "shadow.control" : "none") aria-label="Français"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
             text "FR" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("es") aria-pressed=(locale == "es") background-color=(locale == "es" ? "surface.island" : "transparent") color=(locale == "es" ? "ink.primary" : "ink.muted") box-shadow=(locale == "es" ? "shadow.control" : "none") aria-label="Español"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("es") aria-pressed=(locale == "es") background-color=(locale == "es" ? "surface.island" : "transparent") color=(locale == "es" ? "ink.primary" : "ink.muted") box-shadow=(locale == "es" ? "shadow.control" : "none") aria-label="Español"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
             text "ES" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("ar") aria-pressed=(locale == "ar") background-color=(locale == "ar" ? "surface.island" : "transparent") color=(locale == "ar" ? "ink.primary" : "ink.muted") box-shadow=(locale == "ar" ? "shadow.control" : "none") aria-label="العربية"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("ar") aria-pressed=(locale == "ar") background-color=(locale == "ar" ? "surface.island" : "transparent") color=(locale == "ar" ? "ink.primary" : "ink.muted") box-shadow=(locale == "ar" ? "shadow.control" : "none") aria-label="العربية"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
@@ -237,7 +248,7 @@ component IntentLine
           match first(word.input)
             case some(field)
               row align-items="baseline" gap=1 min-width=0 max-width="100%"
-                button class=StudioLink gap=5 min-width=0 min-height=32 max-width="100%" border-radius=7 padding="5px 10px" press=toggle(word.id) disabled=busy
+                button class=StudioLink gap=5 min-width=0 min-height=32 max-width="100%" border-radius="radius.row" padding="5px 10px" press=toggle(word.id) disabled=busy
                   background-color=(word.id == active ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color=(word.id == active ? "ink.primary" : "line.hairline") aria-expanded=(word.id == active)
                   aria-label=(field.label + " · " + word.text) testId=("phrase-" + field.key)
                   :focus-visible
@@ -245,7 +256,7 @@ component IntentLine
                   @media (max-width: 819px)
                     min-height=44 padding="8px 11px"
                   text word.text font=(small ? "type.strong" : "type.stat") color="ink.primary" overflow-wrap="anywhere" min-width=0
-                  image glyph("dropdown") font-size=10 rotate=(word.id == active ? "180deg" : "0deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
+                  image glyph("dropdown") font-size="size.iconMicro" rotate=(word.id == active ? "180deg" : "0deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
                 if word.suffix != ""
                   text word.suffix font=(small ? "type.row" : "type.stat") color="ink.primary"
             case none
@@ -271,5 +282,5 @@ component IntentLine
                 outline="2px solid rail.focus" outline-offset=2
               @media (max-width: 819px)
                 min-height=44 padding="8px 11px"
-              image glyph("plus") font-size=12 color="ink.muted" aria-hidden=true
+              image glyph("plus") font-size="size.iconSmall" color="ink.muted" aria-hidden=true
               text entry.label font="type.row" color="ink.primary"

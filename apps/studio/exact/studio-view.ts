@@ -1,7 +1,7 @@
 import type { RuleSheet } from "./rule-table.ts"
 import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
-import type { AccessMatrix } from "./access-matrix.ts"
+import type { AccessPage } from "./access-matrix.ts"
 import type { LayoutPreview } from "./layout-preview.ts"
 import type { FlowGraph } from "./flow-graph.ts"
 import type { GraphInput } from "./graph.ts"
@@ -68,7 +68,7 @@ export type StudioPanel = Selection & {
   description: string
   samples?: MappingSample[]
   decisions?: DecisionRow[]
-  matrices: AccessMatrix[]
+  access?: AccessPage[]
   graphs: FlowGraph[]
   layouts: LayoutPreview[]
   terms: Term[]
@@ -80,4 +80,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type { StudioAction } from "./studio-boundary.ts"
-export type Outcome = Selection & { outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }
+export type Outcome = Selection & { field?: string; outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }

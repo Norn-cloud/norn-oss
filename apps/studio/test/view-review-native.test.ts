@@ -1,6 +1,7 @@
+import { ownedProcess, ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { expect, test } from "bun:test"
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hostedTransport } from "@norn/authoring/client"
@@ -57,7 +58,7 @@ function evidence(id: string, digestChar: string, corrected = false) {
 }
 
 test("signed V2 report review survives retry and restart, while stale actors and revoked sessions fail closed", async () => {
-  const home = await mkdtemp(join(tmpdir(), "report-review-"))
+  const home = ownedScratch(join(tmpdir(), "report-review-"))
   const pair = generateKeyPairSync("ed25519")
   const jwk = { ...pair.publicKey.export({ format: "jwk" }), kid: "review-test", alg: "EdDSA", use: "sig" }
   const issuer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ keys: [jwk] }) })
@@ -68,9 +69,9 @@ test("signed V2 report review survives retry and restart, while stale actors and
   const identities = new Map<string, { token: string; identity: string; pin: string; role: string }>()
 
   async function startCell() {
-    child = Bun.spawn([cli, "serve", "--org", org, "--env", env, "--bind", "127.0.0.1:0", "--data-dir", join(home, "cell"),
+    child = ownedProcess([cli, "serve", "--org", org, "--env", env, "--bind", "127.0.0.1:0", "--data-dir", join(home, "cell"),
       "--source", source, "--base", "foundation", "--issuer", issuerUrl, "--audience", "norn-host", "--jwks-url", issuerUrl + "/jwks"], {
-      cwd: home, env: { HOME: home, PATH: process.env.PATH, TMPDIR: home, NORN_REGISTRY: process.env.NORN_REGISTRY }, stdout: "pipe", stderr: "pipe",
+      cwd: home, env: { HOME: home, PATH: process.env.PATH, TMPDIR: home, NORN_REGISTRY: process.env.NORN_REGISTRY },
     })
     const ready = Promise.withResolvers<string>()
     let tail = ""

@@ -41,7 +41,7 @@ async function setup(alex:Client) {
   await alex.run("roles","+company","create-duty",{key:"leave_review",label:"Independent reviewer"},object)
   await alex.run("roles","role:reviewer","save",{binding:duty},object)
   for (const [user,grant] of [["sam","company_leave_editor"],["sam",duty],["kim",duty]] as const)
-    await alex.run("people","+","save",{user,duty:grant},object)
+    await alex.run("access","person:"+user,"change",{duty:grant},object)
   await alex.release()
   await appear(alex,first,"Time off","People")
   const copy={id:second,title:"Leave decisions",space:"Supervisors"}
@@ -116,7 +116,7 @@ export async function checkCompanyOntology() {
     await alex.release()
     assert.deepEqual((await read(kim)).objects.map(item=>item.source),["company_leave","company_purchase"])
     assert.deepEqual((await kim.me()).roles,[duty])
-    await alex.run("people","grant:"+JSON.stringify(["kim",duty]),"remove",{},first)
+    await alex.run("access","person:kim","change",{duty},first)
     await alex.release()
     assert.deepEqual((await kim.me()).roles,[])
     assert.deepEqual((await read(kim)).apps,[])

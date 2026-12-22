@@ -16,9 +16,9 @@ export type PartAction = { id: string; label: string; enabled: boolean; reason: 
 type Fits = {
   scalar: "metric"
   fixed: "pills" | "cards" | "picker" | "grouped-list" | "table"
-  collection: "table" | "list-detail" | "picker" | "board" | "calendar" | "timeline" | "gallery"
+  collection: "list-detail" | "table" | "board" | "calendar" | "timeline" | "gallery" | "map" | "picker"
   series: "chart" | "table"
-  tree: "tree-table" | "graph"
+  tree: "tree-table" | "graph" | "list-detail" | "table"
   graph: "graph" | "table"
   rules: "rule-table"
   cross: "grid" | "table"
@@ -50,6 +50,7 @@ export type CollectionData = {
   group: { by: string; lanes: readonly { id: string; label: string; rows: readonly string[] }[] } | null
   dates: { start: string; end: string } | null
   image: string
+  place: { latitude: string; longitude: string } | null
 }
 
 export type SeriesData = { points: readonly ChartPoint[]; axis: string; value: string; chart: "bar" | "line" | "waterfall"; partial: boolean }

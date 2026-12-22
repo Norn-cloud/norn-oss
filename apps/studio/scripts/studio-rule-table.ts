@@ -2,8 +2,9 @@ import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { isRecordDate, isRecordInteger, supportsComparison } from "../exact/record-model.ts"
 import { reviewRows, rowRule, ruleRow, type CellOperator, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
 import { pathTo } from "./studio-examples.ts"
-import { choice, entry, fieldValue, keyFor, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
+import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
 import { observeCases } from "./studio-trace.ts"
 
 const operators: CellOperator[] = ["eq", "ne", "gt", "ge", "lt", "le", "present", "empty"]
@@ -20,7 +21,7 @@ function checkedValue(app: AppDesign, key: string, operator: CellOperator, value
 }
 
 function freeKey(app: AppDesign, label: string) {
-  const base = keyFor(label).replace(/^\d/, "rule_$&") || "rule"
+  const base = stableKey(label)
   const taken = app.model.rules.map(rule => rule.key)
   let key = base
   for (let next = 2; taken.includes(key); next++) key = base.slice(0, 21) + "_" + next
@@ -34,7 +35,8 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
   f.list("Rules", "", "Rules", rules.map(rule => entry(rule.key, rule.label)))
   f.panel.item = item
   f.heading("Rules")
-  for (const key of ["row", "column", "part", "operator", "value", "label"]) f.field("edit." + key, key)
+  for (const key of ["row", "column", "part", "operator", "value"]) f.field("edit." + key, key)
+  f.field("edit.label", "Refusal message")
   const people = ctx.people.map(person => choice(person.id, person.name))
   const values = startingValues(app, ["create"]), who = startingPeople(ctx, undefined)
   f.select("try.action", "Action", actions.slice(1), rules.find(rule => rule.key === f.panel.item && rule.on !== "all")?.on ?? "create")
@@ -113,14 +115,14 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
       case "person": return { ...row, person: value as RulePerson }
       case "either": return { ...row, either: value === "yes", parts: row.parts.map(part => ({ ...part, need: value === "yes" || part.need })) }
       case "label":
-        if (!value) throw Error("Say what people should see when this rule refuses them.")
+        if (!value) throw Error(emptyMessage)
         return { ...row, label: value }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
     const label = fieldValue(v, "edit.label")
-    if (!label) throw Error("Say what people should see when this rule refuses them.")
+    if (!label) throw new FormRefusal(emptyMessage, "edit.label")
     const on = fieldValue(v, "edit.row")
     if (!actions.some(action => action.id === on)) throw Error("Choose when this rule applies.")
     const key = freeKey(app, label)

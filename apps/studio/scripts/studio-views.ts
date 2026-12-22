@@ -1,6 +1,6 @@
 import type { Comparison, RecordView } from "../exact/blueprint.ts"
 import { checkViews } from "../exact/record-views.ts"
-import { choice, entry, fieldValue, keyFor, names, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, names, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
@@ -34,7 +34,7 @@ export function views(f: Form, {app}: Active) {
     f.field(prefix+"value",`Condition ${index+1} value`,condition?.value ?? "")
   })
   const prepare = (values:Values) => {
-    const key = target?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
+    const key = target?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
     const nextConditions:Comparison[] = []
     for (let index=0; index<8; index++) {
       const field = values[`condition${index+1}_field`]

@@ -2,18 +2,19 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
-import { designFor, rolesOf, type Editor, type Person } from "./studio-project.ts"
+import { designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
+import { formRefusal } from "./studio-form-errors.ts"
 import { modelFields } from "./studio-model.ts"
 import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
-import { dutyGrid } from "./studio-duty-grid.ts"
-import { modelRoles, people, accessMatrix, inspectPerson } from "./studio-access.ts"
+import { modelRoles } from "./studio-access.ts"
+import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
@@ -203,9 +204,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
     }
     if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
-    tool("roles","Duties",rolesOf(app).length)
-    tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
-    if (editor.assign) tool("grants","Assign duties")
+    tool("access","Access")
+    tool("roles","Roles",project.duties.length)
     tool("groups","Groups",project.groups?.length ?? 0)
     if (!selectedObject && records) tool("scenarios","Scenarios",(app.examples?.length ?? 0) + (app.scenario?.length ?? 0))
     tool("source","Definitions")
@@ -220,7 +220,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
     apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
     heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:test.person,
-    graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],matrices:[],
+    graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
@@ -230,10 +230,11 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
-    if (section === "data") data(f,selected,test.import)
+    if (section === "access") access(f,selected,active.blueprint,store.previousAccess(editor.id,stamp))
+    else if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (!records && section === "rules") {
       templateRules(f,selected)
@@ -247,11 +248,6 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
-    if (section === "people" || section === "roles") {
-      const current = section === "people" ? inspectPerson(project,panel.item) : undefined
-      const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current : panel.item
-      panel.matrices.push(accessMatrix(selected,section,id))
-    }
     if (section === "data") panel.path = dataGraph(app,designs.find(source => source.id === app.feed?.app))
     if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
@@ -262,10 +258,15 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   } else apps(f,ctx)
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
+    try { return await apply(expected,input) }
+    catch (error) { throw formRefusal(error,panel,input) }
+  }
+  async function apply(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
+    const before = section==="access" ? structuredClone(project) : undefined
     const result = await f.submit(input)
     if (!result.readOnly) {
-      if (app && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
+      if (app && section!=="access" && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
         const owner=project.objects.findIndex(object=>object.source===app.source)
         const index=project.apps.findIndex(page=>page.id===app.id)
         if (owner<0 || (!selectedObject && index<0)) throw Error("The selected object or page changed.")
@@ -276,7 +277,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
           return projectionOf(other)
         })
       }
-      store.save(editor,stamp,project)
+      if (before) store.saveAccess(editor,stamp,before,project,(input as {command:string}).command==="undo")
+      else store.save(editor,stamp,project)
     }
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
       section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],restart:result.restart ?? false}

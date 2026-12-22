@@ -25,7 +25,7 @@ const project: Blueprint = projectOf([app], [{ user: "sam", duty: dutyOf(app, "e
 const ctx: Active = { app, project, people, dir: "/tmp", editor: { id: "alex", assign: true, publish: true } }
 
 function open(item = "") {
-  const panel: StudioPanel = { app: app.id, section: "rules", item, stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], matrices: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
+  const panel: StudioPanel = { app: app.id, section: "rules", item, stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
   const table = form(panel)
   ruleTable(table, ctx, () => {})
   const inputs = (values: readonly string[]): RuleInput[] => panel.fields.map((field, i) => ({ key: field.key, value: values[i]! }))
@@ -49,7 +49,7 @@ assert.equal(proved, 8)
 
 await assert.rejects(table.run("add", edit("create", "name", "present", "", "", "Name it")), /cannot refuse a record on its own/)
 await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", "lots", "need0")), /Enter a whole number for Amount/)
-await assert.rejects(table.run("set", edit("too_large", "label", "", "")), /Say what people should see/)
+await assert.rejects(table.run("set", edit("too_large", "label", "", "")), /Write the message people will see/)
 await assert.rejects(table.run("set", edit("too_large", "person", "", "creator")), /Choose Edit or a workflow step/)
 assert.equal(app.model.rules.length, 4)
 

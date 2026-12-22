@@ -6,7 +6,7 @@ import { resolveApps } from "./studio-ontology.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import type { DataStep, FieldMap } from "../exact/blueprint.ts"
 import { checkPipeline, clearTestInput, mappingPreview, saveTestInput} from "../exact/pipeline.ts"
-import { choice, entry, fieldValue, keyFor, names, options, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, names, options, type Active, type Form, type Values } from "./studio-form.ts"
 
 const transforms = [choice("copy","As supplied"),choice("trim","Trim spaces"),choice("lower","Lowercase"),
   choice("upper","Uppercase"),choice("constant","Constant")]
@@ -143,7 +143,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   const when = app.kind==="records" ? stepConditions(f,app.model.fields,step?.when) : undefined
   function proposed(v:Values) {
     const guards=when?.(v)
-    const next:DataStep = {key:step?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),label:fieldValue(v,"label"),field:fieldValue(v,"field"),
+    const next:DataStep = {key:step?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),label:fieldValue(v,"label"),field:fieldValue(v,"field"),
       operation:fieldValue(v,"operation") as DataStep["operation"],value:["upper","lower","trim"].includes(fieldValue(v,"operation"))?"":fieldValue(v,"value"),
       replacement:fieldValue(v,"operation")==="replace"?fieldValue(v,"replacement"):"",...(guards?.length?{when:guards}:{})}
     const sequence=step?steps.map(item=>item===step?next:item):[...steps,next]

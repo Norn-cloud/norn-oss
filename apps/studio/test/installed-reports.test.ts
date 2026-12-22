@@ -1,3 +1,4 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { expect, test } from "bun:test"
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -162,7 +163,7 @@ async function actor(base:string,user:string) {
 }
 
 test("a signed report page opens only installed widgets under existing roles through cold restart",async()=>{
-  const root=mkdtempSync(join(tmpdir(),"studio-read-reports-"))
+  const root=ownedScratch(join(tmpdir(),"studio-read-reports-"))
   try {
     const {definitions,source}=fixture(root)
     const assets=join(root,"assets")

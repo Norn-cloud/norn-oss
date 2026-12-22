@@ -301,9 +301,9 @@ component RuleValueField
       if kind == "bool"
         OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=typing, tid=tid)
       else if kind == "date"
-        input class=StudioText appearance="none" type="date" value=value input=typing aria-label=t("Value") disabled=busy testId=tid
+        input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") disabled=busy testId=tid
       else
-        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=value input=typing aria-label=t("Value") placeholder=t("Value") disabled=busy testId=tid
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=value id=tid input=typing aria-label=t("Value") placeholder=t("Value") disabled=busy testId=tid
 
 component RuleLine
   props
@@ -350,6 +350,13 @@ component RuleLine
             button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
               text t("Remove") font="type.row" color="ink.muted"
 
+component RuleMissing
+  props
+    text: string
+    tid: string
+  view
+    text text role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId=(tid + "-problem")
+
 component RuleStart
   props
     sheet: RuleSheet
@@ -360,8 +367,10 @@ component RuleStart
   state sign = ""
   state value = ""
   state label = ""
+  state tried = false
   derive kind = match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.kind, case none => "" }
-  derive ready = field != "" and sign != "" and (wordless(sign) or value.trim() != "") and label.trim() != ""
+  derive unvalued = field != "" and !wordless(sign) and value.trim() == ""
+  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (kind == "bool" ? "rule-start-value-trigger" : "rule-start-value") : label.trim() == "" ? "rule-start-label" : ""
   action chooseOn(id: string)
     on = id
   action chooseField(id: string)
@@ -375,8 +384,15 @@ component RuleStart
   action saying(next: string)
     label = next
   action save
-    if ready and !busy
-      command("add", on, field, "", sign, value.trim(), label.trim())
+    if !busy
+      tried = missing != ""
+      if missing == ""
+        command("add", on, field, "", sign, value.trim(), label.trim())
+      else
+        focus(missing)
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      save()
   view
     column gap="space.md" min-width=0 testId="rule-start"
       column gap="space.xs" min-width=0
@@ -385,14 +401,20 @@ component RuleStart
       column gap="space.xs" min-width=0
         text t("And the record’s") font="type.row" color="ink.muted"
         OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="")), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-start-field")
+        if tried and field == ""
+          RuleMissing(text=t("Choose a field."), tid="rule-start-field")
         if field != ""
           row gap="space.sm" align-items="center" min-width=0
             column flex=1 min-width=0
               OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
             if !wordless(sign)
               RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid="rule-start-value")
+        if tried and unvalued
+          RuleMissing(text=t("Enter a value."), tid="rule-start-value")
       column gap="space.xs" min-width=0
         text t("Refuse and say") font="type.row" color="ink.muted"
-        input class=StudioText value=label input=saying aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy testId="rule-start-label"
-      button class=StudioPress press=save disabled=(!ready or busy) background-color="action.fill" color="action.text" align-self="flex-start" testId="rule-start-save"
+        input id="rule-start-label" class=StudioText value=label input=saying key=entered aria-invalid=(tried and label.trim() == "") aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy testId="rule-start-label"
+        if tried and label.trim() == ""
+          RuleMissing(text=t("Write the message people will see."), tid="rule-start-label")
+      button class=StudioPress press=save disabled=busy background-color="action.fill" color="action.text" align-self="flex-start" testId="rule-start-save"
         text t("Add rule")
