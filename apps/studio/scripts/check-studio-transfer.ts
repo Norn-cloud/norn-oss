@@ -71,8 +71,8 @@ assert(!Object.hasOwn(duplicateProjection(separate,"review","Review","People"),"
 const joined=projectOf([source,imported])
 assert(!modelProgram(joined.objects).includes("distinctFrom"))
 const nonManager={id:"author",publish:true,assign:false}
-assert.throws(()=>checkAccessChange(joined,project,nonManager),/permission to assign duties/)
-assert.throws(()=>checkAccessChange(project,joined,nonManager),/permission to assign duties/)
+assert.throws(()=>checkAccessChange(joined,project,nonManager),/permission to assign roles/)
+assert.throws(()=>checkAccessChange(project,joined,nonManager),/permission to assign roles/)
 assert(impact(joined,project).some(line=>line.includes(independentOf.reason)))
 assert(impact(project,joined).some(line=>line.includes("Remove the separation reason")))
 const declarations=modelProgram(project.objects).split("\n").filter(line=>line.includes("distinctFrom"))
