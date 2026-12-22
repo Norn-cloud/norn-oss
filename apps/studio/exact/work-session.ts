@@ -369,6 +369,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
 const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }

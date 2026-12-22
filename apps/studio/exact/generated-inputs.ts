@@ -8,7 +8,7 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -35,7 +35,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], differences: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
@@ -71,6 +71,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
       found.writes.push(written)
       const { saved, sum } = savedValue(written.binding, written.property, write.rule, types)
       found.saved.push(saved)
+      if (sum && "op" in sum && sum.op === "sub" && "binding" in sum.left && "binding" in sum.right) found.differences.push({ left: sum.left, right: sum.right })
       sums.push({ type: written.type, property: written.property, sum })
       if (written.slot?.kind === "field") join(written.type + "." + written.property, written.slot.key)
     }
