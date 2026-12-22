@@ -24,6 +24,7 @@ async function run(folder: WorkspaceFolder, command: string, url: string, args: 
 
 async function serve(folder: WorkspaceFolder, assets: string, data: string, port: number, origins: string[]) {
   const { base } = JSON.parse(readFileSync(join(assets, "routes.json"), "utf8")) as { base?: string }
+  const wait = process.env.NORN_PUBLISH_WAIT_SECONDS, publish = wait === undefined ? {} : { publishWaitSeconds: Number(wait) }
   mkdirSync(data, { recursive: true, mode: 0o700 })
   const home = join(realpathSync(data), "company"), seeded = join(realpathSync(data), "seeded"), sample = join(folder.root, "sample/seed.ts")
   let host: Awaited<ReturnType<typeof openWorkspace>> | undefined, stopping = false
@@ -39,13 +40,13 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
     rmSync(home, { recursive: true, force: true })
     const { seed } = await import(sample) as Program
     if (!seed) throw Error(sample + " must export seed")
-    host = await openWorkspace(folder, { home, assets, port })
+    host = await openWorkspace(folder, { home, assets, port, ...publish })
     const summary = await seed(people(folder, host.url), new Date())
     await host.close()
     host = undefined
     writeFileSync(seeded, `${new Date().toISOString()} ${summary}\n`, { flag: "wx" })
   }
-  host = await openWorkspace(folder, { home, assets, port, ...origins.length ? { origins } : {}, ...base ? { root: base } : {} })
+  host = await openWorkspace(folder, { home, assets, port, ...publish, ...origins.length ? { origins } : {}, ...base ? { root: base } : {} })
   console.log("ready", host.url + (base ?? "/"))
   void host.ended.then(() => { if (!stopping) { console.error("The engine stopped"); void stop(1) } })
   setInterval(() => {}, 1e6)

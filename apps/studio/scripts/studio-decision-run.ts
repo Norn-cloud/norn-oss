@@ -64,7 +64,7 @@ export async function testDecision(trial:Installation, people:Person[], appId:st
     const command = nativeInput(app,entry.action,entry.values,reference,"decision")
     bindCommand(page,entry.action==="create" ? "setup" : "record",{...command,action})
     const result = await installedAction(requestAs(person,roles),action,command.ids,command.input,"decision-step-"+index)
-    if (result.kind==="unknown") throw Error("The test did not return a confirmed result. Try it again.")
+    if (result.kind==="unknown" || result.kind==="sent") throw Error("The test did not return a confirmed result. Try it again.")
     if (result.kind==="refused") return refuse(result.code,"Refused")
     checks.push({...step,tag:"Allowed",detail:"Test receipt "+result.receipt.slice(7,19)})
   }

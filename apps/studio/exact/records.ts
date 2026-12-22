@@ -3,7 +3,7 @@ import { checkModel, isRecordDate, isRecordInteger, recordTextFits, displayValue
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { amountEntry, amountOf, currencies, currencyKey, fieldEntry, fieldGap, fieldParts, isTyped, linkKey, moneyLimit, splitAmount, storedValue, type FieldInput, type FieldNames } from "./record-fields.ts"
 import { fieldError, numeral } from "./work-form.ts"
-import { currencyDigits, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem } from "./work-items.ts"
+import { currencyDigits, emptyList, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { LimitText } from "./rule-limits.ts"
 
@@ -305,7 +305,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
   const roles = app.model.roles.map(role => modelRole(app, role.key))
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
-    id: app.id, namespace, roles, actions, reads: [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target + ".Record"] : []))],
+    id: app.id, namespace, roles, actions, detailed: true, reads: [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target + ".Record"] : []))],
     refusalMessage: code => {
       if (code === namespace + ".route_condition") return "This action no longer matches the record. Refresh to see the available steps."
       const rule = app.model.rules.find(item => code === namespace + "." + item.key)
@@ -323,7 +323,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
         label: stageLabel(stage), value: formatNumber(items.filter(item => item.contributions["stage:" + stage] !== undefined).length) }))
       return { rows: items, records:rows, metrics, offers,
-        empty: rows.length ? "No records need attention." : create ? "Create the first record to start this app." : "No records yet.",
+        ...emptyList(rows.length > 0, !!create),
         importHint: app.pipeline ? app.pipeline.name + " · Expected columns · " + [...new Set([app.pipeline.keyColumn,
           ...app.pipeline.fields.filter(m => m.transform !== "constant").map(m => m.column)])].join(", ") : "" }
     },

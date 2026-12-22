@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
+import { detailLimits } from "../exact/generated-detail.ts"
 import { loadInbox, loadQueue, prepareStep, showProtected, submitStep } from "../exact/work-actions.ts"
 import { csvHeader, sampleControl, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
 import { importData, transferRecords } from "../exact/work-import.ts"
@@ -117,7 +118,11 @@ export async function login(host: Host, id: string) {
     await assert.rejects(submit(review,"publish",{},"wrong"),/review/i)
     return submit(review,"publish")
   }
-  const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
+  const queue = async (id="",app="expenses",filter="all") => {
+    const list = await loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
+    if (!finance.has(app)) for (const item of list.detail) lawfulDetail(app,item)
+    return list
+  }
   async function act(id: string,key: string,values: Record<string,string> = {},refusal = "",app = "expenses") {
     const {workPin} = await profile()
     const {offers,stamp} = await queue(id,app)
@@ -136,6 +141,17 @@ export async function login(host: Host, id: string) {
     return answer.receipt
   }
   return {pin,send,me,profile,get,run,submit,release,queue,act}
+}
+
+const finance = new Set(["cash-count","receivables","till-oversight"])
+
+function lawfulDetail(app: string, item: Awaited<ReturnType<typeof loadQueue>>["detail"][number]) {
+  const at = `${app} ${item.id}`, layers = item.layers[0]
+  assert(layers,at + " opens without the generated detail")
+  assert(layers.facts.length > 0 && layers.facts.length <= detailLimits.facts,at + " shows " + layers.facts.length + " facts")
+  assert(!layers.steps.length || layers.steps.some(step => step.label === item.status && step.state !== "upcoming"),at + " leaves its status out of the steps")
+  const people = [...layers.steps.map(step => step.by),...layers.facts.filter(fact => fact.kind === "person").map(fact => fact.value)]
+  assert.deepEqual(people.filter(name => name.includes(":")),[],at + " shows an account id for a person")
 }
 
 async function openEveryPage(client: Awaited<ReturnType<typeof login>>) {
@@ -191,7 +207,8 @@ async function setup(host: Host) {
   assert.equal((await jo.get("apps")).apps.length,0)
   await jo.run("apps","+records","create",{title:"Expenses"})
   await jo.run("apps","+records","create",{title:"Travel"})
-  await assert.rejects(jo.run("releases","@","review"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
+  await jo.run("access","person:sam","change",{duty:"company_expenses_editor"})
+  await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
   await jo.run("releases","@","discard",{discard:"confirm"})
   await jo.run("apps","+records","create",{title:"Private",workflow:"simple",firstField:"Supplier"})
   const simple=await jo.get("page","@","private")
@@ -484,7 +501,13 @@ async function setup(host: Host) {
   await alex.act("T-1","approve")
   assert.equal((await alex.queue()).blocks[0]?.value,"250")
   assert.equal((await alex.queue("","expenses","view:large")).count,1)
-  await assert.rejects(alex.run("test","jo","switch"),/Reload this editor/)
+  await alex.run("test","jo","switch",{},"travel")
+  const joTask = await task((await alex.profile()).workPin)
+  assert.equal(joTask?.incoming,0)
+  assert.equal(joTask?.sourceTitle,"")
+  const joFeed = await transferRecords(alex.send,adapters,"travel",(await alex.profile()).workPin,"")
+  assert.equal(joFeed.ready,0,JSON.stringify(joFeed))
+  await assert.rejects(alex.queue("T-1","expenses"),/Application unavailable/)
   await alex.run("test","pat","switch")
   assert.equal((await alex.profile()).testing,"PAT")
   assert.equal(await task((await alex.profile()).workPin),undefined)
@@ -623,9 +646,9 @@ async function setup(host: Host) {
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []
   assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
-  assert.deepEqual([history[0]?.by,history[0]?.value],["kim","Pending → Approved"])
-  assert.deepEqual([history[2]?.by,history[2]?.value],["kim","Pending → Draft"])
-  assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["sam","Draft"])
+  assert.deepEqual([history[0]?.by,history[0]?.value],["KIM","Pending → Approved"])
+  assert.deepEqual([history[2]?.by,history[2]?.value],["KIM","Pending → Draft"])
+  assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["SAM","Draft"])
   const protectedEndpoint = "/api/host/v1/cell/definitions:apply" + scope
   const revision = (await sam.me()).revision
   const headers = {...sam.pin,"x-norn-revision":revision}

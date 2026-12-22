@@ -1,8 +1,8 @@
 import { boardView } from "./board.ts"
-import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
+import { builtCollectionViews, collectionSwitch, declaredOptions, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
-import { stageLabel } from "./record-model.ts"
+import { stageLabel, happened } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { recordVersions } from "./record-versions.ts"
@@ -12,12 +12,12 @@ import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, recordInitials, timestamp } from "./work-items.ts"
+import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean, days?: DayWindow]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -64,6 +64,7 @@ function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: R
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
+const sent = (after: string) => response("sent", "Sent. You can’t see the result of this one. Someone who can see it can confirm.", "", "", after)
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
@@ -113,8 +114,17 @@ function people(choices: Offer["choices"]) {
   })))
 }
 
+const switchRoom = 36
+
+export function fieldSwitch(field: Pick<NonNullable<Offer["fields"]>[number], "kind" | "options">) {
+  const limits = uiLimits()
+  const values = field.kind === "bool" ? [{ id: "true", label: "Yes" }, { id: "false", label: "No" }] : field.kind === "enum" ? field.options ?? [] : []
+  const fits = values.length > 1 && values.length <= limits.pills && values.reduce((sum, value) => sum + value.label.length, 0) <= switchRoom
+  return declaredOptions(limits, (fits ? values : []) as unknown as readonly [{ id: string; label: string }], ({ id, label }) => ({ id, label, owner: "", short: "", tone: "", icon: "" }))
+}
+
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+  ({ ...field, switched: fieldSwitch(field), unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: !!field.guarded,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -123,8 +133,8 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const primary = direct.find(o => o.primary)?.id ?? (direct.length === 1 ? direct[0]!.id : undefined)
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
-    outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "),
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary || !primary && !!o.blocked && !!o.primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
+    outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
   }))
 }
 
@@ -157,7 +167,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
 
 function summary(row: WorkItem, work: Workspace, metric?: string) {
   const shown = headline(row, work, false, metric)
-  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", lane: row.lane ?? "" }
+  return { ...shown, aside: row.apart ?? (shown.reference ? "" : row.aside ?? ""), lane: row.lane ?? "", open: row.open ?? 0 }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -176,7 +186,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      steps.push({label:entry.step_label,value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
+      steps.push({label:happened(entry.step_label),value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
       expected--
     }
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
@@ -284,9 +294,12 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
-  const { term, start, filter, locale, versions } = raw as Record<string, unknown>
+  const { term, start, filter, locale, versions, from, to } = raw as Record<string, unknown>
   if (typeof term !== "string" || typeof start !== "number" || typeof filter !== "string") throw Error("Invalid queue window")
-  return [page, pin, id, term, start, filter, localeOf(locale), versions === true]
+  const plain = [page, pin, id, term, start, filter, localeOf(locale), versions === true] as const
+  if (from === undefined && to === undefined) return [...plain]
+  if (typeof from !== "string" || typeof to !== "string") throw Error("Invalid queue window")
+  return [...plain, { from, to }]
 }
 
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
@@ -310,9 +323,26 @@ export function unavailableQueue() {
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
+const longestWindow = 62
+function dayNumber(day: string) {
+  const at = /^\d{4}-\d\d-\d\d$/.test(day) ? Date.parse(day) : NaN
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(day) ? at / 86_400_000 : NaN
+}
+const validWindow = ({ from, to }: DayWindow) => dayNumber(to) >= dayNumber(from) && dayNumber(to) - dayNumber(from) < longestWindow
+
+function daysIn({ from, to }: DayWindow, rows: readonly WorkItem[], work: Workspace) {
+  const placed = rows.flatMap(row => row.when?.start ? [{ row, start: row.when.start, end: row.when.end, change: row.when.change }] : [])
+  return { from, to, undated: rows.filter(row => row.when && !row.when.start).length,
+    rows: placed.filter(({ start, end }) => start.slice(0, 10) <= to && (end > start ? end : start).slice(0, 10) >= from).map(({ row, start, end, change }) => ({
+      row: { id: row.id, title: row.title, status: row.status, tone: row.tone ?? "" }, start, end, change: !change || !change.available ? change
+        : work.incomplete ? { ...change, available: false, reason: "paused" }
+        : row.offers.some(offer => offer.id === change.step && permit(work, offer.action, "record")) ? change : { ...change, available: false, reason: "unavailable" } })) }
+}
+
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false, days] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
+  if (days && !validWindow(days)) throw Error("Invalid queue window")
   const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
@@ -330,7 +360,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, guarded: false, effects: [], effectSummary: "",
         outcomes: [], subject: field.subject ?? "", blocked: false, supplied: "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
@@ -381,7 +411,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
+  return { ...result, ...days ? { calendar: daysIn(days, matching, work) } : {}, available: true, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
@@ -470,6 +500,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "sent") return { ...sent(row ? "record" : "queue"), ...row ? { page: work.page.id, record: row.id } : {} }
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
     if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }

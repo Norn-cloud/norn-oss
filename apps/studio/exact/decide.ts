@@ -5,7 +5,7 @@ import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, p
 import { explainPlan, unexplained, type Explanation } from "./explain.ts"
 import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
-import { localDate, localShortDate } from "./record-model.ts"
+import { apart, localDate, localShortDate, readsRight } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { currentWork, readRows, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -166,8 +166,6 @@ const Basis = Schema.Struct({
 })
 type Basis = typeof Basis.Type
 const readBasis = (text: string): Basis => decodeStrict(Basis, JSON.parse(text))
-export const readsRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
-export const apart = (text: string, locale: string) => text && readsRight(locale) ? "\u2066" + text + "\u2069" : text
 const shortMoney = (value: number, currency: string) => money(value, currency).replace(/\.0+$/, "")
 const shapeOf = ({ paths, p10, p50, p90, validation, byStep }: Forecast) => ({ paths, p10, p50, p90, validation, byStep })
 

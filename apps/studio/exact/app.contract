@@ -193,12 +193,11 @@ component App
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
-      workDraft = ""
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
     after(1, claimRoute)
-  action shelveDraft(value: string)
-    workDraft = value
+  action shelveDraft(key: string, value: string)
+    workDraft = (value == "" ? [] : [`${identity.owner}/${key}=${value}`]).concat(workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${key}=`))).slice(0, 20).join("|")
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
@@ -721,7 +720,7 @@ component App
           button class=PillAction press=openPreferences
             text t("Settings")
       else if identity.signedOut
-        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl)
+        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=(tabSession != "out"))
       else if changing
         if failed(changed)
           ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")

@@ -1,7 +1,7 @@
 import type { AppField } from "./blueprint.ts"
 import { historyRows, displayText, valueKind } from "./record-surface.ts"
 import { isTyped, storedKeys, storedValue, typedText, type FieldNames } from "./record-fields.ts"
-import { stageLabel } from "./record-model.ts"
+import { stageLabel, happened } from "./record-model.ts"
 import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
@@ -106,7 +106,7 @@ export function appSteps(events: readonly CellRow[], reference: string, revision
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
         typeof values.step_label !== "string" || typeof values.from_stage !== "string" || typeof values.to_stage !== "string" ||
         typeof values.occurred_at !== "string") return []
-    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label,
+    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: happened(values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label),
       by: names.get(values.actor_id) ?? values.actor_id.replace(/^user:/, ""), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
       stage: stage(values.to_stage), recorded: words.recorded?.(values) ?? {} }]
   })
