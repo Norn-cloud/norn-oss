@@ -164,8 +164,6 @@ export const messages = {
   "{count} solves": "{count} من عمليات الحل",
   "{count} whole numbers": "{count} من الأعداد الصحيحة",
   "{day}, {shift}, {skill}: {count} needed": "{day}، {shift}، {skill}: المطلوب {count}",
-  "{money} more": "أكثر بمقدار {money}",
-  "{money} less": "أقل بمقدار {money}",
   "{money} less than now": "أقل من الآن بمقدار {money}",
   "{money} more than now": "أكثر من الآن بمقدار {money}",
   "{name} already works at that time on {day}.": "يعمل {name} بالفعل في ذلك الوقت يوم {day}.",
