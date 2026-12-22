@@ -286,10 +286,23 @@ impl RegistryState {
         if let Some(existing) = self.get(&key) {
             return existing;
         }
+        self.weak.retain(|_, held| held.strong_count() > 0);
+        let live = &self.weak;
+        self.by_hashes.retain(|_, held| live.contains_key(held));
         self.weak.insert(key, Arc::downgrade(&pack));
         self.by_hashes.insert(key.hashes(), key);
         self.touch_lru(key, &pack);
         pack
+    }
+
+    fn retire(&mut self, pack: &Arc<CompiledPack>) -> Option<Arc<CompiledPack>> {
+        let pos = self
+            .lru
+            .iter()
+            .position(|(_, held)| Arc::ptr_eq(held, pack))?;
+        let (_, retired) = self.lru.remove(pos)?;
+        self.lru_bytes = self.lru_bytes.saturating_sub(retired.estimated_bytes());
+        Some(retired)
     }
 }
 
@@ -332,6 +345,15 @@ impl CompiledPackRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(pack)
+    }
+
+    pub(crate) fn retire(&self, pack: &Arc<CompiledPack>) {
+        let retired = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retire(pack);
+        drop(retired);
     }
 
     #[must_use]

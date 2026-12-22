@@ -15,6 +15,10 @@ use norn_cell_rivet::services::StorageServices;
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_LOG: &str =
     "info,rivetkit_core=warn,rivetkit_sqlite_profile=warn,rivet_envoy_client=warn,rivetkit=warn";

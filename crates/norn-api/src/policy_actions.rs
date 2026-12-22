@@ -1,24 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use norn_cell::Model;
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, InterfaceDef, ObjectTypeDef};
 use norn_kernel::ActionAuthzRequest;
-use norn_kernel::authz::cedar_projection::{
-    CedarAttribute, CedarPrincipalAttribute, project_cedar_schema_with_catalog,
-    project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
-};
+use norn_kernel::authz::cedar_projection::{CedarAttribute, CedarPrincipalAttribute};
 use norn_kernel::authz::{
-    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
+    self, AccessRequest, ActorKind, AttrValue, Binding, Pdp, ResourceInput, ScopeKey,
     UnboundProfile, VerifiedPrincipal,
 };
 
+use crate::access_schema::{AccessSchemas, ScalarAttributes};
 use crate::declared_reads::{ReadCaller, row_attributes};
 
 struct CompiledActionPolicy {
     base: Pdp,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
-    attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
+    attributes: Arc<ScalarAttributes>,
     action_ids: BTreeSet<String>,
 }
 
@@ -32,7 +31,6 @@ impl DeclaredActions {
     pub(super) fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Self {
         let types: Vec<ObjectTypeDef> = model.object_types().cloned().collect();
         let interfaces: Vec<InterfaceDef> = model.interfaces().cloned().collect();
-        let property_types = model.property_types();
         let mut actions = Vec::new();
         let mut by_action = BTreeMap::new();
         for artifact in artifacts {
@@ -54,6 +52,7 @@ impl DeclaredActions {
             };
         }
         let interface_names: BTreeSet<&str> = interfaces.iter().map(|i| i.name.as_str()).collect();
+        let mut schemas = AccessSchemas::new(&types, &interfaces, model.property_types(), &actions);
         let mut by_artifact = BTreeMap::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
@@ -66,7 +65,7 @@ impl DeclaredActions {
             };
             if let Some(compiled) = compile_policy_artifact(
                 model,
-                (&types, &interfaces, property_types, &actions),
+                &mut schemas,
                 (&interface_names, &action_set),
                 access,
             ) {
@@ -177,18 +176,12 @@ pub(super) fn scope_key_from_map(scope: &BTreeMap<String, String>) -> Option<Sco
 
 fn compile_policy_artifact(
     model: &Model,
-    (types, interfaces, property_types, actions): (
-        &[ObjectTypeDef],
-        &[InterfaceDef],
-        &[norn_ir::PropertyTypeDef],
-        &[ActionRoot],
-    ),
+    schemas: &mut AccessSchemas<'_>,
     (interface_names, action_set): (&BTreeSet<&str>, &BTreeSet<String>),
     mut access: AccessIr,
 ) -> Option<CompiledActionPolicy> {
-    let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, actions);
     let mut action_ids = BTreeSet::new();
-    let expanded_generic = authz::expand_generic_access_rules(&access, &plain).ok()?;
+    let expanded_generic = authz::expand_generic_access_rules(&access, schemas.plain()).ok()?;
     let mut generic_matches_action = false;
     for rule in &expanded_generic {
         for act_id in &rule.actions {
@@ -217,40 +210,19 @@ fn compile_policy_artifact(
         return None;
     }
     let principal =
-        authz::infer_principal_attributes(std::slice::from_ref(&access), &plain).ok()?;
-    let projection = project_cedar_schema_with_catalog_and_principal_attributes(
-        types,
-        interfaces,
-        property_types,
-        actions,
-        &principal,
-    );
-    let host = project_host_access_schema(types);
-    let schema =
-        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).ok()?;
-    let compiled =
-        authz::compile_all_projected(&schema, std::slice::from_ref(&access), &projection).ok()?;
+        authz::infer_principal_attributes(std::slice::from_ref(&access), schemas.plain()).ok()?;
+    let shared = schemas.for_principal(&principal).ok()?;
+    let compiled = authz::compile_all_projected(
+        &shared.schema,
+        std::slice::from_ref(&access),
+        &shared.projection,
+    )
+    .ok()?;
     let base = Pdp::new(compiled, &[]).ok()?;
-    let attributes = projection
-        .attributes
-        .into_iter()
-        .map(|(object_type, attrs)| {
-            let scalar = attrs
-                .into_iter()
-                .filter(|(_, kind)| {
-                    matches!(
-                        kind,
-                        CedarAttribute::Bool | CedarAttribute::Long | CedarAttribute::String
-                    )
-                })
-                .collect();
-            (object_type, scalar)
-        })
-        .collect();
     Some(CompiledActionPolicy {
         base,
         principal_attributes: principal,
-        attributes,
+        attributes: Arc::clone(&shared.scalars),
         action_ids,
     })
 }
