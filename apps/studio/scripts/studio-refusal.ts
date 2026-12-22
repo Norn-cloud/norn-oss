@@ -3,7 +3,7 @@ import { objectTitle, plainName } from "../exact/model-graph.ts"
 
 type Issue = { code?: string; message?: string; artifactId?: string | null; construct?: string; span?: { pointer?: string } }
 export class DraftRefusal extends Error {
-  constructor(message: string, readonly object: string, readonly construct: string, detail: string) { super(message, { cause: detail }) }
+  constructor(message: string, readonly object: string, readonly construct: string, detail: string, readonly missing: string[] = []) { super(message, { cause: detail }) }
 }
 
 const reasons: Record<string, string> = {
@@ -40,13 +40,13 @@ export function draftRefusal(text: string, project: Blueprint) {
   const title = owner ? objectTitle(owner.object) : ""
   const refuse = (message: string) => new DraftRefusal(message, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000))
   const missing = found.flatMap(item => {
-    const match = item.artifactId === issue?.artifactId ? /^interface '([^']+)' requires (?:property|link) '([^']+)'/.exec(item.message ?? "") : null
-    return match ? [{ kind: match[1]!, field: match[2]! }] : []
+    const match = item.artifactId === issue?.artifactId ? /^interface '([^']+)' requires (property|link) '([^']+)'/.exec(item.message ?? "") : null
+    return match ? [{ kind: match[1]!, member: match[2] === "link" ? "link" : "field", field: match[3]! }] : []
   })
   if (title && missing[0]) {
-    const names = [...new Set(missing.map(item => plainName(item.field)))], shown = names.slice(0, 5)
+    const keys = [...new Set(missing.map(item => item.field))], names = keys.map(plainName), shown = names.slice(0, 5)
     if (names.length > shown.length) shown.push(names.length - shown.length + " more")
-    return refuse(`${title} is missing what the kind “${kindName(missing[0].kind)}” needs: ${listed(shown)}. Add ${names.length > 1 ? "them" : "it"}, or choose another kind.`)
+    return new DraftRefusal(`${title} is missing what the kind “${kindName(missing[0].kind)}” needs: ${listed(shown)}. Add ${names.length > 1 ? "them" : "it"}, or choose another kind.`, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000), missing.filter((item, i) => missing.findIndex(other => other.field === item.field) === i).map(item => item.member + "/+" + item.field))
   }
   if (title && issue?.code === "anchoring.domain.unanchored_object") return refuse(`${title} needs a built-in kind, such as Process. Open its properties and choose one.`)
   const reason = reasons[/^NORN-V2-(.+)$/.exec(issue?.code ?? "")?.[1] ?? ""]

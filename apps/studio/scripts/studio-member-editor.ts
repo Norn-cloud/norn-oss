@@ -1,5 +1,5 @@
 import type { DraftInterface, DraftObject, Blueprint } from "../exact/studio-schema.ts"
-import { choice, fieldValue, type Form } from "./studio-form.ts"
+import { choice, fieldValue, type Form, type Result } from "./studio-form.ts"
 import { kindName } from "./studio-refusal.ts"
 
 type Owner = DraftObject | DraftInterface
@@ -12,9 +12,9 @@ const foundationInterfaces = ["canon.Catalog","canon.ItemizedDocument","canon.Li
 export const kindOptions = (project: Blueprint, current: readonly string[] = []) =>
   [...new Set([...simpleKinds,...foundationInterfaces,...(project.domains ?? []).flatMap(domain => domain.interfaces.map(item => domain.namespace + "." + item.name)),...current])].map(id => choice(id, kindName(id)))
 
-export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[], missing: () => string) {
+export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[], missing: () => Result) {
   const [kind, rawIndex] = parts
-  const index = rawIndex === "+" ? -1 : Number(rawIndex)
+  const index = rawIndex!.startsWith("+") ? -1 : Number(rawIndex)
   const names = owner.fields.map((item) => item.name)
   const links = owner.links.map((item) => item.name)
   const declarations = [...(project.domains ?? [])].flatMap((domain) =>
@@ -142,7 +142,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Relationship" : "Add relationship",
       "Links point to a qualified object type and set the permitted number of targets.",
     )
-    f.field("name", "Relationship name", current?.name ?? "")
+    f.field("name", "Relationship name", current?.name ?? rawIndex!.slice(1))
     const targets = [...new Set([...declarations, ...(current ? [current.target] : [])])]
     f.select("target", "Target object", targets.map(id=>({id,label:id})), current?.target, "Choose an object declared in any domain in this draft.")
     f.select(
@@ -260,8 +260,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         throw Error("That interface is already implemented.")
       if (current) owner.implements[index] = selected
       else owner.implements.push(selected)
-      const message = missing()
-      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1), ...(message ? { message } : {}) }
+      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1), ...missing() }
     })
     if (current)
       f.action(

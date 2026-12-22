@@ -11,14 +11,13 @@ import { ontologyEditor } from "./studio-domain-editor.ts"
 import { modelFields } from "./studio-model.ts"
 import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
-import { decisions } from "./studio-decisions.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { dutyGrid } from "./studio-duty-grid.ts"
 import { modelRoles, people, accessMatrix, inspectPerson } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
-import { modelRules } from "./studio-rules.ts"
+import { ruleTable } from "./studio-rule-table.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
@@ -201,7 +200,6 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (!selectedObject && records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)
     if (!selectedObject && records) {
-      tool("decisions","Decision table",app.model.rules.length)
       tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
     }
     if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
@@ -232,20 +230,20 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
     if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
-    else if (section === "decisions") decisions(f,selected,test.decision)
     else if (!records && section === "rules") {
       templateRules(f,selected)
       panel.terms = [{id:"amount",kind:"money",flag:true}]
-    } else if (section === "workflow") records ? modelWorkflow(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state)) : templateWorkflow(f,selected)
+    } else if (section === "rules") ruleTable(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
+    else if (section === "workflow") records ? modelWorkflow(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state)) : templateWorkflow(f,selected)
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      if (section!=="workflow") f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))

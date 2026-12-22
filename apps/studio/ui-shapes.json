@@ -36,7 +36,6 @@
     ],
     "table": [
       "AccessMatrixView",
-      "DecisionTable",
       "DirectDuties",
       "HairlineTable",
       "RecordTable",

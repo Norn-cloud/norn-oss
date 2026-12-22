@@ -1,5 +1,5 @@
 import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
-import type { Form } from "./studio-form.ts"
+import type { Form, Result } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
@@ -135,17 +135,17 @@ function typedValue(type: DraftType, value: string): string | number | boolean {
 }
 const defaultValue=(type:DraftType):string|number|boolean=>type.kind==="bool"?false:type.kind==="int"?0:type.kind==="decimal"?"0":type.kind==="enum"?type.values[0]??"":type.kind==="named"||type.kind==="option"?defaultValue(type.inner):""
 
-export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint): void {
+export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint, missing: () => Result = () => ({})): void {
   const [section, indexText, sub, ...rest] = parts
   const fields = owner?.fields ?? []
   if (section === "field") {
-    if (indexText === "+") {
+    if (indexText?.startsWith("+")) {
       f.heading("New field", "Add a typed field to this declaration.")
-      f.field("name", "Field name", "")
+      f.field("name", "Field name", indexText.slice(1))
       f.select("kind", "Field type", kinds, "text")
       f.action("add", "Add field", (v) => {
         fields.push({ name: v.name!, type: scalar(v.kind!) })
-        return { item: base + "/field/" + (fields.length - 1), message: "Field added." }
+        return { item: base + "/field/" + (fields.length - 1), message: "Field added.", ...missing() }
       })
       return
     }
