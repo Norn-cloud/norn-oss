@@ -1,4 +1,4 @@
-use Dot, IconControl, IconSmall, PillAction, Writing, glyph, glyphDir from "./controls.contract"
+use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
 use softColor, tagInk from "./registry.contract"
 
 shape TimelineRow
@@ -62,11 +62,12 @@ shape StripEvent
   to: number
 
 fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
-fn quietWord(row: TimelineRow): string = `${t("Quiet for")} ${formatNumber(row.count, "decimal")} ${row.unit == "days" ? (row.count == 1 ? t("day") : t("days")) : t("hours")}`
+fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
 fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
-fn spoken(row: TimelineRow): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? formatNumber(row.count, "decimal") : "", whenWord(row)].filter(part => part != "").join(", ")
-fn countWord(count: number): string = `${formatNumber(count, "decimal")} ${count == 1 ? t("event") : t("events")}`
-fn stripWord(bars: StripBar[]): string = [countWord(sum(bars.map(b => b.count))), sum(bars.map(b => b.refused)) == 0 ? "" : `${formatNumber(sum(bars.map(b => b.refused)), "decimal")} ${t("refused")}`].filter(part => part != "").join(" · ")
+fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
+fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
+fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
+fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
 component TimelineNode
@@ -94,9 +95,10 @@ component TimelineItem
     marked: bool
     press: action
     dir: string
+    lang: string
     tid: string
   view
-    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
+    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row, lang) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
       :hover
         background-color="fill.hover"
       if marked
@@ -141,15 +143,17 @@ component TimelinePlain
     grouped: bool
     fit: bool
     dir: string
+    lang: string
     tid: string
   view
-    row role="treeitem" aria-disabled=true aria-level=row.level aria-label=spoken(row) align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" testId=`${tid}-row-${row.id}`
+    row role="treeitem" aria-disabled=true aria-level=row.level aria-label=spoken(row, lang) align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" testId=`${tid}-row-${row.id}`
       TimelineBody(row=row, grouped=grouped, fit=fit, chosen=false, compared=false, dir=dir)
 
 component TimelineHead
   props
     row: TimelineRow
     pinned: bool
+    lang: string
     tid: string
   view
     row height=row.h flex-shrink=0 gap="space.md" align-items="center" min-width=0 box-sizing="border-box" padding-inline="space.md" background-color=(pinned ? "surface.island" : "transparent") role="presentation" testId=(pinned ? `${tid}-pinned` : `${tid}-row-${row.id}`)
@@ -160,12 +164,12 @@ component TimelineHead
         text row.time width="segment.desktop" flex-shrink=0 font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr"
         row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
           view width="space.hair" background-color=(row.up ? "line.border" : "transparent")
-        text countWord(row.count) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+        text countWord(row.count, lang) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
       else
         view width="segment.desktop" flex-shrink=0
         row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
           view width="space.hair" margin="space.xs 0px" background-color="line.input" mask-image="repeating-linear-gradient(to bottom, black 0 3px, transparent 3px 6px)"
-        text quietWord(row) font="type.meta" color="ink.muted" flex=1 min-width=0
+        text quietWord(row, lang) font="type.meta" color="ink.muted" flex=1 min-width=0
 
 component Timeline
   props
@@ -293,15 +297,15 @@ component Timeline
           outline="focus.ring solid transparent" outline-offset="-2px"
         for row in pinned key="pinned"
           view position="sticky" top=0 height=0 z-index=2 aria-hidden=true
-            TimelineHead(row=TimelineRow(row, h=40), pinned=true, tid=tid)
+            TimelineHead(row=TimelineRow(row, h=40), pinned=true, lang=page.lang, tid=tid)
         column min-width=0 box-sizing="border-box" min-height=(fit ? "0px" : `${data.height}px`) padding-top=(fit ? "0px" : `${lead}px`) testId=`${tid}-rows`
           for row in shown key=row.id
             if row.plain
-              TimelinePlain(row=row, grouped=data.grouped, fit=fit, dir=page.dir, tid=tid)
+              TimelinePlain(row=row, grouped=data.grouped, fit=fit, dir=page.dir, lang=page.lang, tid=tid)
             else if row.stop < 0
-              TimelineHead(row=row, pinned=false, tid=tid)
+              TimelineHead(row=row, pinned=false, lang=page.lang, tid=tid)
             else
-              TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, tid=tid)
+              TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, lang=page.lang, tid=tid)
               if fit and selected == row.id
                 view id=`${tid}-slot` role="presentation" min-width=0
                   children
@@ -387,7 +391,7 @@ component ActivityStrip
       column gap="space.xs" min-width=0 testId=tid
         row gap="space.lg" justify-content="space-between" align-items="center" min-height="segment.desktop" min-width=0
           row column-gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 flex=1 aria-live="polite" testId=`${tid}-readout`
-            text stripWord(told) font="type.strong" color="ink.primary"
+            text stripWord(told, page.lang) font="type.strong" color="ink.primary"
             match first(told)
               case some(a)
                 match told.at(-1)
@@ -400,7 +404,7 @@ component ActivityStrip
           if to > from
             button class=PillAction press=clear testId=`${tid}-clear`
               text t("Clear")
-        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(told) { case some(b) => b.label, case none => "" }}, ${stripWord(told)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(told) { case some(b) => b.label, case none => "" }}, ${stripWord(told, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           if ranged

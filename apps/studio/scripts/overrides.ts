@@ -35,14 +35,6 @@ const declared: readonly Declaration[] = [
   custom({ screen: "OrderDetail", reason: "Sample order record, kept until the generated record covers purchasing" }),
   custom({ screen: "Operations", reason: "Sample overview, kept until the generated dashboard covers its figures" }),
   custom({ screen: "CashDesk", reason: "Sample till page, kept until the generated cash count covers it" }),
-  override({ screen: "grid.contract", part: "GridValue", option: "box-shadow", value: '(active ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "GridValue", option: "box-shadow", value: '(active or selected ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "GridLight", option: "box-shadow", value: '(active ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active >= 0 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active == 0 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active == i + 1 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "Grid", option: "box-shadow", value: '(marked and !placed ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
-  override({ screen: "grid.contract", part: "Grid", option: "box-shadow", value: '(marked and row == -1 and col == i ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
 ]
 export default declared
 
