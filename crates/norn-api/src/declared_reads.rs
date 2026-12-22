@@ -287,7 +287,6 @@ fn filter_doc_for_stage(mut doc: AccessIr, slice: bool) -> Option<AccessIr> {
 
 fn extract_read_rules(
     model: &Model,
-    types: &[ObjectTypeDef],
     interfaces: &[norn_ir::InterfaceDef],
     plain: &CedarSchemaProjection,
     artifacts: &[ArtifactEnvelope],

@@ -28,7 +28,8 @@ pub use norn_ir::access;
 #[doc(hidden)]
 pub mod cedar_projection {
     pub use norn_projections::{
-        CedarAttribute, CedarPrincipalAttribute, project_cedar_schema_with_catalog,
+        CedarAttribute, CedarPrincipalAttribute, CedarSchemaProjection,
+        project_cedar_schema_with_catalog,
         project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
     };
 }
