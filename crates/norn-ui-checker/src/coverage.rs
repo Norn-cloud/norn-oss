@@ -178,22 +178,26 @@ impl Day {
         }
         let (year, month, day): (i64, i64, i64) =
             (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
-        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        let length = match month {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 if leap => 29,
-            2 => 28,
-            _ => return None,
-        };
+        let length = month_length(year, month)?;
         if year < 1970 || !(1..=length).contains(&day) {
             return None;
         }
-        let shifted = if month > 2 { year } else { year - 1 };
-        let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-        Some(Self(
-            365 * shifted + shifted / 4 - shifted / 100 + shifted / 400 + day_of_year - 719_468,
-        ))
+        let before = (1970..year)
+            .flat_map(|year| (1..=12).map(move |month| (year, month)))
+            .chain((1..month).map(|month| (year, month)))
+            .filter_map(|(year, month)| month_length(year, month));
+        Some(Self(before.chain([day, -1]).sum()))
+    }
+}
+
+fn month_length(year: i64, month: i64) -> Option<i64> {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 if leap => Some(29),
+        2 => Some(28),
+        _ => None,
     }
 }
 
@@ -554,7 +558,7 @@ fn exception_error(exception: &Exception, today: Day) -> Option<(&'static str, S
             ),
         ));
     }
-    (expires.0 - today.0 > MAX_EXCEPTION_DAYS).then(|| {
+    (expires.0.saturating_sub(today.0) > MAX_EXCEPTION_DAYS).then(|| {
         (
             INVALID,
             format!(
@@ -621,7 +625,7 @@ pub fn check_coverage(
 
     let mut diagnostics = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut excepted = 0;
+    let mut excepted = BTreeSet::new();
     for exception in &exceptions.exceptions {
         let key = (exception.subject.clone(), exception.mode);
         let refusal = if !seen.insert(key.clone()) {
@@ -633,14 +637,11 @@ pub fn check_coverage(
         } else {
             Some((STALE, "the exception no longer matches a gap".to_owned()))
         };
-        match refusal {
-            Some((code, detail)) => {
-                diagnostics.push(finding(code, &exception.subject, exception.mode, &detail));
-            }
-            None => {
-                gaps.remove(&key);
-                excepted += 1;
-            }
+        if let Some((code, detail)) = refusal {
+            diagnostics.push(finding(code, &exception.subject, exception.mode, &detail));
+        } else {
+            gaps.remove(&key);
+            excepted.insert(key);
         }
     }
     for (found, (code, detail)) in &gaps {
@@ -650,7 +651,7 @@ pub fn check_coverage(
     Report {
         needed: needed.len(),
         covered,
-        excepted,
+        excepted: excepted.len(),
         diagnostics,
     }
 }
