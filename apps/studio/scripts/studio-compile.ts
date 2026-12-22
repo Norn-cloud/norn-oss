@@ -18,7 +18,7 @@ import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
-import { checkSources, type SourceModule } from "./source-modules.ts"
+import { checkSources, namespaceOf, stagedSource, type SourceModule } from "./source-modules.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -176,10 +176,10 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
-    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
+    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains,project.modules))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
-    for (const {path,source} of sources) writeFileSync(join(staging,"source_"+path),source,{flag:"wx",mode:0o600})
+    for (const module of sources) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],

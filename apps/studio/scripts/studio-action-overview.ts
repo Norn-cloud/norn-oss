@@ -3,7 +3,7 @@ import type { Expression } from "../exact/expression.ts"
 import type { ActionCheck, ActionOverview, ActionPart, Said } from "../exact/studio-view.ts"
 import { describeRule } from "../exact/rule-sentence.ts"
 import type { actionScope, actionSpec } from "./studio-actions.ts"
-import { fieldName, objectScope, objectTitle, ruleScope } from "./studio-declarations.ts"
+import { fieldName, findObject, objectScope, objectTitle, ruleScope, type SourceDomain } from "./studio-declarations.ts"
 import { transitionsFor } from "./studio-laws.ts"
 import { names } from "./studio-form.ts"
 import { behaviorText } from "../exact/behavior-locale.ts"
@@ -60,7 +60,7 @@ function duration(text: string): Said {
 }
 
 export function actionOverview(
-  project: Blueprint, d: DraftDomain, action: Action, decl: DraftDeclaration, scope: ReturnType<typeof actionScope>,
+  project: Blueprint, d: SourceDomain, action: Action, decl: DraftDeclaration, scope: ReturnType<typeof actionScope>,
 ): ActionOverview {
   const base = d.namespace + "/action/" + decl.id
   const checks: ActionCheck[] = []
@@ -71,7 +71,7 @@ export function actionOverview(
   const full = { ...meta, names: Object.fromEntries(Object.entries(meta.names ?? {}).map(([key, name]) =>
     [key, name.system || key.startsWith("input.") ? name : { ...name, label: name.group + " " + soft(name.label) }])) }
   const lower = (text: Said) => said(soft(text.en), text.ar)
-  const objectOf = (name: string) => d.objects.find((o) => o.name === name)
+  const objectOf = (name: string) => findObject(d, name)
   const bound = (name: string) => objectOf(action.bindings.find((b) => b.name === name)?.object ?? "")
   const property = (binding: string, field: string) => {
     const object = bound(binding)

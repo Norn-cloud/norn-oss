@@ -1,14 +1,14 @@
-import type { Blueprint, DraftDomain } from "../exact/studio-schema.ts"
+import type { Blueprint } from "../exact/studio-schema.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
 import { declarationName } from "./studio-action-overview.ts"
 import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
-import { declarationItem, engineMessage } from "./studio-declarations.ts"
+import { declarationItem, engineMessage, withInstalled, type SourceDomain } from "./studio-declarations.ts"
 import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
 
 const kinds = ["refusal", "ledger", "action", ...lawKinds, "scenario"]
-export function declarationSources(domain: DraftDomain) {
+export function declarationSources(domain: SourceDomain) {
   const sources: string[] = []
   const ids = new Set<string>()
   for (const x of domain.declarations) {
@@ -39,8 +39,9 @@ export function declarations(f: Form, ctx: Context, compile: (project?: Blueprin
   const domains = ctx.project.domains ?? []
   const selected = f.panel.item || domains[0]!.namespace
   const [ns, kind, id] = selected.split("/")
-  const domain = domains.find((d) => d.namespace === ns)
-  if (!domain) throw Error("Choose a domain.")
+  const found = domains.find((d) => d.namespace === ns)
+  if (!found) throw Error("Choose a domain.")
+  const domain = withInstalled(ctx.project, found)
   const existing = domain.declarations.filter((d) => kinds.includes(d.kind))
   const rows = domains.flatMap((d) => [
     entry(d.namespace, d.name || d.namespace, d.name && d.name !== d.namespace ? d.namespace : "", "Domain"),

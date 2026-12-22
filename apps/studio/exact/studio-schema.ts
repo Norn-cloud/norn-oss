@@ -210,8 +210,12 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
+export const InstalledObjectSchema = Schema.Struct({
+  name:text,binding:Schema.optional(text),fields:Schema.Array(DraftFieldSchema),links:Schema.Array(DraftLinkSchema),
+})
+export type InstalledObject = Mutable<typeof InstalledObjectSchema.Type>
 export const InstalledModuleSchema = Schema.Struct({
-  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,types:strings,
+  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,objects:Schema.Array(InstalledObjectSchema),
 })
 export type InstalledModule = Mutable<typeof InstalledModuleSchema.Type>
 
