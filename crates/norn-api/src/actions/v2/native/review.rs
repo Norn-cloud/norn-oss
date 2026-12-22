@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use http::StatusCode;
 use norn_cell::compute::lineage::{keyed_lineage_handle, keyed_receipt_handle};
 use norn_cell::{
-    ActionSight, CommitOutcome, MAIN_WORLD, RefusedAcceptance, SealBinding, SealPurpose, ShownSeal,
+    ActionSight, MAIN_WORLD, RefusedAcceptance, SealBinding, SealPurpose, ShownSeal,
     engine::SqlEngine,
 };
 use norn_ir::ActionRoot;
@@ -160,15 +160,20 @@ fn turned_down() -> String {
 
 fn refused<E: SqlEngine>(
     cell: &mut ActionCell<E>,
+    (key, code): (&[u8], Option<&str>),
     acceptance: &RefusedAcceptance,
 ) -> Result<String, Refusal> {
-    match cell.record_refused_acceptance(acceptance) {
-        Ok(CommitOutcome::Committed(_)) => Ok(turned_down()),
-        Ok(CommitOutcome::Replayed(_)) => {
-            Err(Refusal::host("the refused acceptance was not recorded"))
-        }
-        Err(error) => Err(Refusal::host(error)),
-    }
+    let attempt = keyed_lineage_handle(
+        key,
+        &format!(
+            "norn.review.refused/1:{}:{}",
+            acceptance.version,
+            code.unwrap_or_default()
+        ),
+    );
+    cell.record_refused_acceptance(&attempt, acceptance)
+        .map(|_recorded| turned_down())
+        .map_err(Refusal::host)
 }
 
 pub(in crate::actions::v2) fn http<E: SqlEngine>(
@@ -309,7 +314,8 @@ fn review<E: SqlEngine>(
             .and_then(|shown| shown.versions.first().copied())
             .unwrap_or(request.evidence.version),
     );
-    let refusal = RefusedAcceptance {
+    let attempted = (key.as_slice(), request.acceptance.as_deref());
+    let mut refusal = RefusedAcceptance {
         action_id: action_id.to_owned(),
         object_type: shown_evidence.object_type.as_str().to_owned(),
         key: shown_evidence.key.clone(),
@@ -318,10 +324,11 @@ fn review<E: SqlEngine>(
     };
     let state = match evidence_state(&*cell, &catalog, &call, &authority, &request.evidence) {
         Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
-        Err(_) if step == Step::Accept => return refused(&mut cell, &refusal),
+        Err(_) if step == Step::Accept => return refused(&mut cell, attempted, &refusal),
         Err(finding) => return Ok(rejected(&finding)),
         Ok(state) => state,
     };
+    refusal.version = state.version;
     if step != Step::Accept && state.version != request.evidence.version {
         return Ok(rejected(&Finding::StaleEvidence));
     }
@@ -423,7 +430,7 @@ fn review<E: SqlEngine>(
     }
     let blocked = readable_facts.is_err() || result.is_err();
     if step == Step::Accept && blocked {
-        return refused(&mut cell, &refusal);
+        return refused(&mut cell, attempted, &refusal);
     }
     readable_facts?;
     let mut proposal = match result {
@@ -434,7 +441,7 @@ fn review<E: SqlEngine>(
     let digest = proposal.acceptance.take();
     if let Some(shown) = shown {
         let Some(digest) = digest.filter(|digest| shown.stands(digest, now)) else {
-            return refused(&mut cell, &refusal);
+            return refused(&mut cell, attempted, &refusal);
         };
         let sight = sight(
             host,
@@ -480,7 +487,7 @@ fn review<E: SqlEngine>(
             Ok(norn_kernel::ActionOutcome::Replayed { .. }) | Err(Finding::Replay) => {
                 Ok(rejected(&Finding::Replay))
             }
-            Err(_) => refused(&mut cell, &refusal),
+            Err(_) => refused(&mut cell, attempted, &refusal),
         };
     }
     let mut shown_now = crate::seen::ShownNow::new(host, cell.owner(), &reader);

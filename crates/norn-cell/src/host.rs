@@ -232,10 +232,13 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
     pub fn record_refused_acceptance(
         &mut self,
+        attempt: &str,
         refused: &crate::store::RefusedAcceptance,
     ) -> Result<CommitOutcome, CellError> {
-        let (_, head) = self.store.read().ledger_tail()?;
-        self.record_privacy_event(&format!("review-refused::{head}"), refused.ledger_event()?)
+        self.record_privacy_event(
+            &format!("review-refused:{attempt}"),
+            refused.ledger_event()?,
+        )
     }
 
     pub fn record_privacy_event(

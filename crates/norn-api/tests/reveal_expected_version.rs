@@ -891,17 +891,36 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
         });
         assert_eq!(answer, refused);
         assert_eq!(accept(&desk, &code)?, refused);
-        let entry = RefusedAcceptance {
-            action_id: "sample.from_scan".to_owned(),
-            object_type: "sample.Scan".to_owned(),
-            key: "e1".to_owned(),
-            version: desk.version,
-            actor: REVIEWER.to_owned(),
-        }
-        .ledger_event()?;
+        let fresh = desk.hidden(opened, &runtime)?;
+        assert_eq!(accept(&desk, &fresh)?, refused);
+        let before = desk.version;
+        desk.put_evidence(None, 100)?;
+        assert_eq!(accept(&desk, &code)?, refused);
+        assert_eq!(accept(&desk, &code)?, refused);
+        let entry = |version| {
+            RefusedAcceptance {
+                action_id: "sample.from_scan".to_owned(),
+                object_type: "sample.Scan".to_owned(),
+                key: "e1".to_owned(),
+                version,
+                actor: REVIEWER.to_owned(),
+            }
+            .ledger_event()
+        };
+        let expected = [before, before, desk.version]
+            .into_iter()
+            .map(entry)
+            .collect::<Result<Vec<_>, _>>()?;
         let ledger = desk.cell.reopen_store()?.read().ledger(1)?;
-        let entries = ledger.iter().filter(|found| found.event == entry);
-        assert_eq!(entries.count(), 2);
+        let entries: Vec<_> = ledger
+            .into_iter()
+            .map(|found| found.event)
+            .filter(|event| {
+                event.get("type").and_then(RuntimeValue::as_str)
+                    == Some("review.acceptance_refused")
+            })
+            .collect();
+        assert_eq!(entries, expected);
     }
     assert_eq!(desk.cell.reveals()?, expected);
     Ok(())
