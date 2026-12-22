@@ -240,6 +240,9 @@ pub struct RefusalExtra {
     #[serde(skip)]
     #[schema(ignore)]
     pub cause: Option<String>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub(crate) misfits: Option<Vec<norn_cell::error::TypeMisfits>>,
 }
 
 impl RefusalExtra {
@@ -286,6 +289,7 @@ impl Refusal {
             if let Some(extra) = self.extra.as_mut() {
                 extra.restatement = None;
                 extra.restatement_sha256 = None;
+                extra.misfits = None;
             }
         }
         self

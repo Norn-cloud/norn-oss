@@ -362,6 +362,23 @@ impl V2Policy {
         }
     }
 
+    #[must_use]
+    pub fn field_type(&self, chain: &[String], field: &str) -> Option<&CoreType> {
+        chain.iter().rev().find_map(|owner| {
+            self.field_types
+                .get(&ObjectTypeName(owner.clone()))
+                .and_then(|types| types.get(field))
+        })
+    }
+
+    #[must_use]
+    pub fn admits_stored(ty: &CoreType, value: &RuntimeValue) -> bool {
+        let ty = present(ty);
+        matches!(ty, CoreType::JsonExt)
+            || core(ty, value)
+                .is_some_and(|held| Abs::of(ty).is_ok_and(|bounds| bounds.contains(&held)))
+    }
+
     pub(super) fn check_named<X>(
         &self,
         catalog: &crate::decision_commit::TypeCatalog<'_>,

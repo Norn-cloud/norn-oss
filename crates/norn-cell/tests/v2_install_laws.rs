@@ -220,3 +220,71 @@ fn failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged()
     assert_eq!(store.live_law_checked(), 1);
     Ok(())
 }
+
+#[hegel::test(cases(24))]
+fn a_narrower_field_installs_exactly_when_the_stored_value_fits(tc: TestCase) {
+    let bin_id = draw(&tc, "bin-[a-z]{1,16}");
+    let (held, limit) = (draw(&tc, 0u64..12), draw(&tc, 0u64..12));
+    let refined_only = draw(&tc, 0u64..2) == 1;
+    let result = check_narrower(&bin_id, held, limit, refined_only);
+    result.unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn check_narrower(
+    id: &str,
+    held: u64,
+    limit: u64,
+    refined_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+    let mut entities: Vec<Value> = serde_json::from_str(text)?;
+    entities.retain(|doc| doc["kind"] == "entity");
+    for doc in &mut entities {
+        doc["scope"] = json!({});
+    }
+    let [bin, location] = entities.as_mut_slice() else {
+        return Err("expected stock.Bin and inventory.Location".into());
+    };
+    bin["payload"]["objectType"]["invariants"] = json!([]);
+    let interface: norn_ir::InterfaceDef = from_value(location["payload"]["interface"].clone())?;
+    let bundle = |bin: &Value, at: u64| {
+        let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+        defs.push(from_value(bin["payload"]["objectType"].clone())?);
+        let model =
+            Model::from_definitions_with_interfaces(&defs, &[], std::slice::from_ref(&interface))?;
+        let canonical =
+            String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
+        Ok::<_, Box<dyn std::error::Error>>((
+            model,
+            install_input(canonical, format!("narrower-{at}"), json!({}), at),
+        ))
+    };
+    let scope = "example/dev";
+    let (model, first) = bundle(bin, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model, first, Some(0), scope)?;
+    let row = from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
+    store.commit(&writes_batch(scope, 2, vec![put_row("stock.Bin", id, row)]))?;
+    let payload = &mut bin["payload"];
+    payload["extensions"]["norn.v2/1.0.0"]["object"]["properties"]["reserved"]["type"]["hi"] =
+        json!(limit);
+    if !refined_only {
+        payload["objectType"]["properties"][2]["constraints"]["max"] = json!(limit.to_string());
+    }
+    let (candidate, change) = bundle(bin, 3)?;
+    let before = store.verified_head()?;
+    match store.install_definitions(candidate, change, Some(1), scope) {
+        Ok(installed) => assert_eq!((held <= limit, installed.version), (true, 2)),
+        Err(CellError::DefinitionStoredMisfit { types }) => {
+            let named: Vec<_> = types
+                .iter()
+                .flat_map(|ty| ty.records.iter().map(|found| (&ty.members, &found.id)))
+                .collect();
+            assert!(held > limit);
+            assert_eq!(named, [(&vec!["reserved".to_owned()], &id.to_owned())]);
+            assert_eq!(store.verified_head()?, before);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}

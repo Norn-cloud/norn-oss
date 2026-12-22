@@ -15,7 +15,7 @@ use serde_json::{json, value::RawValue};
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
     APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions_internal,
-    plan_definitions_at,
+    plan_definitions_at, readable_misfits,
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
@@ -29,7 +29,7 @@ use crate::label_routes::{
     LABELS_PATH, LabelsOutcome, LabelsQuery, NornLabelsCatalog, get_labels, get_labels_conditional,
 };
 use crate::object_query::ObjectQueryParams;
-use crate::object_routes::{get_object_query, get_queried_object};
+use crate::object_routes::{get_object, get_object_query, get_queried_object};
 use crate::pack_registry::{CompiledPack, global_pack_registry};
 use crate::policy::{LocalActor, PolicyEngine, PolicyObjectAccess, with_actor};
 use crate::privacy::{
@@ -561,10 +561,38 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsPlan, Refusal> {
-        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        let planned = {
+            let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            with_actor(actor, || {
+                plan_definitions_at(&self.host, scope, actor_id, body, Some(self.clock_ms()))
+            })
+        };
+        planned.map_err(|refusal| self.with_readable_misfits(scope, actor, refusal))
+    }
+
+    fn with_readable_misfits(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        refusal: Refusal,
+    ) -> Refusal {
+        let Ok(_epoch) = self.definitions_epoch.read() else {
+            return refusal;
+        };
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions_at(&self.host, scope, actor_id, body, Some(self.clock_ms()))
+            readable_misfits(refusal, |object_type, id| {
+                get_object(
+                    &self.host,
+                    scope,
+                    actor_id,
+                    object_type,
+                    id,
+                    &PolicyObjectAccess,
+                )
+                .ok()
+            })
         })
     }
 
@@ -584,14 +612,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         body: &str,
         publication: Option<crate::guest::Publication<'_>>,
     ) -> Result<DefinitionsApplied, Refusal> {
-        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
-        let now_ms = self.clock_ms();
-        let applied = with_actor(actor, || {
-            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
-        })?;
-        self.refresh_policies()?;
-        Ok(applied)
+        let applied = {
+            let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+            let now_ms = self.clock_ms();
+            with_actor(actor, || {
+                apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
+            })
+            .and_then(|applied| self.refresh_policies().map(|()| applied))
+        };
+        applied.map_err(|refusal| self.with_readable_misfits(scope, actor, refusal))
     }
 
     pub fn get_object(

@@ -6,6 +6,7 @@ pub(crate) use review::stale_snapshot;
 pub(crate) mod scenario;
 
 pub use refusals::live_law_refusal;
+pub(crate) use refusals::readable_misfits;
 
 use std::collections::BTreeMap;
 

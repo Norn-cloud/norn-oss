@@ -1,6 +1,7 @@
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_kernel::FactKey;
+use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
 };
@@ -92,19 +93,14 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_set, candidate_set): (Option<&str>, &str),
+    (previous_policy, policy): (&V2Policy, &V2Policy),
     candidate_catalog: &EffectiveCatalog,
     (installed_at, post_backfill): (u64, bool),
 ) -> Result<u64, CellError> {
-    let policy = Model::v2_write_laws(candidate_set)?;
     let after = &policy.laws;
     if after.is_empty() {
         return Ok(0);
     }
-    let previous_policy = previous_set
-        .map(Model::v2_write_laws)
-        .transpose()?
-        .unwrap_or_default();
     let before = &previous_policy.laws;
     let settings_changed = previous_policy.settings != policy.settings;
     let declared = |model: &Model, name: &str| {
@@ -127,7 +123,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         {
             continue;
         }
-        let settings = RowSettings::for_type(&policy, object_type, installed_at)
+        let settings = RowSettings::for_type(policy, object_type, installed_at)
             .ok_or_else(|| refused(format!("no local date at install time for `{name}`")))?;
         let root = active_model
             .tables(&name)?
