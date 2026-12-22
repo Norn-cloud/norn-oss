@@ -96,6 +96,6 @@ export async function installedStudio(
     pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
     spaces:menu.space ? [choice(definition.label,definition.icon,definition.tone,definition.short,definition.id)] : [],
     types:source === "ontology" ? describedOntology(artifacts).types : [],
-    datasets:source === "workspaceMaps" ? projectMaps(artifacts) : [],
+    datasets:source === "studioAccess" ? projectMaps(artifacts) : [],
   }
 }
