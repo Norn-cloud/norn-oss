@@ -259,7 +259,7 @@ component OptionControl
             box-shadow=(selected == o.id ? "shadow.control" : "none")
             text o.label font="type.meta" color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
-      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
+      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, find=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
 
 shape PickerScreen
   width: number
@@ -280,6 +280,7 @@ component OptionPicker
     empty: string
     entry: bool
     optional: bool
+    find: bool
     typed: bool
     busy: bool
     hintId: string
@@ -296,7 +297,7 @@ component OptionPicker
   resource viewport = exactViewport() as shape PickerScreen
   resource writing = exactPage() as shape Writing
   derive needle = foldAccents(term.trim().toLowerCase())
-  derive searchable = typed or items.length > 6
+  derive searchable = typed or find or items.length > 6
   derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle))
   derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="")] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="")] : []
   derive shown = found.slice(0, 50).concat(extra)

@@ -125,7 +125,8 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     viewPages.push(page)
   }
   const activity: "" | "all" | "object" = me.activity === "all" || me.activity === "object" ? me.activity : ""
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, activity, practice: me.practice, clock, pages,
+  const refusals = activity === "all" && me.refusals === true
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, activity, refusals, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
     memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
 }

@@ -5,7 +5,7 @@ import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadActivity, type ActivityQuery } from "./activity.ts"
+import { loadActivity, loadActivityChange, type ActivityQuery } from "./activity.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workReturn } from "./work-session.ts"
@@ -372,6 +372,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "workActivityChange") return loadActivityChange(workSend,adapters,...args as [string,string,string])
   if (name === "workActivity") return loadActivity(workSend,adapters,...args as [string,ActivityQuery])
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])

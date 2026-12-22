@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test"
-import { changeLines, currencyAt, loadActivity, readActivity, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
+import { changeLines, currencyAt, leadingLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
 import { cashCount } from "../exact/cash-count.ts"
-import { listsActivity } from "../scripts/work-reveals.ts"
+import { listsActivity, listsRefusals } from "../scripts/work-reveals.ts"
 
 const day = 86400000
 const all = { type: "", id: "", person: "", action: "" }
 const change = (version: number, fields: unknown[], more = {}) => ({ version, commit: version + 10, at: 5 * day + version, definitionsVersion: 1,
-  kind: version === 1 ? "created" : "changed", attribution: "recorded", actionId: "shop.approve", actor: "user:kim", fields, ...more })
+  kind: version === 1 ? "created" : "changed", attribution: "recorded", actions: [{ actionId: "shop.approve", actor: "user:kim" }], fields, ...more })
 const row = (value: unknown, more = {}) => ({ objectType: "shop.Order", id: "O-1", day: "1970-01-06", partial: false, changedProperties: ["amount"], change: value, ...more })
 const hidden = { objectType: "shop.Order", id: "O-1", day: "1970-01-03", partial: true, changedProperties: ["amount"] }
 const page = (entries: unknown[], nextCursor?: string) => JSON.stringify({ entries, ...nextCursor ? { nextCursor } : {} })
@@ -55,8 +55,8 @@ test("an amount uses the currency held at that version", () => {
 test("a page that breaks its own rules is refused", () => {
   const valid = row(change(2, []))
   expect(readActivity(page([valid, hidden], "next"), all)).toMatchObject({ next: "next", entries: [{ partial: false }, { partial: true, change: null }] })
-  for (const entries of [[{ ...valid, day: "1970-01-07" }], [{ ...hidden, partial: false }], [hidden, valid], [row(change(2, [], { actor: undefined }))],
-    [row(change(2, [], { attribution: "none" }))], [{ ...valid, objectType: "bad" }]]) expect(() => readActivity(page(entries), all)).toThrow()
+  for (const entries of [[{ ...valid, day: "1970-01-07" }], [{ ...hidden, partial: false }], [hidden, valid], [row(change(2, [], { actions: [{ actionId: "shop.approve" }] }))],
+    [row(change(2, [], { attribution: "none" }))], [row(change(2, [], { actions: [] }))], [{ ...valid, objectType: "bad" }]]) expect(() => readActivity(page(entries), all)).toThrow()
   expect(() => readActivity(page([valid]), { ...all, person: "user:sam" })).toThrow()
   expect(() => readActivity(page([hidden]), { ...all, action: "shop.approve" })).toThrow()
   expect(() => readActivity(page([valid]), { ...all, type: "shop.Item" })).toThrow()
@@ -66,19 +66,21 @@ const installed = { id: "cash-count", title: "Cash count", source: "treasury.Cas
   bindings: [{ action: "treasury.reconcile_count", scope: "record", after: "record", roles: ["supervisor"], ids: ["account", "count", "review", "variance"], inputs: [] }] }
 const me = { user: { id: "kim" }, principal: "user:kim", organization: { id: "company" }, roles: ["supervisor"], environmentId: "sample", practice: false,
   revision: "1", sessionPin: "current", operations: true, operationPages: [installed], activity: "all" }
-const query: ActivityQuery = { ...all, period: "", pages: 1, locale: "en" }
+const query: ActivityQuery = { ...all, result: "", period: "", pages: 1, locale: "en" }
 
-function cell(answers: Response[], profile: Record<string, unknown> = me) {
-  const asked: URLSearchParams[] = []
+function cell(answers: Response[], profile: Record<string, unknown> = me, attempts: Response[] = []) {
+  const asked: URLSearchParams[] = [], tried: URLSearchParams[] = []
   const send: Send = async path => {
     if (path === "/api/me") return Response.json(profile)
-    if (path.startsWith("/api/work/people")) return Response.json({ format: "norn-member-names/1", revision: "1", names: { "user:kim": "Kim" } })
+    if (path.startsWith("/api/work/people")) return Response.json({ format: "norn-member-names/1", revision: "1", names: { "user:kim": "Kim", "user:sam": "Sam" } })
     const url = new URL(path, "http://localhost")
+    if (url.pathname === "/api/host/v1/activity/refused") { tried.push(url.searchParams); return attempts.shift() ?? new Response(null, { status: 403 }) }
     if (url.pathname !== "/api/host/v1/activity") return new Response(null, { status: 404 })
     asked.push(url.searchParams)
     return answers.shift() ?? new Response(null, { status: 500 })
   }
-  return { asked, load: (more: Partial<ActivityQuery> = {}) => loadActivity(send, [cashCount], workSession(profile, [cashCount]).pin, { ...query, ...more }) }
+  const pin = workSession(profile, [cashCount]).pin
+  return { asked, tried, open: (key: string) => loadActivityChange(send, [cashCount], pin, key, "en"), load: (more: Partial<ActivityQuery> = {}) => loadActivity(send, [cashCount], pin, { ...query, ...more }) }
 }
 
 test("pages follow the cursor and hidden details leave out who and when", async () => {
@@ -86,8 +88,59 @@ test("pages follow the cursor and hidden details leave out who and when", async 
   const feed = await load({ pages: 2 })
   expect(asked.map(item => item.get("cursor"))).toEqual([null, "c1"])
   expect(feed).toMatchObject({ state: "ready", more: false, people: [{ id: "user:kim", label: "Kim" }] })
-  expect(feed.days.map(item => item.rows[0])).toMatchObject([{ by: "Kim", time: "00:00 UTC", title: "Approve" },
-    { by: "", time: "", title: "", names: "Amount", partial: true, lines: [] }])
+  expect(feed.days.map(item => item.rows[0])).toMatchObject([{ sentence: "Kim approved O-1", initials: "K", by: "Kim", partial: false },
+    { sentence: "", by: "", time: "", subject: "Order O-1", partial: true }])
+  expect(feed.days[0]!.rows[0]!.time).toMatch(/^\d\d:\d\d$/)
+})
+
+test("one step is one row that names everyone who took part", async () => {
+  const both = { actions: [{ actionId: "shop.approve", actor: "user:kim" }, { actionId: "shop.close", actor: "user:sam" }] }
+  const { load } = cell([new Response(page([row(change(3, [], { commit: 40, ...both })), row(change(1, [{ property: "amount", masked: false, after: 1 }], { commit: 40, ...both, at: 5 * day + 3 }), { objectType: "shop.Item", id: "I-1" }),
+    row(change(2, []))]))])
+  const [first, ...rest] = (await load()).days.flatMap(item => item.rows)
+  expect(first).toMatchObject({ by: "Kim and Sam", count: 2, initials: "", sentence: "" })
+  expect(rest).toHaveLength(1)
+})
+
+const attempt = { kind: "refused", actor: "user:sam", actionId: "shop.close", objectType: "shop.Order", id: "O-1", code: "action.permission_denied", first: 5 * day + 1, last: 5 * day + 9, count: 2 }
+const auditor = { ...me, refusals: true }
+
+test("refused attempts appear in order for an auditor only", async () => {
+  const body = () => new Response(JSON.stringify({ current: [], entries: [attempt, { kind: "keep", first: 1, last: 1, count: 0 }] }))
+  const shown = cell([new Response(page([row(change(2, []))]))], auditor, [body()])
+  const feed = await shown.load()
+  expect(feed.refusals).toBe(true)
+  expect(feed.days[0]!.rows.map(item => [item.kind, item.sentence, item.count])).toEqual([["refused", "Sam tried to close O-1", 2], ["changed", "Kim approved O-1", 1]])
+  const opened = await cell([], auditor, [body()]).open(feed.days[0]!.rows[0]!.id)
+  expect(opened).toMatchObject({ state: "ready", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Sam", action: "Close" }], records: [{ record: "O-1", lines: [] }] })
+  const other = cell([new Response(page([]))], auditor)
+  expect(await other.load()).toMatchObject({ state: "ready", refusals: false, days: [] })
+  const plain = cell([new Response(page([]))])
+  expect((await plain.load()).refusals).toBe(false)
+  expect(plain.tried).toEqual([])
+  expect(() => readRefused(JSON.stringify({ entries: [{ ...attempt, count: 0 }] }))).toThrow()
+  expect(readRefused(JSON.stringify({ entries: [{ ...attempt, id: undefined }] })).entries).toEqual([])
+})
+
+test("one change opens with every record it wrote", async () => {
+  const entries = [row(change(2, [{ property: "state", masked: false, before: "open", after: "paid" }], { commit: 40, at: 5 * day + 7 })),
+    row(change(1, [{ property: "note", masked: true }], { commit: 40, at: 5 * day + 7 }), { objectType: "shop.Item", id: "I-1", partial: true }), row(change(9, [], { commit: 41, at: 5 * day + 7 }))]
+  const { asked, open } = cell([new Response(page(entries))])
+  const detail = await open("c" + (5 * day + 7) + "-40")
+  expect([asked[0]!.get("from"), asked[0]!.get("to")]).toEqual([String(5 * day + 7), String(5 * day + 8)])
+  expect(detail).toMatchObject({ state: "ready", receipt: "40", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Kim" }],
+    records: [{ record: "O-1", lines: [{ before: "open", after: "paid" }] }, { record: "I-1", object: "Item", kind: "created", partial: true, lines: [{ state: "protected" }] }] })
+  expect((await cell([new Response(page([]))]).open("c5-1")).state).toBe("gone")
+  expect((await cell([new Response(null, { status: 403 })]).open("c5-1")).state).toBe("denied")
+  for (const key of ["", "x", "c1", "c99999999999999999-1", "h!!", "h" + btoa("[1,2,3]").replaceAll("=", "")]) expect(readKey(key)).toBeNull()
+})
+
+test("the row says the action in the past and the most important change", () => {
+  expect(["Close shift", "Apply allocation", "Submit count", "Choose credit", "Frobnicate it"].map(pastAction)).toEqual(["closed shift", "applied allocation", "submitted count", "chose credit", ""])
+  const found = lines(change(2, [{ property: "owner", masked: false, before: "a", after: "b" }, { property: "amount", masked: false, before: 1, after: 2 }, { property: "state", masked: false, before: "open", after: "paid" }]))
+  expect(leadingLine(found, order)?.id).toBe("amount")
+  expect(leadingLine(found, { ...order, lifecycle: { property: "state" } } as unknown as GeneratedObject)?.id).toBe("state")
+  expect(leadingLine(lines(change(2, [{ property: "amount", masked: true }])), order)).toBeUndefined()
 })
 
 test("each refusal has its own state, and a later one keeps what was read", async () => {
@@ -117,4 +170,6 @@ test("without the runtime read nothing is asked and no page is offered", async (
   expect(listsActivity({ paths: { "/v1/activity": { get: { parameters } } } })).toBe(true)
   expect(listsActivity({ paths: { "/v1/activity": { get: { parameters: parameters.slice(1) } } } })).toBe(false)
   expect(listsActivity(null)).toBe(false)
+  expect(listsRefusals({ paths: { "/v1/activity/refused": { get: { parameters: ["actor", "from", "to", "limit", "cursor"].map(name => ({ name })) } } } })).toBe(true)
+  expect(listsRefusals({ paths: { "/v1/activity": { get: { parameters } } } })).toBe(false)
 })

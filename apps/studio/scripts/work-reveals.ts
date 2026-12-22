@@ -50,16 +50,19 @@ function runtimeApi(binary:string):unknown {
 
 export const canRevealVersion = (binary:string) => versionedReveal(runtimeApi(binary))
 
-export function listsActivity(api:unknown) {
-  const read = field(field(field(api,"paths"),"/v1/activity"),"get")
+function reads(api:unknown, path:string, wanted:string[]) {
+  const read = field(field(field(api,"paths"),path),"get")
   const parameters = field(read,"parameters")
   const names = new Set(Array.isArray(parameters) ? parameters.map(item => field(item,"name")) : [])
-  return ["objectType","id","actor","actionId","from","to","limit","cursor"].every(name => names.has(name))
+  return wanted.every(name => names.has(name))
 }
+
+export const listsActivity = (api:unknown) => reads(api,"/v1/activity",["objectType","id","actor","actionId","from","to","limit","cursor"])
+export const listsRefusals = (api:unknown) => reads(api,"/v1/activity/refused",["actor","from","to","limit","cursor"])
 
 export function nativeReads(binary:string) {
   const api = runtimeApi(binary)
-  return {versionedReveal:versionedReveal(api),activity:listsActivity(api)}
+  return {versionedReveal:versionedReveal(api),activity:listsActivity(api),refusals:listsRefusals(api)}
 }
 
 export function selectedVersion(headers:Headers, bytes:Uint8Array | undefined) {

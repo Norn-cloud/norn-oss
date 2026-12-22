@@ -155,7 +155,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
   const publishes = !!review && editor.publish && !test.person
-  if (publishes) f.field("reason","Why are you making this change?","",[],"Kept with the release. Other people see this reason in the version history.")
+  if (publishes) f.field("reason","Why are you making this change?","",[],"Kept permanently. Don’t include personal details.")
   if (publishes) f.action("publish","Publish release",async values => {
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,fieldValue(values,"reason"))
     return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}

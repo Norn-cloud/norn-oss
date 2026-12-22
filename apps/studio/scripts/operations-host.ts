@@ -132,7 +132,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 }
 
 function allowedNativeRoute(method: string, path: string) {
-  if (method === "GET") return /^\/v1\/(?:activity|definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
+  if (method === "GET") return /^\/v1\/(?:activity(?:\/refused)?|definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
@@ -252,7 +252,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
-  const {versionedReveal,activity} = nativeReads(binary)
+  const {versionedReveal,activity,refusals} = nativeReads(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
@@ -393,6 +393,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           operations: true,
           versionedReveal,
           ...(activity ? {activity:runtime ? "object" : "all"} : {}),
+          ...(activity && refusals && !runtime ? {refusals:true} : {}),
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
@@ -486,6 +487,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!activity) return denied(404)
           const types=url.searchParams.getAll("objectType")
           if (runtime && (types.length !== 1 || !managed?.allowed("/v1/objects/" + types[0]))) return denied(403)
+        } else if (endpoint === "/v1/activity/refused") {
+          if (runtime || !refusals) return denied(404)
         } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
