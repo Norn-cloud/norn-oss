@@ -666,6 +666,9 @@ mod confidential_outcome {
     #[test]
     fn a_pinned_repeat_returns_only_what_the_caller_may_still_read() {
         use norn_api::actions::v2::{Caller, HostedCell};
+        use norn_kernel::{
+            CellCommit, CellHost as _, FactExpectation, FactKey, FactMutation, FactWrite,
+        };
         let mut f = count_fixture(true, true);
         let set = f
             .cell
@@ -681,22 +684,52 @@ mod confidential_outcome {
         let msg = serde_json::from_value(json!({"actionId":"treasury.begin_count",
             "ids":{"shift":"shift-1"},"input":{},"idempotencyKey":"pinned-begin"}))
         .unwrap();
-        for (readable, status) in [
-            (true, RuntimeValue::from("counting")),
-            (true, RuntimeValue::from("counting")),
-            (false, RuntimeValue::Null),
-        ] {
+        let status = |cell: &mut ActionCell, readable: bool, clearance: &[&str]| {
             let caller = Caller {
                 principal: serde_json::from_value(json!({"subject":"cashier","kind":"user",
-                    "roles":["cashier"],"clearance":[]}))
+                    "roles":["cashier"],"clearance":clearance}))
                 .unwrap(),
                 now_ms: 10_000,
                 permitted: true,
                 readable: &|_, _| readable,
             };
-            let done = hosted.commit(&mut f.cell, &caller, &msg).unwrap();
-            assert_eq!(done.output["shift"]["status"], status);
-        }
+            let mut done = hosted.commit(cell, &caller, &msg).unwrap();
+            done.output
+                .remove("shift")
+                .and_then(|mut shift| shift.remove("status"))
+                .unwrap()
+        };
+        let recorded = RuntimeValue::from("counting");
+        assert_eq!(status(&mut f.cell, true, &[]), recorded);
+        assert_eq!(status(&mut f.cell, true, &[]), recorded);
+        assert_eq!(status(&mut f.cell, false, &[]), RuntimeValue::Null);
+        let shift = FactKey::new("treasury.CashShift", "shift-1");
+        let drawer = FactKey::new("treasury.CashDrawer", "drawer-1");
+        let writes = vec![FactWrite {
+            expected: f.cell.load(&shift).unwrap().version,
+            key: shift,
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    ("opened_on".into(), "2026-01-01".into()),
+                    ("status".into(), "closed".into()),
+                ]),
+            },
+        }];
+        let events = f.cell.lifecycle_events(&writes).unwrap();
+        f.cell
+            .commit(CellCommit {
+                reads: vec![FactExpectation {
+                    expected: f.cell.load(&drawer).unwrap().version,
+                    key: drawer,
+                }],
+                writes,
+                events,
+                ..CellCommit::empty()
+            })
+            .unwrap();
+        let marked = "treasury.blind_count";
+        assert_eq!(status(&mut f.cell, true, &[marked]), recorded);
+        assert_eq!(status(&mut f.cell, true, &[]), RuntimeValue::Null);
     }
 
     fn served_count_host() -> DevHost<NativeEngine> {
