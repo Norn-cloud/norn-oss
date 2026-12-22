@@ -203,6 +203,7 @@ shape WorkQueue
   sampleImport: bool
   available: bool
   naming: bool
+  running: bool
   hideAfter: number
   title: string
   accent: string
@@ -1830,6 +1831,8 @@ component WorkRecord
     after(1, showNames)
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
+  task watchRunning when info.running and !pending(info) and !failed(info) and offer == "" and !importing
+    every(2000, reread)
   action nextTab(id: string)
     tab = id
   action showAll

@@ -66,6 +66,7 @@ export type GeneratedObject = {
   path: Path | null
   traces: Trace[]
   detail: DetailSpec
+  running: { field: string; states: Readonly<Record<string, { since: string; seconds: number; late: string }>> } | null
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
@@ -149,6 +150,7 @@ export const AppletSpecSchema = Schema.Struct({
       facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
+      running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
     hidden: Schema.optionalKey(Schema.Boolean),
     technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
@@ -440,6 +442,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
+      running: override?.detail?.running ?? null,
     })
   }
   nameStages([...objects.values()])
@@ -886,11 +889,18 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
     } else if (labels) next.entry = { ...item.entry, labels: Object.fromEntries(Object.entries(labels).filter(([key]) => held(key))) }
   }
   if (item.detail) {
-    const { lead, facts, icons, trend } = item.detail, detail: Draft<NonNullable<ObjectSpec["detail"]>> = { ...item.detail }
+    const { lead, facts, icons, trend, running } = item.detail, detail: Draft<NonNullable<ObjectSpec["detail"]>> = { ...item.detail }
     if (lead && !open(lead)) delete detail.lead
     if (facts) detail.facts = facts.filter(held)
     if (icons) detail.icons = Object.fromEntries(Object.entries(icons).filter(([key]) => held(key)))
     if (trend && ![trend.field, trend.by].every(open)) delete detail.trend
+    if (running) {
+      const told = enumValues(fields.get(running.field)?.type ?? { kind: "text" })
+      if (Object.entries(running.states).some(([state, { since, late }]) => !told.includes(state) || !told.includes(late) || Object.hasOwn(running.states, late) || plain(fields.get(since)?.type ?? { kind: "text" }).kind !== "instant")) {
+        refuse(Error("The applet cannot tell when " + type + " is running from " + running.field))
+        delete detail.running
+      }
+    }
     next.detail = detail
   }
   if (item.columns) {

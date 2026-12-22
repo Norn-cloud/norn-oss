@@ -317,6 +317,14 @@ function secretsOf(model: MemberModel, object: GeneratedObject, row: CellRow, ro
 
 type Typed = (type: string) => GeneratedObject | undefined
 
+function overdue(object: GeneratedObject, rows: readonly CellRow[], now: number): readonly CellRow[] {
+  const { running } = object
+  return !running ? rows : rows.map(row => {
+    const state = String(row.values[running.field]), limit = Object.hasOwn(running.states, state) ? running.states[state]! : undefined
+    return limit && now - Date.parse(String(row.values[limit.since])) > limit.seconds * 1000 ? { ...row, values: { ...row.values, [running.field]: limit.late } } : row
+  })
+}
+
 async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
@@ -828,7 +836,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
-    activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    running: !!object.running && Object.hasOwn(object.running.states, String(row.values[object.running.field])), activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 
@@ -874,7 +882,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const priced = object.fields.flatMap(field => field.money?.via ? [{ ...field.money.via, currency: field.money.currency }] : [])
         .filter((via, at, all) => all.findIndex(other => other.type === via.type && other.currency === via.currency) === at)
         .map(via => ({ ...via, codes: new Map((known.get(via.type) ?? []).map(row => [row.values[via.key], row.values[via.currency]])) }))
-      const rows = !priced.length ? read : read.map(row => ({ ...row, values: { ...row.values,
+      const settled = overdue(object, read, Date.parse(context.clock?.asOf ?? new Date().toISOString()))
+      const rows = !priced.length ? settled : settled.map(row => ({ ...row, values: { ...row.values,
         ...Object.fromEntries(priced.map(via => [via.type + "." + via.currency, via.codes.get(row.values[via.field])])) } }))
       const lookup: Lookup = new Map(referenced.map(type => {
         const target = model.objects.find(item => item.type === type)!
