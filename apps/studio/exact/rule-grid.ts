@@ -81,7 +81,9 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const only = (entries: [number, string][]) => entries.filter(([count]) => count > 0).map(([count, text]) => say(text, { count: amount(count) }))
   const mine = past.rows.find(item => item.key === at.row), chosen = sheet.rows.find(row => row.key === at.row)
   const everyone = only([
-    [past.missing, "{count} left out: you cannot see a value these rules need, or it was never filled in."],
+    [past.missing, "{count} could not be checked: you cannot see a value these rules need, or it was never filled in."],
+    [past.broken, "{count} could not be checked: the saved record is not valid, such as one with no reference."],
+    [past.silent, "{count} could not be checked: the engine gave no answer."],
     [past.skipped, "{count} older ones left out: one run checks the newest records."],
   ])
   const summary = listing(past.records.filter(item => item.first), past.refused + past.freed, past.checked, past.refused, everyone)

@@ -1,12 +1,13 @@
-import type { AppDesign, AppRule, Comparison, RecordModel } from "../exact/blueprint.ts"
+import type { AppDesign, AppField, AppRule, Comparison, RecordModel } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
-import { checkModel, enforcedRules } from "../exact/record-model.ts"
+import { checkModel, enforcedRules, isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
 import { rowApplies, ruleRow, type PastRecord, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { Person } from "./studio-project.ts"
+import { controls } from "./studio-scenario.ts"
 import { observePast, type PastTrial } from "./studio-trace.ts"
 
-export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; events: CellRow[]; model: RecordModel }
+export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel }
 export type ReadPast = (source: string) => Promise<PastSource>
 
 const workload = 6000
@@ -18,6 +19,13 @@ function comparable(app: AppDesign, rules: AppRule[]): AppDesign | undefined {
   const same = { ...app, model: { ...app.model, rules } }
   try { checkModel(same) } catch { return undefined }
   return same
+}
+
+function savedValue(field: AppField, value: unknown) {
+  if (field.kind === "int") return typeof value === "number" && isRecordInteger(String(value)) ? String(value) : undefined
+  if (field.kind === "bool") return typeof value === "boolean" ? String(value) : undefined
+  if (typeof value !== "string") return undefined
+  return (field.kind === "date" ? isRecordDate(value) : recordTextFits(value) && !controls.test(value)) ? value : undefined
 }
 
 type Step = { actor: string; updater: string }
@@ -42,17 +50,24 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
   const actions = ["create", "edit", ...app.model.steps.map(step => step.key)].filter(action => every.some(row => rowApplies(row, action)))
   const tests: Comparison[] = [...every.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...app.model.steps.filter(step => actions.includes(step.key)).flatMap(step => step.when ?? [])]
   const read = new Set(tests.map(test => test.field))
-  const known = source.rows.map(row => {
+  const personal = every.some(row => row.person), unclear = new Set(source.unclear)
+  const needed = ["reference", ...(personal ? ["created_by", "updated_by"] : [])]
+  let missing = 0, broken = source.broken
+  const known = source.rows.flatMap(row => {
+    if (needed.some(key => row.values[key] === undefined || row.values[key] === null)) { missing++; return [] }
+    if (needed.some(key => typeof row.values[key] !== "string") || (personal && (unclear.has("") || unclear.has(String(row.values.reference))))) { broken++; return [] }
     const values: Record<string, string> = {}
     for (const field of app.model.fields) {
-      const value = row.values[field.key]
-      const kind = field.kind === "int" ? "number" : field.kind === "bool" ? "boolean" : "string"
-      if (typeof value === kind) values[field.key] = String(value)
-      else if (read.has(field.key)) return undefined
-      else values[field.key] = blank[field.kind]
+      const value = row.values[field.key], saved = savedValue(field, value)
+      if (saved === undefined && read.has(field.key)) {
+        if (value === undefined || value === null) missing++
+        else broken++
+        return []
+      }
+      values[field.key] = saved ?? blank[field.kind]
     }
-    return { row, values }
-  }).filter(item => item !== undefined)
+    return [{ row, values }]
+  })
   const newest = known.sort((left, right) => String(right.row.values.updated_at).localeCompare(String(left.row.values.updated_at)))
   const records = newest.slice(0, Math.floor(workload / Math.max(1, actions.length * 2)))
   const steps = history(source.events)
@@ -110,7 +125,7 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
   shown.sort((left, right) => Number(right.change !== "") - Number(left.change !== ""))
   const kept = new Map<string, number>()
   return {
-    stamp, app: app.id, place: source.place, person: source.person, compared: !!earlier, added, freed, checked: placed, missing: source.rows.length - known.length + records.length - placed, skipped: known.length - records.length, refused,
+    stamp, app: app.id, place: source.place, person: source.person, compared: !!earlier, added, freed, checked: placed, missing, broken, silent: records.length - placed, skipped: known.length - records.length, refused,
     rows: [...counts.values()],
     records: shown.filter(record => {
       const count = (kept.get(record.row) ?? 0) + 1

@@ -109,18 +109,23 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
     let report: { scenarios?: { name?: string; steps?: { passed?: boolean; error?: string }[]; startupError?: string }[] }
     try { report = JSON.parse(output) }
     catch { throw Error("The engine could not check these records. " + clean(problem)) }
+    let trouble = ""
     for (const [index, { owners }] of shards.entries()) {
       const scenario = report.scenarios?.find(item => item.name === "past-" + index), rows = scenario?.steps
-      if (rows?.length !== owners.length) throw Error("The engine could not check these records. " + clean(scenario?.startupError ?? ""))
+      if (rows?.length !== owners.length) {
+        trouble ||= clean(scenario?.startupError ?? "")
+        continue
+      }
       const unplaced = new Set<number>()
       for (const [at, row] of rows.entries()) {
         const [number, placed] = owners[at]!
         const code = row.passed ? "" : /^expected ok, got refused \(\d+\) ([\w.]+):/.exec(row.error ?? "")?.[1]
-        if (code === undefined) throw Error("The engine stopped without an answer. " + clean(row.error ?? ""))
-        if (placed) { if (code) unplaced.add(number) }
+        if (code === undefined) trouble ||= clean(row.error ?? "")
+        if (placed) { if (code !== "") unplaced.add(number) }
         else if (!unplaced.has(number)) codes[number] = code
       }
     }
+    if (codes.every(code => code === undefined)) throw Error("The engine could not check these records. " + trouble)
     return codes
   } finally {
     rmSync(staging, { recursive: true, force: true })

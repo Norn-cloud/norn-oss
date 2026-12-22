@@ -213,10 +213,10 @@ export type PastRecord = { id: string; title: string; row: string; action: strin
 export type PastRule = { key: string; refused: number; checked: number; waiting: number; elsewhere: number }
 export type PastReport = {
   stamp: string; app: string; place: "" | "test" | "published"; person: string
-  compared: boolean; added: number; freed: number; checked: number; missing: number; skipped: number; refused: number
+  compared: boolean; added: number; freed: number; checked: number; missing: number; broken: number; silent: number; skipped: number; refused: number
   rows: PastRule[]; records: PastRecord[]
 }
-export const emptyPast = (): PastReport => ({ stamp: "", app: "", place: "", person: "", compared: false, added: 0, freed: 0, checked: 0, missing: 0, skipped: 0, refused: 0, rows: [], records: [] })
+export const emptyPast = (): PastReport => ({ stamp: "", app: "", place: "", person: "", compared: false, added: 0, freed: 0, checked: 0, missing: 0, broken: 0, silent: 0, skipped: 0, refused: 0, rows: [], records: [] })
 export type RuleProof = { outcome: string; stopped: string; at: string; past: PastReport; looking: boolean }
 export type RuleTrial = { row: string; outcome: "allowed" | "refused"; at: string; reason: string }
 

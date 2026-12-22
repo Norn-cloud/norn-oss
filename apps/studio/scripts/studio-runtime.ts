@@ -13,7 +13,7 @@ import { type InstalledCatalog, type NativeRequest, type Target } from "./studio
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
-import { readRows, type Send } from "../exact/work-session.ts"
+import { readRows, record as isRecord, type Send } from "../exact/work-session.ts"
 import { scopedPath } from "../exact/installed.ts"
 import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
@@ -213,19 +213,21 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           throw Error("You have no role that can read these records. Give yourself one under Access, then publish.")
         const token=signAs(session,person.id,roles)
         const read=async (type:string)=>{
+          const unreadable:Record<string,unknown>[]=[]
           const page=await readRows(async path=>{
             const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
               method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
             })
             if (!response.ok) throw Error("The records could not be read. Try again.")
             return response.text()
-          },target.id+"/"+target.environmentId,type)
+          },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
           if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
-          return page
+          return {rows:page.rows,unreadable}
         }
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
-        return {place:active ? "test" : "published",person:person.name,rows:records.rows,events:events?.rows ?? [],model:object.model}
+        return {place:active ? "test" : "published",person:person.name,rows:records.rows,broken:records.unreadable.length,events:events?.rows ?? [],
+          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model}
       },
       person:active?.person.id ?? "",stamp:active?.stamp ?? "",
       stop:() => stop(pin),

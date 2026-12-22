@@ -25,7 +25,7 @@ const people = [{ id: "sam", name: "Sam" }, { id: "kim", name: "Kim" }, { id: "a
 const project: Blueprint = projectOf([app], [{ user: "sam", duty: dutyOf(app, "editor") }, { user: "kim", duty: dutyOf(app, "reviewer") }, { user: "alex", duty: dutyOf(app, "editor") }, { user: "alex", duty: dutyOf(app, "reviewer") }])
 const ctx: Active = { app, project, people, dir: "/tmp", editor: { id: "alex", assign: true, publish: true } }
 
-const nothing: PastSource = { place: "published", person: "Alex", rows: [], events: [], model: structuredClone(app.model) }
+const nothing: PastSource = { place: "published", person: "Alex", rows: [], broken: 0, events: [], unclear: [], model: structuredClone(app.model) }
 let past = nothing
 function open(item = "") {
   const panel: StudioPanel = { app: app.id, section: "rules", item, stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }

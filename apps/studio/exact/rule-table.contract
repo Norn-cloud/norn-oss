@@ -104,6 +104,8 @@ shape PastReport
   freed: number
   checked: number
   missing: number
+  broken: number
+  silent: number
   skipped: number
   refused: number
   rows: PastRule[]
@@ -147,7 +149,7 @@ shape RuleGrid
   past: RulePast
   own: RulePast
 
-fn noPast(): PastReport = PastReport(stamp="", app="", place="", person="", compared=false, added=0, freed=0, checked=0, missing=0, skipped=0, refused=0, rows=[], records=[])
+fn noPast(): PastReport = PastReport(stamp="", app="", place="", person="", compared=false, added=0, freed=0, checked=0, missing=0, broken=0, silent=0, skipped=0, refused=0, rows=[], records=[])
 fn noProof(): RuleProof = RuleProof(outcome="", stopped="", at="", past=noPast(), looking=false)
 fn ruleAction(id: string, label: string): string = id == "all" ? t("Any action") : id == "create" ? t("Create") : id == "edit" ? t("Edit") : label
 fn signText(id: string): string = id == "present" ? t("has a value") : id == "empty" ? t("is empty") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
@@ -200,7 +202,13 @@ component RuleEditor
     after(200, lookUp)
   action lookUp
     look(inputs.map(f => f.value))
+  state waited = 0
+  task countSeconds when looking key=waited
+    after(1000, countSecond)
+  action countSecond
+    waited = waited + 1
   action tryPast
+    waited = 0
     if watching
       lookUp()
     else
@@ -272,7 +280,7 @@ component RuleEditor
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
           button class=StudioPress press=tryPast disabled=(busy or looking) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
-            text (looking ? t("Checking past records…") : t("Try on past records"))
+            text (looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
           button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
@@ -289,6 +297,8 @@ component RuleEditor
                   text t("Show them") font="type.row" color="ink.indigo"
               if drawn.past.change != ""
                 text drawn.past.change font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="rule-past-change"
+              for line in drawn.past.left key=line
+                text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0 0 16px")
             Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.notices.length > 0
@@ -319,10 +329,10 @@ component RuleEditor
                 RuleCard(rule=r, sheet=sheet, column=column, busy=busy, problem=(sent == "cell" ? problem : ""), command=command, fill=fill)
               if current(drawn) and !looking and drawn.own.title != ""
                 for once in [open] key=once
-                  RulePastList(past=drawn.own, busy=busy, fill=fill)
+                  RulePastList(past=drawn.own, left=drawn.own.left, busy=busy, fill=fill)
             case none
               if open == "@past" and current(drawn) and !looking
-                RulePastList(past=drawn.past, busy=busy, fill=fill)
+                RulePastList(past=drawn.past, left=[], busy=busy, fill=fill)
         column gap="space.md" min-width=0 testId="rule-test"
           text t("Test a record") font="type.strong" role="heading" aria-level=2
           column gap="space.xs" min-width=0
@@ -435,6 +445,7 @@ component RuleMenu
 component RulePastList
   props
     past: RulePast
+    left: string[]
     busy: bool
     fill: action
   state all = false
@@ -454,7 +465,7 @@ component RulePastList
           text t("Show more") font="type.row" color="ink.indigo"
       if past.more != "" and all
         text past.more font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-      for line in past.left key=line
+      for line in left key=line
         text line font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       text past.source font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
