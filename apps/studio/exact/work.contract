@@ -753,6 +753,8 @@ component WorkInbox
       reload()
     else
       refresh inboxes
+  action reread
+    refresh inboxes
   action retry
     clearNotice()
     refreshInbox()
@@ -822,7 +824,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, ended=reread, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1394,7 +1396,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, ended=reread, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1737,6 +1739,7 @@ component WorkRecord
     openRecord: action
     back: action
     done: action
+    ended: action
     visit: action
     resume: HeldDraft
     resumed: action
@@ -1745,6 +1748,7 @@ component WorkRecord
   mutation kept as shape HeldDraft then store
   resource writing = exactPage() as shape Writing
   state tab = "overview"
+  state ran = ""
   state offer = ""
   state chosenAt = ""
   state importing = false
@@ -1812,6 +1816,12 @@ component WorkRecord
     after(info.hideAfter, refreshWork)
   task watchRunning when info.running and !pending(info) and !failed(info) and offer == "" and !importing
     every(2000, reread)
+  action followRunning
+    if ran == recordId and !info.running
+      ended()
+    ran = info.running ? recordId : ""
+  task tellEnd when current(info) and info.available key=(recordId + (info.running ? ":running" : ""))
+    change(followRunning)
   action nextTab(id: string)
     tab = id
   action showAll
