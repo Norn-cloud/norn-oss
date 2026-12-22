@@ -122,6 +122,10 @@ shape StudioCommand
   values: string[]
   digest: string
 
+shape StudioAsked
+  at: string
+  change: StudioCommand
+
 shape StudioResult
   checks: StudioEntry[]
   observed: string
@@ -272,7 +276,6 @@ component Designer
   state nextSection = ""
   state nextItem = ""
   state nextSpace = ""
-  state command = ""
   derive holding = sending or edited.length > 0
   derive app = holding ? heldApp : atApp
   derive section = holding ? heldSection : atSection
@@ -283,12 +286,11 @@ component Designer
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
-  state asked = StudioCommand(command="", values=[], digest="")
-  state askedAt = ""
+  state asked = StudioAsked(at="", change=StudioCommand(command="", values=[], digest=""))
+  derive command = asked.change.command
   derive here = `${panel.app}/${panel.section}/${panel.item}`
-  derive missed = lost and !busy and askedAt == here
+  derive missed = failed(answer) and !busy and asked.at == here
   state late = false
-  state lost = false
   state tries = 0
   derive waiting = busy or pending(panel)
   derive outdated = failed(panel) and current(panel) and panel.stamp != "" and !waiting
@@ -302,12 +304,11 @@ component Designer
     late = false
   action tryAgain
     late = false
-    lost = false
     tries = tries + 1
     if busy or missed
       hold()
       sending = true
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, asked)
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, asked.change)
     else
       refresh panel
   state diagram = false
@@ -360,13 +361,10 @@ component Designer
     if !busy and current(panel)
       hold()
       sending = true
-      command = id
       checks = []
       notice = ""
-      lost = false
       let request = StudioCommand(command=id, values=inputs, digest="")
-      asked = request
-      askedAt = here
+      asked = StudioAsked(at=here, change=request)
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
   derive relating = modelling and !listing
   derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing or piping or relating
@@ -704,7 +702,6 @@ component Designer
     if !busy and current(panel)
       hold()
       sending = true
-      command = id
       showPipeline = panel.section != "data" or (id != "check" and id != "run")
       checks = []
       samples = []
@@ -713,22 +710,16 @@ component Designer
       notice = ""
       output = []
       leaving = false
-      lost = false
       let request = StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review))
-      asked = request
-      askedAt = here
+      asked = StudioAsked(at=here, change=request)
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
   action sendAccess(id: string, value: string)
     if !busy and current(panel)
       hold()
       sending = true
-      command = id
       notice = ""
-      lost = false
-      let request = StudioCommand(command=id, values=panel.fields.map(f => value), digest=panel.review)
-      asked = request
-      askedAt = here
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
+      asked = StudioAsked(at=here, change=StudioCommand(command=id, values=panel.fields.map(f => value), digest=panel.review))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=panel.fields.map(f => value), digest=panel.review))
   action changeAccess(value: string)
     sendAccess("change", value)
   action undoAccess
@@ -788,7 +779,7 @@ component Designer
             visitTool(result.app, result.section, result.item)
             refresh panel
       case none
-        lost = true
+        error = false
   view
     WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
@@ -866,7 +857,7 @@ component Designer
             else
               column flex=1 min-height=0 min-width=0 overflow="hidden"
                 if late or missed or outdated
-                  NoAnswer(message=((busy or missed) and asked.command == "publish" ? t("No answer from Studio yet. The release may still be going live. Trying again won’t publish it twice.") : outdated and !missed ? t("This page couldn’t be refreshed. It may be out of date.") : t("No answer from Studio yet.")), act=tryAgain)
+                  NoAnswer(message=((busy or missed) and command == "publish" ? t("No answer from Studio yet. The release may still be going live. Trying again won’t publish it twice.") : outdated and !missed ? t("This page couldn’t be refreshed. It may be out of date.") : t("No answer from Studio yet.")), act=tryAgain)
                 if leaving or strayed
                   row gap=10 flex-wrap="wrap" align-items="center" padding=(compact ? "10px 14px" : "10px 22px") background-color="space.gold" flex-shrink=0 role="alert"
                     text (reloading ? t("Reloading will discard your unsaved edits.") : t("You have unsaved edits.")) color="ink.amber" font="type.row" flex=1 min-width=150
