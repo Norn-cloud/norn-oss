@@ -711,7 +711,14 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
   const actions = model.actions.filter(action => action.domain === area || action.bindings.some(binding => objects.get(binding.objectType)?.domain === area))
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
-  for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const type of mentioned) {
+    const object = objects.get(type)
+    if (!object) continue
+    name(type)
+    if (object.domain === area) continue
+    for (const field of object.fields) if (field.key === object.title || object.columns.includes(field.key))
+      for (const option of enumValues(field.type)) add("enumValue:" + type + "." + field.key + "=" + option)
+  }
   for (const object of own) {
     for (const field of object.fields) {
       add("property:" + object.type + "." + field.key)

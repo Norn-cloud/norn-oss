@@ -228,7 +228,7 @@ component AccountEntry
             if sample
               column gap=8
                 text t("Choose a person") font="type.stat" role="heading" aria-level=1
-                text t("Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
+                text t("Change person from the organization menu to try another part of the workflow.") font="type.row" color="ink.muted"
               EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
               if failed(started)
                 text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
