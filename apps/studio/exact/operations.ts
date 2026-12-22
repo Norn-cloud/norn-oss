@@ -87,7 +87,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+    return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
   })]
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&

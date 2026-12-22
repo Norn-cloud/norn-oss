@@ -15,6 +15,6 @@ test("samples from both builds are kept apart and none is dropped", () => {
   const table = comparison(["a","gone"],[
     {side:"base",timings:{a:{stable:metric([1,2,3])}}},{side:"head",timings:{a:{stable:metric([4,5,6])}}},
     {side:"head",timings:{a:{stable:metric([7,8,9])}}},{side:"base",timings:{gone:{stable:metric([5,5,5])}}}])
-  expect(table).toContain("| a | stable | 1 2 3 | 4 5 6 7 8 9 | 2 | 7 |")
+  expect(table).toContain("| a | stable | 1 2 3 | 4 5 6 7 8 9 | 2 | 6.5 |")
   expect(table).toContain("| gone | stable | 5 5 5 |  | 5 | none |")
 })

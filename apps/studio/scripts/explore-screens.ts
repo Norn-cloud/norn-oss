@@ -112,15 +112,15 @@ function presentations() {
   const sources: Cardinality[] = [{kind:"scalar"},{kind:"collection"}]
   for (let size=0;size<=200;size++) sources.push({kind:"fixed",size})
   sources.push({kind:"fixed",size:Number.MAX_SAFE_INTEGER})
-  const scalable = ["table","list-detail","gallery","picker","graph"] as const
-  const views: Presentation[] = ["metric","pills","cards",...scalable]
+  const open: readonly Presentation[] = ["table","list-detail","picker"], large: readonly Presentation[] = ["grouped-list","picker","table"]
+  const views: Presentation[] = ["metric","pills","cards","grouped-list","board","calendar","timeline","gallery","graph","tree-table",...open]
   let checked = 0
   for (let pills=1;pills<=6;pills++) for (let cards=1;cards<=6;cards++) {
     const limits = {...uiLimits(),pills,cards}
     for (const source of sources) {
-      const allowed = new Set<Presentation>(source.kind === "scalar" ? ["metric"] : scalable)
+      const small = source.kind === "fixed" && source.size > 0 && pills >= source.size
+      const allowed = new Set<Presentation>(source.kind === "scalar" ? ["metric"] : source.kind === "collection" ? open : small ? ["pills","picker"] : large)
       if (source.kind === "fixed" && source.size) {
-        if (pills >= source.size) allowed.add("pills")
         if (cards >= source.size) allowed.add("cards")
       }
       for (const view of views) {

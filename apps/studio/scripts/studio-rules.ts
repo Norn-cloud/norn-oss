@@ -39,7 +39,7 @@ export function modelRules(f: Form, {app}: Active) {
       [label(fields.map(option),r.field),label(operators,r.operator).toLowerCase(),r.value].filter(Boolean).join(" ")
     return basis + (r.conditions?.length ? " +" + r.conditions.length : "") + (r.when?.length ? " · Conditional" : "")
   }
-  const key = f.list("Rules","Choose the words in the sentence or change the fields below it. Each rule also applies to imports and direct actions.","Rules",[
+  const key = f.list("Rules","Choose the words in the sentence. Each rule also applies to imports and direct actions.","Rules",[
     ...rules.map(r => entry(r.key,r.label,describe(r),label(actions,r.on))),
     entry("+","+ Add rule"),
   ])

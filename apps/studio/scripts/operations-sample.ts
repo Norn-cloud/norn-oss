@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto"
 import type { OperationsHostUser, OperationsWorkspace } from "./operations-host.ts"
 import type { StudioSession } from "./studio-session.ts"
 
-const cookie = "norn_sample"
+const cookieFor = (request: Request) => "norn_sample_" + (new URL(request.url).port || "default")
 const token = () => randomBytes(32).toString("base64url")
 const lifetime = 8 * 60 * 60
-const reply = (value: unknown, status = 200, id?: string) => Response.json(value, {
+const reply = (value: unknown, status = 200, id?: string, cookie = "") => Response.json(value, {
   status, headers: {
     "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
     ...(id === undefined ? {} : { "set-cookie": cookie + "=" + id + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + (id ? lifetime : 0) }),
@@ -14,8 +14,11 @@ const reply = (value: unknown, status = 200, id?: string) => Response.json(value
 
 export function sampleSessions(users: Map<string, OperationsHostUser>, workspaces: Map<string, OperationsWorkspace>) {
   const sessions = new Map<string, StudioSession & { expires: number }>()
-  const key = (request: Request) => request.headers.get("cookie")?.split(";").map(item => item.trim())
-    .find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1) ?? ""
+  const key = (request: Request) => {
+    const cookie = cookieFor(request)
+    return request.headers.get("cookie")?.split(";").map(item => item.trim())
+      .find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1) ?? ""
+  }
   const read = (request: Request) => {
     const session = sessions.get(key(request))
     return session && session.expires > Date.now() ? session : null
@@ -34,7 +37,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
         user: { id: person.id, name: person.name, email: person.id + "@example.org" },
         organization: null, environmentId: null, pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
       })
-      return reply({ success: true }, 200, id)
+      return reply({ success: true }, 200, id, cookieFor(request))
     }
     const session = read(request)
     if (!session) return null
@@ -48,7 +51,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)
     if (!activate) {
       sessions.delete(key(request))
-      return reply({ success: true }, 200, "")
+      return reply({ success: true }, 200, "", cookieFor(request))
     }
     const next = workspaces.get(activate[1]!)
     if (!next || !assigned(next.id)) return reply({}, 404)
