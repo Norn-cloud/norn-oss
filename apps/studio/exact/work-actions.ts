@@ -1,3 +1,4 @@
+import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
@@ -184,7 +185,7 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   return digest([work.active.pin, work.page, current])
 }
 
-export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
+export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en") {
   const snapshot = await currentWork(send,adapters,pin)
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
@@ -193,12 +194,13 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
+  const view = sameLanguage(locale,"en") ? {snapshot} : {locale}
   const leader = (index: number) => {
     const source = apps[index]!.design?.source
     return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
   }
   const open = async (id: string) => {
-    const work = await openWork(send,adapters,id,pin,{snapshot})
+    const work = await openWork(send,adapters,id,pin,view)
     return {work,list:await work.adapter.load(work.context)}
   }
   const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
@@ -208,20 +210,21 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
       if (shared && !shared.work.incomplete) {
-        const work = await openWork(send,adapters,id,pin,{snapshot})
+        const work = await openWork(send,adapters,id,pin,view)
         const destination = !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")
         return {id,list:shared.list,destination,...(design?.feed?.inbox ? {entry:
-          {...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
+          {...noSource,id,title:work.page.title,accent,space:work.active.say(space),available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
       }
       const own = leading[index] ? await leading[index] : await open(id)
       if (!own) return failed
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
+      const named = {title:work.page.title,space:work.active.say(space)}
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
-        entry:{...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
+        entry:{...noSource,id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
     } catch { return failed }
   }))
   const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
@@ -363,7 +366,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   const answers = checking && offer.supply ? { ...entered, ...await offer.supply(entered) } : entered
   const command = offer.commandFields ? await offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
-  const binding = work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
+  const binding = offer.bind ? offer.bind(command) : work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()

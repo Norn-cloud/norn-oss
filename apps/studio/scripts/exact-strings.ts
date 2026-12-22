@@ -976,6 +976,8 @@ const messages = {
   "Show details": "عرض التفاصيل",
   "Not filled in:": "لم تُملأ:",
   "Filled in for you": "عبّأها النظام لك",
+  "Still needed:": "ما زال مطلوبًا:",
+  "and {count} more": "و{count} أخرى",
   "Filled in for you when you check:": "يعبّئها النظام لك عند الفحص:",
   "This comes from the source system. It can’t be typed here.": "تأتي هذه القيمة من النظام المصدر، ولا يمكن كتابتها هنا.",
   "Check the values you entered. If they are right, ask a workspace admin which rule applies.": "راجع القيم التي أدخلتها. إن كانت صحيحة فاسأل مسؤول مساحة العمل عن القاعدة المطبّقة.",

@@ -6,7 +6,9 @@ import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { entryPoints, generatedPageId, withDesks, type MemberModel } from "../exact/generated-model.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
-import type { Send } from "../exact/work-session.ts"
+import { admitWorkPage } from "./work-admission.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
+import { openWork, type Send } from "../exact/work-session.ts"
 
 const namespace = "generated-lab"
 const environment = "dev"
@@ -17,6 +19,7 @@ const users = [
   { id: "supervisor-four", name: "Supervisor", workspaceRoles: { [namespace]: ["supervisor"] } },
   { id: "cashier-five", name: "Cashier", workspaceRoles: { [namespace]: ["cashier"] } },
 ]
+let installed: WorkPage[] = []
 const definitions = join(import.meta.dir, "../exact")
 const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
   sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk") } }]
@@ -62,9 +65,22 @@ async function verify() {
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })
-  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => [], revision: () => "generated-1",
+  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => installed, revision: () => "generated-1",
     users, workspaces, identity: { kind: "sample" as const } })
   const journey: string[] = []
+  const reach = async (send: Send) => {
+    const who = await studioIdentity(send), offers = new Set<string>()
+    for (const app of who.workApps) {
+      const list = await loadQueue(send, adapters, app.id, who.workPin, "", "", 0, "all")
+      assert(list.available, "The page " + app.id + " did not load")
+      const records = await Promise.all(list.rows.map(row => loadQueue(send, adapters, app.id, who.workPin, row.id, "", 0, "all")))
+      const work = await openWork(send, adapters, app.id, who.workPin)
+      const known = await work.adapter.load(work.context)
+      const actions = new Map([...known.offers, ...known.rows.flatMap(row => row.offers)].map(offer => [offer.id, offer.action]))
+      for (const offer of [...list.offers, ...records.flatMap(record => record.offers)]) if (!offer.recovery && !offer.reveal) offers.add(actions.get(offer.id)!)
+    }
+    return offers
+  }
   try {
     const collector = await member(host.url, "collector-one")
     const reviewer = await member(host.url, "reviewer-two")
@@ -190,6 +206,22 @@ async function verify() {
     const hidden = await studioIdentity(observer)
     assert(!hidden.workApps.some(app => app.id.startsWith("g-treasury-") || app.id.startsWith("g-receivables-")), "The outsider can navigate to generated areas")
     journey.push("outsider: no generated areas in receivables or treasury")
+    const members = [collector, reviewer, supervisor], open = await Promise.all(members.map(reach))
+    installed = adapters.map(adapter => admitWorkPage(definitions, adapter).projection)
+    const composed = await Promise.all(members.map(reach))
+    const names = new Map([["Record credit", "receivables"], ["Open receivable", "receivables"], ["Register account", "cash-count"]])
+    for (const [index, offers] of open.entries()) {
+      const actions = (await model(members[index]!)).actions
+      const lost = [...offers].filter(action => !composed[index]!.has(action))
+      assert(!lost.length, "Installing the hand-written pages hid " + lost.join(", "))
+      for (const [label, page] of names) if (actions.some(action => action.label === label)) {
+        const who = await studioIdentity(members[index]!)
+        const list = await loadQueue(members[index]!, adapters, page, who.workPin, "", "", 0, "all")
+        assert(list.offers.some(offer => offer.label === label), "The installed page " + page + " has no way to " + label)
+      }
+    }
+    journey.push("installed pages: " + installed.map(page => page.id).join(" and ") + " keep every action offered before they were installed (" +
+      open.map(offers => offers.size).join(", ") + ")")
     process.stdout.write("Generated journey passed\n" + journey.map(line => "- " + line).join("\n") + "\n")
   } finally {
     await host.close()
