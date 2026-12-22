@@ -360,11 +360,16 @@ fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<Compiled
     Some(global_pack_registry().get_or_compile(model.clone(), &active, &retained))
 }
 
-pub(crate) fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
+pub(crate) fn encode_apply_body(
+    artifacts: &[Box<RawValue>],
+    expected_version: u64,
+    reason: &'static str,
+) -> String {
     let items: Vec<&str> = artifacts.iter().map(|raw| raw.get()).collect();
     format!(
-        r#"{{"artifacts":[{}],"expectedVersion":{expected_version}}}"#,
-        items.join(",")
+        r#"{{"artifacts":[{}],"expectedVersion":{expected_version},"reason":{}}}"#,
+        items.join(","),
+        serde_json::Value::from(reason)
     )
 }
 
@@ -922,6 +927,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             } else {
                 HttpResponse::method_not_allowed("POST")
             };
+        }
+        if path == crate::cell_definitions::changes::CHANGES_PATH {
+            return self.dispatch_definition_changes(req, scope, params, actor);
         }
         if path == "/v1/defs" || path == "/v1/definitions" {
             return if method == "GET" {

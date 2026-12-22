@@ -49,6 +49,14 @@ pub struct ClassifiedRecord<'r, M = BTreeMap<String, Vec<String>>> {
     pub(crate) occurrence: BTreeSet<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefinitionInstall {
+    pub version: u64,
+    pub commit: u64,
+    pub at: u64,
+    pub diff: Value,
+}
+
 const DEF_COLS: &str = "\"version\",\"receipt_sha256\",\"canonical_set\",\"model_hash\",\"ddl_hash\",\"installed_at\",\"commit_seq\"";
 
 pub(crate) fn decode_receipts(
@@ -609,6 +617,79 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .into_iter()
             .map(|v| hydrate_definition(self.conn, &SqlRow(v)))
             .collect()
+    }
+
+    pub fn definition_installs_before(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<DefinitionInstall>, CellError> {
+        self.check_live()?;
+        let limit = i64::try_from(limit)
+            .unwrap_or(MAX_SAFE_INTEGER)
+            .min(MAX_SAFE_INTEGER);
+        let before = before.map_or(Ok(MAX_SAFE_INTEGER), |version| to_i64(version, "version"))?;
+        self.conn
+            .query(
+                &format!("SELECT \"version\",\"commit_seq\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" < ?1 ORDER BY \"version\" DESC LIMIT ?2"),
+                params![before, limit],
+            )?
+            .into_iter()
+            .map(|row| {
+                let row = SqlRow(row);
+                let stored = |raw| {
+                    crate::history_selection::decode_high_water(Some(raw), MAX_SAFE_INTEGER)
+                };
+                let version = stored(row.get(0)?).ok_or(CellError::OutOfRange("version"))?;
+                let commit = stored(row.get(1)?).ok_or(CellError::OutOfRange("commit_seq"))?;
+                self.definition_install(version, commit)
+            })
+            .collect()
+    }
+
+    fn definition_install(
+        &self,
+        version: u64,
+        commit: u64,
+    ) -> Result<DefinitionInstall, CellError> {
+        let corrupt = || CellError::LedgerCorrupt {
+            seq: commit,
+            reason: "definitions version has no matching install".to_owned(),
+        };
+        let body = self.receipt_at(commit)?.ok_or_else(corrupt)?.body;
+        if body.definitions_version != version {
+            return Err(corrupt());
+        }
+        let count = usize::try_from(body.event_count.min(2)).unwrap_or(2);
+        if count == 0 {
+            return Err(corrupt());
+        }
+        let mut entries = self
+            .ledger_page(body.first_event_seq.saturating_sub(1), count)?
+            .into_iter();
+        let mut entry = entries.next().ok_or_else(corrupt)?;
+        if crate::quantity::boundary_marker(&entry, &body)?.is_some() {
+            entry = entries.next().ok_or_else(corrupt)?;
+        }
+        let event = &entry.event;
+        let installs = matches!(
+            event.get("type").and_then(Value::as_str),
+            Some("definitions.installed" | "definitions.readmitted")
+        );
+        let named = event
+            .get("version")
+            .and_then(Value::as_i64)
+            .and_then(|named| u64::try_from(named).ok());
+        if entry.commit_seq != commit || !installs || named != Some(version) {
+            return Err(corrupt());
+        }
+        let diff = event.get("diff").cloned().ok_or_else(corrupt)?;
+        Ok(DefinitionInstall {
+            version,
+            commit,
+            at: body.logical_time,
+            diff,
+        })
     }
 
     pub fn retained_definition(

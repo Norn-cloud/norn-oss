@@ -99,8 +99,8 @@ pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineRea
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{
-    HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
-    PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
+    DefinitionInstall, HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord,
+    PendingCommand, PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
 };
 #[cfg(feature = "native")]
 pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};

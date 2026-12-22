@@ -151,13 +151,13 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 
 [layers.durable]
 requires = ["commit"]
-laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
+laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention", "stored-number-range"]
+sources = ["crates/norn-cell/src/read/mod.rs", "crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
 units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
-"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
+"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water", "crates/norn-cell/src/read/mod.rs::HostReader::definition_installs_before"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
 "crates/norn-cell/src/history_selection.rs#storage_root" = ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"]
@@ -309,6 +309,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::same_fact"
+
+[mediation."crates/norn-cell/src/read/mod.rs::HostReader::definition_installs_before -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/store.rs::HostStore::init_schema -> execute"]
 layer = "durable"
@@ -595,6 +601,15 @@ forbid = "Listing an object the reader cannot read with its sources, disclosing 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived"]
 entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
+
+[features.definition-changes]
+role = "Definition author or declared auditor"
+when = "The caller may change definitions or holds the declared audit permission"
+success = "Return installed definition versions, newest first, with the person, reason and changed artifacts recorded in the same signed commit"
+forbid = "Disclosing a person or reason to anyone else, or naming a person for a version that recorded none"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["GET /v1/definitions/changes CellAuthz Reads", "sdk get_definitions_changes"]
 
 [features.view]
 role = "Authorized view consumer"

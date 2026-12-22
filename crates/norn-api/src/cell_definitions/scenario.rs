@@ -83,7 +83,7 @@ impl<'a> ScenarioBatch<'a> {
             };
         }
         let active = active_set(host)?;
-        let body = encode_apply_body(self.artifacts, active.version);
+        let body = encode_apply_body(self.artifacts, active.version, "Loaded for a scenario");
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body).and_then(|(request, tenant)| {
             let admitted = admit_submission(&active, &tenant)?;

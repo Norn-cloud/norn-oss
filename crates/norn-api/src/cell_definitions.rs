@@ -1,3 +1,4 @@
+pub mod changes;
 mod disclosure;
 mod refusals;
 mod review;
@@ -62,6 +63,11 @@ pub struct DefinitionsChangeRequest {
     pub expected_version: Option<u64>,
     pub impact_context: Option<String>,
     pub expected_snapshot: Option<String>,
+    #[doc = " Why the change is made, 1 to 500 characters. Kept permanently, included in"]
+    #[doc = " backups and exports, and shown to everyone who may change definitions or"]
+    #[doc = " audit activity, so it must not include personal details."]
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[doc = " One artifact the change adds or replaces."]
@@ -192,6 +198,7 @@ fn preflight_refusal(error: CellError) -> Refusal {
 }
 
 struct Candidate {
+    reason: Option<String>,
     disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
     input: InstalledDefinitionInput,
     model: Model,
@@ -242,6 +249,9 @@ fn submission(
             "the request body is not a definitions change: {error}"
         ))
     })?;
+    if let Some(reason) = &request.reason {
+        changes::check_reason(reason)?;
+    }
     if request.artifacts.is_empty() {
         return Err(Refusal::invalid(
             "a definitions change names at least one artifact",
@@ -388,6 +398,7 @@ fn candidate<E: SqlEngine>(
         prepared.plan.checked_objects = None;
         prepared.plan.impact_snapshot = Some(snapshot.handle().to_owned());
     }
+    prepared.reason = request.reason;
     Ok((prepared, guard))
 }
 
@@ -447,6 +458,7 @@ fn prepare_change<E: SqlEngine>(
     };
     check_upgrade(&before_artifacts, &after_artifacts, tenant)?;
     Ok(Candidate {
+        reason: None,
         disclosure_catalog,
         plan: DefinitionsPlan {
             base_version: active.version,
@@ -620,12 +632,14 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
+        reason,
         active,
         mut plan,
         mut input,
         model,
         disclosure_catalog,
     } = candidate;
+    input.diff[changes::KEY] = changes::recorded(actor, reason, &plan)?;
     let mut snapshot = guard
         .snapshot
         .as_ref()
@@ -636,9 +650,8 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         }
         let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
         snapshot = Some(review);
-        input.diff = serde_json::json!({"guestPublication":{
-            "scope": host.scope().key(), "data":event
-        }});
+        input.diff["guestPublication"] =
+            serde_json::json!({"scope": host.scope().key(), "data": event});
     }
     let change = DefinitionInstall {
         model: &model,

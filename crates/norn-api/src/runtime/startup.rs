@@ -19,7 +19,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub(super) fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
         if !artifacts.is_empty() {
             let expected = self.active_definitions_version()?.unwrap_or(1);
-            let body = encode_apply_body(artifacts, expected);
+            let body = encode_apply_body(artifacts, expected, "Loaded when the server started");
             let (owner, scope) = self.startup_owner();
             if let Err(refusal) = self.apply_definitions(&scope, Some(&owner), &body)
                 && !(names_only_built_in_types(&refusal) && already_installed(&self.host, &body)?)

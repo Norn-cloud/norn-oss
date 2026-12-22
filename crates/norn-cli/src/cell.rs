@@ -97,6 +97,10 @@ enum CellCommand {
         #[doc = " command plans first and applies against that plan."]
         #[arg(long)]
         expected_version: Option<u64>,
+        #[doc = " Why the change is made. Kept permanently, also in backups and"]
+        #[doc = " exports. Don't include personal details."]
+        #[arg(long)]
+        reason: Option<String>,
     },
     #[doc = " Export a local SQLite cell's proven commit journal to a content-addressed backup directory."]
     Backup(crate::cell_ops::BackupArgs),
@@ -726,10 +730,19 @@ pub(super) fn encode(value: &str) -> String {
 
 use crate::cell_render::{answer, plan_summary, text};
 
-fn body(artifacts: &[Artifact], expected_version: Option<u64>) -> Result<String, String> {
+fn body(
+    artifacts: &[Artifact],
+    expected_version: Option<u64>,
+    reason: Option<&str>,
+) -> Result<String, String> {
     let artifacts = serde_json::to_string(artifacts).map_err(|e| e.to_string())?;
     let body = match expected_version {
-        Some(version) => format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}}}"#),
+        Some(version) => {
+            let reason = reason.map_or_else(String::new, |reason| {
+                format!(r#","reason":{}"#, Value::from(reason))
+            });
+            format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}{reason}}}"#)
+        }
         None => format!(r#"{{"artifacts":{artifacts}}}"#),
     };
     if body.len() > norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
@@ -759,7 +772,10 @@ fn post_plan(
     pack: Vec<Artifact>,
     source: bool,
 ) -> Result<(u16, Value, Vec<Artifact>), String> {
-    let (status, plan) = client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+    let (status, plan) = client.post(
+        norn_api::cell_definitions::PLAN_PATH,
+        &body(&pack, None, None)?,
+    )?;
     if source
         && (400..500).contains(&status)
         && let Some(retried_pack) =
@@ -767,7 +783,7 @@ fn post_plan(
     {
         let (status, plan) = client.post(
             norn_api::cell_definitions::PLAN_PATH,
-            &body(&retried_pack, None)?,
+            &body(&retried_pack, None, None)?,
         )?;
         return Ok((status, plan, retried_pack));
     }
@@ -787,6 +803,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
         CellCommand::Apply {
             target,
             expected_version,
+            reason,
         } => {
             let resolved = crate::cell_source::resolve_target(target)?;
             let pack = load_pack(target, &resolved)?;
@@ -814,7 +831,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             };
             let (status, applied) = client.post(
                 norn_api::cell_definitions::APPLY_PATH,
-                &body(&pack, Some(expected))?,
+                &body(&pack, Some(expected), reason.as_deref())?,
             )?;
             let (text, accepted) = answer(target.json, status, &applied, |applied| {
                 format!(
@@ -893,7 +910,7 @@ mod tests {
         );
         std::fs::write(pack.join("demo.json"), &payload)?;
         let artifacts = artifacts(std::slice::from_ref(&pack))?;
-        let encoded = body(&artifacts, None)?;
+        let encoded = body(&artifacts, None, None)?;
         assert!(encoded.len() > MAX_BODY);
         assert!(encoded.len() <= norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES);
 
@@ -901,7 +918,7 @@ mod tests {
             r#"{{"artifactId":"demo.entity","padding":"{}"}}"#,
             "x".repeat(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
         ))?;
-        assert!(body(&[oversized], None).is_err());
+        assert!(body(&[oversized], None, None).is_err());
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }
@@ -1013,8 +1030,8 @@ mod tests {
             let snapshot = artifacts(std::slice::from_ref(&pack))?;
             std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
             let (plan, apply) = (
-                body(&snapshot, None)?,
-                body(&snapshot, Some(expected.into()))?,
+                body(&snapshot, None, None)?,
+                body(&snapshot, Some(expected.into()), None)?,
             );
             for sent in [&plan, &apply] {
                 assert!(sent.contains(&format!(r#""amount":{amount}"#)), "{sent}");
