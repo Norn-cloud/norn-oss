@@ -54,6 +54,8 @@ The capabilities come from the compiled project: objects, states, actions, views
 
 An exception names one subject, a mode, an owner, a reason and an expiry date at most 92 days away. It fails after that date, and as soon as the gap is closed. There are no wildcards.
 
+Compare the exceptions file with the merge base in your own checks and refuse an added entry or a later expiry, as [check-ui-exceptions.ts](../../apps/studio/scripts/check-ui-exceptions.ts) does. New backend work then has to ship with its screen.
+
 The check runs on the whole project. A single `--source` file and `--artifacts` input skip it. Older CLI builds ignore this key.
 
 The evidence is structural: it shows that a control exists and that its page reads the result. It does not show that the feature works for a real person. Test that in the running app.

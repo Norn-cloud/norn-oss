@@ -11,7 +11,7 @@ import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
 type Column = { name: string; label: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
-type View = { id: string; title: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
+type View = { id: string; title: string; from: string; columns: Column[]; key: string[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
 const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][\w-]*$/.test(v)
@@ -29,6 +29,16 @@ function column(raw: unknown, from: string, shown: unknown): Column {
   const entry = record(shown) ? shown[raw.name] : undefined
   const label = record(entry) ? entry.label : undefined
   return { name: raw.name, label: typeof label === "string" && label.trim() ? label : viewLabel(raw.name), kind: type.kind, nullable, schema: type, source: viewSource(raw, from) }
+}
+
+const some = (value: unknown) => Array.isArray(value) && value.length > 0
+
+function lookupKey(view: Record<string, unknown>, columns: Column[], unique: unknown) {
+  if (!Array.isArray(unique) || some(view.joins) || some(view.groupBy) || (Array.isArray(view.select) && view.select.some(item => record(item) && record(item.value) && item.value.kind === "aggregate"))) return []
+  const direct = new Set(columns.filter(c => c.source.kind === "field" && c.source.field === c.name && !c.nullable &&
+    (c.kind === "text" || c.kind === "enum")).map(c => c.name))
+  const keys = unique.filter((key): key is string[] => some(key) && key.every((part: unknown) => typeof part === "string" && direct.has(part)))
+  return keys.sort((a, b) => a.length - b.length)[0] ?? []
 }
 
 export function installedCatalog(text: string, org: string, env: string) {
@@ -58,7 +68,7 @@ export function installedCatalog(text: string, org: string, env: string) {
       const columns = v.select.map((item: unknown) => column(item, from, shown.fields))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
       const title = typeof shown.title === "string" && shown.title.trim() ? shown.title : viewLabel(v.viewId.slice(v.viewId.lastIndexOf(".") + 1))
-      views.set(v.viewId, { id: v.viewId, title, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
+      views.set(v.viewId, { id: v.viewId, title, from: v.from, columns, key: lookupKey(v, columns, record(ext.object) ? ext.object.unique : undefined), limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
         purchasing: !purchasingIssue(v) })
     }
   }
@@ -155,11 +165,11 @@ function currencyColumn(c: Column, columns: Column[]) {
     (other.kind === "currency" || other.kind === "text" || other.kind === "enum"))?.name
 }
 
-function projection(text: string, view: View) {
+function projection(text: string, view: View, limit = view.limit) {
   const { document: doc, numbers } = readDocument<unknown>(text, "live")
-  if (!record(doc) || doc.viewId !== view.id || doc.limit !== view.limit ||
+  if (!record(doc) || doc.viewId !== view.id || doc.limit !== limit ||
       !Number.isSafeInteger(doc.snapshotVersion) || Number(doc.snapshotVersion) < 0 ||
-      !Array.isArray(doc.rows) || doc.rows.length > view.limit) throw Error("Invalid view response")
+      !Array.isArray(doc.rows) || doc.rows.length > limit) throw Error("Invalid view response")
   const markings = labels(doc.fieldMarkings, view.columns)
   const purposes = labels(doc.revealPurposes, view.columns)
   const currencies = new Map(view.columns.map(c => [c.name, currencyColumn(c, view.columns)]))
@@ -179,16 +189,26 @@ function projection(text: string, view: View) {
     })
     return { id: String(i), fields }
   })
-  return { snapshot: String(doc.snapshotVersion), rows, limit: view.limit, atLimit: rows.length === view.limit }
+  return { snapshot: String(doc.snapshotVersion), rows, limit, atLimit: rows.length === limit }
 }
 
 const host = "/api/host/v1/"
 
 type Installed = ReturnType<typeof installedCatalog>
+export type KeyPart = { id: string; value: string }
 
 export function requireCurrentViews(defs:Installed, current:Installed, ids:readonly string[]) {
   if (current.version !== defs.version || current.receipt !== defs.receipt || current.review !== defs.review ||
       ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
+}
+
+function sealed(profile: unknown) {
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  if (record(profile) && typeof profile.sessionPin === "string" && typeof profile.revision === "string") {
+    headers["x-norn-session"] = profile.sessionPin
+    headers["x-norn-revision"] = profile.revision
+  }
+  return headers
 }
 
 async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
@@ -261,35 +281,60 @@ export async function installedWork(send:Transport, expected:string, details = t
   return {catalog:true,snapshot}
 }
 
-export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
+async function viewSession(send: Transport, id: string, expected: string, identity: string, workspacePin: string) {
   if (id ? (!expected && !workspacePin) || !qualified(id) : !!expected) throw Error("Missing view selection")
   const selection: unknown = expected ? JSON.parse(expected) : [workspacePin]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
   if (workspacePin && workspacePin !== selection[0]) throw Error("Workspace changed")
-  const route = host + "views/" + encodeURIComponent(id) + "?"
-  const { active, query, request, pin, confirm, read, denied, recheck, duties, profile } =
-    await catalogSession(send, selection[0], id === caseView ? reportDuties : [])
-  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
-  const defs = await read()
-  const scope = JSON.stringify([pin, defs.version, defs.receipt])
+  const session = await catalogSession(send, selection[0], id === caseView ? reportDuties : [])
+  if (identity !== JSON.stringify([session.active.user, session.active.org])) throw Error("Session changed")
+  const defs = await session.read()
+  const scope = JSON.stringify([session.pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
+  const allowed = (reply: Promise<string>) => reply.catch((error: unknown) => {
+    if (error !== session.denied) throw error
+    return null
+  })
+  return { ...session, defs, scope, allowed }
+}
+
+function selected(defs: Installed, id: string) {
+  const view = defs.views.get(id)
+  if (!view) throw Error("View unavailable")
+  return view
+}
+
+const nothing = { snapshot: "", rows: [], limit: 0, atLimit: false }
+
+export async function lookupView(send: Transport, id: string, expected: string, identity: string, key: readonly KeyPart[]) {
+  if (!id || !expected) throw Error("Missing view selection")
+  const { query, request, recheck, profile, defs, scope, allowed } = await viewSession(send, id, expected, identity, "")
+  const view = selected(defs, id)
+  const parts = view.key.map(part => [part, key.find(item => item.id === part)?.value ?? ""] as const)
+  if (id === caseView || !parts.length || key.length !== parts.length || parts.some(([, value]) => !value)) throw Error("Incomplete view key")
+  const text = await allowed(request(host + "views/" + encodeURIComponent(id) + "/lookup?" + query,
+    { method: "POST", headers: sealed(profile()), body: JSON.stringify({ key: Object.fromEntries(parts) }) }))
+  await recheck(defs,[id])
+  return { id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, title: view.title,
+    ...(text === null ? nothing : projection(text, view, 1)), atLimit: false }
+}
+
+export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
+  const { active, query, request, confirm, recheck, duties, profile, defs, scope, allowed } = await viewSession(send, id, expected, identity, workspacePin)
   if (!id) {
     const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: v.title }))
     choices.sort((a, b) => a.id.localeCompare(b.id))
     await confirm()
-    return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false }]
+    return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", ...nothing }]
   }
-  const view = defs.views.get(id)
-  if (!view) throw Error("View unavailable")
+  const view = selected(defs, id)
   requirePresentation({ kind: "collection" }, "list-detail")
-  const text = await request(route + query + "&limit=" + view.limit).catch((error: unknown) => {
-    if (error !== denied) throw error
-    return null
-  })
-  const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
+  const text = await allowed(request(host + "views/" + encodeURIComponent(id) + "?" + query + "&limit=" + view.limit))
+  const result = text === null ? nothing : projection(text, view)
   await recheck(defs,[id])
   return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, title: view.title,
+    key: id === caseView ? [] : view.key.map(part => ({ id: part, label: view.columns.find(c => c.name === part)!.label })),
     widgets: text === null ? [] : pageWidgets(profile(), id), ...result,
     ...(text === null ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {

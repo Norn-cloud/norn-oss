@@ -15,7 +15,7 @@ import { assertHostBinding } from "./bindings.ts"
 import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSummary } from "./record-history.ts"
 import { reviewLookup } from "./lookup.ts"
 import { installedWork } from "./installed-views.ts"
-import { viewPage } from "./view-present.ts"
+import { viewPage, viewRow } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
@@ -481,6 +481,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return viewPage(send, args[0], args[1], args[2])
+  if (name === "viewRow" && !preview && exactHost() === "web" && args.length === 4 &&
+      typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
+    return viewRow(send, args[0], args[1], args[2], args[3])
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])

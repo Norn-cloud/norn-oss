@@ -123,6 +123,14 @@ shape InstalledRow
   reports: RecordedReport[]
   evidence: ReviewSource[]
 
+shape KeyField
+  id: string
+  label: string
+
+shape KeyPart
+  id: string
+  value: string
+
 shape InstalledPage
   id: string
   pin: string
@@ -136,6 +144,7 @@ shape InstalledPage
   canSubmit: bool
   canDecide: bool
   review: bool
+  key: KeyField[]
   choices: ReviewIndexRow[]
   domains: ViewDomain[]
   surfaces: ViewSurface[]
@@ -214,6 +223,8 @@ component ViewEmpty
       text title role="heading" aria-level=2 font="type.section" text-align="center"
       if message != ""
         text message max-width=328 font="type.row" color="ink.muted" text-align="center"
+
+fn partOf(parts: KeyPart[], id: string): string = parts.filter(p => p.id == id).map(p => p.value).join("")
 
 shape ViewLanguage
   lang: string
@@ -395,6 +406,8 @@ component InstalledViews
                 if message != "" and receipt != ""
                   ReviewReceipt(message=message, receipt=receipt, receiptLabel=t("Receipt"), copyLabel=t("Copy"), copiedLabel=t("Copied"), dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
                 if !p.review
+                  if p.atLimit and p.key.length > 0 and (!narrow or !detailOpen)
+                    ViewLookup(viewId=p.id, pin=p.pin, fields=p.key, identity=identity)
                   if !narrow or !detailOpen
                     ViewSurfaces(surfaces=p.surfaces, loading=false, picked=picked, select=selectRow)
                     if picked == "" and p.surfaces.filter(s => s.kind == "metrics" or s.kind == "chart").length == p.surfaces.length
@@ -454,6 +467,74 @@ component ViewDirectory
     else
       column max-height=570 min-height=0 flex=1
         ReviewPagedList(title=t("All views"), placeholder=t("Find a view or object type"), query=search, matches=matches, active=anchor, update=searchFor, select=select, busy=false, accent="indigo", emptyLabel=t("No views available"), tid="view", turnPage=move, searching=!ready)
+
+component KeyInput
+  props
+    field: KeyField
+    value: string
+    busy: bool
+    edit: action
+    find: action
+  action put(value: string)
+    edit(field.id, value)
+  view
+    column gap=4 flex=1 min-width=160 max-width=320
+      text field.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      input class=TextField value=value input=put submit=find aria-label=field.label disabled=busy width="100%" testId=`lookup-${field.id}`
+
+component ViewLookup
+  props
+    viewId: string
+    pin: string
+    fields: KeyField[]
+    identity: string
+  mutation found as shape InstalledPage
+  state parts: KeyPart[] = []
+  state inspected = ""
+  derive filled = fields.filter(f => partOf(parts, f.id).trim() != "")
+  derive ready = filled.length == fields.length and !pending(found)
+  action edit(id: string, value: string)
+    found = none
+    inspected = ""
+    parts = parts.filter(p => p.id != id).concat([KeyPart(id=id, value=value)])
+  action reset
+    found = none
+    inspected = ""
+    parts = []
+  action find
+    if ready
+      send found = viewRow(viewId, pin, identity, parts)
+  action inspectField(name: string)
+    inspected = inspected == name ? "" : name
+  view
+    column gap=12 min-width=0 testId="view-lookup"
+      text t("This view shows its first rows only. To open any other row, enter its reference.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      row gap=10 align-items="flex-end" flex-wrap="wrap" min-width=0
+        for field in fields key=field.id
+          KeyInput(field=field, value=partOf(parts, field.id), busy=pending(found), edit=edit, find=find)
+        button class=PillAction press=find disabled=(!ready) align-self="flex-end" gap=6 testId="lookup-find"
+          image glyph("search") class=IconControl aria-hidden=true
+          text (pending(found) ? t("Searching…") : t("Find row"))
+      if failed(found)
+        text t("Couldn’t look up this row. Refresh and try again.") role="alert" font="type.row" color="ink.rose" testId="lookup-failed"
+      match found
+        case none
+          view display="none"
+        case some(answer)
+          if answer.denied
+            ViewEmpty(title=t("Access required"), message=t("You don’t have permission to read this view in the current workspace."), icon="lock", tid="lookup-denied")
+          else
+            match first(answer.rows)
+              case none
+                ViewEmpty(title=t("No row found"), message=t("No row you can see in this view has this reference."), icon="search", tid="lookup-none")
+              case some(item)
+                column gap=8 min-width=0 testId="lookup-row"
+                  row gap=10 align-items="center"
+                    text item.heading role="heading" aria-level=2 font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere"
+                    button class=ViewLink press=reset testId="lookup-clear"
+                      text t("Clear")
+                  FieldValues(fields=item.fields.filter(f => !f.technical), viewId=viewId, version=answer.version, owner=answer.from, inspected=inspected, inspect=inspectField, sources=false, technical=false)
+      view class=Rule
 
 component ViewRows
   props

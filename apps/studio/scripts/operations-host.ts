@@ -134,7 +134,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 export function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|issues|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
-  return path === "/v1/issues/report" || /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
+  return path === "/v1/issues/report" || /^\/v1\/views\/[^/]+\/lookup$/.test(path) || /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
 
@@ -474,7 +474,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         if (endpoint.startsWith("/v1/views/")) {
-          const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
+          const links=(widget:{view:string})=>endpoint.replace(/\/lookup$/,"")==="/v1/views/"+widget.view
           if (!currentPages().some(page=>page.widgets?.some(links))) {
             const pages=await viewPages().catch(()=>null)
             if (!releaseCurrent()) return json({status:"stale"},409)

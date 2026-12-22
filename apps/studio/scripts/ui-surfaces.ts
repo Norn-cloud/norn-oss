@@ -394,6 +394,7 @@ export function authorClaims(server: Files): Claim[] {
     if (reached.has(id)) for (const match of text(id).matchAll(/\bNorn\.(\w+)\(/g)) add("kind:" + kebab(match[1]!), id)
   if (reached.has("scripts/studio-type-editor.ts#kindLabels")) for (const kind of Object.keys(kindLabels)) add("type:" + kind, "scripts/studio-type-editor.ts#kindLabels")
   for (const id of reached) if (/\bnativeCli\(\)/.test(text(id))) for (const match of text(id).matchAll(/(?:\brun\(|\bbinary,\s*|\bnativeCli\(\),\s*)"([a-z-]+)"/g)) add("command:" + match[1]!, id)
+  for (const id of reached) if (/\bnativeCli\(\), "mcp"/.test(text(id))) for (const match of text(id).matchAll(/"tools\/call", params: \{ name: "([a-z_]+)"/g)) add("tool:" + match[1]!, id)
   return claims
 }
 

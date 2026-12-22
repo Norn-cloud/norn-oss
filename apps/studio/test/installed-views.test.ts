@@ -253,7 +253,7 @@ test("distinguish a declared but forbidden view from no rows, stale access or an
   const data = session(me, catalog(), forbidden(), catalog(), me)
   const [page] = await data.read(view.viewId, pin)
   expect(data.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
-  expect(page).toEqual({ id: view.viewId, pin, version: "3", denied: true, choices: [], from: view.from,
+  expect(page).toEqual({ id: view.viewId, pin, version: "3", denied: true, choices: [], key: [], from: view.from,
     title: "Order totals", widgets: [], snapshot: "", rows: [], limit: 0, atLimit: false })
   await expect(session(me, forbidden()).read()).rejects.toThrow("Dashboard unavailable")
   await expect(session(forbidden()).read()).rejects.toThrow("Dashboard unavailable")
@@ -379,7 +379,7 @@ test("direct generic view pages refuse changed scope, membership or definitions 
 
   const forbidden = () => Response.json({ ...answer, reason: "hidden" }, { status: 403 })
   const [deniedDirect] = await session(scopedMe, catalog(), forbidden(), catalog(), scopedMe).page(view.viewId, "", scopedPin)
-  expect(deniedDirect).toEqual({ id: view.viewId, pin: direct!.pin, version: "3", denied: true, from: view.from,
+  expect(deniedDirect).toEqual({ id: view.viewId, pin: direct!.pin, version: "3", denied: true, key: [], from: view.from,
     heading: "Order totals", type: "Order", incomplete: false, review: false, writable: false, canSubmit: false, canDecide: false, choices: [], domains: [], surfaces: [], snapshot: "", rows: [], limit: 0, atLimit: false })
   const [deniedSelected] = await session(scopedMe, catalog(), forbidden(), catalog(), scopedMe).page(view.viewId, direct!.pin, scopedPin)
   expect(deniedSelected).toEqual(deniedDirect)

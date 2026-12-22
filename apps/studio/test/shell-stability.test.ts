@@ -47,7 +47,7 @@ test("the shell does not swap for a loading screen when identity or access is as
   expect(app).not.toMatch(/^\s+(?:if|else if) pending\(identity\)/m)
   expect(app.match(/ShellBoot\(/g)?.length).toBe(2)
   expect(app).toContain("if !painted and !failed(identity)\n        ShellBoot(")
-  expect(app).toContain("loading=!current(pages)")
+  expect(app).toContain("loading=(!showingViews or !current(readings)")
 })
 
 test("an address opened by one person never opens for the next", () => {

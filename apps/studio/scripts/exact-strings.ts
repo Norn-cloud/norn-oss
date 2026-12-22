@@ -9,6 +9,12 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "This view shows its first rows only. To open any other row, enter its reference.": "يعرض هذا العرض صفوفه الأولى فقط. لفتح أي صف آخر، أدخل مرجعه.",
+  "Find row": "العثور على الصف",
+  "Searching…": "جارٍ البحث…",
+  "Couldn’t look up this row. Refresh and try again.": "تعذر البحث عن هذا الصف. حدّث الصفحة وحاول مرة أخرى.",
+  "No row found": "لم يُعثر على صف",
+  "No row you can see in this view has this reference.": "لا يوجد في هذا العرض صف يمكنك رؤيته بهذا المرجع.",
   "You haven’t reported any problems.": "لم تبلغ عن أي مشكلات.",
   "The result looks wrong": "النتيجة تبدو خاطئة",
   "I’m missing access I need": "ينقصني إذن أحتاج إليه",
@@ -932,6 +938,7 @@ export const messages = {
   "Model and rules": "النموذج والقواعد",
   "Data": "البيانات",
   "Record source": "مصدر السجلات",
+  "Answer check": "فحص الإجابات",
   "Scenarios": "السيناريوهات",
   "People and duties": "الأشخاص والمهام",
   "People": "الأشخاص",

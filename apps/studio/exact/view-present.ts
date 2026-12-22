@@ -1,4 +1,4 @@
-import { viewLabel, installedViews } from "./installed-views.ts"
+import { viewLabel, installedViews, lookupView, type KeyPart } from "./installed-views.ts"
 import { reportScale } from "./review-input.ts"
 import { reviewEntry } from "./lookup.ts"
 import { reviewSummary } from "./review.ts"
@@ -7,7 +7,7 @@ import { caseView, caseObject, projectedFields } from "./review-binding.ts"
 import { formatNumber, isTitleText } from "./record-model.ts"
 import { viewSurfaces } from "./view-surfaces.ts"
 
-type Page = Awaited<ReturnType<typeof installedViews>>[number]
+type Page = Awaited<ReturnType<typeof installedViews>>[number] | Awaited<ReturnType<typeof lookupView>>
 export type ViewRow = Page["rows"][number]
 type Field = ViewRow["fields"][number]
 type Scope = { org: string; env: string }
@@ -201,6 +201,15 @@ export async function viewPage(send: Parameters<typeof installedViews>[0], id: s
   return presentViews(await installedViews(send,id,pin,identity,workspacePin),identity)
 }
 
+export async function viewRow(send: Parameters<typeof installedViews>[0], id: string, pin: string, identity: string, key: unknown) {
+  if (!id || !pin || !Array.isArray(key) || !key.length || !key.every(isPart)) throw Error("Missing view key")
+  const [page] = await presentViews([await lookupView(send,id,pin,identity,key)],identity)
+  return page!
+}
+
+const isPart = (part: unknown): part is KeyPart => !!part && typeof part === "object" && "id" in part && "value" in part &&
+  typeof part.id === "string" && typeof part.value === "string"
+
 export async function presentViews(pages: Page[], identity: string) {
   const [user, expectedOrg] = parseIdentity(identity)
   return Promise.all(pages.map(async page => {
@@ -259,7 +268,7 @@ export async function presentViews(pages: Page[], identity: string) {
     const surfaces = review || denied ? [] : viewSurfaces(rows,"widgets" in page ? page.widgets : [],atLimit)
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
-    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,type:objectLabel(from),review,rows,
+    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,key:"key" in page && !denied ? page.key ?? [] : [],type:objectLabel(from),review,rows,
       canSubmit,canDecide,writable:(canSubmit || canDecide) && "bound" in page && page.bound === true }
   }))
 }

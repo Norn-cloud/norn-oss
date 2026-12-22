@@ -28,6 +28,7 @@ import type { TestImport } from "./studio-import.ts"
 import { data } from "./studio-data.ts"
 import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
+import { answers } from "./studio-answers.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 
@@ -213,6 +214,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (!selectedObject) tool("test","Test as")
   }
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
+  if (project.domains?.length || project.objects.length) tool("answers","Answer check")
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
   const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
@@ -228,6 +230,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
+  else if (section === "answers") answers(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
@@ -266,7 +269,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
     const result = await f.submit(input)
     if (!result.readOnly) {
-      if (app && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
+      if (app && section!=="declarations" && section!=="answers" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
         const owner=project.objects.findIndex(object=>object.source===app.source)
         const index=project.apps.findIndex(page=>page.id===app.id)
         if (owner<0 || (!selectedObject && index<0)) throw Error("The selected object or page changed.")

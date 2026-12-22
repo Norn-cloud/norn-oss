@@ -464,13 +464,6 @@
       "expires": "2027-01-15"
     },
     {
-      "subject": "route:POST /v1/views/{viewId}/lookup",
-      "mode": "see",
-      "owner": "reports",
-      "reason": "The lookup picker is planned as a generated screen.",
-      "expires": "2027-01-15"
-    },
-    {
       "subject": "route:POST /v2/actions/{actionId}/accept-review",
       "mode": "do",
       "owner": "actions",
@@ -546,13 +539,6 @@
       "owner": "search",
       "reason": "Off by default. Search is planned for the command menu.",
       "expires": "2027-02-28"
-    },
-    {
-      "subject": "tool:norn_check_answerable",
-      "mode": "author",
-      "owner": "reports",
-      "reason": "The answer check is planned for the report builder. Agents can use it today.",
-      "expires": "2027-01-15"
     },
     {
       "subject": "type:json-ext",

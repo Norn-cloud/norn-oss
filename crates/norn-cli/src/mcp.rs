@@ -125,6 +125,11 @@ fn load_answerable_workspace(
         "callerClearance".to_owned(),
         serde_json::to_value(caller_clearance).map_err(Refusal::host)?,
     );
+    context.insert(
+        "base".to_owned(),
+        serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
+            .map_err(Refusal::host)?,
+    );
     for (file_name, field_name) in [
         ("metrics.json", "metrics"),
         ("lcwa.json", "lcwa"),
@@ -494,6 +499,28 @@ mod tests {
         let rejected = ask(2, "commerce.Customer");
         assert_eq!(rejected["answerable"], false);
         assert_eq!(rejected["blockers"][0]["kind"], "population_mismatch");
+    }
+
+    #[test]
+    fn mcp_answers_about_records_that_implement_foundation_interfaces() {
+        let ws = TempWorkspace::new("foundation-answers-mcp").unwrap();
+        let mut artifacts = marked_order_artifacts();
+        artifacts[1]["payload"]["objectType"]["implements"] = json!(["core.Process"]);
+        ws.write("artifacts.json", &artifacts.to_string()).unwrap();
+        let mut session = super::serving_session_for(ws.path()).unwrap().stateless();
+        let mut user = Human::with_workspace(ws.path().to_path_buf());
+        let mut ask = |id, dimension: &str| {
+            let req = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"norn_check_answerable","arguments":{
+                "objectTypes":["commerce.Order"],"dimensions":[dimension]
+            }}});
+            handle_json(&mut session, &mut user, &req)["result"]["structuredContent"].clone()
+        };
+        let answered = ask(1, "region");
+        assert_eq!(answered["answerable"], true, "{answered}");
+        let missing = ask(2, "colour");
+        assert_eq!(missing["blockers"][0]["kind"], "missing_dimension");
+        assert_eq!(missing["blockers"].as_array().unwrap().len(), 1);
     }
 
     #[test]

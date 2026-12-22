@@ -75,7 +75,7 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
   }
   const views=readableViews(project,roles,readPolicy,assignedPages)
   return (endpoint:string) => {
-    if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length))
+    if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length).replace(/\/lookup$/,""))
     const action = /^\/v2\/actions\/([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\/|$)/.exec(endpoint)
     if (action) return actions.has(action[1]!)
     const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
