@@ -54,8 +54,7 @@ export function studio(url:string): SweepConfig {
           },
           async prepare(page) {
             const pin = menu.pins.find(pin => pin.id === item.owner)!
-            const start = shown(page,page.viewportSize()!.width < 820 ? "mobile-"+space.id : "rail-"+space.id)
-            const there = page.viewportSize()!.width < 820 ? await start.getAttribute("aria-current") === "true" : await start.isVisible()
+            const there = page.viewportSize()!.width < 820 ? await shown(page,"mobile-"+menu.pins[0]!.id).isVisible() : await shown(page,"rail-"+space.id).isVisible()
             if (!there) await (await spaceTarget(page,space.id)).click()
             return pageTarget(page,space.id,item.id,pin)
           },

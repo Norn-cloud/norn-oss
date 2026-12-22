@@ -1,4 +1,4 @@
-import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
+import { choice, shellIcon, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
 import { workspace, type ShellReads } from "./dashboard.ts"
 import { admittedCatalog, collection, describedOntology, installedObjects, projectMaps } from "./objects.ts"
@@ -52,7 +52,7 @@ export async function installedStudio(
   const tools = definition.apps.flatMap((app):Applet[] => {
     const [first,...rest] = app.pages.filter(p => p.audience === "both" || p.audience === "session")
       .map(p => choice(p.label,p.icon,p.tone,p.short,p.id))
-    return first ? [{id:app.id,label:app.label,icon:app.icon,tone:app.tone,pages:[first,...rest]}] : []
+    return first ? [{id:app.id,label:app.label,icon:shellIcon(app.id),tone:app.tone,pages:[first,...rest]}] : []
   })
   const scope = await workspace(send,expected)
   const {org,env} = scope.active

@@ -63,8 +63,8 @@ shape StripEvent
 
 fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
 fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
-fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
-fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
+fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : dayName(row) + t(", ") + row.time
+fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(t(", "))
 fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
 fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
 fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")

@@ -1,8 +1,8 @@
 {
   "format": "norn-applet/1",
-  "domain": { "id": "treasury", "label": { "en": "Treasury", "ar": "الخزينة" } },
+  "domain": { "id": "treasury", "label": { "en": "Treasury", "ar": "الخزينة" }, "icon": "treasury" },
   "groups": [
-    { "label": { "en": "Finance", "ar": "المالية" }, "objects": ["treasury.CashCount", "treasury.CountReview"] }
+    { "label": { "en": "Finance", "ar": "المالية" }, "icon": "treasury", "objects": ["treasury.CashCount", "treasury.CountReview"] }
   ],
   "objects": {
     "treasury.CashAccount": { "label": { "en": "Till", "ar": "درج نقدي" }, "plural": { "en": "Tills", "ar": "الأدراج النقدية" },

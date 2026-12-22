@@ -49,6 +49,10 @@
   "markDirs": [
     "exact/marks"
   ],
+  "appMarks": {
+    "dir": "exact/tile-marks",
+    "component": "AppMark"
+  },
   "sharedStyles": [
     "controls.contract"
   ],

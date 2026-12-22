@@ -74,8 +74,8 @@ function read(module: SourceModule): Reading | undefined {
   const { name: domain, namespace } = domains[0]!
   const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), lexicon: undefined }
   for (const [name, node] of constants) {
-    const call = called(node, "Norn"), spec = call?.args[1]
-    if (!call || !spec || !ts.isObjectLiteralExpression(spec) || path(call.args[0]!)?.join(".") !== domain) continue
+    const call = called(node, "Norn"), alone = call?.name === "lexicon" && call.args.length === 1, spec = call?.args[alone ? 0 : 1]
+    if (!call || !spec || !ts.isObjectLiteralExpression(spec) || (!alone && path(call.args[0]!)?.join(".") !== domain)) continue
     if (call.name === "refusal") {
       const code = text(member(spec, "code"))
       if (code) reading.refusals.set(name, { name, code, label: text(member(spec, "message")) ?? "", status: text(member(spec, "status")) ?? "precondition" })

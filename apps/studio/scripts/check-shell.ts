@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
-export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.tile_name"; file: string; line: number; say: string }
+export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.app_tile" | "ui.shell.tile_name"; file: string; line: number; say: string }
 
 const slots = 8, round = 512
 const cut = /ellipsis|line-clamp|white-space="nowrap"|overflow="hidden"/
@@ -42,9 +42,11 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
 
   for (const [file, name] of [["registry.contract", "SpaceRail"], ["registry.contract", "MobileApplets"], ["page-head.contract", "PageHead"]] as const) {
     const rows = block(file, name)
-    if (!rows.some(row => /^\s+SpacePages\(/.test(row.text))) add("ui.shell.submenu", rows[0] ?? { file, line: 1 }, `${name} lists the pages of the open app with SpacePages`)
+    if (!rows.some(row => /^\s+(?:SpacePages|SpaceContents)\(/.test(row.text))) add("ui.shell.submenu", rows[0] ?? { file, line: 1 }, `${name} lists the pages of the open app with SpacePages`)
   }
-  const roots = new Set(block("registry.contract", "FrameSpaces").map(row => row.line))
+  if (!block("registry.contract", "SpaceContents").some(row => /^\s+SpacePages\(/.test(row.text))) add("ui.shell.submenu", { file: "registry.contract", line: 1 }, "SpaceContents lists the pages of the open app with SpacePages")
+  for (const row of lines) if (/\bTileMark\(/.test(row.text) && !/\bTileMark\(page=tileOf\(/.test(row.text)) add("ui.shell.app_tile", row, "a tile is an app, never a page or a space")
+  const roots = new Set(["FrameSpaces", "SpaceStrip"].flatMap(name => block("registry.contract", name)).map(row => row.line))
   for (const row of lines) {
     if (/\bPillSwitch\(/.test(row.text) && pages.test(row.text) && !(row.file === "registry.contract" && roots.has(row.line)))
       add("ui.shell.submenu", row, "pages and apps are in the sidebar; a switch only changes the view of the same records")
@@ -54,7 +56,7 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
   for (const name of ["SpaceRail", "MobileBar"]) for (const row of block("registry.contract", name)) {
     const room = /\btileSlots\([^,]+, [^,]+, (\d+)\)/.exec(row.text)
     if (room && Number(room[1]) > slots) add("ui.shell.tile_name", row, `at most ${slots} app tiles`)
-    if (/^\s+text slot\.label\b/.test(row.text) && cut.test(row.text)) add("ui.shell.tile_name", row, "an app name is never cut")
+    if (/^\s+text appName\(slot\)/.test(row.text) && cut.test(row.text)) add("ui.shell.tile_name", row, "an app name is never cut")
   }
   return faults
 }
