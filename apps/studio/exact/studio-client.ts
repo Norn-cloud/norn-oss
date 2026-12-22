@@ -37,8 +37,8 @@ export async function studioView(send: Send,...args: Route) {
   const panel = await request(send,args)
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
-  const view = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],stories:view.story ? ["en","ar"].map(locale=>reviewStory(locale,view.story!)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  const {story,...view} = panel as StudioPanel
+  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],stories:story ? ["en","ar"].map(locale=>reviewStory(locale,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {
