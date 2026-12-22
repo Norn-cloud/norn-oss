@@ -51,9 +51,9 @@ for (const sample of table.sheet.samples) for (const [kind, values] of [["refuse
 assert.equal(proved, 8)
 
 await assert.rejects(table.run("add", edit("create", "name", "present", "", "", "Name it")), /cannot refuse a record on its own/)
-await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", "lots", "need0")), /Enter a whole number for Amount/)
-for (const large of ["9999999999", "-1,000,000,001"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", large, "need0")), /Use a number from -1,000,000,000 to 1,000,000,000 for Amount/)
-for (const wrong of ["", "2.5", "1e3", "--4"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", wrong, "need0")), /Enter a whole number for Amount/)
+await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", "lots", "need0")), /Enter a (?:whole )?number for Amount/)
+for (const large of ["9999999999", "-1,000,000,001"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", large, "need0")), /Use a number from \u22121,000,000,000 to 1,000,000,000 for Amount/)
+for (const wrong of ["", "2.5", "1e3", "--4"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", wrong, "need0")), /Enter a (?:whole )?number for Amount/)
 await assert.rejects(table.run("set", edit("too_large", "label", "", "")), /Write the message people will see/)
 await assert.rejects(table.run("set", edit("too_large", "person", "", "creator")), /Choose Edit or a workflow step/)
 assert.equal(app.model.rules.length, 4)

@@ -121,7 +121,6 @@ export const withInstalled = (project: Pick<Blueprint, "modules">, domain: Draft
 export function findObject(domain: SourceDomain, name: string) {
   return domain.objects.find((o) => o.name === name || domain.namespace + "." + o.name === name) ?? domain.installed?.find((o) => o.name === name)
 }
-export const installedKey = (id: string) => "object/" + id.replace(".", "-")
 export const installedSource = (id: string) => "installed_" + id.replace(".", "_")
 export function domainSource(domain: SourceDomain) {
   return domain.binding ?? "domain0"

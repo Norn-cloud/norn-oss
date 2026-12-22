@@ -5,7 +5,8 @@ import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { installedKey, installedObjects, objectTitle } from "./studio-declarations.ts"
+import { sourceApp } from "./studio-source-rules.ts"
+import { installedObjects, objectTitle } from "./studio-declarations.ts"
 import { moduleUses, rootOf } from "./source-modules.ts"
 import { plainName } from "../exact/model-graph.ts"
 import { recordSeparation } from "./studio-reuse.ts"
@@ -25,7 +26,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const installed=installedObjects(project)
   const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and roles apply everywhere.","Start with",[
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add an app","Company object")),
-    ...installed.map(object=>entry(installedKey(object.name),objectTitle(object),plainName(rootOf(object.name)),"From source")),
+    ...installed.map(object=>entry(sourceApp(object.name),objectTitle(object),plainName(rootOf(object.name)),"From source")),
     ...project.apps.map(app=>entry(app.id,app.title,app.space,"App")),
   ])
   const projection = project.apps.find(a => a.id === key)
@@ -47,7 +48,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     },"danger")
     return
   }
-  const shipped=installed.find(object=>installedKey(object.name)===key)
+  const shipped=installed.find(object=>sourceApp(object.name)===key)
   if (shipped) {
     const module=rootOf(shipped.name)
     const parts=[...new Set(moduleUses(project).filter(use=>use.id===shipped.name).map(use=>use.part))]
@@ -55,6 +56,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     f.note("Installed from source · "+plainName(module),
       quantity(shipped.fields.length,"field")+" · "+quantity(shipped.links.length,"link"),
       parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+plainName(module)+" changes them.")
+    f.action("rules","Edit rules",()=>({readOnly:true,app:key,section:"rules",item:"",message:""}),"quiet")
     return
   }
   const object=project.objects.find(o=>"object/"+o.source===key)
