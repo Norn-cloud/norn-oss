@@ -32,12 +32,25 @@ export function uiPack(dir: string) {
     ? resolve(dir,"../../../packs/studio-ui") : join(dir,"studio-ui")
 }
 
+export function refusal(stdout:string,stderr:string) {
+  const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(stdout + stderr)?.[1]
+  const reasons = [stdout,...stdout.split("\n")].flatMap((text):string[] => {
+    try {
+      const doc = JSON.parse(text)
+      const found = Array.isArray(doc?.diagnostics) ? doc.diagnostics.map((d:{message?:unknown}) => d?.message) : [doc?.message]
+      return found.filter((message:unknown):message is string => typeof message === "string" && message !== "")
+    } catch { return [] }
+  })
+  const reason = reasons[0] ?? stderr.trim().split("\n").find(line => line.trim())?.replace(/^norn: /,"") ?? ""
+  return (code ? " (" + code + ")" : "") + (reason ? ": " + reason.slice(0,300) : "")
+}
+
 function run(args: string[], cwd?:string) {
   const binary = nativeCli()
-  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 10000})
+  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 60000})
+  if (result.exitedDueToTimeout) throw Error("Native admission timed out: " + args[0])
   if (result.exitCode !== 0) {
-    const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
-    throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
+    throw Error("Native admission refused" + refusal(result.stdout.toString(),result.stderr.toString()))
   }
   return JSON.parse(result.stdout.toString())
 }
@@ -67,6 +80,8 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
   return artifacts
 }
 
+const checks = new Map<string, ReturnType<typeof run>>()
+
 export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
   const preview = isPreviewSource(name)
   const pack = !selector && name !== "pack" && !preview
@@ -75,8 +90,10 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
   const program: Artifact[] = run(["compile",file],owner)
   const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
-  const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
-    ...(pack || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
+  const strict = pack || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []
+  const key = hash([artifacts,strict,owner])
+  const checked = checks.get(key) ?? compiled(artifacts, file => run(["check", "--artifacts", file, ...strict, "--format", "compact"],owner))
+  checks.set(key,checked)
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary

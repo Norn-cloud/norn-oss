@@ -2,15 +2,18 @@ import * as Schema from "effect/Schema"
 import { decodeStrict, type DraftDeclaration, type DraftDomain, type DraftObject } from "../exact/studio-schema.ts"
 import { expressionSource, type Expression } from "../exact/expression.ts"
 import { lifecycleGraph } from "../exact/flow-graph.ts"
-import { choice, entry, fieldValue, type Form } from "./studio-form.ts"
+import { choice, entry, fieldValue, names as readable, type Form } from "./studio-form.ts"
 import {
   declarationItem,
   domainSource,
   expressionField,
+  fieldName,
   objectScope,
   objectSource,
+  objectTitle,
   saveDeclaration,
 } from "./studio-declarations.ts"
+import { declarationName } from "./studio-action-overview.ts"
 
 export const lawKinds = ["invariant", "law", "noOverlap", "lifecycle"]
 const key = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/))
@@ -23,6 +26,7 @@ const machine = Schema.Struct({
       to: key,
       action: key,
       refusal: key,
+      guardOrder: Schema.optional(Schema.Literals(["before", "after"])),
       when: Schema.optional(Schema.JsonObject),
     }),
   ),
@@ -107,7 +111,7 @@ export function lawForm(f: Form, d: DraftDomain, kind: string, current?: DraftDe
   const owner = current?.owner ?? part ?? d.objects[0]?.name
   const o = d.objects.find((x) => x.name === owner)
   if (!o) throw Error("Choose an object.")
-  f.heading(current?.id ?? "New " + kind, d.namespace + " · " + o.name)
+  f.heading(current ? declarationName(current) : "New " + kind, objectTitle(o))
   const scope = objectScope(d, o.name, "item", "item")
   if (!current) f.field("id", "Stable key")
   const spec = current?.spec
@@ -115,20 +119,33 @@ export function lawForm(f: Form, d: DraftDomain, kind: string, current?: DraftDe
     const m = current ? lifecycle(current) : { states: [], initial: "", transitions: [] }
     if (current) {
       const base = declarationItem(d, current)
+      const shown = fieldName(o, "status", "").values
+      const stage = (value: string) => shown[value] ?? readable(value)
+      const named = (kind: string, id: string) => {
+        const found = d.declarations.find((x) => x.kind === kind && x.id === id)
+        return found ? declarationName(found) : readable(id)
+      }
       f.panel.rows.push(
-        ...m.transitions.map((t, i) => entry(base + "/transition/" + i, t.from + " → " + t.to, t.action, "Transition")),
-        entry(base + "/transition/+", "Add transition", current.id),
+        ...m.transitions.map((t, i) =>
+          entry(base + "/transition/" + i, stage(t.from) + " → " + stage(t.to), named("action", t.action), "Transition")),
+        entry(base + "/transition/+", "Add transition"),
       )
       f.panel.graphs.push(lifecycleGraph(base, m.states, m.initial, m.transitions, f.panel.item))
       if (part === "transition") {
         const pos = index === "+" ? m.transitions.length : Number(index)
         const old = m.transitions[pos]
-        const states = m.states.map((s) => choice(s))
-        const choices = (k: string) => d.declarations.filter((x) => x.kind === k).map((x) => choice(x.id))
+        const states = m.states.map((s) => choice(s, stage(s)))
+        const choices = (k: string) => d.declarations.filter((x) => x.kind === k).map((x) => choice(x.id, declarationName(x)))
         f.select("from", "From", states, old?.from)
         f.select("to", "To", states, old?.to)
         f.select("action", "Action", choices("action"), old?.action)
-        f.select("refusal", "Refusal", choices("refusal"), old?.refusal)
+        f.select("refusal", "Message", choices("refusal"), old?.refusal)
+        f.select(
+          "guardOrder",
+          "Check stage",
+          [choice("before", "Before the rules"), choice("after", "After the rules")],
+          old ? (old.guardOrder ?? "after") : "before",
+        )
         const when = expressionField(f, "when", "Only when", scope, old?.when as Expression, { kind: "bool" })
         f.action("save", "Save transition", (v) => {
           if (!old && index !== "+") throw Error("Select a transition.")
@@ -137,6 +154,7 @@ export function lawForm(f: Form, d: DraftDomain, kind: string, current?: DraftDe
             to: v.to!,
             action: v.action!,
             refusal: v.refusal!,
+            guardOrder: v.guardOrder === "before" ? "before" : "after",
             ...(v.when?.trim() ? { when: when(v) } : {}),
           })
           current.spec = decodeStrict(Schema.JsonObject, m)

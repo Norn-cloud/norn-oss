@@ -13,12 +13,17 @@ export function studio(url:string): SweepConfig {
     url,
     journeys,
     budget:"sweep-budget.json",
+    noise:"sweep-noise.json",
     findingsBudget:"sweep-findings.json",
+    chromeBudget:"sweep-chrome.json",
+    localeBudget:"sweep-locale.json",
     leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
       const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
       await main.waitFor()
+      if (locale === "ar" && !await page.locator("[data-sweep-text]").count())
+        throw Error("Build Studio with EXACT_SWEEP_BINDINGS=1 before measuring Arabic chrome")
       const expected = locale === "ar" ? "rtl" : "ltr"
       const appearance = () => main.evaluate(el => [getComputedStyle(el).direction,getComputedStyle(el).colorScheme])
       const [dir,color] = await appearance()
@@ -56,7 +61,9 @@ export function studio(url:string): SweepConfig {
                 await tab.click()
                 await visible("switch-spaces").click()
               }
-              return visible("shortcut-" + item.id)
+              await visible("mobile-overview").waitFor()
+              const link = visible("shortcut-" + item.id)
+              return await link.isVisible() ? link : visible("applet-" + item.owner)
             }
             const rail = page.locator('[data-testid^="rail-"]:visible').first()
             const active = (await rail.getAttribute("data-testid"))!.slice(5)
@@ -67,7 +74,7 @@ export function studio(url:string): SweepConfig {
           },
           async ready(page) {
             const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
-            await page.getByTestId(id).and(page.locator('[aria-current="page"]:visible')).waitFor()
+            await page.getByTestId(id).or(page.getByTestId("pin-" + space.id + "-" + item.owner)).and(page.locator('[aria-current="page"]:visible')).waitFor()
             await page.getByTestId("loading-rows").filter({visible:true}).first().waitFor({state:"hidden"})
           },
         }))

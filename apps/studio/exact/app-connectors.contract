@@ -42,7 +42,7 @@ component ConnectorLine
 component AccountCard
   slot
   view
-    column padding=16 gap=12 background-color="surface.island" border-radius=14
+    column padding=16 gap=12 background-color="surface.island" border-radius="radius.island"
       children
 
 component Connectors
@@ -91,11 +91,11 @@ component Connectors
       send change = connectorChange(hub.pin, op, (op == "link" ? "" : selected), name, account)
   view
     column gap=22
-      PageHeader(title="Connectors", subtitle="", ltr=false, level=1, tid="connectors-title")
+      PageHeader(title=t("Connectors"), subtitle="", ltr=false, level=1, tid="connectors-title")
         button class=PillAction press=refreshHub disabled=pending(change)
           text "Refresh"
-      row background-color="surface.well" border-radius=14 padding="0 14px" gap=10 align-items="center"
-        image glyph("search") font-size=16 color="ink.muted" aria-hidden=true
+      row background-color="surface.well" border-radius="radius.island" padding="0 14px" gap=10 align-items="center"
+        image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
         input class=TextField value=query input=search aria-label="Search connectors" placeholder="Search by app or account" height=44 flex=1 min-width=0 background-color="transparent"
       if !current(hub) and !failed(hub)
         Skeleton(still=viewport.prefersReducedMotion, tid="connectors-loading")
@@ -132,7 +132,7 @@ component Connectors
             for app in matches key=app.id
               button class=RailView press=select(app.id) disabled=pending(change) height="auto" padding=0 background-color=(selected == app.id ? "surface.well" : "transparent")
                 ConnectorLine()
-                  text app.initial width=38 height=38 line-height="38px" text-align="center" background-color=softColor(app.tone) color=tagInk(app.tone) border-radius=12 font="type.strong"
+                  text app.initial width=38 height=38 line-height="38px" text-align="center" background-color=softColor(app.tone) color=tagInk(app.tone) border-radius="radius.well" font="type.strong"
                   column flex=1 min-width=0 gap=3
                     text app.title font="type.strong"
                     text (app.linked ? app.account : "No linked account") color="ink.muted" font="type.meta"

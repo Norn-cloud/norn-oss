@@ -1,4 +1,4 @@
-use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction, Writing, glyphDir from "./controls.contract"
+use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, Writing, glyphDir from "./controls.contract"
 use StatusPill, tagInk, softColor, vizColor from "./registry.contract"
 use ActionTool, ActionReceipt from "./action.contract"
 
@@ -145,7 +145,7 @@ component ReviewAlert
     actionTid: string
   view
     row gap=12 padding="12px 14px" align-items="flex-start" flex-wrap="wrap" min-width=0 border-radius="radius.well" background-color="viz.rose.soft" role="alert" testId=tid
-      row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius=9 background-color="surface.island"
+      row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.island"
         image glyph("help") class=IconControl color="ink.rose" aria-hidden=true
       column flex=1 min-width=150 gap=4 padding-top=5
         text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -207,7 +207,7 @@ component ReviewRow
   view
     button class=ReviewRailItem gap=7 padding="6px 7px" press=select(itemId) disabled=busy title=(subtitle == "" ? title : `${title} · ${subtitle}`) aria-current=(active ? "true" : "false") background-color=(active ? softColor(accent) : "transparent") testId=tid
       if icon != ""
-        column width=27 height=30 align-items="center" justify-content="center" background-color=(active ? "surface.island" : softColor(tone)) border-radius=7
+        column width=27 height=30 align-items="center" justify-content="center" background-color=(active ? "surface.island" : softColor(tone)) border-radius="radius.row"
           image iconSource(icon) class=IconControl color=tagInk(tone) aria-hidden=true
       column flex=1 min-width=0 gap=2
         text title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -224,93 +224,6 @@ shape IntentRun
 decoration requestPhrase color="ink.violet" background-color="viz.violet.soft"
 decoration choicePhrase color="ink.indigo" background-color="viz.indigo.soft"
 
-component IntentComposer
-  props
-    value: string
-    placeholder: string
-    label: string
-    update: action
-    busy: bool
-    inputId: string
-    runs: IntentRun[]
-    selection: string
-    tokenIcon: string
-    edit: action
-    submit: action
-    caption: string
-    enabled: bool
-  derive ranges = runs.filter(r => (r.role == "intent" or r.role == "choice") and r.end > r.start and r.start >= 0 and r.end <= value.length)
-  derive spoken = runs.map(r => r.role == "choice" ? (r.text == "" ? ` ${selection}` : selection) : r.text).join("")
-  derive marks = TextDecorations(value=value, spans=ranges.map(r => TextDecorationSpan(name=(r.role == "choice" ? "choicePhrase" : "requestPhrase"), start=r.start, end=r.end)))
-  state focused = false
-  action enter
-    focused = true
-  action leave
-    focused = false
-  view
-    row min-width=0 align-items="center" padding="5px 0" padding-inline-start=12 padding-inline-end=6 gap=7 border-radius="radius.island" border-width=1 border-style="solid" border-color=(focused ? "rail.focus" : "line.input") background-color="surface.island" box-shadow="shadow.control" testId="intent-composer"
-      if selection == ""
-        textarea appearance="none" id=inputId value=value decorations=marks input=update focus=enter blur=leave placeholder=placeholder aria-label=label disabled=busy testId="composer"
-          font="type.section" font-weight=400 color="ink.primary" background-color="transparent" border-width=0 field-sizing="content" flex=1 min-height=28 max-height=174 box-sizing="border-box" padding="5px 0" min-width=0
-          ::placeholder
-            color="ink.muted"
-          :focus-visible
-            outline="2px solid rail.focus" outline-offset=-2
-          @media (max-width: 819px)
-            font-size=16 min-height=44
-      else
-        button press=edit disabled=busy testId="revise-choice" aria-label=`Edit ${spoken}` display="flex" flex-direction="row" align-items="center" flex=1 flex-wrap="wrap" min-width=0 min-height=32 cursor="text" background-color="transparent" border-width=0 padding=0 color="ink.primary" text-align="start"
-          :focus-visible
-            outline="2px solid rail.focus" outline-offset=-2
-          @media (max-width: 819px)
-            min-height=44
-          for run in runs key=run.id
-            if run.role == "choice"
-              row gap=6 align-items="center" margin-inline-start=(run.text == "" ? 7 : 0) padding="3px 7px" border-radius="radius.pill" background-color="viz.indigo.soft" color="ink.indigo" cursor="pointer"
-                image iconSource(tokenIcon) class=IconSmall aria-hidden=true
-                text selection font="type.strong" overflow-wrap="anywhere"
-                image glyph("dropdown") class=IconMicro aria-hidden=true
-            else if run.role == "intent"
-              text run.text font="type.section" font-weight=400 white-space="pre-wrap" color="ink.violet" background-color="viz.violet.soft" border-radius=4 padding="1px 3px" overflow-wrap="anywhere" testId=`request-phrase-${run.id}`
-            else
-              text run.text font="type.section" font-weight=400 white-space="pre-wrap" overflow-wrap="anywhere"
-      if caption != ""
-        button class=PrimaryAction press=submit aria-label=caption title=caption disabled=(busy or !enabled) testId="confirm" padding=0 width=32 height=32 flex-shrink=0 align-self="center"
-          background-color=(enabled ? "action.fill" : "action.inactive") color=(enabled ? "action.text" : "ink.muted") cursor=(enabled ? "pointer" : "default")
-          @media (max-width: 819px)
-            width=44 height=44
-          image glyph("send") class=IconControl aria-hidden=true
-
-component IntentOptions
-  props
-    choices: ReviewChoices
-    contextId: string
-    choose: action
-    busy: bool
-    prompt: string
-    context: string
-  resource writing = exactPage() as shape Writing
-  view
-    column gap=1 padding="5px" border-radius="radius.island" background-color="surface.island" border-color="line.hairline" border-style="solid" border-width=1 box-shadow="shadow.overlay" testId="intent-options"
-      row gap=7 align-items="center" padding="5px 7px 3px" flex-wrap="wrap"
-        text prompt color="ink.primary" font="type.strong" role="heading" aria-level=2 aria-live="polite" testId="intent-question" flex=1 min-width=100
-        if context != ""
-          text context color="ink.muted" font="type.meta"
-      if choices.cards and choices.items.length <= 6
-        for item in choices.items key=item.id
-          button class=ReviewRailItem press=choose(item.id) disabled=busy flex-wrap="wrap" testId=`choice-${item.id}` aria-label=`${item.title}, ${item.detail}` gap=8 padding="5px 7px"
-            row align-items="center" gap=7 flex="1 1 139px" min-width=0
-              image glyph(item.week.length > 0 ? "calendar" : "person") class=IconControl color=(item.week.length > 0 ? "ink.indigo" : "ink.violet") aria-hidden=true
-              column min-width=0 gap=2 flex=1
-                text item.title font="type.strong" overflow-wrap="anywhere"
-                text item.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            if item.week.length > 0
-              ReviewWeek(days=item.week)
-            else
-              image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
-      else
-        ReviewDecision(contextId=contextId, choices=choices, selected="", suggested="", choose=choose, busy=busy)
-
 component ReviewWeek
   props
     days: ReviewDay[]
@@ -319,7 +232,7 @@ component ReviewWeek
       for d in days key=d.id
         column flex=1 align-items="center" gap=2 min-width=0
           text d.day font="type.meta" color="ink.muted"
-          row height=22 width="100%" align-items="center" justify-content="center" background-color=(d.marked ? "viz.indigo.soft" : "transparent") border-radius=(d.marked ? 7 : 0)
+          row height=22 width="100%" align-items="center" justify-content="center" background-color=(d.marked ? "viz.indigo.soft" : "transparent") border-radius="radius.row"
             text d.value font=(d.marked ? "type.strong" : "type.row") color=(d.marked ? "ink.indigo" : "ink.muted") font-variant-numeric="tabular-nums"
 
 component ReviewDecision
@@ -385,67 +298,6 @@ component ReviewDecision
             if option.week.length > 0
               ReviewWeek(days=option.week)
 
-component ReviewSubmit
-  props
-    choices: ReviewChoices
-    selected: string
-    busy: bool
-    reason: string
-    caption: string
-    confirm: action
-  derive canSend = !busy and selected != "" and choices.items.filter(o => o.id == selected).length == 1
-  view
-    row gap=16 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-      text reason font="type.meta" color="ink.muted" flex=1 min-width=120
-      button class=PrimaryAction press=confirm disabled=!canSend testId="confirm"
-        background-color=(canSend ? "action.fill" : "action.inactive") color=(canSend ? "action.text" : "ink.muted") cursor=(canSend ? "pointer" : "default")
-        text caption
-
-component ReviewProposal
-  props
-    contextId: string
-    choices: ReviewChoices
-    selected: string
-    choose: action
-    submit: action
-    busy: bool
-    prompt: string
-    note: string
-    caption: string
-    reason: string
-    allowSingle: bool
-  slot
-  action confirm
-    submit(selected)
-  view
-    column margin="8px 14px 0" padding-top=14 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" gap=10
-      if allowSingle and choices.items.length == 1
-        for option in choices.items key=option.id
-          column gap=7 testId="suggestion"
-            row align-items="center" gap=6
-              image glyph("link") class=IconSmall color="ink.emerald" aria-hidden=true
-              text "Suggested match" font="type.strong" color="ink.emerald" role="heading" aria-level=2
-            column gap=3
-              text option.title font="type.section" overflow-wrap="anywhere"
-              if option.detail != ""
-                text option.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            if note != ""
-              text note font="type.row" overflow-wrap="anywhere"
-            row gap=12 padding-top=7 align-items="center" flex-wrap="wrap"
-              text reason font="type.meta" color="ink.muted" flex=1 min-width=90
-              button class=PrimaryAction press=submit(option.id) disabled=(busy or option.id == "") testId="confirm" aria-label=`${caption} · ${option.title}`
-                text (busy ? "Submitting…" : caption)
-      else
-        column gap=4
-          text prompt font="type.section" role="heading" aria-level=2
-          if note != ""
-            text note color="ink.muted" font="type.row" overflow-wrap="anywhere"
-        if choices.items.length > 0
-          ReviewDecision(contextId=contextId, choices=choices, selected=selected, suggested="", choose=choose, busy=busy)
-          ReviewSubmit(choices=choices, selected=selected, busy=busy, confirm=confirm, caption=caption, reason=reason)
-        else
-          children
-
 component ReviewReadings
   props
     readings: ReviewReading[]
@@ -453,7 +305,7 @@ component ReviewReadings
     column gap=0
       for evidence in readings key=evidence.id
         row gap=10 align-items="center" padding="10px 0"
-          row height=30 width=30 background-color=softColor(evidence.tone) border-radius=10 align-items="center" justify-content="center"
+          row height=30 width=30 background-color=softColor(evidence.tone) border-radius="radius.card" align-items="center" justify-content="center"
             image iconSource(evidence.icon) color=tagInk(evidence.tone) class=IconControl aria-hidden=true
           column gap=3 flex=1 min-width=0
             text evidence.label font="type.row" overflow-wrap="anywhere"
@@ -464,18 +316,6 @@ component ReviewReadings
               text "Withheld" font="type.meta" color="ink.muted"
           else
             text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
-
-component ReviewReferences
-  props
-    source: ReviewSource
-  view
-    column gap=9
-      for evidence in source.lines key=evidence.id
-        for h in evidence.highlights key=h.id
-          row align-items="center" gap=9 flex-wrap="wrap"
-            text h.label font="type.meta" color="ink.muted" width=88 overflow-wrap="anywhere"
-            text h.quote font="type.strong" flex=1 min-width=65 overflow-wrap="anywhere"
-            text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 style ProvenancePanel
   min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well"
@@ -559,7 +399,7 @@ component EvidenceMap
                 image source.preview load=shown(source.preview) error=unavailable(source.preview) testId="document" width="100%" object-fit="contain" alt=source.original
               if marks and loaded == source.preview and broken != source.preview
                 for box in source.boxes key=box.id
-                  button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
+                  button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius="radius.chip" border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
                     :hover
                       border-color="rail.focus" opacity=1
                     :focus-visible
@@ -568,7 +408,7 @@ component EvidenceMap
           column padding="16px 14px" gap=16 min-width=0
             if source.mailFrom != ""
               row align-items="center" gap=9
-                column width=33 height=33 align-items="center" justify-content="center" border-radius=18 background-color="viz.violet.soft"
+                column width=33 height=33 align-items="center" justify-content="center" border-radius="radius.panel" background-color="viz.violet.soft"
                   text source.initials color="ink.violet" font="type.meta"
                 column flex=1 min-width=0
                   text source.mailFrom font="type.strong" overflow-wrap="anywhere"
@@ -587,7 +427,7 @@ component EvidenceMap
                       if chunk.field == "" or !marks
                         text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
                       else
-                        button id=`${region}-source-${chunk.field}` press=point(chunk.field) title=chunk.text testId=`chunk-${chunk.field}` padding="0 3px" min-width=32 min-height=32 border-radius=4 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(chunk.tone) : "transparent") background-color=(highlight == "" or highlight == chunk.field ? softColor(chunk.tone) : "surface.well")
+                        button id=`${region}-source-${chunk.field}` press=point(chunk.field) title=chunk.text testId=`chunk-${chunk.field}` padding="0 3px" min-width=32 min-height=32 border-radius="radius.chip" border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(chunk.tone) : "transparent") background-color=(highlight == "" or highlight == chunk.field ? softColor(chunk.tone) : "surface.well")
                           :hover
                             border-color="rail.focus" background-color="fill.hover"
                           :focus-visible
@@ -622,8 +462,8 @@ component EvidenceMap
                 :disabled
                   opacity=1
                 column position="absolute" id=`${region}-target-${field.id}` width=6 height=6 inset-inline-start=-11 pointer-events="none"
-                row align-items="center" gap=5 padding="3px 6px" border-radius=5 min-width=0 max-width="100%" background-color=(highlight == "" or highlight == field.id ? softColor(field.tone) : "surface.well")
-                  column width=5 height=5 border-radius=4 background-color=vizColor(field.tone) flex-shrink=0
+                row align-items="center" gap=5 padding="3px 6px" border-radius="radius.chip" min-width=0 max-width="100%" background-color=(highlight == "" or highlight == field.id ? softColor(field.tone) : "surface.well")
+                  column width=5 height=5 border-radius="radius.chip" background-color=vizColor(field.tone) flex-shrink=0
                   text field.label font="type.tag" color=(highlight == "" or highlight == field.id ? tagInk(field.tone) : "ink.muted") overflow-wrap="anywhere"
                 if field.dataType != "" and field.dataType != field.label
                   text field.dataType font="type.mono" color="ink.faint" direction="ltr"
@@ -640,8 +480,8 @@ component EvidenceMap
                       text "No exact location" color="ink.muted" font="type.meta"
             for field in source.missing key=field.id
               row padding="8px 7px" align-items="center" min-height=38 gap=6 flex-wrap="wrap" testId=`missing-${field.id}`
-                row background-color="surface.well" padding="3px 6px" border-radius=5 min-width=0 align-items="center" gap=5
-                  column width=5 height=5 border-radius=4 background-color="viz.neutral"
+                row background-color="surface.well" padding="3px 6px" border-radius="radius.chip" min-width=0 align-items="center" gap=5
+                  column width=5 height=5 border-radius="radius.chip" background-color="viz.neutral"
                   text field.label font="type.tag" color="ink.muted" overflow-wrap="anywhere"
                 if field.dataType != ""
                   text field.dataType font="type.mono" color="ink.faint" direction="ltr"

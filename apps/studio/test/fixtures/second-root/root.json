@@ -1,0 +1,7 @@
+{
+  "root": "root.contract",
+  "name": "Second Root",
+  "id": "org.example.second-root",
+  "grants": ["fs.read app:/tmp/picked"],
+  "strings": ["strings.json"]
+}

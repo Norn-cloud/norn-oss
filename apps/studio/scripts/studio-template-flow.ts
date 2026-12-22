@@ -145,7 +145,7 @@ function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:
     if (lane<0||!data) throw Error("Missing workflow action · "+action.action)
     const detail=[data.roles.map(dutyLabel).join(" / "),action.scope==="record"?"Record":action.scope==="import"?"Import":"Setup"].filter(Boolean).join(" · ")
     const context=[...data.pins.values()].map(prettyKey).join(", ")||[...data.produces.values()].map(prettyKey).join(", ")
-    const node:FlowNode={id:action.action,kind:"action",title:actionLabel(action.action),detail,context:(data.pins.size?"Needs · ":"Creates · ")+context,
+    const node:FlowNode={id:action.action,key:action.action,kind:"action",title:actionLabel(action.action),detail,context:(data.pins.size?"Needs · ":"Creates · ")+context,
       tone:action.scope==="record"?"violet":"indigo",x:lanes.length===1?70:24+lane*466,y:top+lanes[lane]!.indexOf(key)*row,width:cardWidth,height:cardHeight}
     byKey.set(key,node)
     return node

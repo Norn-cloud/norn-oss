@@ -27,6 +27,7 @@ for (const kind of ["receivables","cash-count"]) {
   assert.deepEqual(actions.map(action=>action.action),page.actions.map(action=>action.action))
   assert.deepEqual(panel.rows.map(row=>row.id),actions.map(action=>action.action))
   assert.deepEqual(panel.graphs[0]?.nodes.map(node=>node.id),actions.map(action=>action.action))
+  assert(panel.graphs[0]!.nodes.every(node=>node.key!==""&&typeof node.key==="string"),"every workflow card carries the key the screen reads")
   assert(panel.graphs[0]!.edges.every(edge=>edge.label!==""),"handoff edges label their declared object type")
   assert(panel.graphs[0]!.caption.includes("engine determines what can run"),"graph identifies template control without inventing execution order")
   assert(panel.graphs[0]!.caption.includes("Template-defined actions and checks"),"fixed template definitions are clearly labeled")

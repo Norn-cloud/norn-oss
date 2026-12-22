@@ -10,6 +10,10 @@ import { scopedPath } from "./installed.ts"
 import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
+import { completeDesk, generatedPages } from "./work-generated.ts"
+import { hasLocale, localizeModel, withDesks, type MemberModel } from "./generated-model.ts"
+import { sameLanguage } from "./generated-labels.ts"
+import { speaker, spoken } from "./work-words.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -121,8 +125,77 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     viewPages.push(page)
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
-    viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed }
+    viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
+    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
+}
 
+type Active = ReturnType<typeof workSession>
+const models = new Map<string, Promise<MemberModel | null>>()
+const labelTables = new Map<string, Promise<Record<string, string>>>()
+
+function memberModel(value: unknown, revision: string): MemberModel {
+  if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+    throw Error("Invalid member model")
+  return value as MemberModel
+}
+
+export type LabelView = { locale: string; page?: string }
+
+async function areaLabels(send: Send, active: Active, area: string, locale: string): Promise<Record<string, string>> {
+  const key = JSON.stringify([active.pin, area, locale])
+  let pending = labelTables.get(key)
+  if (!pending) {
+    pending = send("/api/work/labels?area=" + encodeURIComponent(area) + "&locale=" + encodeURIComponent(locale),
+      { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+      .then(async response => {
+        const value = response.ok ? await response.json() : null
+        if (!record(value) || value.format !== "norn-member-labels/1" || value.revision !== active.revision || value.area !== area ||
+            value.locale !== locale || !record(value.labels) || !Object.values(value.labels).every(item => typeof item === "string"))
+          throw Error("Labels unavailable")
+        return value.labels as Record<string, string>
+      })
+    if (labelTables.size > 24) labelTables.clear()
+    labelTables.set(key, pending)
+    pending.catch(() => labelTables.delete(key))
+  }
+  return pending
+}
+
+export async function withGenerated(send: Send, active: Active, view: LabelView = { locale: "en" }): Promise<Active> {
+  if (!active.memberModel) return active
+  let pending = models.get(active.pin)
+  if (!pending) {
+    pending = send("/api/work/model", { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+      .then(async response => response.status === 404 ? null : response.ok ? memberModel(await response.json(), active.revision) : Promise.reject(Error("Model unavailable")))
+    if (models.size > 8) models.clear()
+    models.set(active.pin, pending)
+    pending.catch(() => models.delete(active.pin))
+  }
+  const model = await pending
+  if (!model) return active
+  const taken = new Set(active.pages.map(page => page.id))
+  const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
+  const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
+  let shown = model, built = build(model)
+  const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
+  const english = sameLanguage(view.locale, "en")
+  if (area !== undefined && !english && hasLocale(model, view.locale)) {
+    const labels = await areaLabels(send, active, area, view.locale).catch(() => null)
+    if (labels) {
+      shown = localizeModel(model, labels)
+      built = build(shown)
+    }
+  }
+  const desked = withDesks(shown, desks), say = speaker(view.locale, model, shown)
+  const complete = active.pages.map(page => {
+    const adapter = active.installed.find(item => item.id === page.id)
+    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
+  })
+  const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
+  return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
+    pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
+    generatedApps: built.map(entry => entry.app), say }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
@@ -231,22 +304,67 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
-export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string) {
+export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
-    if (!response.ok) throw Error("Session expired")
+    if (!response.ok) throw Error(response.status === 401 ? "Session expired" : "Workspace unavailable")
     const active = workSession(await response.json(),adapters)
     if (expected !== active.pin) throw Error("Workspace changed")
-    return active
+    return await withGenerated(send,active,view)
   } catch (error) {
     hideProtected()
     throw error
   }
 }
 
+async function workGate(send: Send, expected: string) {
+  const response = await send("/api/me", readOptions).catch(() => undefined)
+  if (response?.status === 401) return "expired"
+  if (!response?.ok) return ""
+  try {
+    const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
+    return record(me) && me.principal === pin[0] && me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "changed"
+  } catch { return "changed" }
+}
+
+const draftLife = 12 * 60 * 60 * 1000
+const draftLimit = 12000
+const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
+
+function draftOwner(pin: string) {
+  const [actor, org, env] = JSON.parse(pin) as unknown[]
+  return JSON.stringify([text(actor), text(org), text(env)])
+}
+
+function draftFields(raw: unknown) {
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  return { value: raw.value, answers: raw.answers.map(item => {
+    if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
+    return { key: item.key, value: item.value }
+  }) }
+}
+
+function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
+  try {
+    const draft: unknown = JSON.parse(saved)
+    if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
+        typeof draft.record !== "string") return noDraft
+    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
+  } catch { return noDraft }
+}
+
+export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
+  if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
+  try {
+    const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
+    if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
+    return { gate: "", ...heldDraft(pin, next, now) }
+  } catch { return { gate: "", ...noDraft } }
+}
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
-  const check = () => currentWork(send,adapters,expected)
+  {snapshot,detail = "",locale = "en"}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string} = {}) {
+  const check = () => currentWork(send,adapters,expected,{locale,page:id})
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
   const adapter = active.installed.find(a => a.id === id)
@@ -263,10 +381,42 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return response.text()
   }
   let incomplete = false, hideAt = 0
+  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
+    const ids = [...new Set(rows.flatMap(row => Object.values(row.values).filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value))))]
+    const fresh = ids.filter(id => !asked.has(id))
+    for (let start = 0; start < fresh.length; start += 40) {
+      const part = fresh.slice(start, start + 40)
+      const answer = (async () => {
+        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
+        if (!response.ok) return
+        const value: unknown = await response.json()
+        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
+        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
+      })().catch(() => {})
+      for (const id of part) asked.set(id, answer)
+    }
+    await Promise.all(ids.map(id => asked.get(id)))
+  }
   const context: WorkContext = {
-    actor: active.actor, roles: active.roles, practice: active.practice,
+    names,
+    actor: active.actor, roles: active.roles, practice: active.practice, locale,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
+    people: async action => {
+      const response = await send("/api/work/people?action=" + encodeURIComponent(action), { ...readOptions, headers })
+      if (!response.ok) return null
+      const value: unknown = await response.json()
+      if (!record(value) || value.format !== "norn-member-people/1" || value.revision !== active.revision || value.action !== action || !record(value.people))
+        throw Error("Invalid member list")
+      return Object.fromEntries(Object.entries(value.people).map(([key, members]) => {
+        if (!Array.isArray(members) || members.length > 500) throw Error("Invalid member list")
+        return [key, members.map(member => {
+          if (!record(member)) throw Error("Invalid workspace member")
+          return { id: text(member.id), name: text(member.name) }
+        })]
+      }))
+    },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
       const data = await readRows(read, active.org + "/" + active.env, type)
@@ -286,11 +436,14 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
           return false
         })
       }
+      await resolveNames(data.rows)
       return data.rows
     },
   }
   const timeline = async (reference:string) => {
-    return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
+    const events = await readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
+    await resolveNames(events.rows)
+    return events
   }
   return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }

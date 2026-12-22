@@ -12,6 +12,7 @@ const project:Blueprint=projectOf([app,other]);const ctx:Active={dir:"/tmp",proj
 const before=JSON.stringify(project.assignments),view=form(panel());dutyGrid(view,ctx)
 assert(view.panel.matrices[0]?.rows.map(row=>row.id).join()==="u1,u2","matrix uses company identities")
 assert(view.panel.matrices[0]?.actions.some(action=>action.id===dutyOf(app,"reviewer")),"columns are stable company duty IDs")
+for(const person of view.panel.matrices[0]!.rows) assert(view.panel.fields.filter(item=>item.hint===person.id).length===project.duties.length,"every person row receives one control per duty")
 const field=view.panel.fields.find(item=>item.key===JSON.stringify(["u2",dutyOf(app,"reviewer")]))!
 const changed=view.panel.fields.map(item=>item.key===field.key?"yes":item.value)
 const preview=await view.submit({command:"run",digest:"",values:changed})

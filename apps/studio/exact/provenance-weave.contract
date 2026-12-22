@@ -115,7 +115,7 @@ style WeaveCardHead
   border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
 
 style WeaveSpanButton
-  display="flex" align-items="center" flex-shrink=0 padding="2px 7px" border-radius=6 cursor="pointer"
+  display="flex" align-items="center" flex-shrink=0 padding="2px 7px" border-radius="radius.row" cursor="pointer"
   border-width=1 border-style="solid" white-space="nowrap" font="type.mono"
   :hover
     opacity=0.85
@@ -174,7 +174,7 @@ component ProvenanceWeave
           for s in weave.sources key=s.id
             button class=WeaveSegment role="radio" aria-checked=s.active press=pickSource(s.id) testId=`weave-source-${s.id}` background-color=(s.active ? "segment.active" : "transparent") box-shadow=(s.active ? "shadow.control" : "none") color=(s.active ? "ink.primary" : "ink.muted")
               image glyph("document") class=IconSmall aria-hidden=true
-              text s.label font="type.row" font-weight=(s.active ? 500 : 400)
+              text s.label font=(s.active ? "type.strong" : "type.row")
       row gap=8 flex-wrap="wrap" min-width=0 testId="weave-stats"
         for st in weave.stats key=st.label
           row flex="1 1 170px" min-width=0
@@ -192,7 +192,7 @@ component ProvenanceWeave
           for r in weave.roles key=r.id
             button class=WeaveSegment role="radio" aria-checked=r.active press=pickRole(r.id) testId=`weave-role-${r.id}` background-color=(r.active ? "segment.active" : "transparent") box-shadow=(r.active ? "shadow.control" : "none") color=(r.active ? "ink.primary" : "ink.muted")
               image glyph("person") class=IconSmall aria-hidden=true
-              text r.label font="type.row" font-weight=(r.active ? 500 : 400)
+              text r.label font=(r.active ? "type.strong" : "type.row")
       row gap="6px 0" flex-wrap="wrap" align-items="stretch" min-width=0 box-sizing="border-box" padding=6 border-radius="radius.island" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline" testId="weave-canvas"
         column class=WeaveCard flex="1 1 300px" padding="0 16px 14px" testId="weave-source"
           row class=WeaveCardHead
@@ -231,7 +231,7 @@ component ProvenanceWeave
               row gap=8 align-items="center" height=weave.fieldHeight min-width=0 box-sizing="border-box" padding="3px 0" testId=`weave-field-${f.id}`
                 button class=WeaveFieldButton press=isolate(f.id) aria-pressed=(activeField == f.id) aria-label=`Trace ${f.id}` background-color=(activeField == f.id ? softColor(f.tone) : "transparent") border-color=weaveFieldEdge(activeField, f) border-style=(f.matched ? "solid" : "dashed") opacity=(weaveFocus(activeField, f.id) ? 1 : 0.5)
                   row gap=6 align-items="center" justify-content="space-between" min-width=0
-                    row gap=6 align-items="center" flex-shrink=0 padding="1px 6px" border-radius=6 background-color=(activeField == f.id ? "surface.island" : softColor(f.tone))
+                    row gap=6 align-items="center" flex-shrink=0 padding="1px 6px" border-radius="radius.row" background-color=(activeField == f.id ? "surface.island" : softColor(f.tone))
                       view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(f.tone) aria-hidden=true
                       text f.id font="type.tag" color=tagInk(f.tone) white-space="nowrap"
                     if f.marked

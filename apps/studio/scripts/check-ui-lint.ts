@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
+import ts from "typescript"
 
 export type UiPolicy = {
   contracts: string
@@ -13,8 +14,9 @@ export type UiPolicy = {
   sharedStyles: string[]
   directional: { helper: string, logical: string[], physical: string[] }
   budget: string
+  locale?: LocalePolicy
 }
-export type UiTally = { px: number, styles: number }
+export type UiTally = Record<string, number>
 export type UiCounts = Record<string, UiTally>
 export type UiBudget = { total: UiTally, files: UiCounts }
 
@@ -144,7 +146,9 @@ export function countContracts(dir: string, sharedStyles: string[]): UiCounts {
 }
 
 export function total(counts: UiCounts): UiTally {
-  return Object.values(counts).reduce((t, c) => ({ px: t.px + c.px, styles: t.styles + c.styles }), { px: 0, styles: 0 })
+  const sum: UiTally = {}
+  for (const c of Object.values(counts)) for (const [k, v] of Object.entries(c)) sum[k] = (sum[k] ?? 0) + v
+  return sum
 }
 
 export function lintContracts(policy: UiPolicy, root: string): string[] {
@@ -206,6 +210,313 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
   return errors
 }
 
+export type LocalePolicy = {
+  messages: string
+  table: string
+  identical: string[]
+  textTags: string[]
+  textProps: string[]
+  typescript: string[]
+  skipTypescript: string[]
+}
+export type LocaleFinding = { category: "text" | "missingArabic" | "identicalArabic" | "tsText", file: string, line: number, value: string }
+export type TextBinding = { file: string, component: string, line: number, kind: "literal" | "key" | "data" | "mixed" | "identifier", literals: string[] }
+export type LocaleReport = { findings: LocaleFinding[], unused: string[], bindings: TextBinding[] }
+
+const KEYWORDS = new Set(["if", "else", "for", "match", "case", "let", "view", "props", "state", "derive", "action", "resource", "fn", "style", "use", "component", "shape", "test", "expect", "task", "return", "emit", "await", "set", "on"])
+const WORDY = /\p{L}/u
+const SLOT = /^@[a-z][\w.]*$/
+
+export function readMessages(file: string, table: string): Record<string, string> {
+  const src = readFileSync(file, "utf8")
+  const open = src.indexOf(`const ${table} = {`)
+  if (open < 0) throw Error(`No ${table} table in ${file}`)
+  const start = src.indexOf("{", open)
+  const end = src.indexOf("\n}\n", start)
+  return Function(`return ${src.slice(start, end + 2)}`)() as Record<string, string>
+}
+
+type Leaf = { kind: "literal" | "key" | "name" | "fn" | "data", value: string, parts?: string[] }
+
+function splitTop(expr: string, sep: string): string[] {
+  const cuts = topLevel(expr, sep)
+  return [-1, ...cuts].map((at, i) => expr.slice(at + 1, cuts[i] ?? expr.length))
+}
+
+function textLeaves(expr: string): Leaf[] {
+  const e = strip(expr)
+  if (!e) return []
+  const m = /^match\s/.exec(e)
+  if (m) {
+    const open = e.indexOf("{", m[0].length)
+    const body = e.slice(open + 1, e.lastIndexOf("}"))
+    return splitTop(body, ",").flatMap(c => { const at = c.indexOf("=>"); return at < 0 ? [] : textLeaves(c.slice(at + 2)) })
+  }
+  const branches = leaves(e)
+  if (branches.length > 1 || branches[0] !== e) return branches.flatMap(textLeaves)
+  const parts = splitTop(e, "+").map(p => p.trim()).filter(p => !p.startsWith("+"))
+  if (parts.length > 1) return parts.flatMap(textLeaves)
+  if (/^"(?:[^"\\]|\\.)*"$/.test(e)) return [{ kind: "literal", value: JSON.parse(e) as string }]
+  if (/^`(?:[^`\\]|\\.)*`$/.test(e)) {
+    const inner = [...e.slice(1, -1).matchAll(/\$\{((?:[^{}]|\{[^{}]*\})*)\}/g)].flatMap(x => textLeaves(x[1]!))
+    const parts = e.slice(1, -1).split(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g)
+    return [{ kind: "literal", value: parts.join(""), parts }, ...inner]
+  }
+  const call = /^([A-Za-z_]\w*)\(/.exec(e)
+  if (call && scanExpr(e, 0) === e) {
+    if (call[1] === "t") { const key = /^t\(\s*"((?:[^"\\]|\\.)*)"/.exec(e); return key ? [{ kind: "key", value: JSON.parse(`"${key[1]}"`) as string }] : [{ kind: "data", value: e }] }
+    return [{ kind: "fn", value: call[1]! }]
+  }
+  const name = /^([A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*$/.exec(e)
+  if (name && !["true", "false", "none"].includes(name[1]!)) return [{ kind: "name", value: name[1]! }]
+  return [{ kind: "data", value: e }]
+}
+
+export function identifierLines(source: string): Set<number> {
+  const out = new Set<number>()
+  let depth = Infinity
+  for (const [i, line] of source.split("\n").entries()) {
+    const at = line.search(/\S/)
+    if (at < 0) continue
+    if (at <= depth) depth = Infinity
+    if (at > depth) out.add(i + 1)
+    if (/^\s*button\b.*\bpress=(?:useLanguage|language)\(/.test(line)) depth = at
+  }
+  return out
+}
+
+function attributes(line: string, from: number): [string, string][] {
+  const out: [string, string][] = []
+  let i = from
+  while (i < line.length) {
+    while (line[i] === " ") i++
+    const m = /^([A-Za-z-][\w-]*)=/.exec(line.slice(i))
+    if (!m) { const skip = scanExpr(line, i); i += Math.max(skip.length, 1); continue }
+    const expr = scanExpr(line, i + m[0].length)
+    out.push([m[1]!, expr])
+    i += m[0].length + expr.length
+  }
+  return out
+}
+
+type Unit = { file: string, kind: "component" | "fn", name: string, start: number, lines: string[], props: Map<string, string | undefined>, vars: Map<string, { line: number, expr: string }[]> }
+
+function units(dir: string): Unit[] {
+  const out: Unit[] = []
+  for (const file of readdirSync(dir).filter(f => f.endsWith(".contract")).sort()) {
+    let unit: Unit | undefined
+    for (const [n, line] of readFileSync(join(dir, file), "utf8").split("\n").entries()) {
+      if (/^\S/.test(line)) {
+        const head = /^(component|fn) (\w+)/.exec(line)
+        unit = head ? { file, kind: head[1] as Unit["kind"], name: head[2]!, start: n, lines: [], props: new Map(), vars: new Map() } : undefined
+        if (unit) out.push(unit)
+      }
+      unit?.lines.push(line)
+    }
+  }
+  for (const u of out) {
+    if (u.kind !== "component") continue
+    let section = ""
+    for (const [i, line] of u.lines.entries()) {
+      const top = /^  (\w+)/.exec(line)?.[1]
+      if (top) section = top
+      const prop = /^    ([a-zA-Z_]\w*)\s*:\s*[^=]+?(?:=\s*(.+))?$/.exec(line)
+      if (section === "props" && prop) u.props.set(prop[1]!, prop[2])
+      const v = /^  (?:derive|state|let) ([a-zA-Z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*(.+)$/.exec(line)
+      const assign = /^\s{4,}([a-zA-Z_]\w*) = (.+)$/.exec(line)
+      const at = v ?? (section === "action" ? assign : null)
+      if (at) {
+        const list = u.vars.get(at[1]!) ?? []
+        list.push({ line: u.start + i + 1, expr: at[2]! })
+        u.vars.set(at[1]!, list)
+      }
+    }
+  }
+  return out
+}
+
+export function lintLocale(policy: UiPolicy & { locale: LocalePolicy }, root: string): LocaleReport {
+  const locale = policy.locale
+  const messages = readMessages(resolve(root, locale.messages), locale.table)
+  const all = units(resolve(root, policy.contracts))
+  const byName = new Map(all.map(u => [u.name, u]))
+  const textProps = new Map<string, Set<string>>()
+  const textVars = new Map<string, Set<string>>()
+  const textFns = new Set<string>()
+  const findings = new Map<string, LocaleFinding>()
+  const keys = new Map<string, { file: string, line: number }>()
+  const textTags = new Set(locale.textTags)
+  const contracts = resolve(root, policy.contracts)
+  const identifiers = new Map([...new Set(all.map(u => u.file))].map(file => [file, identifierLines(readFileSync(join(contracts, file), "utf8"))]))
+  const textAttrs = new Set(locale.textProps)
+  const add = (set: Map<string, Set<string>>, unit: string, name: string) => {
+    const s = set.get(unit) ?? new Set<string>()
+    if (s.has(name)) return false
+    set.set(unit, s.add(name))
+    return true
+  }
+  const visit = (u: Unit, line: number, expr: string, collect: boolean): boolean => {
+    if (identifiers.get(u.file)!.has(line)) return false
+    let changed = false
+    for (const leaf of textLeaves(expr)) {
+      if (leaf.kind === "literal" && collect && WORDY.test(leaf.value) && !SLOT.test(leaf.value))
+        findings.set(`${u.file}:${line}:${leaf.value}`, { category: "text", file: u.file, line, value: leaf.value })
+      else if (leaf.kind === "key" && collect && !SLOT.test(leaf.value) && !keys.has(leaf.value)) keys.set(leaf.value, { file: u.file, line })
+      else if (leaf.kind === "fn" && byName.get(leaf.value)?.kind === "fn" && !textFns.has(leaf.value)) { textFns.add(leaf.value); changed = true }
+      else if (leaf.kind === "name" && u.props.has(leaf.value)) changed = add(textProps, u.name, leaf.value) || changed
+      else if (leaf.kind === "name" && u.vars.has(leaf.value)) changed = add(textVars, u.name, leaf.value) || changed
+    }
+    return changed
+  }
+  const positions = (u: Unit): [number, string][] => {
+    const out: [number, string][] = []
+    if (u.kind === "fn") {
+      const body = u.lines.join("\n")
+      const at = body.indexOf("=", body.indexOf(")"))
+      out.push([u.start + 1, body.slice(at + 1).replace(/\n\s*/g, " ")])
+      return out
+    }
+    for (const [i, line] of u.lines.entries()) {
+      const n = u.start + i + 1
+      const invoke = /^\s+([A-Z]\w*)\((.*)\)\s*$/.exec(line)
+      if (invoke) {
+        const wanted = textProps.get(invoke[1]!)
+        for (const arg of splitTop(invoke[2]!, ",")) {
+          const m = /^\s*([a-zA-Z_]\w*)=(.*)$/s.exec(arg)
+          if (m && wanted?.has(m[1]!)) out.push([n, m[2]!])
+        }
+        continue
+      }
+      const tag = /^(\s+)([a-z][\w-]*)\b/.exec(line)
+      if (!tag || KEYWORDS.has(tag[2]!) || /^\s+[a-z][\w-]*\s*=/.test(line)) continue
+      let rest = tag[0].length
+      if (textTags.has(tag[2]!)) {
+        while (line[rest] === " ") rest++
+        const positional = scanExpr(line, rest)
+        if (!/^[A-Za-z-][\w-]*=/.test(positional)) { out.push([n, positional]); rest += positional.length }
+      }
+      for (const [name, expr] of attributes(line, rest)) if (textAttrs.has(name)) out.push([n, expr])
+    }
+    for (const name of textProps.get(u.name) ?? []) { const d = u.props.get(name); if (d) out.push([u.start + 1, d]) }
+    for (const name of textVars.get(u.name) ?? []) for (const v of u.vars.get(name) ?? []) out.push([v.line, v.expr])
+    return out
+  }
+  for (let changed = true; changed;) {
+    changed = false
+    for (const u of all) if (u.kind === "component" || textFns.has(u.name)) for (const [n, e] of positions(u)) changed = visit(u, n, e, false) || changed
+  }
+  for (const u of all) if (u.kind === "component" || textFns.has(u.name)) for (const [n, e] of positions(u)) visit(u, n, e, true)
+  for (const u of all) for (const [i, line] of u.lines.entries())
+    for (const m of line.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) { const k = JSON.parse(`"${m[1]}"`) as string; if (!SLOT.test(k) && !keys.has(k)) keys.set(k, { file: u.file, line: u.start + i + 1 }) }
+  const same = new Set(locale.identical)
+  for (const [key, at] of keys) {
+    const ar = messages[key]
+    if (!ar?.trim()) findings.set(`missing:${key}`, { category: "missingArabic", ...at, value: key })
+    else if (ar.trim() === key.trim() && !same.has(key)) findings.set(`same:${key}`, { category: "identicalArabic", ...at, value: key })
+  }
+  for (const f of typescriptText(policy, root, messages)) findings.set(`${f.file}:${f.line}:${f.value}`, f)
+  const calls = new Map<string, [Unit, string][]>()
+  for (const u of all) for (const line of u.lines) {
+    const invoke = /^\s+([A-Z]\w*)\((.*)\)\s*$/.exec(line)
+    for (const arg of invoke ? splitTop(invoke[2]!, ",") : []) {
+      const m = /^\s*([a-zA-Z_]\w*)=(.*)$/s.exec(arg)
+      if (m) calls.set(`${invoke![1]}.${m[1]}`, [...calls.get(`${invoke![1]}.${m[1]}`) ?? [], [u, m[2]!]])
+    }
+  }
+  const sources = (u: Unit, leaf: Leaf): [Unit, string][] => {
+    const target = leaf.kind === "fn" ? byName.get(leaf.value) : undefined
+    if (target?.kind === "fn") return positions(target).map(([, e]) => [target, e])
+    if (leaf.kind !== "name") return []
+    const defaults = u.props.get(leaf.value)
+    return [...(u.vars.get(leaf.value) ?? []).map((v): [Unit, string] => [u, v.expr]),
+      ...defaults ? [[u, defaults] as [Unit, string]] : [], ...u.props.has(leaf.value) ? calls.get(`${u.name}.${leaf.value}`) ?? [] : []]
+  }
+  const reach = (u: Unit, expr: string, out: Set<string>, seen: Set<string>) => {
+    for (const leaf of textLeaves(expr)) {
+      if (leaf.kind === "literal") { for (const part of leaf.parts ?? [leaf.value]) if (WORDY.test(part) && !SLOT.test(part)) out.add(part.trim()); continue }
+      const id = `${u.name}.${leaf.kind}.${leaf.value}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      for (const [owner, e] of sources(u, leaf)) reach(owner, e, out, seen)
+    }
+    return out
+  }
+  const bindings = all.filter(u => u.kind === "component").flatMap(u => u.lines.flatMap((text, i): TextBinding[] => {
+    const at = /^\s+text\s+/.exec(text)
+    const expr = at ? scanExpr(text, at[0].length) : ""
+    if (!at || /^[A-Za-z-][\w-]*=/.test(expr)) return []
+    const line = u.start + i + 1, found = textLeaves(expr), literals = [...reach(u, expr, new Set(), new Set())].sort()
+    const bound = found.some(l => l.kind !== "literal" && l.kind !== "key")
+    const kind = identifiers.get(u.file)!.has(line) ? "identifier" : bound ? literals.length ? "mixed" : "data"
+      : found.some(l => l.kind === "key") && !literals.length ? "key" : "literal"
+    return [{ file: u.file, component: u.name, line, kind, literals: kind === "mixed" ? literals : [] }]
+  }))
+  return { findings: [...findings.values()], unused: Object.keys(messages).filter(k => !keys.has(k)), bindings }
+}
+
+function typescriptText(policy: UiPolicy & { locale: LocalePolicy }, root: string, messages: Record<string, string>): LocaleFinding[] {
+  const out: LocaleFinding[] = []
+  const skipCalls = new Set(["Error", "TypeError", "RangeError", "includes", "startsWith", "endsWith", "has", "get", "indexOf", "split", "replace", "replaceAll", "match", "test", "localeCompare", "delete", "lastIndexOf", "querySelector", "getByTestId"])
+  for (const dir of policy.locale.typescript) {
+    const path = resolve(root, dir)
+    for (const file of readdirSync(path).filter(f => f.endsWith(".ts") && !policy.locale.skipTypescript.some(s => f.endsWith(s))).sort()) {
+      const sf = ts.createSourceFile(file, readFileSync(join(path, file), "utf8"), ts.ScriptTarget.Latest, true)
+      const localized = new Set<string>()
+      const scan = (node: ts.Node) => {
+        if (ts.isObjectLiteralExpression(node) && node.properties.some(p => p.name && ts.isIdentifier(p.name) && p.name.text === "ar"))
+          for (const p of node.properties) if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.initializer)) localized.add(p.initializer.text)
+        ts.forEachChild(node, scan)
+      }
+      scan(sf)
+      const uses = new Map<string, ts.Identifier[]>()
+      const collect = (node: ts.Node) => {
+        if (ts.isIdentifier(node)) uses.set(node.text, [...uses.get(node.text) ?? [], node])
+        ts.forEachChild(node, collect)
+      }
+      collect(sf)
+      const diagnostic = (node: ts.Node): boolean => {
+        for (let n: ts.Node = node; n.parent; n = n.parent)
+          if (ts.isThrowStatement(n.parent) || ts.isCallExpression(n.parent) && n.parent.expression.kind === ts.SyntaxKind.SuperKeyword && n.parent.expression !== n) return true
+        return false
+      }
+      const diagnostics = (name: ts.Identifier) => {
+        const others = uses.get(name.text)!.filter(n => n !== name)
+        return others.length > 0 && others.every(diagnostic)
+      }
+      const skipped = (node: ts.Node): boolean => {
+        for (let n: ts.Node = node; n.parent; n = n.parent) {
+          const p = n.parent
+          if (ts.isThrowStatement(p) || ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isCaseClause(p) && p.expression === n) return true
+          if (ts.isPropertyAssignment(p) && p.name === n) return true
+          if (ts.isElementAccessExpression(p) && p.argumentExpression === n) return true
+          if (ts.isBinaryExpression(p) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(p.operatorToken.kind)) return true
+          if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression !== n) {
+            const callee = ts.isPropertyAccessExpression(p.expression) ? p.expression.name.text : ts.isIdentifier(p.expression) ? p.expression.text : ""
+            if (skipCalls.has(callee) || ts.isPropertyAccessExpression(p.expression) && ts.isIdentifier(p.expression.expression) && p.expression.expression.text === "console") return true
+          }
+          if (ts.isObjectLiteralExpression(p) && p.properties.some(q => q.name && ts.isIdentifier(q.name) && q.name.text === "ar")) return true
+          if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && (localized.has(p.name.text) || diagnostics(p.name))) return true
+        }
+        return diagnostic(node)
+      }
+      const check = (node: ts.Node) => {
+        let text: string | undefined
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) text = node.text
+        else if (ts.isTemplateExpression(node)) text = [node.head.text, ...node.templateSpans.map(s => " x " + s.literal.text)].join("")
+        if (text !== undefined) {
+          if (/[A-Za-z]{2,}[ \t]+[A-Za-z]{2,}/.test(text) && !text.includes("://") && !Object.hasOwn(messages, text) && !skipped(node))
+            out.push({ category: "tsText", file: `${dir}/${file}`, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1, value: text })
+          if (ts.isTemplateExpression(node)) return node.templateSpans.forEach(s => check(s.expression))
+          return
+        }
+        ts.forEachChild(node, check)
+      }
+      check(sf)
+    }
+  }
+  return out
+}
+
 function git(args: string[], cwd: string): string | undefined {
   const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
   return r.exitCode === 0 ? r.stdout.toString() : undefined
@@ -224,20 +535,35 @@ export function resolveBase(cwd: string, explicit?: string): string {
   throw Error("No base commit: pass --base")
 }
 
+export const LABELS: Record<string, string> = {
+  px: "literal px sizes", styles: "private style blocks", text: "literal user-facing texts",
+  missingArabic: "locale keys without Arabic", identicalArabic: "locale keys with Arabic identical to English", tsText: "texts assembled in TypeScript",
+}
+
 export function readBudget(text: string): UiTally {
-  const json = JSON.parse(text) as Partial<UiBudget> & UiCounts
+  const json = JSON.parse(text) as { total?: UiTally } & UiCounts
   return json.total && typeof json.total.px === "number" ? json.total : total(json as UiCounts)
 }
 
 export function checkBudget(counts: UiCounts, allowed: UiTally, base: UiTally | undefined): string[] {
   const errors: string[] = []
   const actual = total(counts)
-  for (const key of ["px", "styles"] as const) {
-    const label = key === "px" ? "literal px sizes" : "private style blocks"
-    if (base && allowed[key] > base[key]) errors.push(`${label}: budget ${allowed[key]} grew from ${base[key]} at base`)
-    if (actual[key] > allowed[key]) errors.push(`${label}: ${actual[key]} across the app exceed the budget of ${allowed[key]}`)
+  for (const key of Object.keys(actual)) {
+    const label = LABELS[key] ?? key
+    if (!(key in allowed)) { errors.push(`${label}: missing from the budget`); continue }
+    if (base && key in base && allowed[key]! > base[key]!) errors.push(`${label}: budget ${allowed[key]} grew from ${base[key]} at base`)
+    if (actual[key]! > allowed[key]!) errors.push(`${label}: ${actual[key]} across the app exceed the budget of ${allowed[key]}`)
   }
   return errors
+}
+
+export function localeCounts(report: LocaleReport, counts: UiCounts): UiCounts {
+  const out: UiCounts = Object.fromEntries(Object.entries(counts).map(([f, c]) => [f, { ...c, text: 0, missingArabic: 0, identicalArabic: 0, tsText: 0 }]))
+  for (const f of report.findings) {
+    const row = out[f.file] ??= { px: 0, styles: 0, text: 0, missingArabic: 0, identicalArabic: 0, tsText: 0 }
+    row[f.category] = (row[f.category] ?? 0) + 1
+  }
+  return out
 }
 
 if (import.meta.main) {
@@ -247,7 +573,8 @@ if (import.meta.main) {
   const root = dirname(policyPath)
   const policy = JSON.parse(readFileSync(policyPath, "utf8")) as UiPolicy
   const budgetPath = resolve(root, policy.budget)
-  const counts = countContracts(resolve(root, policy.contracts), policy.sharedStyles)
+  const report = policy.locale ? lintLocale(policy as UiPolicy & { locale: LocalePolicy }, root) : undefined
+  const counts = report ? localeCounts(report, countContracts(resolve(root, policy.contracts), policy.sharedStyles)) : countContracts(resolve(root, policy.contracts), policy.sharedStyles)
   const write = args.includes("--write")
   const allowed = write ? total(counts) : readBudget(readFileSync(budgetPath, "utf8"))
   const top = git(["rev-parse", "--show-toplevel"], root)!.trim()
@@ -261,5 +588,7 @@ if (import.meta.main) {
     process.exit(1)
   }
   const sum = total(counts)
-  console.log(`ui lint: ${Object.keys(counts).length} contracts, ${sum.px}/${allowed.px} literal px sizes, ${sum.styles}/${allowed.styles} private style blocks`)
+  console.log(`ui lint: ${Object.keys(sum).map(k => `${sum[k]}/${allowed[k]} ${LABELS[k] ?? k}`).join(", ")}`)
+  if (report?.unused.length) console.log(`unused locale keys (${report.unused.length}): ${report.unused.map(k => JSON.stringify(k)).join(", ")}`)
+  if (args.includes("--report") && report) for (const f of report.findings) console.log(`${f.category}\t${f.file}:${f.line}\t${JSON.stringify(f.value)}`)
 }

@@ -4,21 +4,37 @@ fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "
 
 shape Writing
   dir: string
+  lang: string
 
 style IconMicro
-  width=10 height=10 font-size=10 flex-shrink=0
+  width="size.iconMicro" height="size.iconMicro" font-size="size.iconMicro" flex-shrink=0
 
 style IconSmall
-  width=12 height=12 font-size=12 flex-shrink=0
+  width="size.iconSmall" height="size.iconSmall" font-size="size.iconSmall" flex-shrink=0
+
+component RowChevron
+  props
+    dir: string
+  view
+    image glyphDir("forward", dir) class=IconSmall color="ink.muted" align-self="center" aria-hidden=true
 
 style IconControl
-  width=14 height=14 font-size=14 flex-shrink=0
+  width="size.iconControl" height="size.iconControl" font-size="size.iconControl" flex-shrink=0
 
 style IconAction
-  width=16 height=16 font-size=16 flex-shrink=0
+  width="size.iconAction" height="size.iconAction" font-size="size.iconAction" flex-shrink=0
+
+style IconRail
+  width="rail.icon" height="rail.icon" font-size="rail.icon" flex-shrink=0
+
+style IconTile
+  width="rail.tileIcon" height="rail.tileIcon" font-size="rail.tileIcon" flex-shrink=0
 
 style IconLarge
-  width=20 height=20 font-size=20 flex-shrink=0
+  width="size.iconLarge" height="size.iconLarge" font-size="size.iconLarge" flex-shrink=0
+
+style IconHero
+  width="size.iconHero" height="size.iconHero" font-size="size.iconHero" flex-shrink=0
 
 style PrimaryAction
   box-shadow="shadow.action"
@@ -73,3 +89,24 @@ style TextField
     background-color="action.inactive" color="ink.muted"
   @media (max-width: 819px)
     min-width=44 min-height=44 font-size=16
+
+style Dot
+  width=7 height=7 flex-shrink=0 border-radius="radius.pill"
+
+style Rule
+  height=1 flex-shrink=0 background-color="line.hairline"
+
+style Track
+  height=12 border-radius="radius.chip" flex-shrink=0 background-color="viz.track"
+
+style TabAction
+  display="flex" flex-direction="row" align-items="center" gap=6 min-height=38 padding=0 cursor="pointer"
+  border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
+  :hover
+    color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    opacity=0.5
+  @media (max-width: 819px)
+    min-height=44
