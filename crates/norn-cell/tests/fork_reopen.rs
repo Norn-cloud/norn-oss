@@ -88,11 +88,14 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
         .receipt_at(commit)?
         .ok_or("the fork receipt is missing")?
         .body;
-    if part == "world" {
-        "simulation".clone_into(&mut body.world);
-    } else {
-        let pin = body.fork_pin.as_mut().ok_or("the fork pin is missing")?;
-        "elsewhere".clone_into(&mut pin.world);
+    let pin = body.fork_pin.as_mut().ok_or("the fork pin is missing")?;
+    match part {
+        "world" => "simulation".clone_into(&mut body.world),
+        "pin" => "elsewhere".clone_into(&mut pin.world),
+        "horizon" => pin.main_horizon = pin.main_horizon.checked_sub(1).ok_or("no main commit")?,
+        "row" => body.written[0].fork_world = Some("elsewhere".to_owned()),
+        "unpinned" => body.fork_pin = None,
+        _ => return Err(format!("nothing to forge in {part}").into()),
     }
     let bytes = norn_ir::canonical::canonical_json_of(&body)?;
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
@@ -137,18 +140,29 @@ fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
         let reopened = HostStore::open(&path, model()?, StoreOptions::default())?;
         assert_eq!(reopened.fork_pin(), store.fork_pin());
         assert_eq!(holds(&reopened, rows)?, head);
-        for (part, refusal) in [
-            ("world", "fork receipt names a world other than main"),
-            ("pin", "fork receipt does not match store fork pin"),
-        ] {
-            let expected = CellError::LedgerCorrupt {
-                seq: head.commits,
-                reason: refusal.to_owned(),
+        let pin = store.fork_pin().ok_or("the fork pin is missing")?;
+        for commit in [pin.main_horizon.saturating_add(1), head.commits] {
+            let other_pin = if commit > pin.base.commits {
+                "fork receipt does not match store fork pin"
+            } else {
+                "receipt row names another fork"
             };
-            assert_eq!(
-                forge(store, head.commits, part)?.to_string(),
-                expected.to_string()
-            );
+            for (part, refusal) in [
+                ("world", "fork receipt names a world other than main"),
+                ("pin", other_pin),
+                ("horizon", "fork receipt left main at another commit"),
+                ("row", "receipt row names another fork"),
+                ("unpinned", "fork receipt is missing its fork pin"),
+            ] {
+                let expected = CellError::LedgerCorrupt {
+                    seq: commit,
+                    reason: refusal.to_owned(),
+                };
+                assert_eq!(
+                    forge(store, commit, part)?.to_string(),
+                    expected.to_string()
+                );
+            }
         }
     }
     assert_eq!(holds(live.owner(), &rows)?, before);
