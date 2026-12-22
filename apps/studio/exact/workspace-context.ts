@@ -93,7 +93,7 @@ function tone(id: string) {
 }
 
 function subtitle(environment: string, role: string, access: string) {
-  const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : access === "sample" ? "Sample" : ""
+  const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : ""
   return [label, environment, role].filter(Boolean).join(" · ")
 }
 
@@ -103,7 +103,7 @@ export function organizationProfile(data: unknown, sample = false) {
   const orgMode = sample ? "sample" : me.practice === true ? "practice" : mode(me.accessMode)
   return {
     orgInitials: recordInitials(text(org.name)), orgLogo: logo(org.logo), orgTone: tone(text(org.id)),
-    orgContext: subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
+    orgContext: orgMode === "practice" || orgMode === "sample" ? subtitle("", text(org.role), "") : subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
   }
 }
 
