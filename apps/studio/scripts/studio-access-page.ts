@@ -1,10 +1,10 @@
 import type { AccessPage } from "../exact/access-matrix.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
-import { accessChanges, accessColumns, accessGroups, accessPeople, accessRisks, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
+import { accessChanges, accessColumns, accessGroups, accessPeople, accessRisks, countChanges, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { fieldValue, type Active, type Form } from "./studio-form.ts"
 
-export function access(f: Form,ctx: Active,live: Blueprint) {
+export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
   const {project,people,editor} = ctx
   const readPolicy = ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
   const requested = f.panel.item
@@ -16,15 +16,22 @@ export function access(f: Form,ctx: Active,live: Blueprint) {
   const editable = editor.assign && !f.panel.stale
   f.panel.access = [{
     view,editable,
-    columns:view==="roles" ? accessColumns(project) : [],
+    columns:view==="roles" ? accessColumns(project,ctx.app.source) : [],
     groups:view==="roles" ? accessGroups(project,live,readPolicy,ctx.app.source,editable) : [],
     risks:view==="roles" ? accessRisks(project,people,readPolicy) : [],
     people:view==="people" ? accessPeople(project,people) : [],
     person:person ? [personAccess(project,live,person,readPolicy)] : [],
     changes:editor.assign && view!=="person" ? accessChanges(live,project,people,readPolicy,readPolicy) : [],
+    count:countChanges(live,project,readPolicy),undo:editable && !!undo,
   }]
   if (!editor.assign) return
   const guard = () => { if (!editor.assign) throw Error("Access management permission required.") }
+  if (undo) f.action("undo","Undo",()=>{
+    guard()
+    const {objects,duties,assignments,groups=[]} = structuredClone(undo)
+    Object.assign(project,{objects,duties,assignments,groups})
+    return {item:f.panel.item,message:"Last change undone."}
+  },"quiet")
   if (view==="roles") {
     f.field("cell","Access")
     f.action("change","Change access",values=>{

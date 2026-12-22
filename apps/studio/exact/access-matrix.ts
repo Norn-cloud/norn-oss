@@ -11,10 +11,13 @@ export type AccessGridCell = {
 }
 export type AccessGridRow = { id: string; label: string; detail: string; cells: AccessGridCell[] }
 export type AccessGridGroup = { id: string; label: string; fixed: boolean; rows: AccessGridRow[] }
-export type AccessGridColumn = { id: string; label: string; people: number }
+export type AccessGridColumn = { id: string; label: string; people: number; here: boolean }
 export type AccessRisk = {
   id: string
   kind: "self" | "partial" | "nobody" | "stuck"
+  group: string
+  row: string
+  roles: string[]
   object: string
   action: string
   people: string[]
@@ -45,4 +48,6 @@ export type AccessPage = {
   people: AccessPerson[]
   person: PersonAccess[]
   changes: AccessChange[]
+  count: number
+  undo: boolean
 }

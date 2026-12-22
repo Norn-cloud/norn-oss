@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { compileProject } from "./studio-compile.ts"
-import { accessChanges, accessGroups, accessObjects, accessRisks, cellKey, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
+import { accessChanges, accessGroups, accessObjects, accessRisks, cellKey, countChanges, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
 import { access } from "./studio-access-page.ts"
 import { modelRoles } from "./studio-access.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
@@ -65,11 +65,18 @@ assert(!accessRisks(project,directory,readPolicy).some(item=>item.kind==="self" 
 project.assignments.pop()
 
 const inherited = personAccess(project,live,directory[1]!,readPolicy)
-assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Approve")?.sources,[{role:reviewer,label:"Reviewer",group:"Review team"}])
-assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Create records")?.givers,["Editor"])
+assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Approve")?.sources,[{role:reviewer,label:"Reviewer · Requests",group:"Review team"}])
+assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Create records")?.givers,["Editor · Requests"])
 assert.match(togglePerson(project,directory,"u2",reviewer),/now has/)
 assert.match(togglePerson(project,directory,"u2",reviewer),/still has Reviewer through Review team/)
 assert.deepEqual(project,live)
+
+const counted = structuredClone(live)
+assert.equal(countChanges(live,counted,readPolicy),0)
+toggleAccess(counted,directory,cellKey(object.source,"create",outside))
+toggleAccess(counted,directory,cellKey(object.source,"approve",editor))
+togglePerson(counted,directory,"u3",editor)
+assert.equal(countChanges(live,counted,readPolicy),3)
 
 const viewer: Active = {...ctx,editor:{...ctx.editor,assign:false}}
 for (const item of ["people","person:u2"]) {

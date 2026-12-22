@@ -93,11 +93,20 @@ export function accessObjects(project: Blueprint,readPolicy: FinancePolicyReader
   ]
 }
 
+export function roleLabels(project: Blueprint) {
+  const shared = new Set(project.duties.map(duty=>duty.label).filter((label,index,labels)=>labels.indexOf(label)!==index))
+  return new Map(project.duties.map(({id,label})=>{
+    const used = project.objects.filter(object=>Object.values(object.bindings).includes(id)).map(object=>object.name)
+    return [id,shared.has(label) && used.length ? label+" · "+used.join(", ") : label] as const
+  }))
+}
+
 export const cellKey = (source: string,action: string,duty: string) => JSON.stringify([source,action,duty])
 
-export function accessColumns(project: Blueprint): AccessGridColumn[] {
-  const grants = companyGrants(project)
-  return project.duties.map(duty=>({id:duty.id,label:duty.label,people:grants.filter(grant=>grant.duty===duty.id).length}))
+export function accessColumns(project: Blueprint,source: string): AccessGridColumn[] {
+  const grants = companyGrants(project), labels = roleLabels(project)
+  const here = new Set(Object.values(project.objects.find(object=>object.source===source)?.bindings ?? {}))
+  return project.duties.map(duty=>({here:here.has(duty.id),id:duty.id,label:labels.get(duty.id)!,people:grants.filter(grant=>grant.duty===duty.id).length}))
 }
 
 export function accessGroups(project: Blueprint,live: Blueprint,readPolicy: FinancePolicyReader,first: string,editable: boolean): AccessGridGroup[] {
@@ -186,7 +195,7 @@ export function togglePerson(project: Blueprint,people: Person[],user: string,du
 }
 
 export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[] {
-  const labels = new Map(project.duties.map(duty=>[duty.id,duty.label]))
+  const labels = roleLabels(project)
   const held = new Map<string,string[]>()
   for (const {user,duty} of companyGrants(project)) held.set(user,[...held.get(user) ?? [],labels.get(duty) ?? duty])
   return people.map(({id,name})=>({id,name,roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
@@ -195,7 +204,7 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
 export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
   const duties = assignedRoles(project,person.id)
   const permits = allowedEndpoints(project,duties,readPolicy)
-  const labels = new Map(project.duties.map(duty=>[duty.id,duty.label]))
+  const labels = roleLabels(project)
   const direct = new Set(project.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
   const before = new Set(live.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
   const groupsFor = (duty: string) => (project.groups ?? []).filter(group=>group.members.includes(person.id) && group.duties.includes(duty)).map(group=>group.label)
@@ -206,7 +215,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
   return {
     id:person.id,name:person.name,
     apps:assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title),
-    roles:project.duties.map(duty=>({id:duty.id,label:duty.label,direct:direct.has(duty.id),groups:groupsFor(duty.id),
+    roles:project.duties.map(duty=>({id:duty.id,label:labels.get(duty.id)!,direct:direct.has(duty.id),groups:groupsFor(duty.id),
       change:direct.has(duty.id)===before.has(duty.id) ? "" : direct.has(duty.id) ? "added" : "removed"})),
     objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
       const giving = [...action.holders.keys()].filter(duty=>duties.includes(duty))
@@ -232,7 +241,7 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
     for (const action of object.actions) {
       const users = holders(action)
       const risk = (kind: AccessRisk["kind"],ids: Iterable<string> = [],conditions: AccessCondition[] = []) => risks.push({id:object.source+"/"+action.id+"/"+kind,
-        kind,object:object.label,action:action.label,people:[...ids].map(id=>names.get(id) ?? "Former member"),conditions})
+        kind,group:object.source,row:object.source+"/"+action.id,roles:[...action.holders.keys()],object:object.label,action:action.label,people:[...ids].map(id=>names.get(id) ?? "Former member"),conditions})
       if (!users.size) {
         if (!action.read && (!object.fixed || action.endpoint)) risk("nobody")
         continue
@@ -251,6 +260,31 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
   }
   const order = {self:0,stuck:1,partial:2,nobody:3}
   return risks.sort((left,right)=>order[left.kind]-order[right.kind])
+}
+
+export function countChanges(live: Blueprint,project: Blueprint,readPolicy: FinancePolicyReader) {
+  const before = new Map(accessObjects(live,readPolicy).map(object=>[object.source,object]))
+  let count = 0
+  for (const object of accessObjects(project,readPolicy)) {
+    const old = before.get(object.source)
+    if (!old) continue
+    const acted = new Set<string>(), read: string[] = []
+    for (const id of new Set([...object.actions,...old.actions].map(action=>action.id))) {
+      const next = object.actions.find(action=>action.id===id), prior = old.actions.find(action=>action.id===id)
+      const added = [...next?.holders.keys() ?? []].filter(duty=>!prior?.holders.has(duty)), removed = [...prior?.holders.keys() ?? []].filter(duty=>!next?.holders.has(duty))
+      if ((next ?? prior)!.read) read.push(...added,...removed)
+      else {
+        count += Math.max(added.length,removed.length)
+        for (const duty of [...added,...removed]) acted.add(duty)
+      }
+    }
+    count += read.filter(duty=>!acted.has(duty)).length
+  }
+  const pairs = (blueprint: Blueprint) => new Set(blueprint.assignments.map(grant=>JSON.stringify([grant.user,grant.duty])))
+  const groups = (blueprint: Blueprint) => new Map((blueprint.groups ?? []).map(group=>[group.key,JSON.stringify([group.members,group.duties])]))
+  const held = pairs(live), next = pairs(project), oldGroups = groups(live), nextGroups = groups(project)
+  return count+[...held].filter(pair=>!next.has(pair)).length+[...next].filter(pair=>!held.has(pair)).length+
+    [...new Set([...oldGroups.keys(),...nextGroups.keys()])].filter(key=>oldGroups.get(key)!==nextGroups.get(key)).length
 }
 
 export function accessChanges(live: Blueprint,project: Blueprint,people: Person[],before: FinancePolicyReader,after: FinancePolicyReader): AccessChange[] {

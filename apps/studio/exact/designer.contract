@@ -430,13 +430,23 @@ component Designer
       output = []
       leaving = false
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
-  action changeAccess(value: string)
+  action sendAccess(id: string, value: string)
     if !busy and current(panel)
       hold()
       sending = true
-      command = "change"
+      command = id
       notice = ""
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="change", values=[value], digest=panel.review))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=panel.fields.map(f => value), digest=panel.review))
+  action changeAccess(value: string)
+    sendAccess("change", value)
+  action undoAccess
+    sendAccess("undo", "")
+  action openRole(id: string)
+    if !busy
+      visitTool(panel.app, "roles", "company:" + id)
+  action openAccess(id: string)
+    if !busy
+      visitTool(panel.app, "access", id)
   action reviewAccess
     goTo(panel.app, "releases", "@")
   action applyAnswer
@@ -607,7 +617,7 @@ component Designer
                     else if panel.graphs.length == 0 and panel.samples.length > 0 and !modified
                       MappingReview(samples=panel.samples, fresh=false)
                     for page in panel.access key=page.view
-                      AccessView(page=page, busy=busy, notice=notice, error=error, pick=pickItem, change=changeAccess, review=reviewAccess)
+                      AccessView(page=page, busy=busy, notice=notice, error=error, pick=openAccess, change=changeAccess, review=reviewAccess, openRole=openRole, undo=undoAccess, width=(editorWidth - (compact ? 34 : 60)), height=max(360, screenHeight - 250))
                     row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       if panel.section == "decisions"
                         column width="59%" min-width=0 gap=12
@@ -871,6 +881,8 @@ component StarterPreview
             text step.detail font="type.meta" color="ink.muted" padding-top=3
       text (workflow == "approval" ? t("Assign people after creating the app. A different person must approve each record.") : t("Assign editors after creating the app. You can add review steps later.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
+fn releaseHeading(raw: string): string = raw == "People who gain access" ? t("People who gain access") : raw == "People who lose access" ? t("People who lose access") : raw
+
 component ReleaseSummary
   props
     groups: ReleaseGroup[]
@@ -886,7 +898,7 @@ component ReleaseSummary
           row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
             if group.tone != "normal"
               image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) class=IconControl color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
-            text group.label font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
+            text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
           column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
             if group.tone == "warning"
               text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
