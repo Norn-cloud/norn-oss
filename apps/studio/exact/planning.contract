@@ -244,6 +244,7 @@ shape SchedulePlan
   rest: string
   noRide: string
   noBase: bool
+  nowBroken: number
   timedOut: bool
   nightMore: number
   overMore: number

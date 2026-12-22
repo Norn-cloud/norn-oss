@@ -49,7 +49,7 @@ export type SchedulePlan = {
   title: string; people: number; places: number; schedule: ScheduleData; current: ScheduleOption; shown: ScheduleOption; options: ScheduleOption[]
   outcome: string; proved: boolean; phases: SchedulePhase[]; variables: number; integers: number; rows: number; entries: number; families: { rule: string; rows: number }[]; seconds: string; solves: number; engine: string; method: string; model: string
   conflict: ScheduleRule[]; irreducible: boolean; fixes: ScheduleFix[]; tradeoff: ChartData; problems: ScheduleRule[]
-  crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; timedOut: boolean; nightMore: number; overMore: number; weekend: string
+  crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; nowBroken: number; timedOut: boolean; nightMore: number; overMore: number; weekend: string
   canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean
 }
 export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule }
@@ -214,7 +214,7 @@ const blankOption = (): ScheduleOption => ({ id: "", standing: "", gap: "", cost
 export const blankSchedule = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
-  tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, timedOut: false, nightMore: 0, overMore: 0, weekend: "",
+  tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, nowBroken: 0, timedOut: false, nightMore: 0, overMore: 0, weekend: "",
   canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, sentByYou: false, seesPay: false, paid: false, planable: false })
 
 const percent = (gap: number) => gap === 0 ? "0%" : gap < 0.0001 ? "<0.01%" : (gap * 100).toFixed(2) + "%"
@@ -265,13 +265,13 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const amount = (aim: string, value: number) => !Number.isFinite(value) ? "—" : aim === "cost" ? cash(Math.round(value)) : aim === "overtime" ? hoursText(value) : String(Math.round(value * 1000) / 1000)
   const waiting = week.stage === "sent", mine = week.by === book.actor, can = (step: AssignStep) => book.can.includes(step), edit = can("send") && !waiting && planable
   const usable = (fix: AssignFix) => (fix.kind === "open" || fix.kind === "changes") && !fix.where.length
-  const noBase = week.stage === "open" && !p.base.length
+  const noBase = week.stage === "open" && !p.base.length, open = p.places.map((_, at) => at).filter(at => !p.base.some(cell => cell.place === at))
   const late = week.stage === "open" ? week.places[stranded(book, week)] : undefined
   const scale = 10 ** currencyDigits(book.currency || "USD")
   return {
     state: "ready", week: week.id, weeks: book.weeks.map(item => ({ id: item.id, label: localShortDate(item.monday, ask.locale) })), dates: book.weeks.flatMap(item => weekDays.map(day => ({ day: dateAfter(item.monday, day), week: item.id }))), stage: week.stage, by: book.names[week.by] ?? "", when: week.at ? localInstant(week.at, ask.locale) : "", returned: week.stage === "open" ? week.returned : "", gapReason: waiting ? week.gapReason : "",
     title: localShortDate(week.monday, ask.locale) + " – " + localShortDate(say.iso(6), ask.locale), people: book.people.length, places: week.places.length, schedule: drawSchedule(book, week, p, cells, found, ask, say, edit),
-    current: own("now", "", 0, base, !named && !at && !edited), shown: own(edited ? "own" : at ? ask.chosen : named?.id ?? "now", edited ? "" : at?.standing ?? (named ? standingOf(named) : ""), at ? null : named?.gap ?? null, score(p, cells), true, edited),
+    current: own(week.published.length ? "now" : "last", "", 0, base, !named && !at && !edited), shown: own(edited ? "own" : at ? ask.chosen : named?.id ?? "now", edited ? "" : at?.standing ?? (named ? standingOf(named) : ""), at ? null : named?.gap ?? null, score(p, cells), true, edited),
     options: (result?.options ?? []).map(item => own(item.id, standingOf(item), item.gap, score(p, item.cells), item === named && !edited)), outcome: result?.state ?? "", proved: !!result?.options.length && result.options.every(item => item.standing === "proved"),
     phases: (result?.options ?? []).flatMap(item => item.phases.map(phase => ({ option: item.id, aim: phase.aim, status: phase.status, figures: [{ id: "value", text: amount(phase.aim, phase.value) }, { id: "bound", text: amount(phase.aim, phase.bound) }, { id: "gap", text: percent(phase.gap) }, { id: "nodes", text: String(Math.max(0, phase.nodes)) }, { id: "seconds", text: phase.seconds.toFixed(2) }] }))),
     variables: result?.size.variables ?? 0, integers: result?.size.integers ?? 0, rows: result?.size.rows ?? 0, entries: result?.size.entries ?? 0, families: result?.size.families ?? [], seconds: result ? result.seconds.toFixed(1) : "", solves: result?.solves ?? 0,
@@ -282,7 +282,7 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
     tradeoff: chartData({ kind: "scatter", series: [{ id: "plan", label: ask.words.plan, tone: "indigo" }], axes: [{ label: ask.words.changes, format: { style: "number" }, whole: true }, { label: ask.words.cost, format: { style: "currency", currency: book.currency || "USD", digits: 0 } }],
       points: (result?.tradeoff ?? []).map(item => ({ id: "c" + item.changes, label: ask.words.plan, series: "plan", at: [item.changes, item.cost / scale] as const, shown: [String(item.changes), cash(item.cost)] as const, picked: item === at || (!edited && named?.score.changes === item.changes && named.score.cost === item.cost) })) }),
     problems: found.filter(item => item.rule !== "every_place_counted").map(item => sayBreak(item, p, say)), crew: book.people.map(person => ({ id: String(person.number), name: say.person(person.number), out: ask.out.includes(String(person.number)) })),
-    most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest), noRide: late ? say.day(late.day) + ", " + say.shift(late.shift) : "", nightMore: book.site.nightMore, overMore: book.site.overtimeMore, weekend: new Intl.ListFormat(ask.locale).format([...book.site.weekend].sort().map(say.day)), noBase, timedOut: result?.timedOut ?? false,
+    most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest), noRide: late ? say.day(late.day) + ", " + say.shift(late.shift) : "", nightMore: book.site.nightMore, overMore: book.site.overtimeMore, weekend: new Intl.ListFormat(ask.locale).format([...book.site.weekend].sort().map(say.day)), noBase, nowBroken: breaks(problemOf(book, week, [], -1, null), p.base, open).filter(item => item.rule !== "every_place_counted").length, timedOut: result?.timedOut ?? false,
     canMake: edit && !late && !noBase, canEdit: edit, canSend: edit && !late && cells.length > 0 && (named !== undefined || at !== undefined || edited) && ask.out.length === 0, canPublish: can("publish") && waiting && !mine, canReturn: can("giveBack") && waiting,
     sentByYou: waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable,
   }
