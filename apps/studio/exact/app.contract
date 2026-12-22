@@ -49,6 +49,7 @@ shape Attention
   visibilityState: string
 
 shape StudioAccess
+  held: bool
   requested: string
   index: OntologyIndex
   datasets: Dataset[]
@@ -369,6 +370,10 @@ component App
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
   resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  action renewAccess
+    refresh access
+  task catchUpAccess when current(access) and access.held and !pending(access) and !failed(access)
+    after(1, renewAccess)
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -380,6 +385,18 @@ component App
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
   derive workSpaces = identity.spaces.map(s => spaceFace(Choice(s, label=workSpaceLabel(s.id, s.label)), identity.workspaces))
   derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
+  mutation warmedViews as shape InstalledPage[]
+  mutation warmedSaved as shape SavedPage[]
+  state near = ""
+  action loadNear
+    if near == "@route.views"
+      send warmedViews = installedViews("", "", identity.workspacePin, "ahead")
+    else
+      send warmedSaved = saved("", identity.workspacePin, "ahead")
+  task approach when accessReady and (near == "@route.views" or near == "@route.saved") key=near
+    after(80, loadNear)
+  action warm(kind: string, id: string, on: bool)
+    near = on and kind == "page" and id != currentWork ? id : ""
   action retryAccess
     refresh identity
     refresh access
@@ -454,7 +471,11 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin) when showingViews as shape InstalledPage[] else empty()
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, "show") when showingViews as shape InstalledPage[] else empty()
+  action renewReadings
+    refresh readings
+  task catchUpReadings when current(readings) and (match first(readings) { case some(item) => item.held, case none => false }) and !pending(readings) and !failed(readings)
+    after(1, renewReadings)
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -563,7 +584,11 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
+  resource pages = saved(chosenDashboard, identity.workspacePin, "show") when showingSaved as shape SavedPage[] else empty()
+  action renewPages
+    refresh pages
+  task catchUpPages when current(pages) and (match first(pages) { case some(item) => item.held, case none => false }) and !pending(pages) and !failed(pages)
+    after(1, renewPages)
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin

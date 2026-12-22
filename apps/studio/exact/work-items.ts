@@ -205,6 +205,7 @@ export type WorkItem = {
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   layers?: () => Promise<DetailLayers>
+  face?: { icon: string; lead: string; leadLabel: string }
   history: WorkEvent[]
   offers: Offer[]
 }

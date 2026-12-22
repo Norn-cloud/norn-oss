@@ -311,6 +311,16 @@ function secretsOf(model: MemberModel, object: GeneratedObject, row: CellRow, ro
 
 type Typed = (type: string) => GeneratedObject | undefined
 
+function leadOf(object: GeneratedObject, row: CellRow, locale: string) {
+  const field = object.detail.lead ? object.fields.find(item => item.key === object.detail.lead) : money_(object)
+  return { field, text: field ? cellText(field, row.values[field.key], row.values, locale) : "" }
+}
+
+function faceOf(model: MemberModel, object: GeneratedObject, row: CellRow, locale = "en") {
+  const { field, text } = leadOf(object, row, locale), shown = ["limit", "part"].includes(measureOf(object)?.kind ?? "") ? "" : text
+  return { icon: iconOf(model, object), lead: shown, leadLabel: shown && field ? field.label : "" }
+}
+
 async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
@@ -333,8 +343,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
   const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values))
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
-  const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
-  const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
+  const { field: lead, text: leadText } = leadOf(object, row, locale)
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
@@ -815,6 +824,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
+    face: faceOf(model, object, row, context.locale),
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }

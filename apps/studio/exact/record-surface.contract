@@ -120,6 +120,10 @@ shape WorkRow
   icon: string
   lane: string
   aside: string
+  version: number
+  mark: string
+  lead: string
+  leadLabel: string
 
 shape RecordTimer
   id: string

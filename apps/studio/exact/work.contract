@@ -47,6 +47,7 @@ shape WorkPhase
 
 shape WorkDetail
   id: string
+  version: number
   initials: string
   highlights: WorkHighlight[]
   progress: WorkPhase[]
@@ -199,6 +200,7 @@ shape WorkBlock
   detail: string
 
 shape WorkQueue
+  held: bool
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
@@ -610,12 +612,36 @@ component WorkSpace
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
+  resource writing = exactPage() as shape Writing
+  mutation warmedInbox as shape InboxGroup[]
+  mutation warmedQueue as shape WorkQueue
+  state near = ""
+  state nearPage = ""
+  state nearRecord = ""
+  state nearWindow = WorkWindow(term="", start=0, filter="", locale="", versions=false)
+  action loadNear
+    if nearPage == "@inbox"
+      send warmedInbox = workInbox(pin, writing.lang, "ahead")
+    else
+      send warmedQueue = workQueue(nearPage, pin, nearRecord, nearWindow, "ahead")
+  task approach when near != "" and pin != "" key=near
+    after(80, loadNear)
+  action warm(kind: string, id: string, on: bool)
+    let target = kind == "space" ? id == "inbox" ? "@inbox" : match first(groups.filter(g => g.id == id)) { case some(g) => g.home, case none => "" } : id
+    near = on and target != page and (target == "@inbox" or apps.filter(a => a.id == target and a.view != "plan" and a.view != "budget").length > 0) ? target : ""
+    nearPage = target
+    nearRecord = ""
+    nearWindow = WorkWindow(term="", start=0, filter=(match first(apps.filter(a => a.id == target)) { case some(a) => a.initialFilter, case none => "attention" }), locale=writing.lang, versions=false)
+  action warmRecord(app: string, id: string, start: number, filter: string, term: string, on: bool)
+    near = on and id != selected ? `${app}/${id}` : ""
+    nearPage = app
+    nearRecord = id
+    nearWindow = WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)
   state opened = shelf
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
-  resource writing = exactPage() as shape Writing
   state counting = false
-  resource tallies = workInbox(pin, writing.lang) when counting and apps.length > 0 as shape InboxGroup[] else empty()
+  resource tallies = workInbox(pin, writing.lang, "live") when counting and apps.length > 0 as shape InboxGroup[] else empty()
   action count
     counting = true
   action recount
@@ -656,7 +682,7 @@ component WorkSpace
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
+                WorkInbox(pin=pin, compact=compact, visit=visit, warm=warm, warmRecord=warmRecord, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -690,9 +716,10 @@ component WorkSpace
                       column class=Island flex=1
                         BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
+                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, warmRecord=warmRecord, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
 
 shape InboxGroup
+  held: bool
   id: string
   plan: string
   available: bool
@@ -712,13 +739,19 @@ component WorkInbox
     pin: string
     compact: bool
     visit: action
+    warm: action
+    warmRecord: action
     shelf: string
     shelve: action
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
-  resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
+  resource inboxes = workInbox(pin, writing.lang, "show") as shape InboxGroup[] else empty()
+  action renewInboxes
+    refresh inboxes
+  task catchUpInboxes when current(inboxes) and (match first(inboxes) { case some(item) => item.held, case none => false }) and !pending(inboxes) and !failed(inboxes)
+    after(1, renewInboxes)
   state inspecting = ""
   state selected = ""
   state reviewing = ""
@@ -802,7 +835,7 @@ component WorkInbox
               else
                 column padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
-                    AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
+                    AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, warm=warm, warmRecord=warmRecord, retry=retry)
       if split or (compact and reviewing != "")
         column class=Island flex=1
           if compact
@@ -821,7 +854,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                      WorkRecord(known=group.rows.filter(r => r.id == currentRow), warmRecord=warmRecord, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -863,6 +896,8 @@ component AppInbox
     inspecting: action
     reviewSource: action
     visit: action
+    warm: action
+    warmRecord: action
     retry: action
   resource writing = exactPage() as shape Writing
   action inspect(id: string)
@@ -872,9 +907,13 @@ component AppInbox
       visit(inbox.plan, id)
   action openQueue
     visit(inbox.plan == "" ? inbox.id : inbox.plan, "")
+  action nearQueue(on: bool)
+    warm("page", inbox.plan == "" ? inbox.id : inbox.plan, on)
+  action nearRow(id: string, on: bool)
+    warmRecord(inbox.id, id, 0, "attention", "", on and inbox.plan == "")
   view
     WorkGroupBox()
-      button class=WorkLink press=openQueue aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
+      button class=WorkLink press=openQueue hover=nearQueue focus=nearQueue(true) aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
         text inbox.title color="ink.primary" font="type.strong" overflow-wrap="anywhere"
@@ -900,7 +939,7 @@ component AppInbox
           text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
-          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
+          button class=WorkListEntry press=inspect(record.id) hover=nearRow(record.id) focus=nearRow(record.id, true) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
             WorkListLabel(initials=record.initials, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference, aside=record.aside)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=openQueue align-self="flex-start" margin="6px 6px 0"
@@ -1008,6 +1047,7 @@ component WorkBoard
     selected: string
     compact: bool
     visit: action
+    warmRecord: action
     returnToList: action
     resume: HeldDraft
     resumed: action
@@ -1041,7 +1081,11 @@ component WorkBoard
   state sortColumn = ""
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
-  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
+  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") as shape WorkQueue else empty()
+  action renewBoard
+    refresh board
+  task catchUpBoard when current(board) and board.held and !pending(board) and !failed(board)
+    after(1, renewBoard)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
@@ -1370,7 +1414,7 @@ component WorkBoard
                   Board(board=board.board, label=app.title, selected=last, compact=compact, act=onBoard, tid="work-board")
                 else
                   for item in board.rows key=item.id
-                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
+                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) hover=warmRecord(app.id, item.id, start, filter, term) focus=warmRecord(app.id, item.id, start, filter, term, true) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
                       WorkListLabel(initials=item.initials, icon=item.icon, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
@@ -1393,7 +1437,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(known=board.rows.filter(r => r.id == activeId), warmRecord=warmRecord, page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1724,6 +1768,8 @@ component WorkSummary
 
 component WorkRecord
   props
+    known: WorkRow[]
+    warmRecord: action
     page: string
     title: string
     pin: string
@@ -1753,8 +1799,12 @@ component WorkRecord
   state chosenBasis = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
-  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
-  resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
+  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when recordId != "" as shape WorkQueue else empty()
+  action renewInfo
+    refresh info
+  task catchUpInfo when current(info) and info.held and !pending(info) and !failed(info)
+    after(1, renewInfo)
+  resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true), "live") when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action store
@@ -1869,12 +1919,18 @@ component WorkRecord
               text title overflow-wrap="anywhere"
             view flex=1
             if current(info) and info.next != ""
-              button class=WorkLink press=openRecord(info.next, info.nextStart)
+              button class=WorkLink press=openRecord(info.next, info.nextStart) hover=warmRecord(page, info.next, info.nextStart, filter, term) focus=warmRecord(page, info.next, info.nextStart, filter, term, true)
                 text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
           WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
         else if !current(info)
+          for row in known key=row.id
+            row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap" testId="work-known"
+              if row.mark != ""
+                RecordHeading(icon=row.mark, title=row.title, reference=row.reference, status=row.status, tone=row.tone, lead=row.lead, leadLabel=row.leadLabel)
+              else
+                WorkRecordLabel(initials=row.initials, title=row.title, reference=row.reference, tone=row.tone, status=row.status, owner=row.owner, sample=false)
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
           match first(info.detail)
@@ -1906,7 +1962,7 @@ component WorkRecord
                         image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                     else
                       if info.next != ""
-                        button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label=t("Next record") title=t("Next record") background-color="surface.well"
+                        button class=WorkIcon press=openRecord(info.next, info.nextStart) hover=warmRecord(page, info.next, info.nextStart, filter, term) focus=warmRecord(page, info.next, info.nextStart, filter, term, true) aria-label=t("Next record") title=t("Next record") background-color="surface.well"
                           image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=(t("Back to") + " " + title) title=t("Back to queue overview") testId="back-to-list" background-color="surface.well"
                         image glyph("close") class=IconControl aria-hidden=true

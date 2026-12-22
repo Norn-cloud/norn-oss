@@ -11,7 +11,7 @@ import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailab
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workNames, workReturn } from "./work-session.ts"
+import { hideProtected, workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -28,6 +28,7 @@ import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
+import { createClientStore, openChannel, type Ask } from "./client-store.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
@@ -156,7 +157,7 @@ function colorDataset<T extends {target:string}>(dataset:T) {
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, held:false, tone:objectTone(page.id,objectColors), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -279,8 +280,35 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
-  path => studioPath(operationsOrigin, path))
+const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
+const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
+  path => studioPath(operationsOrigin, path), () => store.drop())
+const keptReads = {
+  workInbox: { owner: 0, purpose: true }, workQueue: { owner: 1, purpose: true }, studioView: { owner: 0, purpose: true },
+  studioAccess: { owner: 0, purpose: false }, objects: { owner: 1, purpose: false },
+  installedViews: { owner: 2, purpose: true }, saved: { owner: 1, purpose: true },
+} as const
+const keptRead = (name: string) => Object.hasOwn(keptReads, name) ? keptReads[name as keyof typeof keptReads] : undefined
+const sharedReads = new Set([...Object.keys(keptReads), "orderBook", "ontology", "objectLinks", "objectTimeline", "evidence", "fieldLineage",
+  "automationCatalog", "connectorCatalog"])
+type Kept = Record<string, unknown> & { held?: boolean }
+
+function shown<T>(value: T, held: boolean): T {
+  return (Array.isArray(value) ? value.map((item: Kept) => ({ ...item, held })) : { ...value, held }) as T
+}
+
+function lasting(value: unknown) {
+  const items = (Array.isArray(value) ? value : [value]) as Kept[]
+  return items.length > 0 && items.every(item => item.available !== false && item.denied !== true && item.naming !== true && !item.hideAfter)
+}
+
+function shownVersions(value: unknown) {
+  const found: Record<string, number> = {}
+  for (const item of (Array.isArray(value) ? value : [value]) as Kept[])
+    for (const row of [item.rows, item.detail].flat() as (Kept | undefined)[])
+      if (row && typeof row.id === "string" && typeof row.version === "number") found[JSON.stringify([item.id ?? "", row.id])] = row.version
+  return found
+}
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -339,11 +367,23 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
   return importData(workSend,adapters,page,pin,contents,sample,approval)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage): ReturnType<typeof respond> {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  const kept = keptRead(name)
+  if (!kept || (preview && name === "objects")) return respond(name, args, storage)
+  const asked = kept.purpose ? args.slice(0, -1) : args, purpose = kept.purpose ? args.at(-1) : "show", owner = asked[kept.owner]
+  if (purpose !== "show" && purpose !== "ahead" && purpose !== "live") throw Error("Unknown read purpose")
+  const load = async () => respond(name, asked, storage)
+  if (purpose === "live") return load().then(value => shown(value, false))
+  const ask: Ask<Awaited<ReturnType<typeof respond>>> = { key: [name, ...asked], owner: typeof owner === "string" ? owner : "", load,
+    mark: shown, keeps: lasting, versions: shownVersions }
+  return purpose === "ahead" ? store.ahead(ask) : store.show(ask)
+}
+
+function respond(name: string, args: readonly unknown[], storage: Storage) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
-  const send = tab.capture()
+  const send = store.reader(tab.capture(), !sharedReads.has(name))
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {

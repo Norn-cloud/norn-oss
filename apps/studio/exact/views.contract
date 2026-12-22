@@ -124,6 +124,7 @@ shape InstalledRow
   evidence: ReviewSource[]
 
 shape InstalledPage
+  held: bool
   id: string
   pin: string
   version: string
