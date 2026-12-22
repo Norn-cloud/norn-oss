@@ -82,7 +82,7 @@ impl AccessRule {
                 | AccessCondition::Entitlement(_) => None,
             })
             .flatten()
-            .filter(|role| self.admits_role(role))
+            .filter(move |role| self.admits_role(role))
     }
 
     fn admits_action(&self, action: &str) -> bool {
@@ -110,7 +110,9 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
     for policy in policies {
         for (name, op) in policy.scoped_rules().flat_map(AccessRule::scope_matches) {
             let set = op == ResourceCompareOp::In;
-            let (first, owner) = *matched.entry(name).or_insert((set, &policy.policy_id));
+            let (first, owner) = *matched
+                .entry(name)
+                .or_insert((set, policy.policy_id.as_str()));
             if first != set {
                 return Some(format!(
                     "principal attribute {name:?} is matched as a single value and as a set, in {owner} and {}",

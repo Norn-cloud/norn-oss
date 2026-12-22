@@ -994,7 +994,7 @@ mod caller_kind_tests {
 
     #[test]
     fn an_installed_scope_conflict_fails_closed_with_its_reason() {
-        let policy = |id: &str, wide: bool| {
+        let policy = |id: &str, wide: bool| -> norn_ir::ArtifactEnvelope {
             let mut conditions = vec![serde_json::json!({"role": {"anyOf": ["manager"]}})];
             if !wide {
                 conditions.push(serde_json::json!({"resource": {
