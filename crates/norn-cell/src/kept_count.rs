@@ -569,7 +569,7 @@ impl<E: SqlEngine> HostStore<E> {
         let unsaved = kept
             .roots
             .iter()
-            .filter(|(name, _)| !saved.contains_key(*name) && !written.contains_key(*name))
+            .filter(|(name, _)| !kept.saved.contains_key(*name) && !written.contains_key(*name))
             .filter(|(_, root)| root.saveable().is_some())
             .take(SAVED_PER_COMMIT);
         let put = format!("INSERT OR REPLACE INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)");
