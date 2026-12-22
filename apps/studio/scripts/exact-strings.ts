@@ -385,6 +385,7 @@ const messages = {
   "Who made this change isn’t shown here": "لا يظهر هنا من أجرى هذا التغيير",
   "Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.": "بعض حقول هذا السجل غير متاحة لك، لذلك لا يمكن عرض إصداراته. هذه هي الأيام التي تغيّر فيها حقل يمكنك رؤيته.",
   "No changes to show.": "لا تغييرات لعرضها.",
+  "A source was reported with the latest change to this field, but you can’t see it.": "أُبلغ عن مصدر مع آخر تغيير لهذا الحقل، لكن لا يمكنك رؤيته.",
   "Earlier version, for reading only": "إصدار سابق للقراءة فقط",
   "The version before": "الإصدار الذي قبله",
   "Fields in the two versions": "الحقول في الإصدارين",

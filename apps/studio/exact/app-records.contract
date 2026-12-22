@@ -904,6 +904,9 @@ component Evidence
                 text "The origin of this value can’t be shown. Older changes may exist." font="type.row" color="ink.muted"
               else if trace.status == "absent"
                 text "No origin to show." font="type.row" color="ink.muted"
+              else if trace.status == "hidden"
+                text t("A source was reported with the latest change to this field, but you can’t see it.") font="type.row" color="ink.muted"
+                text trace.recordedAt font="type.meta" color="ink.muted"
               else if trace.status == "undeclared"
                 text "No readable source declaration accompanies the latest change to this field." font="type.row" color="ink.muted"
                 if trace.recordedAt != ""
@@ -1077,7 +1080,8 @@ component HistoryTimeline
                       text `Source · ${event.source}` font="type.row"
                       if event.document != ""
                         text `Document · ${event.document}` font="type.meta" color="ink.muted"
-                      text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
+                      if event.mapping != ""
+                        text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
               if timeline.truncated
                 text "Older changes may exist." font="type.meta" color="ink.muted"
 

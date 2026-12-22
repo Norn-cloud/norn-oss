@@ -5,6 +5,7 @@ import { displayText } from "./record-surface.ts"
 type Rule = { sourceFields: string[]; transform: string }
 type Change = {
   version:number; commit:number; logicalTime:number; fields:string[]
+  hidden?: true
   report?: {source:string; system:string; record:string; version:string; mapping:string; rules:Map<string,Rule>}
 }
 type Day = {day:string; fields:string[]}
@@ -35,7 +36,9 @@ function change(raw:unknown):Change {
     throw Error("Invalid field changes")
   const fields = raw.changedProperties
   const details = {version:raw.version,commit:raw.commit,logicalTime:raw.logicalTime,fields}
-  const reported = raw.reportedSource
+  const reported = raw.reportedSource, hidden = raw.reportedSourceHidden ?? false
+  if (typeof hidden !== "boolean" || (hidden && reported !== null && reported !== undefined)) throw Error("Invalid reported source")
+  if (hidden) return {...details,hidden}
   if (reported === null || reported === undefined) return details
   if (!record(reported) || !record(reported.sourceRecordRef) || !identifier(reported.sourceRecordRef.system) ||
       typeof reported.sourceRecordRef.record !== "string" || !reported.sourceRecordRef.record.split("/").every(identifier) ||
@@ -88,6 +91,8 @@ export function readHistory(doc:unknown, type:string, id:string, version:number)
 }
 
 const olderChanges = "Older changes may exist."
+const noChanges = "No changes to show."
+const hiddenSource = "A source was reported, but you can’t see it"
 
 function description(row:Change) {
   return row.fields.length ? row.fields.join(", ") : "No current fields changed"
@@ -97,6 +102,7 @@ export function changeSummary(history:History) {
   const rows = history.versions.map(row=>({id:when(row)+" · Commit "+row.commit,value:description(row)}))
   for (const {day,fields} of history.days ?? []) rows.push({id:day,value:fields.join(", ")})
   if (history.truncated) rows.push({id:"History",value:olderChanges})
+  else if (history.days && !rows.length) rows.push({id:"History",value:noChanges})
   return rows
 }
 
@@ -106,7 +112,7 @@ export function sourceSummary(history:History) {
     for (const field of row.fields) {
       if (sources.has(field)) continue
       const origin = row.report?.rules.has(field)
-        ? "Reported · "+row.report.source+" · Mapping "+row.report.mapping : "No source declared"
+        ? "Reported · "+row.report.source+" · Mapping "+row.report.mapping : row.hidden ? hiddenSource : "No source declared"
       sources.set(field,origin+" · "+when(row))
     }
   }
@@ -120,7 +126,7 @@ export function changeTimeline(history:History) {
     id:String(row.version),version:row.version,commit:row.commit,recordedAt:when(row),
     writer:description(row),source:row.report
       ? "Reported for "+Array.from(row.report.rules.keys()).join(", ")+" · "+row.report.source
-      : "Source details unavailable",
+      : row.hidden ? hiddenSource : "Source details unavailable",
     document:"",mapping:row.report?.mapping ?? "",
   }))
   const days = (history.days ?? []).map(({day,fields}):TimelineEvent => ({id:day,version:0,commit:0,recordedAt:"Some fields are not shared with you",
@@ -134,7 +140,7 @@ export function reportedField(history:History, field:string):FieldLineage & {sta
   const day = history.days?.find(({fields})=>fields.includes(field))?.day
   const rule = match?.report?.rules.get(field)
   const recordedAt = match ? when(match)+" · Commit "+match.commit : day ? displayText("date",day) : ""
-  const status = rule ? "reported" : match || day ? "undeclared" : history.truncated ? "earlier" : "absent"
+  const status = rule ? "reported" : match?.hidden ? "hidden" : match || day ? "undeclared" : history.truncated ? "earlier" : "absent"
   return {field,status,recordedAt,observedAt:"",sourceFields:rule?.sourceFields ?? [],transform:rule?.transform ?? "",
     source:rule && match?.report ? match.report.source : "",mapping:rule ? match?.report?.mapping ?? "" : "",upstream:[]}
 }
