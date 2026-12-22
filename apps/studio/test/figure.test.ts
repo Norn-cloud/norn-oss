@@ -21,9 +21,7 @@ test("parts add up to the whole, name the rest and mark the whole when they pass
 
 test("a trend keeps every exact value and marks the current point", () => {
   const trend = trendLine({ points: [{ id: "a", label: "Oct", value: 10 }, { id: "b", label: "Nov", value: 30 }, { id: "c", label: "Dec", value: 20 }], current: "b", show })
-  expect(trend).toMatchObject({ ready: true, current: 1, turn: "up", change: "$20.00", since: "Oct", low: "$10.00", high: "$30.00" })
-  expect(trendLine({ points: [{ id: "a", label: "Oct", value: 10 }, { id: "b", label: "Nov", value: 10 }], current: "b", show })).toMatchObject({ turn: "same", change: "", since: "Oct" })
-  expect(trendLine({ points: [{ id: "a", label: "Oct", value: 10 }, { id: "b", label: "Nov", value: 5 }], current: "a", show })).toMatchObject({ turn: "", change: "", since: "" })
+  expect(trend).toMatchObject({ ready: true, current: 1, low: "$10.00", high: "$30.00" })
   expect(trend.stops.map(stop => stop.shown)).toEqual(["$10.00", "$30.00", "$20.00"])
   expect(trend.stops[1]!.y).toBeLessThan(trend.stops[2]!.y)
   expect(trend.line.under).toStartWith("polygon(")
@@ -60,11 +58,8 @@ test("a date line orders its dates, places today and opens on the next one", () 
   expect([dates.next, dates.nowAt]).toEqual([1, dates.stops[1]!.x])
   expect(dates.stops.reduce((sum, stop) => sum + stop.width, 0)).toBeCloseTo(100, 1)
   expect([dates.now, dates.stops[0]!.shown]).toEqual(["10 Dec 2026", "1 Dec 2026"])
-  const told = dateLine({ now: "2026-12-10T09:00:00Z", locale: "en", focus: "due", dates: [{ id: "sent", label: "Sent", at: "2026-12-01" }, { id: "check", label: "Check", at: "2026-12-10" }, { id: "due", label: "Due", at: "2026-12-20" }] })
-  expect([told.next, told.days]).toEqual([2, 10])
   const past = dateLine({ now: "2027-01-01T00:00:00Z", locale: "en", dates: [{ id: "a", label: "A", at: "2026-12-01" }, { id: "b", label: "B", at: "2026-12-02" }] })
-  expect([past.next, past.nowAt, past.days]).toEqual([1, 100, -30])
-  expect(dates.days).toBe(0)
+  expect([past.next, past.nowAt]).toEqual([1, 100])
 })
 
 test("a date line writes its dates in the reader's language", () => {

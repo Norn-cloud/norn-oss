@@ -677,7 +677,8 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
 }
 
-export function ownedModel(model: MemberModel, namespaces: readonly string[]): MemberModel {
+export function ownedModel(model: MemberModel, namespaces?: readonly string[]): MemberModel {
+  if (!namespaces) return model
   const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
   const actions = model.actions.filter(action => owned(action.id))
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
@@ -747,9 +748,9 @@ const worded = (words: ReadonlyMap<string, Readonly<Record<string, string>>>, so
   sources.flatMap(source => pickText(words.get(source), locale) || []).at(-1)
 
 export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
-  spec?: AppletSpec[]): MemberLabels {
+  spec?: AppletSpec[], namespaces?: readonly string[]): MemberLabels {
   const { words } = projectModel(artifacts, spec)
-  const labels = Object.fromEntries(labelKeys(memberModel(artifacts, roles, revision, spec), area).flatMap(({ key, sources }) => {
+  const labels = Object.fromEntries(labelKeys(ownedModel(memberModel(artifacts, roles, revision, spec), namespaces), area).flatMap(({ key, sources }) => {
     const found = worded(words, sources, locale)
     return found ? [[key, found]] : []
   }))

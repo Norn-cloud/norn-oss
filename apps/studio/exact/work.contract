@@ -1415,7 +1415,7 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="flex-start" flex=1 min-width=212
+    row gap="space.lg" align-items="flex-start" flex="1 1 24rem" min-width=0
       ObjectMark(initials="", icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
@@ -1530,13 +1530,13 @@ component WorkListLabel
         row align-items="center" min-width=0 gap="space.sm"
           if status != ""
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
-            text status class=WorkMuted testId=`state-${reference}` flex=(aside != "" and reference != "" ? "0 1 auto" : "1")
+            text status class=WorkMuted testId=`state-${reference}` flex=(aside == "" ? "1" : reference == "" ? "1 1 auto" : "0 1 auto")
           if aside != "" and reference != ""
             text ("· " + aside) class=WorkMuted flex=1 testId=`apart-${reference}`
           if reference != ""
             text reference class=WorkMuted max-width="46%" direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted max-width="46%"
+            text aside class=WorkMuted flex="0 1 auto"
 
 component WorkRecordLabel
   props
