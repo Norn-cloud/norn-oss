@@ -32,6 +32,10 @@ test("every create form asks for a name and at most two more things", async () =
     expect(view("apps", "+object")).toEqual(["name", "workflow"])
     expect(view("transfer", "import")).toEqual(["importText", "title"])
     expect(view("transfer", "copy")).toEqual(["title"])
+    expect(view("roles", "+")).toEqual(["label", "create", "edit"])
+    expect(view("roles", "+company")).toEqual(["label"])
+    expect(view("groups", "+")).toEqual(["label"])
+    expect(view("blocks", "+").length).toBeLessThanOrEqual(5)
   } finally { studio.close() }
 })
 

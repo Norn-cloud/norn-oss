@@ -4,6 +4,7 @@ import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form, type Result } from "./studio-form.ts"
 import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
+import { identityFields } from "./studio-identity.ts"
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
@@ -85,11 +86,14 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
   const object=owner && "unique" in owner ? owner : undefined
   f.heading(!owner ? (isObject?"New object":"New interface") : isObject ? objectTitle(owner as DraftObject) : plainName(owner.name),isObject ? domainTitle(domain) : "An interface name is published through the objects that implement it.")
   if (!isObject) f.field("name","Interface name",owner?.name,[],"Start with a capital letter, for example Parcel.")
+  let saveLook:ReturnType<typeof identityFields>|undefined
   if (isObject) {
     f.field("title",object?"Display name":"Object name",object?.title)
     if (!object) f.field("name","Permanent ID","",[],"Start with a capital letter, for example Parcel.")
     if (object) f.panel.terms.push({id:plainName(object.name),kind:"placeholder",flag:false})
     f.field("description","Description",object?.description)
+    const look=object && identityFields(f,project,domain.namespace+"."+object.name)
+    if (look) saveLook=look
     if (!object || object.implements.length<2) f.select("anchor","Kind of object",kindOptions(project,object?.implements).filter(item=>object || simpleKinds.includes(item.id)),
       object ? object.implements[0] ?? "core.Process" : "core.Process","Tells the engine how to treat these records. Process suits anything that moves through stages.")
     const types=(project.domains ?? []).flatMap(d=>d.objects.filter(o=>o!==object).map(o=>d.namespace+"."+o.name))
@@ -133,6 +137,7 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
       else delete next.consumption
       if (values.summaryColumns) next.summaryColumns=list(values.summaryColumns)
       else if (values.summaryColumns!==undefined) delete next.summaryColumns
+      if (object) saveLook?.(object,values)
       const before=next.implements[0]
       if (values.anchor) next.implements[0]=values.anchor
       if (!object) domain.objects.push(next)
@@ -206,6 +211,13 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
     const object=project.objects.find(item=>item.source===kind)
     if (!object) throw Error("Choose an existing app object.")
     f.heading(object.name,"")
+    if (ctx.editor.assign) {
+      const look=identityFields(f,project,object.source)
+      f.action("look","Save icon and colour",values=>{
+        look(object,values)
+        return {}
+      })
+    }
     if (object.kind==="records") f.action("fields","Edit record fields",()=>({...go(""),app:"object/"+object.source,section:"model"}),"quiet")
     f.action("edit","Open app object",()=>({...go("object/"+object.source),section:"apps"}))
     return

@@ -3,6 +3,7 @@ import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
+import { identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "./identity.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
 
 export type CoreType = import("./work-form.ts").IrType
@@ -45,7 +46,7 @@ export type GeneratedObject = {
   sort: { field: string; descending: boolean } | null
   dated: string[]
   primary: string
-  icon: string
+  identity: TypeIdentity
   desk: string
   group: string
   consumption: string
@@ -94,7 +95,7 @@ export type MemberLabels = { format: "norn-member-labels/1"; revision: string; a
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$/))
 const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
-const Icon = Schema.Literals(["activity", "book", "calendar", "chart", "collections", "document", "history", "layers", "list", "mail", "mapper", "package", "people", "purchasing", "requests", "review", "timer"])
+const Icon = Schema.Literals(identityIcons.map(item => item.id))
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
 
@@ -110,6 +111,7 @@ export const AppletSpecSchema = Schema.Struct({
     sort: Schema.optionalKey(Schema.Struct({ field: Field, descending: Schema.optionalKey(Schema.Boolean) })),
     primary: Schema.optionalKey(Name),
     icon: Schema.optionalKey(Icon),
+    tone: Schema.optionalKey(Schema.Literals(identityTones)),
     hidden: Schema.optionalKey(Schema.Boolean),
     technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
     supplied: Schema.optionalKey(Schema.Record(Field, Schema.Literals(["identity", "version", "digest", "now"]))),
@@ -371,10 +373,16 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
-      primary: override?.primary ?? "", icon: override?.icon ?? "", desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
+      primary: override?.primary ?? "", identity: typeIdentities([{ type, label }]).get(type)!, desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links,
     })
   }
+  const identities = typeIdentities([...objects.values()].map(({ type, label }) => {
+    const { icon, tone } = overrides.get(type) ?? {}
+    const identity: IdentityChoice = { ...icon ? { icon } : {}, ...tone ? { tone } : {} }
+    return { type, label, identity }
+  }))
+  for (const object of objects.values()) object.identity = identities.get(object.type)!
   for (const object of objects.values()) for (const field of object.fields)
     field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()

@@ -4,7 +4,8 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { personMark } from "./identity.ts"
+import { record, tileMarks, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -12,8 +13,8 @@ export function sessionOwner(pin: string) {
   return Array.isArray(owner) && typeof owner[0] === "string" && typeof owner[1] === "string" ? JSON.stringify(owner.slice(0,2)) : ""
 }
 
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string})[], ...workNavigation([],false) }
+export const ordinary = { avatar: personMark({ id: "", name: "" }), owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
+  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon" | "tone"> & {group:string;initialFilter:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
@@ -72,22 +73,29 @@ function scope(data: unknown) {
   return fields.every(s => typeof s === "string" && s.trim()) ? JSON.stringify(fields) : ""
 }
 
+function avatar(data: unknown, name: string) {
+  const user = record(data) && record(data.user) ? data.user : {}
+  return personMark({ id: typeof user.id === "string" ? user.id : "", name, ...typeof user.picture === "string" ? { picture: user.picture } : {} })
+}
+
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), avatar:avatar(data,profile.name), sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
+  const marks = tileMarks(active)
   const listed = active.pages.map(({id,title,accent}) => {
+    const {icon,tone} = marks.get(id)!
     const generated = active.generatedApps.find(app => app.id === id)
-    if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
+    if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon,tone}
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:deskIcon(active.designs,id)}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon,tone}
   })
   const navigation = workNavigation(listed,designer)
-  const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
+  const workApps = listed.map(({icon: _,tone: __,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
@@ -101,7 +109,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
-  const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
+  const entry = { ...profile, ...ordinary, owner, avatar:avatar(data,profile.name), sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")

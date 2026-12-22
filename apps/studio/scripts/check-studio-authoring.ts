@@ -301,7 +301,9 @@ async function setup(host: Host) {
   await alex.run("groups","backups","add-duty",{duty:"company_expenses_reviewer"})
   await assert.rejects(alex.run("groups","backups","remove"),/Choose a group source/)
   const inherited = (await alex.get("access","person:pat")).access?.[0]?.person[0]?.roles.find(role=>role.id==="company_expenses_reviewer")
-  assert.deepEqual(inherited?.groups,["Relief reviewers"])
+  assert.deepEqual(inherited?.groups,[{id:"backups",label:"Relief reviewers"}])
+  const order = (await alex.get("access","person:pat")).access![0]!.person[0]!.roles.map(role=>role.direct || role.groups.length>0)
+  assert.deepEqual(order,[...order].sort((a,b)=>Number(b)-Number(a)),"roles the person has come first")
   assert.equal(inherited?.direct,false)
   const rules = await alex.get("rules")
   const attempt = {"try.action":"approve","try.who.create":"sam","try.who.submit":"sam","try.who.approve":"pat","try.value.name":"Test only","try.value.amount":"12"}
@@ -362,7 +364,7 @@ async function setup(host: Host) {
   for (const privateKey of ["scenario","examples","sampleCsv","surfaces","assignments","expense-review","Approve nine","Test only"]) assert(!design.includes(privateKey))
   const copy={title:"Travel",id:"travel",space:"Finance",importText:design}
   await assert.rejects(alex.run("transfer","import","import",{...copy,importText:"{}"}),/app file envelope is invalid/)
-  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned duties")))
+  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned roles")))
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("transfer","import","import",copy)
   assert((await alex.get("access","","travel")).access?.[0]?.columns.filter(role=>role.id.startsWith("company_travel_")).every(role=>role.people===0))
@@ -495,7 +497,7 @@ async function setup(host: Host) {
   assert(!JSON.stringify(samMe).includes("Test only"))
   assert(!Object.hasOwn(samMe,"designs"))
   assert(samMe.workCatalog.apps.every(app=>!Object.hasOwn(app,"model") && !Object.hasOwn(app,"bindings")))
-  assert.equal(samMe.workCatalog.apps.find(app=>app.id==="expenses")?.surfaces?.length,0,"the expense review page is absent without its duty")
+  assert.equal(samMe.workCatalog.apps.find(app=>app.id==="expenses")?.surfaces?.length,0,"the expense review page is absent without its role")
   assert(!samMe.operationPages.some(page=>page.id==="expense-review"),"an unassigned person cannot use the page through the host")
   await assert.rejects(loadQueue(sam.send,adapters,"expense-review",(await sam.profile()).workPin,"","",0,"all"),/Application unavailable/)
   assert.equal((await sam.queue()).all,0)

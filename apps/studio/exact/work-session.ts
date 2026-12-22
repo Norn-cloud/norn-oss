@@ -1,6 +1,7 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIdentities, type TypeIdentity } from "./identity.ts"
+import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -34,7 +35,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   for (const page of app.surfaces ?? []) {
     const duty=page.role ? (app.kind === "records" ? modelRole(app,page.role) : app.bindings[page.role]) : ""
     if (page.role && (!duty || !roles.includes(duty)))
-      throw Error("Page duty is no longer assigned")
+      throw Error("Page role is no longer assigned")
     if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
     const blocks = page.blocks.map(key => {
       const block = app.blocks?.find(b => b.key === key)
@@ -126,7 +127,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], identities:new Map() as ReadonlyMap<string, TypeIdentity>, say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -162,8 +163,11 @@ async function areaLabels(send: Send, active: Active, area: string, locale: stri
   return pending
 }
 
-export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
-  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+export function tileMarks(active: Pick<Active, "pages" | "identities"> & { designs: readonly Pick<AppDesign, "id" | "title" | "icon">[] }) {
+  return appIdentities(active.pages.map(page => {
+    const design = active.designs.find(item => item.id === page.id)
+    return { id: page.id, type: page.source, label: design?.title ?? page.title, identity: design?.icon ? { icon: design.icon } : undefined }
+  }), active.identities)
 }
 
 export async function withGenerated(send: Send, active: Active, view: LabelView = { locale: "en" }): Promise<Active> {
@@ -180,7 +184,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
-  const build = (source: MemberModel) => generatedPages(withDesks(source, desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
+  const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
   let shown = model, built = build(model)
   const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
   const english = sameLanguage(view.locale, "en")
@@ -199,7 +203,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    generatedApps: built.map(entry => entry.app), say }
+    generatedApps: built.map(entry => entry.app), identities: new Map(model.objects.map(object => [object.type, object.identity])), say }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {

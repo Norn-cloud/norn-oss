@@ -1,3 +1,4 @@
+import { ownPicture } from "./identity.ts"
 import { accountProfile, changeSession, legacyMemberships, signOut } from "./dashboard.ts"
 import { recordInitials } from "./work-items.ts"
 import type { Send } from "./work-session.ts"
@@ -74,15 +75,7 @@ function parseTabMarker(raw: string, origin: string) {
   } catch { return null }
 }
 
-function logo(value: unknown) {
-  if (!valid(value) || /[\s\\]/.test(value)) return ""
-  if (/^\/(?!\/)/.test(value)) return value
-  if (!/^https:\/\/[^/]/i.test(value)) return ""
-  try {
-    const url = new URL(value)
-    return url.hostname && !url.username && !url.password ? url.href : ""
-  } catch { return "" }
-}
+const logo = (value: unknown) => typeof value === "string" ? ownPicture(value) : ""
 
 function tone(id: string) {
   if (!id) return ""

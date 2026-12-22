@@ -161,7 +161,7 @@ async function reviewAccess(page:Page) {
   const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
   assert.equal(lines.shift(),"Access widens")
   assertSampleAccess(lines)
-  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  await page.getByText("Expenses · Unassigned roles · Editor, Reviewer",{exact:true}).waitFor()
   const confirmed = "I confirm these people gain access"
   if (await picker.isVisible()) {
     assert.equal(await picker.getAttribute("aria-label"),"Wider access: Not confirmed")

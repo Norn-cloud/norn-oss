@@ -15,7 +15,7 @@ const user = { id: "operator", name: "Operator", email: "operator@example.test" 
 const pin = (id: string | null) => JSON.stringify([user.id, id])
 const first = { id: "one", name: "بيت النور", deployment: origin, environmentId: "dev", role: "Owner",
   accessMode: "member", hasCell: true, status: "available", context: "v1.private.first", logo: "/brand/one.svg" }
-const second = { ...first, id: "two", name: "Second", context: "v1.private.second", logo: "https://static.example.test/two.png" }
+const second = { ...first, id: "two", name: "Second", context: "v1.private.second", logo: "/logos/two.png" }
 const guest = { ...first, accessMode: "guest", context: "v1.private.guest", role: "" }
 const practice = { ...first, accessMode: "practice", environmentId: "trial", context: "v1.private.practice" }
 const entries = [first, second, guest, practice]
@@ -507,4 +507,9 @@ test("active-session discovery evicts on revocation or context change without ev
   expect(revoked.selectedKey).toBe("")
   expect(revoked.notice).not.toBe("")
   expect(tabRevoke.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_UNAVAILABLE" })
+})
+
+test("a company logo never comes from another site", () => {
+  for (const logo of ["https://static.example.test/two.png", "//static.example.test/two.png", "javascript:alert(1)"])
+    expect(organizationProfile({ user, organization: { ...second, logo } }).orgLogo).toBe("")
 })

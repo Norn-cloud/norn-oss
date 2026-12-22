@@ -1,3 +1,4 @@
+use IdentityMark from "./identity-mark.contract"
 use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs from "./registry.contract"
 
@@ -560,6 +561,7 @@ component WorkSpace
     orgOpen: bool
     openOrganizations: action
     account: string
+    avatar: IdentityMark
     testing: string
     sample: bool
     practice: bool
@@ -609,7 +611,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, avatar=avatar, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             row align-items="center" gap="space.lg" padding=0 padding-inline="18 18" min-height=48 flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
               @media (max-width: 819px)
@@ -640,7 +642,7 @@ component WorkSpace
                       if apps.length == 0
                         image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                         text t("No apps assigned") font="type.stat" role="heading" aria-level=1
-                        text t("An app will appear here when someone assigns you a duty in it.") font="type.row" color="ink.muted" text-align="center"
+                        text t("An app will appear here when someone assigns you a role in it.") font="type.row" color="ink.muted" text-align="center"
                         if spaces.map(s => s.id).includes("studio")
                           button class=WorkPrimary press=switchSpace("studio")
                             text t("Open Studio")

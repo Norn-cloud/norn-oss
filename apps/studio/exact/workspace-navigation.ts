@@ -1,6 +1,6 @@
 import { choice, navigation, type Applet, type View } from "./navigation.ts"
 
-export type AuthorizedApp = { id:string; title:string; accent:string; space:string; icon:string }
+export type AuthorizedApp = { id:string; title:string; accent:string; space:string; icon:string; tone?:string }
 export type WorkLabels = { work:string; studio:string }
 
 export function group(id: string,label: string,icon: string,tone: string,pages: View[],caption = ""): Applet {
@@ -29,8 +29,8 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean,labels: W
   })
   const spaces = [choice(labels.work,"inbox","indigo",labels.work,"inbox"),...groups.map(g => g.space),
     ...(designer ? [choice(labels.studio,"layers","violet",labels.studio,"studio")] : [])]
-  const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.accent,
-    [choice(app.title,app.icon,app.accent,app.title,app.id)])
+  const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.tone ?? app.accent,
+    [choice(app.title,app.icon,app.tone ?? app.accent,app.title,app.id)])
   const workspaces = [
     {id:"inbox",title:labels.work,home:"@inbox",...navigation(group("inbox",labels.work,"inbox","indigo",[inbox]),...apps.map(applet))},
     ...groups.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),

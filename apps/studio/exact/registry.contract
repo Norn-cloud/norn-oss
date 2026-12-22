@@ -1,4 +1,5 @@
 use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, Rule, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use Identity, IdentityMark, typeMark from "./identity-mark.contract"
 
 shape PreviewBlock
   id: string
@@ -520,6 +521,7 @@ component WorkspaceFrame
     pick: action
     switchSpace: action
     account: string
+    avatar: IdentityMark
     sample: bool
     readOnly: bool
     workspaceLabel: string
@@ -566,6 +568,7 @@ component WorkspaceFrame
     openOrganizations
     settings
     account
+    avatar
     tint
     toggleRail
     dark
@@ -606,6 +609,7 @@ component WorkspaceFrame
     openOrganizations
     settings
     account
+    avatar
     tint
     toggleRail
     dark
@@ -725,6 +729,7 @@ component FrameRail
     openOrganizations: action
     settings: action
     account: string
+    avatar: IdentityMark
     tint: string
     toggleRail: action
     dark: bool
@@ -763,7 +768,7 @@ component FrameRail
         if !ready
           view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
         else
-          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
+          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, avatar=avatar, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
 
 component RailFind
@@ -882,7 +887,7 @@ component MobileApplets
               column gap=2
                 for item in items.filter(item => !single.includes(item.owner)) key=item.id
                   button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=t("Go to {name}", name=navTerm(item.label, item.owner)) aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
-                    image iconSource(item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
+                    PageMark(page=item, single=false)
                     text navTerm(item.label, item.owner) font="type.meta" flex=1 text-align="start"
           else
             if apps.length == 0 and results.length == 0
@@ -893,7 +898,7 @@ component MobileApplets
                 text navTerm(pin.label, pin.id) font="type.strong"
             for result in results key=result.id
               button class=RailAction height=48 background-color="surface.island" press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
-                image iconSource(single.includes(result.owner) ? appMark(result.owner, result.icon) : result.icon) color=tagInk(result.tone) class=IconRail aria-hidden=true
+                PageMark(page=result, single=single.includes(result.owner))
                 text navTerm(result.label, result.owner) font="type.row"
       row background-color="surface.island" border-radius="radius.pill" align-items="center" padding="0 14px" gap=8 height=50
         image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
@@ -910,7 +915,20 @@ component PinMark
   props
     pin: Applet
   view
-    image iconSource(appMark(pin.id, pin.icon)) class=IconTile color=vizColor(pin.tone) aria-hidden=true
+    if pin.id.startsWith("work-")
+      Identity(mark=typeMark(pin.icon.slice(7), pin.tone), size="row")
+    else
+      image iconSource(appMark(pin.id, pin.icon)) class=IconTile color=vizColor(pin.tone) aria-hidden=true
+
+component PageMark
+  props
+    page: Choice
+    single: bool
+  view
+    if page.owner.startsWith("work-")
+      Identity(mark=typeMark(page.icon.slice(7), page.tone), size="small")
+    else
+      image iconSource(single ? appMark(page.owner, page.icon) : page.icon) class=IconRail color=tagInk(page.tone) aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height="rail.row" padding="0 11px" gap=11
@@ -960,6 +978,7 @@ component SpaceRail
     toggleRail: action
     settings: action
     accountName: string
+    avatar: IdentityMark
     toggleTheme: action
     dark: bool
     query: string
@@ -1086,7 +1105,7 @@ component SpaceRail
             for item in rows key=item.id
               button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) title=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
-                image iconSource(single.includes(item.owner) ? appMark(item.owner, item.icon) : item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
+                PageMark(page=item, single=single.includes(item.owner))
                 if !narrow
                   text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if !narrow and query == "" and shortcuts.length > 0
@@ -1096,14 +1115,13 @@ component SpaceRail
                   text t("Clear") font="type.meta" color="space.caption"
               for shortcut in shortcuts key=shortcut.id
                 button class=RailView press=openPage(shortcut.id) testId=`recent-${space}-${shortcut.id}` aria-label=t("Return to {name}", name=navTerm(shortcut.label, shortcut.owner))
-                  image iconSource(single.includes(shortcut.owner) ? appMark(shortcut.owner, shortcut.icon) : shortcut.icon) class=IconRail color=tagInk(shortcut.tone) aria-hidden=true
+                  PageMark(page=shortcut, single=single.includes(shortcut.owner))
                   text navTerm(shortcut.label, shortcut.owner) font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       column gap=5
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
           if !narrow
             button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=40 gap=8 padding="0 5px" min-width=0
-              row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=tint
-                image glyph("person") class=IconAction color="ink.primary" aria-hidden=true
+              Identity(mark=(avatar.icon == "" ? IdentityMark(shape="circle", picture="", initials="", icon="person", tone="neutral") : avatar), size="row")
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and (sample or readOnly))

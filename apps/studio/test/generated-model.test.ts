@@ -77,7 +77,7 @@ describe("generated surfaces", () => {
       .map(({ app, page }) => [page.source, app.icon]).sort())
     const first = icons(artifacts)
     expect(first["shop.Order"]).toBe("purchasing")
-    expect(first["shop.Shipment"]).toBe("package")
+    expect(first["shop.Shipment"]).toBe("delivery")
     expect(icons([...artifacts].reverse())).toEqual(first)
     expect(icons([...artifacts.slice(3), ...artifacts.slice(0, 3)])).toEqual(first)
   })
@@ -327,17 +327,15 @@ describe("default order", () => {
     }
   })
 
-  test("each tile has its own icon, and adding a type leaves the others alone", () => {
+  test("each tile has its own icon, and adding an unrelated type leaves the others alone", () => {
     const icons = (items: readonly unknown[]) => new Map(generatedPages(memberModel(items, ["auditor", "clerk"], "r1")).map(({ app, page }) => [page.source, app.icon]))
-    const extra = ["Aisle", "Basket", "Crate"].flatMap(name => [entity("shop." + name, { code: { type: text } }), action("shop.add_" + name.toLowerCase(), [["produce", "item", "shop." + name]], { code: text })])
+    const extra = ["Aisle", "Invoice", "Vehicle"].flatMap(name => [entity("shop." + name, { code: { type: text } }), action("shop.add_" + name.toLowerCase(), [["produce", "item", "shop." + name]], { code: text })])
     const own = icons(artifacts), more = icons([...artifacts, ...extra])
     expect(more.size).toBe(own.size + 3)
     expect(new Set(more.values()).size).toBe(more.size)
     expect(new Set(own.values()).size).toBe(own.size)
     expect(own.size).toBeGreaterThan(1)
     for (const [type, icon] of own) expect([type, more.get(type)]).toEqual([type, icon])
-    const beside = generatedPages(memberModel(artifacts, ["auditor", "clerk"], "r1"), [...own.values()]).map(({ app }) => app.icon)
-    expect(beside.filter(icon => [...own.values()].includes(icon))).toEqual([])
   })
 })
 

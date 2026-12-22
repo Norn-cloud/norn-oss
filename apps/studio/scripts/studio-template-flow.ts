@@ -171,7 +171,7 @@ export function templateWorkflow(f:Form,ctx:Active) {
     const data=metadata.get(action.action)
     return entry(action.action,actionLabel(action.action),action.scope+" · "+action.after,data?.roles.map(dutyLabel).join(" / ")||"Unassigned")
   })
-  const selected=f.list("Workflow","Inspect the pack’s actions, company duties, object handoffs and page destinations.","Actions",entries,actions[0]?.action)
+  const selected=f.list("Workflow","Inspect the pack’s actions, company roles, object handoffs and page destinations.","Actions",entries,actions[0]?.action)
   const action=actions.find(candidate=>candidate.action===selected)
   const declaredAction=declared.actions.find(candidate=>candidate.action===selected)
   const data=metadata.get(selected)
@@ -181,7 +181,7 @@ export function templateWorkflow(f:Form,ctx:Active) {
     facts.push(
       {label:"Available from",value:action.scope==="record"?"Selected record":action.scope==="import"?"Import list":"Account setup"},
       {label:"Who can act",value:data.roles.map(dutyLabel).join(", ")||"Unassigned"},
-      {label:"Company duty IDs",value:data.roles.join(", ")||"None"},
+      {label:"Company role IDs",value:data.roles.join(", ")||"None"},
       {label:"Required records",value:[...data.pins].map(([name,type])=>`${prettyKey(name)} · ${prettyKey(type)}`).join("\n")||"None"},
       {label:"Information requested",value:data.inputs.map(prettyKey).join(", ")||"None"}
     )

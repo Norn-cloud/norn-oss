@@ -93,7 +93,7 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
   const notes:string[]=[]
   if (!outgoing.length) notes.push("No outgoing transitions are defined. This stage is currently a stopping point.")
   for (const step of outgoing) {
-    if (!step.role || !app.model.roles.some(role=>role.key===step.role)) notes.push(`Transition ${step.label} has no assigned duty. Choose an existing role.`)
+    if (!step.role || !app.model.roles.some(role=>role.key===step.role)) notes.push(`Transition ${step.label} has no assigned role. Choose an existing role.`)
   }
   const reachable=new Set<string>([app.model.initial])
   for (let pass=0;pass<steps.length;pass++) for (const step of steps) if (reachable.has(step.from)) reachable.add(step.to)
