@@ -208,7 +208,7 @@ describe("generated record surfaces", () => {
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
     expect(draft.lifecycle!.states.map(state => [state.id, state.state])).toEqual([["draft", "current"], ["open", "upcoming"], ["closed", "terminal"]])
-    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", to: "Open", available: true, reason: "" }])
+    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", fromId: "draft", to: "Open", toId: "open", available: true, reason: "" }])
     expect(draft.offers.map(offer => offer.id)).toContain("shop-submit")
     expect(draft.lifecycle!.timers).toEqual([])
     expect(draft.activity).toBe("shop.Order")
@@ -439,7 +439,7 @@ describe("bundled demo domains", () => {
     const { artifacts, specs } = demo.get("treasury")!
     const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
     expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
-    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
+    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Submitted counts"], ["Finance", "Count reviews"]])
     expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
     expect(entryPoints(supervisor).filter(point => point.scope === "list").map(point => point.action)).toEqual(["treasury.register_account"])
     const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!

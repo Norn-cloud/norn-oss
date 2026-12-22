@@ -4,7 +4,7 @@ use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, P
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
-use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, RowMoves, LaneCount, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 
 shape Membership
   id: string
@@ -38,21 +38,6 @@ shape WorkPhase
   id: string
   label: string
   state: string
-
-shape WorkRow
-  id: string
-  initials: string
-  title: string
-  reference: string
-  amount: string
-  amountLabel: string
-  status: string
-  tone: string
-  owner: string
-  reason: string
-  attention: bool
-  next: string
-  nextForm: string
 
 shape WorkDetail
   id: string
@@ -206,6 +191,10 @@ shape WorkQueue
   rows: WorkRow[]
   metrics: WorkDatum[]
   views: Options
+  filters: Options
+  lanes: RecordState[]
+  moves: RowMoves[]
+  counts: LaneCount[]
   columns: TableColumn[]
   table: TableLine[]
   empty: string
@@ -277,6 +266,7 @@ fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the pro
 fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => "list-detail" } }
+fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
 fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
@@ -390,12 +380,6 @@ component WorkSearchRow
     row align-items="center" padding="7px 0" padding-inline="15 12" gap=7 min-height=32
       children
 
-component WorkFilterRow
-  slot
-  view
-    row gap=1 padding="0 13px 10px" flex-wrap="wrap" align-items="center"
-      children
-
 component WorkGroupBox
   slot
   view
@@ -422,7 +406,7 @@ component WorkLoadingRows
           view class=WorkIcon cursor="default" background-color="viz.track" aria-hidden=true
           SkeletonLine(size="row", width="34%")
         if lead == "tabs"
-          WorkFilterRow()
+          row gap=1 padding="0 13px 10px" flex-wrap="wrap" align-items="center"
             for tab in ["8em", "6em"] key=tab
               row class=WorkLink cursor="default" padding="5px 9px"
                 SkeletonLine(size="meta", width=tab)
@@ -851,7 +835,7 @@ component AppInbox
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
-            WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference)
+            WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference, aside=record.aside)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
             text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"
@@ -950,7 +934,7 @@ component WorkBoard
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) == "table" ? "" : firstId
+  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
   derive ready = current(board) or (seen == app.id and !failed(board))
@@ -958,7 +942,7 @@ component WorkBoard
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive noticeTitle = match first(board.rows.filter(r => noticeAbout != "" and r.id == noticeRef)) { case some(r) => r.reference == "" ? r.title : r.id, case none => noticeAbout }
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
-  derive table = chosenView == "table" and selected == "" and mode == "" and board.rows.length > 0
+  derive shownView = selected == "" and mode == "" and board.rows.length > 0 ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1054,7 +1038,7 @@ component WorkBoard
     clearMode()
     if selected != ""
       returnToList(app.id)
-    if !compact and chosenView != "table"
+    if !compact and chosenView == "list-detail"
       mode = "overview"
   action chooseFilter(name: string)
     list()
@@ -1091,6 +1075,18 @@ component WorkBoard
   action sortTable(column: string)
     sortDown = sortColumn == column and !sortDown
     sortColumn = column
+  state movingRow = ""
+  state movingStep = ""
+  derive opening = movingStep == "" ? resume : HeldDraft(gate="", saved="", page=app.id, record=movingRow, step=movingStep, value="", answers=[])
+  action opened
+    if movingStep == ""
+      resumed()
+    movingStep = ""
+    movingRow = ""
+  action moveRow(row: string, step: string)
+    movingRow = row
+    movingStep = step
+    openRecord(row)
   action pane(name: string)
     dismiss()
     showViews = false
@@ -1129,9 +1125,11 @@ component WorkBoard
             image glyph("refresh") class=IconControl aria-hidden=true
             text t("Refresh")
       row flex=1 min-width=0 min-height=0
-        column class=WorkDirectory flex=(table ? 1 : "none") display=(compact and showPane ? "none" : "flex")
-          row align-items="center" gap=3 padding="11px 0" padding-inline="19 12" min-height=32 flex-shrink=0
-            text app.title font="type.strong" role="heading" aria-level=(!compact and activeId != "" ? 2 : 1) flex=1 min-width=0 overflow-wrap="anywhere"
+        column class=WorkDirectory flex=(shownView == "list-detail" ? "none" : 1) display=(compact and showPane ? "none" : "flex")
+          row align-items="center" gap=3 padding="11px 0" padding-inline="19 12" min-height=32 flex-shrink=0 flex-wrap="wrap"
+            text app.title font="type.strong" role="heading" aria-level=(!compact and activeId != "" ? 2 : 1) flex=1 min-width=72 overflow-wrap="anywhere"
+            if ready and board.available and board.rows.length > 0 and board.views.items.length > 1
+              OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
             if ready and board.available
               if board.all > 0 or board.incomplete
                 button class=WorkIcon press=pane("overview") aria-label=t("Queue overview") title=t("Queue overview") aria-pressed=(mode == "overview") testId="queue-overview"
@@ -1145,9 +1143,6 @@ component WorkBoard
               for offer in board.offers key=offer.id
                 button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label background-color="surface.well" color="ink.primary" testId=`offer-${offer.id}`
                   image glyph("plus") class=IconAction aria-hidden=true
-          if ready and board.available and board.rows.length > 0 and board.views.items.length > 1
-            row padding="0px" padding-bottom="space.md" padding-inline="15 12" flex-shrink=0
-              OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=(table ? "table" : "list-detail"), label=t("View"), pick=chooseView, tabs=true, tid="work-view")
           view class=Rule
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -1180,8 +1175,8 @@ component WorkBoard
                     if query.trim().length > 200
                       text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
                     if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
-                      WorkFilterRow()
-                        PillSwitch(items=[pillAs("needs-attention", "attention", (board.incomplete ? t("Needs attention") : t("Needs attention") + ` · ${board.waiting}`)), pillAs("all-work", "all", (board.incomplete ? t("All records") : t("All records") + ` · ${board.all}`))], selected=filter, label=t("Filter records"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=chooseFilter, tid="work-filter")
+                      row padding="0 13px 10px" min-width=0
+                        OptionControl(options=Options(board.filters, items=board.filters.items.map(o => Choice(o, label=filterTerm(o.id, board.incomplete, board.waiting, board.all)))), selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
                     if activeMetric != ""
                       row align-items="center" gap=5 padding="0 0 6px" padding-inline="19 14"
                         text (board.count == 1 ? activeMetric + " · " + t("1 record") : `${activeMetric} · ${board.count} ` + t("records")) role="status" font="type.meta" flex=1
@@ -1206,14 +1201,14 @@ component WorkBoard
                         button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
                           image glyph("plus") class=IconControl aria-hidden=true
                           text offer.label
-                else if table
+                else if shownView == "table"
                   RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=last, sort=sortTable, open=openRecord)
                 else
                   for item in board.rows key=item.id
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
-                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference)
+                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
           if ready and board.count > board.size
             view class=Rule
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
@@ -1222,11 +1217,11 @@ component WorkBoard
                 image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
               button class=WorkIcon press=pageAt(board.end) disabled=(board.end >= board.count) aria-label=t("Next page") title=t("Next page")
                 image glyphDir("forward", writing.dir) class=IconControl aria-hidden=true
-        if !table
+        if shownView == "list-detail"
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1360,6 +1355,7 @@ component WorkListLabel
     status: string
     tone: string
     reference: string
+    aside: string
   view
     row flex=1 min-width=0 gap=11 align-items="center"
       WorkMark(initials=initials, large=false)
@@ -1377,6 +1373,8 @@ component WorkListLabel
             text status class=WorkMuted testId=`state-${reference}` flex=1
           if reference != ""
             text reference class=WorkMuted max-width="46%" direction="ltr"
+          else if aside != ""
+            text aside class=WorkMuted max-width="46%"
 
 component WorkRecordLabel
   props
@@ -1414,7 +1412,7 @@ component WorkProgress
             view flex=1 min-width=0 height=5 border-radius="radius.chip" aria-current=(phase.state == "current" ? "step" : "false") aria-label=phase.label background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
         if shortPath and !complete
           row gap=7 min-width=0
-            @media (max-width: 383px)
+            @media (max-width: 819px)
               display="none"
             for phase in progress key=phase.id
               row flex=1 gap=5 align-items="center" min-width=0
@@ -1422,7 +1420,7 @@ component WorkProgress
                   image glyph("checkmark") class=IconSmall color="ink.muted" aria-hidden=true
                 text phase.label font="type.meta" color=(phase.state == "current" ? "ink.primary" : "ink.muted") min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
           column display="none"
-            @media (max-width: 383px)
+            @media (max-width: 819px)
               display="flex"
             WorkStageSummary(progress=progress)
         else
