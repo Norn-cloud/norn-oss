@@ -48,6 +48,7 @@ async function request(send: Send,[pin,app,section,item,locale=""]: Route, chang
     headers:{"x-norn-session":session,"content-type":"application/json"},
     ...(change ? {body:JSON.stringify(change)} : {}),
   })
+  if (response.status >= 500 || (response.status === 409 && change && record(change.input) && change.input.command === "publish")) throw new Unheard("Studio did not answer.")
   if (response.status === 401 || response.status === 403 || response.status === 409)
     throw Error("Your session or workspace changed. Reload to continue.")
   const data: unknown = await response.json().catch(cause => { throw new Unheard("Studio did not answer.",{cause}) })

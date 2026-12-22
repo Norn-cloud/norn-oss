@@ -71,7 +71,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
       line(at("past"), past.refused === past.checked ? say("This would refuse all {total} past records in {name}.", { total: amount(past.checked), name }) : past.refused ? say("{count} of {total} past records in {name} would be refused.", { count: amount(past.refused), total: amount(past.checked), name })
         : say("None of the {total} past records in {name} would be refused.", { total: amount(past.checked), name }), { tone: past.refused ? "wrong" : "good" }),
       ...(past.added ? [line(at("added"), past.added === past.refused ? say("The rule in force accepts all of them today.") : say("The rule in force accepts {count} of them today.", { count: amount(past.added) }), { tone: "wrong" })] : []),
-      ...(past.freed ? [line(at("freed"), say("{count} that the rule in force refuses would now be accepted.", { count: amount(past.freed) }), { tone: "good" })] : []),
+      ...(past.freed > (waiting?.freed.length ?? 0) ? [line(at("freed"), say("{count} that the rule in force refuses would now be accepted.", { count: amount(past.freed) }), { tone: "good" })] : []),
     ]
     if (waiting && waiting.fits.length + waiting.refused.length) {
       const { fits, refused, freed } = waiting, total = fits.length + refused.length

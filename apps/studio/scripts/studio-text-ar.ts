@@ -673,6 +673,7 @@ export const messages = {
   "End your test before publishing.": "أنهِ الاختبار قبل النشر.",
   "Publish release": "نشر الإصدار",
   "Release {count} is live.": "الإصدار {count} منشور الآن.",
+  "Not published.": "لم يُنشر.",
   "Review release": "مراجعة الإصدار",
   "Review the changes, replay coverage and limits below.": "راجع أدناه التغييرات وتغطية إعادة التنفيذ والحدود.",
   "Select Discard all changes to clear this draft.": "حدّد «تجاهل كل التغييرات» لمسح هذه المسودة.",

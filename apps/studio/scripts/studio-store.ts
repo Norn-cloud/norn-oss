@@ -38,6 +38,8 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
+export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
+
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
@@ -48,6 +50,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   db.exec("CREATE TABLE IF NOT EXISTS draft (actor TEXT PRIMARY KEY, base INTEGER NOT NULL, stamp TEXT NOT NULL, content TEXT NOT NULL)")
   db.exec("CREATE TABLE IF NOT EXISTS release (revision INTEGER PRIMARY KEY, content TEXT NOT NULL, digest TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0,1)))")
   db.exec("CREATE TABLE IF NOT EXISTS source (digest TEXT PRIMARY KEY, content TEXT NOT NULL)")
+  db.exec("CREATE TABLE IF NOT EXISTS sent (revision INTEGER PRIMARY KEY, request TEXT NOT NULL)")
   const kept = db.query<{content:string},[string]>("SELECT content FROM source WHERE digest=?")
   const offered = new Map(incoming.map(module=>[hash(module.source),module.source]))
   const read = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 1")
@@ -223,12 +226,18 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const next = hash(result.project) === hash(live.blueprint) ? null : result.project
     return save(editor,draft(editor.id).stamp,next)
   })
-  function stage(value:LiveVersion) {
+  const stage = db.transaction((value:LiveVersion, sent:string) => {
     db.query("INSERT INTO release VALUES (?,?,?,0)").run(value.revision,JSON.stringify(value),hash(value))
+    db.query("DELETE FROM sent WHERE revision=?").run(value.revision)
+    if (sent) db.query("INSERT INTO sent VALUES (?,?)").run(value.revision,sent)
+  })
+  function settled(editor:Editor,stamp:string,digest:string,binding:string) {
+    const row = db.query<{revision:number},[string]>("SELECT revision FROM sent JOIN release USING (revision) WHERE request=? AND active=1").get(sentAs(editor.id,stamp,digest))
+    return {revision:row?.revision ?? 0,ready:!row && editor.publish && draft(editor.id).stamp===stamp && activeReview(editor.id,binding)?.digest===digest}
   }
-  function commit(value: LiveVersion, unchanged=false) {
+  function commit(value: LiveVersion, unchanged=false, sent="") {
     db.transaction(() => {
-      if (unchanged) stage(value)
+      if (unchanged) stage(value,sent)
       const row = pending.get()
       if (!row || row.revision !== live.revision+1 || !isDeepStrictEqual(decode(row),value)) throw Error("Release changed during publication.")
       db.query("UPDATE release SET active=1 WHERE revision=?").run(row.revision)
@@ -393,11 +402,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
     if (writes) throw Error("A record is being updated. Review the change again after it completes.")
-    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports)
+    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports,sentAs(editor.id,stamp,digest))
     if (refused) refused="Your release is published. Try the update again."
     return published
   }
-  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex) {
+  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex,sent="") {
     busy = true
     try {
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
@@ -405,14 +414,14 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         digest:hash([project,compiled.pages]) }
       const policies=installedFinance(project,JSON.parse(compiled.artifacts))
       if (!plan.impactSnapshot) throw Error("Review this release with a snapshot before publishing.")
-      if (!plan.unchanged) stage(value)
+      if (!plan.unchanged) stage(value,sent)
       try {
         const applied = await native("apply",compiled.artifacts,plan.baseVersion,
           {impactContext,expectedSnapshot:plan.impactSnapshot})
         if (applied.nextVersion !== value.nativeVersion || applied.receiptSha256 !== value.receipt ||
             applied.impactSnapshot!==plan.impactSnapshot || applied.unchanged!==plan.unchanged)
           throw Error("The installed definitions differ from the review.")
-        commit(value,plan.unchanged)
+        commit(value,plan.unchanged,sent)
         publishedFinance=policies
         publishedReports=nextReports
       } catch (error) {
@@ -452,7 +461,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
-    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
+    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }

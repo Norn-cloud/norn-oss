@@ -23,7 +23,7 @@ import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
-import { openStudioStore } from "./studio-store.ts"
+import { sentAs, openStudioStore } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
@@ -70,6 +70,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
+  const publishing = new Map<string,Promise<unknown>>()
   const starting = new Set<string>()
   let closing = false
 
@@ -346,28 +347,45 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       const {project}=store.draft(editor.id)
       return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
     }
-    const attempt = async <T>(work: () => T | Promise<T>) => {
-      try { return await work() }
-      catch (error) {
-        if (speak && error instanceof Error) error.message = refusalText(error.message,words())
-        throw error
-      }
+    const translated = (error: unknown) => {
+      if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+      return error
     }
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
-      {app:param("app"),section:param("section"),item:param("item")}))
-    if (!body) return speak ? panelText(view.panel,words()) : view.panel
+    const opened = () => {
+      try {
+        return studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
+          {app:param("app"),section:param("section"),item:param("item")})
+      } catch (error) { throw translated(error) }
+    }
     let command
-    try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
-    catch { throw Error("Invalid Studio action.") }
-    if (!request) throw Error("Invalid Studio action.")
-    const answer = attempt(async () => {
-      const outcome = await view.submit(command.stamp,command.input)
+    if (body) {
+      try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
+      catch { throw Error("Invalid Studio action.") }
+    }
+    const input = isRecord(command?.input) ? command.input : {}
+    const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
+    if (command && sent && input.command === "published") {
+      while (publishing.has(sent)) await publishing.get(sent)
+      const {revision,ready} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
+      const outcome = {ok:revision>0,outcome:revision ? "published" : ready ? "ready" : "changed",message:revision ? "Release " + revision + " is live." : "Not published.",
+        app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
+        stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
       return speak ? outcomeText(outcome,words()) : outcome
-    })
+    }
+    const view = opened()
+    if (!body) return speak ? panelText(view.panel,words()) : view.panel
+    if (!request || !command) throw Error("Invalid Studio action.")
+    const answer = view.submit(command.stamp,command.input).then(outcome => speak ? outcomeText(outcome,words()) : outcome)
+      .catch((error: unknown) => { throw translated(error) })
     answering.set(request,answer)
+    const running = Promise.allSettled([publishing.get(sent),answer])
+    if (input.command === "publish") {
+      publishing.set(sent,running)
+      void running.then(() => { if (publishing.get(sent) === running) publishing.delete(sent) })
+    }
     try {
       const outcome = await answer
-      if (isRecord(command.input) && command.input.command === "publish") published.set(editor.id,{request,outcome})
+      if (input.command === "publish") published.set(editor.id,{request,outcome})
       return outcome
     } finally { answering.delete(request) }
   }
