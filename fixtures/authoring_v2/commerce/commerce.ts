@@ -174,7 +174,7 @@ export const bookRoom = Norn.action(commerce, {
 export const trading = Norn.access(commerce, {
   id: "trading",
   roles: ["clerk"],
-  grants: { approver: [approveOrder], finance: [settleOrder] },
+  grants: { approver: [approveOrder] },
   reveal: { finance: ["commerce.margin"] },
   abac: {
     makerChecker: [{ action: approveOrder, requesterField: "requested_by" }],

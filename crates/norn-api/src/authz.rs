@@ -109,6 +109,15 @@ pub trait Authorizer: Send + Sync {
             reason: codes::AUTHZ_DENIED.into(),
         })
     }
+    fn refuses_caller(&self, _request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        false
+    }
+    fn hides_target(&self, _request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        false
+    }
+    fn conceals_ids(&self, _object_type: &str) -> bool {
+        false
+    }
     fn action_read(
         &self,
         _request: &norn_kernel::ActionReadAuthzRequest<'_>,
@@ -140,6 +149,10 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
+    fn authority_failure(&self) -> Option<String> {
+        None
+    }
+
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         Ok(())
     }
@@ -149,6 +162,10 @@ pub trait Authorizer: Send + Sync {
     }
 
     fn declassify(&self, _actor: &str, _marking_id: &str) -> bool {
+        false
+    }
+
+    fn audits(&self, _actor: &str) -> bool {
         false
     }
 
@@ -217,6 +234,15 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
         request: &norn_kernel::ActionAuthzRequest<'_>,
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.0.action(request)
+    }
+    fn refuses_caller(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.0.refuses_caller(request)
+    }
+    fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.0.hides_target(request)
+    }
+    fn conceals_ids(&self, object_type: &norn_ir::ObjectTypeName) -> bool {
+        self.0.conceals_ids(object_type.as_str())
     }
     fn authorize_read(
         &self,

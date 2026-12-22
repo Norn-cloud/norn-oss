@@ -1,8 +1,9 @@
 import { readDocument, member } from "../src/lib/exact.ts"
 import { memberDuties, sessionBinding } from "./studio-schema.ts"
+import { timestamp } from "./work-items.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
+type Scope = { org: string; env: string; user: string; role: string; accessMode?: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -87,10 +88,12 @@ async function sessionData(send: Transport, path: string, write = false, token =
 }
 
 export async function accountProfile(send: Transport) {
-  const { user, organization, operations, sessionPin } = await sessionData(send, "/api/me")
+  const { user, organization, operations, sessionPin, environmentId, accessMode } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
+    environment: typeof environmentId === "string" ? environmentId : "",
+    accessMode: typeof accessMode === "string" ? accessMode : "",
     name, email: text(user.email), org: organization ? text(organization.name) : "",
     pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
@@ -99,6 +102,10 @@ export async function accountProfile(send: Transport) {
 export async function memberships(send: Transport, pin: string) {
   if (!pin) throw Error("Missing session")
   const { workspaces } = await sessionData(send, "/api/workspaces")
+  return legacyMemberships(send, pin, workspaces)
+}
+
+export async function legacyMemberships(send: Transport, pin: string, workspaces: unknown) {
   if (!Array.isArray(workspaces) || (await accountProfile(send)).pin !== pin) throw Error("Session changed")
   const seen = new Set<string>()
   const active = JSON.parse(pin)[1]
@@ -111,13 +118,17 @@ export async function memberships(send: Transport, pin: string) {
   })
 }
 
+export async function signOut(send: Transport, token = "") {
+  const result = await sessionData(send, "/api/auth/sign-out", true, token)
+  if (result.success !== true) throw Error("Sign out unconfirmed")
+}
+
 export async function changeSession(send: Transport, pin: string, destination: string) {
   if (!pin) throw Error("Missing session")
   const [actor,,token] = JSON.parse(pin)
   if (destination === "") {
     if ((await accountProfile(send)).pin !== pin) throw Error("Session changed")
-    const result = await sessionData(send, "/api/auth/sign-out", true, token)
-    if (result.success !== true) throw Error("Sign out unconfirmed")
+    await signOut(send, token)
   } else {
     const choices = await memberships(send, pin)
     if (!choices.some(w => w.id === destination && !w.active)) throw Error("Unavailable workspace")
@@ -142,19 +153,40 @@ function tile(v: unknown): Tile {
     kind: text(v.view.kind), question: v.question }
 }
 
+function figure(raw: string) {
+  const parts = /^(-?)(\d+)(\.\d+)?$/.exec(raw)
+  if (!parts) return raw
+  const [, sign, whole = "", fraction = ""] = parts
+  return (sign ? "\u2212" : "") + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + fraction
+}
+
+const unavailable: Reading = { value: "", status: "Unavailable" }
+
 function reading(raw: string): Reading {
-  const { document: doc, numbers } = readDocument<unknown>(raw, "live")
+  let answer: ReturnType<typeof readDocument<unknown>>
+  try { answer = readDocument<unknown>(raw, "live") } catch { return unavailable }
+  const { document: doc, numbers } = answer
   if (!record(doc) || !record(doc.rows) || typeof doc.lineageRef !== "string" ||
-      !["exact", "fresh", "stale", "incomplete"].includes(String(doc.freshness))) throw Error("Invalid answer")
+      !["exact", "fresh", "stale", "incomplete"].includes(String(doc.freshness))) return unavailable
+  const read = numbers.get("/nowMs") ?? ""
+  const asOf = /^[1-9]\d{11,13}$/.test(read) ? " · as of " + timestamp(new Date(Number(read)).toISOString()) : ""
+  const freshness = doc.freshness === "stale" ? "Out of date" + asOf : doc.freshness === "incomplete" ? "Incomplete" : ""
+  const qualified = (status: string) => freshness ? freshness + " · " + status : status
   const rows = Object.entries(doc.rows)
-  if (rows.length === 0) return { value: "", status: "No data" }
-  const first = rows[0]
-  if (!first || rows.length !== 1 || !record(first[1])) throw Error("Expected one bucket")
-  const [key, row] = first
+  if (rows.length === 0) return { value: "", status: freshness ? qualified("no rows returned") : "No data" }
+  if (rows.length > 1) return { value: "", status: qualified(rows.length + " groups · Number tiles show a single total") }
+  const [key, row] = rows[0]!
+  if (!record(row)) return unavailable
   if (row.suppressed === true) return { value: "", status: "Withheld" }
+  if (row.suppressed !== undefined && row.suppressed !== false) return unavailable
   const value = numbers.get("/rows/" + member(key) + "/value")
-  if (typeof row.value !== "number" || !value || (row.suppressed !== undefined && row.suppressed !== false)) throw Error("Missing value")
-  return { value, status: doc.freshness === "stale" ? "Out of date" : doc.freshness === "incomplete" ? "Incomplete" : "Current" }
+  if (typeof row.value !== "number" || !value) return { value: "", status: qualified("Not a number · Number tiles show a single total") }
+  return { value: figure(value), status: freshness }
+}
+
+function viewKind(kind: string) {
+  const words = kind.replace(/[_-]+/g," ").trim()
+  return /^[\p{L}\p{N} ]{1,40}$/u.test(words) ? words.charAt(0).toLocaleUpperCase() + words.slice(1) : ""
 }
 
 export function workspaceScope(me: unknown): Scope {
@@ -163,6 +195,7 @@ export function workspaceScope(me: unknown): Scope {
   const features = record(me.studioFeatures) ? me.studioFeatures : {}
   const assistant = features.recordAssistant === true ? features.dashboardDrafts === true ? "drafts" : "cards" : undefined
   return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+    ...(me.workspaceContext && typeof me.accessMode === "string" ? {accessMode:me.accessMode} : {}),
     ...(binding ? {revision:binding.revision} : {}), ...(features.browserTools === true ? {browserTools:true} : {}),
     ...(assistant ? {assistant} : {}) }
 }
@@ -219,20 +252,19 @@ export async function savedDashboard(send: Transport, id: string, expected: stri
     page.version = String(doc.version)
     const tiles = doc.payload.tiles.map(tile).sort((a, b) => a.y - b.y || a.x - b.x)
     if (new Set(tiles.map(t => t.id)).size !== tiles.length) throw Error("Duplicate tile")
-    for (const t of tiles) {
-      let result: Reading = { value: "", status: "Unsupported view" }
-      if (t.kind === "number") {
-        const response = await send(host + "questions:evaluate?" + query, {
-          method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-          headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
-          body: JSON.stringify({ question: t.question }),
-        })
-        if (response.status === 401 || response.status === 409) throw Error("Session changed")
-        if (response.status === 200) result = reading(await response.text())
-        else result = { value: "", status: response.status === 403 ? "Withheld" : "Unavailable" }
-      }
-      page.tiles.push({ id: t.id, label: t.label, ...result })
-    }
+    page.tiles = await Promise.all(tiles.map(async t => {
+      if (t.kind !== "number") return { id: t.id, label: t.label, value: "",
+        status: viewKind(t.kind) ? viewKind(t.kind) + " view · Not supported here yet" : "Unsupported view" }
+      const response = await send(host + "questions:evaluate?" + query, {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
+        body: JSON.stringify({ question: t.question }),
+      })
+      if (response.status === 401 || response.status === 409) throw Error("Session changed")
+      const result = response.status === 200 ? reading(await response.text())
+        : { value: "", status: response.status === 403 ? "Withheld" : "Unavailable" }
+      return { id: t.id, label: t.label, ...result }
+    }))
   }
   await confirm()
   return [page]

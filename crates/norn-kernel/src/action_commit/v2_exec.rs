@@ -24,6 +24,8 @@ use super::types::{
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
 
+#[path = "v2_authority.rs"]
+mod authority;
 #[path = "v2_confidential.rs"]
 mod confidential;
 #[path = "v2_effects.rs"]
@@ -53,12 +55,23 @@ mod transitions;
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
+#[path = "v2_saved_input.rs"]
+mod saved_input;
+
+#[path = "v2_saved_record.rs"]
+mod saved_record;
+
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
 pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
 pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+pub use saved_input::{
+    FilledFields, SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources,
+    saved_call_protections,
+};
+pub use saved_record::SavedRecord;
 use transitions::{authorized, transitions};
 use values::{decode, runtime};
 
@@ -270,6 +283,11 @@ where
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
     let decl = &ext.action;
+    if decl.contract.preflight_only && capture.is_none() {
+        return Err(denied(
+            "this action is preflight-only and cannot commit".to_owned(),
+        ));
+    }
     if decl.review.is_some() && review.is_none() {
         return Err(invalid("review"));
     }
@@ -280,7 +298,7 @@ where
         call,
         &decl.input_schema,
         &mut inputs,
-        decl.decision_basis.is_some(),
+        (decl.decision_basis.is_some(), decl.authority.is_some()),
     )?;
     let written_props: BTreeSet<(&str, &PropertyId)> = decl
         .writes
@@ -296,6 +314,7 @@ where
     if has_series && decl.decision_basis.is_some() {
         return Err(invalid("decisionBasis"));
     }
+    authority::validate(decl, has_series)?;
     let gate = Gate::new(call, authorizer, decl);
     let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
@@ -336,18 +355,22 @@ where
     };
     let max_attempts = if has_series {
         super::series::MAX_NAMING_SERIES_RETRIES
+    } else if decl.authority.is_some() {
+        2
     } else {
         1
     };
     for _attempt in 0..max_attempts {
-        if let Some(outcome) = commit_v2_attempt(
+        let attempt = commit_v2_attempt(
             host,
             catalog,
             call,
             authorizer,
             &ctx,
             capture.as_deref_mut(),
-        )? {
+        )
+        .map_err(|error| authority::ended(&*host, decl, call, &record_key, error))?;
+        if let Some(outcome) = attempt {
             return Ok(outcome);
         }
     }
@@ -519,9 +542,19 @@ where
     let recorded = if let Some(recorded) = preloaded_record {
         recorded
     } else {
+        if trigger_row.mode == BindingMode::Produce {
+            gate.admit_creator(&trigger_row.key)?;
+        }
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+            gate.admit_created(&bound)?;
             authorize(&record).map_err(denied)?;
+            authority::still_holds(
+                &*host,
+                (decl, guards),
+                (&bound, inputs, today),
+                (policy, labels, clearance),
+            )?;
             return Ok(Some(confidential::project_replay(
                 &*host,
                 record_key,
@@ -534,6 +567,7 @@ where
         }
         recorded
     };
+    gate.unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
@@ -1097,6 +1131,7 @@ where
             ),
             &error,
         )? {
+            super::series::V2CommitRetry::Replayed(_) if decl.authority.is_some() => Ok(None),
             super::series::V2CommitRetry::Replayed(record) => {
                 Ok(Some(confidential::project_replay(
                     &*host,

@@ -45,6 +45,7 @@ pub mod object_types;
 pub mod obligations;
 pub mod parameter;
 pub mod partition_analysis;
+pub mod policy_targets;
 pub mod posting;
 pub mod principal_inputs;
 pub mod property_codec;
@@ -123,6 +124,7 @@ pub use metric_interchange::{
 };
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
+pub use policy_targets::built_in_read_targets;
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,

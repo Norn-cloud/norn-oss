@@ -154,6 +154,21 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return {
       impact:{
         binding:hash([session.pin,session.accountRevision,session.amr,session.organization?.role,asEditor(authority,session)]),
+        visibleCount:async (project,type)=>{
+          const roles=assignedRoles(project,session.user.id)
+          const domain=project.domains?.find(d=>d.objects.some(object=>d.namespace+"."+object.name===type))
+          if (!domain?.readerRoles?.some(role=>roles.includes(role)) || !await current()) return
+          try {
+            const response=await fetch(origin+scopedPath("/v1/objects/"+type+"?limit=1",query.toString()),{
+              method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),
+              headers:{authorization:"Bearer "+signAs(session,session.user.id,roles)},
+            })
+            if (!response.ok || !await current()) return
+            const page=await response.json()
+            if (page.objectType===type && page.quarantineCount===0 && page.total?.approximate===false &&
+                Number.isSafeInteger(page.total.count) && page.total.count>=0) return page.total.count
+          } catch { return }
+        },
         capture:async request=>{
           const actor=session.user.id
           const roles=assignedRoles(request.live.blueprint,actor)

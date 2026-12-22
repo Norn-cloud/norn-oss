@@ -7,6 +7,7 @@ import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
+import { ontologyEditor } from "./studio-domain-editor.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
 import { decisions } from "./studio-decisions.ts"
@@ -15,6 +16,7 @@ import { dutyGrid } from "./studio-duty-grid.ts"
 import { modelRoles, people, accessMatrix, inspectPerson } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
+import { declarations } from "./studio-behavior.ts"
 import { modelRules } from "./studio-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { workflowGraph } from "../exact/flow-graph.ts"
@@ -184,6 +186,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
   tool("apps","Apps",project.apps.length)
   if (!selectedObject) tool("transfer","Reuse app")
+  tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
   if (app) {
     if (!selectedObject) {
       tool("page","Page")
@@ -193,7 +196,6 @@ export function studioEditor(host: StudioHost, selection: Selection) {
         tool("views","Saved views",app.views?.length ?? 0)
       }
     }
-    if (records) tool("model","Model",app.model.fields.length)
     if (!selectedObject && app.pipeline) tool("data","Data",app.pipeline.fields.length)
     if (!selectedObject && records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)
@@ -210,8 +212,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
-  if (project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
+  if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
+  if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
+  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
     stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
@@ -222,7 +225,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
-  if (section === "releases") releases(f,ctx,host)
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
+  else if (section === "releases") releases(f,ctx,host)
+  else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store)
   else if (app && section !== "apps") {
@@ -261,7 +266,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
     const result = await f.submit(input)
     if (!result.readOnly) {
-      if (app && section!=="apps" && section!=="transfer" && section!=="releases") {
+      if (app && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
         const owner=project.objects.findIndex(object=>object.source===app.source)
         const index=project.apps.findIndex(page=>page.id===app.id)
         if (owner<0 || (!selectedObject && index<0)) throw Error("The selected object or page changed.")

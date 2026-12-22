@@ -1,0 +1,2936 @@
+{
+  "format": "norn-ui-coverage-baseline/1",
+  "producer": {
+    "cli": {
+      "version": {
+        "abi": "norn-checker-abi/2",
+        "checkerVersion": "0.2.0",
+        "crateVersion": "0.1.0",
+        "diagnosticsFormat": "norn-checker/diagnostics@1",
+        "exprProfile": "norn-core/v2",
+        "receiptFormat": "norn-checker/receipt@2"
+      },
+      "contractSha256": "sha256:9b208c7bf8fe5b94072ff6b2375fb4ef645e889406e9f7d670518ab8ef541f4b"
+    },
+    "modelSha256": "sha256:1f74160ff2642f6dbd481a90e3b8f699aee468a690e281c645023c0286aa4107"
+  },
+  "render": {
+    "engine.refusal_category": [
+      "refusal-category:conflict",
+      "refusal-category:internal",
+      "refusal-category:invalid",
+      "refusal-category:limit",
+      "refusal-category:permission",
+      "refusal-category:precondition",
+      "refusal-category:visibility"
+    ],
+    "engine.route": [
+      "route:GET /v1/guest/access",
+      "route:GET /v1/guest/audit",
+      "route:GET /v1/labels",
+      "route:POST /v1/cell/definitions:apply",
+      "route:POST /v1/cell/definitions:plan",
+      "route:POST /v1/cell:provision",
+      "route:POST /v1/guest/evidence",
+      "route:POST /v1/guest/grants",
+      "route:POST /v1/guest/proposals",
+      "route:POST /v1/guest/proposals:preflight",
+      "route:POST /v1/guest/proposals:publish",
+      "route:POST /v1/guest/proposals:review",
+      "route:POST /v1/mcp",
+      "route:POST /v1/views/{viewId}/decision",
+      "route:POST /v1/views/{viewId}/lookup"
+    ],
+    "ir.ActionCommandOperation": [
+      "ir:ActionCommandOperation/cancel",
+      "ir:ActionCommandOperation/create",
+      "ir:ActionCommandOperation/submit",
+      "ir:ActionCommandOperation/update"
+    ],
+    "ir.ActionEffectProgram.kind": [
+      "ir:ActionEffectProgram.kind/fire_transition",
+      "ir:ActionEffectProgram.kind/mutate_parent_with_rows",
+      "ir:ActionEffectProgram.kind/upsert_input_object"
+    ],
+    "ir.ActionQuantityOperation.kind": [
+      "ir:ActionQuantityOperation.kind/post",
+      "ir:ActionQuantityOperation.kind/post_reservation",
+      "ir:ActionQuantityOperation.kind/reserve"
+    ],
+    "ir.AdditivityAxis": [
+      "ir:AdditivityAxis/time"
+    ],
+    "ir.AggregateFn": [
+      "ir:AggregateFn/count",
+      "ir:AggregateFn/count_distinct",
+      "ir:AggregateFn/max",
+      "ir:AggregateFn/min",
+      "ir:AggregateFn/sum"
+    ],
+    "ir.AggregateFunction.kind": [
+      "ir:AggregateFunction.kind/count",
+      "ir:AggregateFunction.kind/sum"
+    ],
+    "ir.ApiKeyFormat.kind": [
+      "ir:ApiKeyFormat.kind/pair",
+      "ir:ApiKeyFormat.kind/raw"
+    ],
+    "ir.ApiKeyPlacement": [
+      "ir:ApiKeyPlacement/header",
+      "ir:ApiKeyPlacement/query"
+    ],
+    "ir.ArtifactKind": [
+      "ir:ArtifactKind/action",
+      "ir:ArtifactKind/business_pack",
+      "ir:ArtifactKind/connector",
+      "ir:ArtifactKind/customization",
+      "ir:ArtifactKind/defined_concept",
+      "ir:ArtifactKind/derived",
+      "ir:ArtifactKind/entity",
+      "ir:ArtifactKind/labels",
+      "ir:ArtifactKind/law",
+      "ir:ArtifactKind/mapping",
+      "ir:ArtifactKind/model",
+      "ir:ArtifactKind/policy",
+      "ir:ArtifactKind/relation",
+      "ir:ArtifactKind/rule",
+      "ir:ArtifactKind/setting",
+      "ir:ArtifactKind/source_schema",
+      "ir:ArtifactKind/widget"
+    ],
+    "ir.ArtifactLifecycle": [
+      "ir:ArtifactLifecycle/active",
+      "ir:ArtifactLifecycle/approved",
+      "ir:ArtifactLifecycle/deprecated",
+      "ir:ArtifactLifecycle/draft",
+      "ir:ArtifactLifecycle/proposed",
+      "ir:ArtifactLifecycle/rejected",
+      "ir:ArtifactLifecycle/superseded"
+    ],
+    "ir.AuthorityKind": [
+      "ir:AuthorityKind/actor",
+      "ir:AuthorityKind/service"
+    ],
+    "ir.BinOp": [
+      "ir:BinOp/add",
+      "ir:BinOp/and",
+      "ir:BinOp/eq",
+      "ir:BinOp/ge",
+      "ir:BinOp/gt",
+      "ir:BinOp/le",
+      "ir:BinOp/lt",
+      "ir:BinOp/max",
+      "ir:BinOp/min",
+      "ir:BinOp/mul",
+      "ir:BinOp/ne",
+      "ir:BinOp/nearest-quotients",
+      "ir:BinOp/or",
+      "ir:BinOp/sub",
+      "ir:BinOp/try-mul"
+    ],
+    "ir.CalcExpr.kind": [
+      "ir:CalcExpr.kind/effectful_ts",
+      "ir:CalcExpr.kind/field_projection",
+      "ir:CalcExpr.kind/relational"
+    ],
+    "ir.CompareOp": [
+      "ir:CompareOp/eq",
+      "ir:CompareOp/ge",
+      "ir:CompareOp/gt",
+      "ir:CompareOp/le",
+      "ir:CompareOp/lt",
+      "ir:CompareOp/ne"
+    ],
+    "ir.CompositionPackKind": [
+      "ir:CompositionPackKind/composition"
+    ],
+    "ir.ConceptRole": [
+      "ir:ConceptRole/happening",
+      "ir:ConceptRole/thing"
+    ],
+    "ir.ConnectorAuth.kind": [
+      "ir:ConnectorAuth.kind/api_key",
+      "ir:ConnectorAuth.kind/none",
+      "ir:ConnectorAuth.kind/oauth2"
+    ],
+    "ir.ConnectorConflictCategory": [
+      "ir:ConnectorConflictCategory/duplicate",
+      "ir:ConnectorConflictCategory/unique",
+      "ir:ConnectorConflictCategory/version"
+    ],
+    "ir.ConnectorLookupValue": [
+      "ir:ConnectorLookupValue/action_id",
+      "ir:ConnectorLookupValue/document_type",
+      "ir:ConnectorLookupValue/idempotency_key",
+      "ir:ConnectorLookupValue/operation",
+      "ir:ConnectorLookupValue/parent_field",
+      "ir:ConnectorLookupValue/parent_type",
+      "ir:ConnectorLookupValue/target_name"
+    ],
+    "ir.ConnectorMapping.kind": [
+      "ir:ConnectorMapping.kind/external_id",
+      "ir:ConnectorMapping.kind/field"
+    ],
+    "ir.ConnectorPageMode": [
+      "ir:ConnectorPageMode/offset",
+      "ir:ConnectorPageMode/page"
+    ],
+    "ir.ConnectorResource.kind": [
+      "ir:ConnectorResource.kind/csv_import",
+      "ir:ConnectorResource.kind/cursor",
+      "ir:ConnectorResource.kind/delta",
+      "ir:ConnectorResource.kind/paginated",
+      "ir:ConnectorResource.kind/webhook"
+    ],
+    "ir.ConstraintClass": [
+      "ir:ConstraintClass/integrity",
+      "ir:ConstraintClass/quality"
+    ],
+    "ir.ConstraintKind": [
+      "ir:ConstraintKind/check",
+      "ir:ConstraintKind/foreign_key",
+      "ir:ConstraintKind/logical_reference",
+      "ir:ConstraintKind/parent_child",
+      "ir:ConstraintKind/primary_key",
+      "ir:ConstraintKind/unique"
+    ],
+    "ir.ConsumptionMode": [
+      "ir:ConsumptionMode/affine",
+      "ir:ConsumptionMode/linear",
+      "ir:ConsumptionMode/unrestricted"
+    ],
+    "ir.ContractRule.kind": [
+      "ir:ContractRule.kind/finite",
+      "ir:ContractRule.kind/notNull",
+      "ir:ContractRule.kind/oneOf",
+      "ir:ContractRule.kind/range"
+    ],
+    "ir.CorrespondenceRelation": [
+      "ir:CorrespondenceRelation/derived",
+      "ir:CorrespondenceRelation/equivalent",
+      "ir:CorrespondenceRelation/subsumed_by",
+      "ir:CorrespondenceRelation/subsumes"
+    ],
+    "ir.CountPrecision": [
+      "ir:CountPrecision/approximate",
+      "ir:CountPrecision/exact"
+    ],
+    "ir.CsvDelimiter": [
+      "ir:CsvDelimiter/\t",
+      "ir:CsvDelimiter/,",
+      "ir:CsvDelimiter/;"
+    ],
+    "ir.CustomizationApprovalState": [
+      "ir:CustomizationApprovalState/active",
+      "ir:CustomizationApprovalState/approved",
+      "ir:CustomizationApprovalState/draft",
+      "ir:CustomizationApprovalState/proposed",
+      "ir:CustomizationApprovalState/rejected"
+    ],
+    "ir.CustomizationOverlayKind": [
+      "ir:CustomizationOverlayKind/connector",
+      "ir:CustomizationOverlayKind/field",
+      "ir:CustomizationOverlayKind/pack",
+      "ir:CustomizationOverlayKind/policy",
+      "ir:CustomizationOverlayKind/rule",
+      "ir:CustomizationOverlayKind/validation",
+      "ir:CustomizationOverlayKind/widget"
+    ],
+    "ir.CustomizationOverlayOp.op": [
+      "ir:CustomizationOverlayOp.op/add_field",
+      "ir:CustomizationOverlayOp.op/add_validation",
+      "ir:CustomizationOverlayOp.op/add_widget_binding",
+      "ir:CustomizationOverlayOp.op/custom_hook",
+      "ir:CustomizationOverlayOp.op/remove_field",
+      "ir:CustomizationOverlayOp.op/update_field",
+      "ir:CustomizationOverlayOp.op/update_validation"
+    ],
+    "ir.CustomizationRequester": [
+      "ir:CustomizationRequester/agent",
+      "ir:CustomizationRequester/user"
+    ],
+    "ir.CustomizationTargetKind": [
+      "ir:CustomizationTargetKind/action",
+      "ir:CustomizationTargetKind/business_pack",
+      "ir:CustomizationTargetKind/connector",
+      "ir:CustomizationTargetKind/customization",
+      "ir:CustomizationTargetKind/entity",
+      "ir:CustomizationTargetKind/policy",
+      "ir:CustomizationTargetKind/relation",
+      "ir:CustomizationTargetKind/rule",
+      "ir:CustomizationTargetKind/widget"
+    ],
+    "ir.DatasetKind": [
+      "ir:DatasetKind/child_document",
+      "ir:DatasetKind/document",
+      "ir:DatasetKind/file",
+      "ir:DatasetKind/sheet",
+      "ir:DatasetKind/stream",
+      "ir:DatasetKind/table",
+      "ir:DatasetKind/view"
+    ],
+    "ir.DateOverflowMode": [
+      "ir:DateOverflowMode/clamp",
+      "ir:DateOverflowMode/reject"
+    ],
+    "ir.DeadLetterRoute": [
+      "ir:DeadLetterRoute/ledger",
+      "ir:DeadLetterRoute/queue"
+    ],
+    "ir.DedupeKeep": [
+      "ir:DedupeKeep/first",
+      "ir:DedupeKeep/last"
+    ],
+    "ir.DerivationBound.kind": [
+      "ir:DerivationBound.kind/bounded",
+      "ir:DerivationBound.kind/non_negative"
+    ],
+    "ir.Dialect": [
+      "ir:Dialect/ANSI_SQL",
+      "ir:Dialect/DATABRICKS",
+      "ir:Dialect/MAQL",
+      "ir:Dialect/MDX",
+      "ir:Dialect/SNOWFLAKE",
+      "ir:Dialect/TABLEAU"
+    ],
+    "ir.EntitlementConditionMap.kind": [
+      "ir:EntitlementConditionMap.kind/linkedRecord",
+      "ir:EntitlementConditionMap.kind/none",
+      "ir:EntitlementConditionMap.kind/ownerOnly"
+    ],
+    "ir.EntitlementCoverageStatus": [
+      "ir:EntitlementCoverageStatus/exact",
+      "ir:EntitlementCoverageStatus/missing",
+      "ir:EntitlementCoverageStatus/narrowed"
+    ],
+    "ir.EntitlementGranteeKind": [
+      "ir:EntitlementGranteeKind/group",
+      "ir:EntitlementGranteeKind/principal",
+      "ir:EntitlementGranteeKind/role"
+    ],
+    "ir.EntitlementJoinCardinality": [
+      "ir:EntitlementJoinCardinality/atMostOne",
+      "ir:EntitlementJoinCardinality/many"
+    ],
+    "ir.EntitlementJoinMode": [
+      "ir:EntitlementJoinMode/anti",
+      "ir:EntitlementJoinMode/inner"
+    ],
+    "ir.EntitlementMatchKind.kind": [
+      "ir:EntitlementMatchKind.kind/linkedRecord",
+      "ir:EntitlementMatchKind.kind/none",
+      "ir:EntitlementMatchKind.kind/ownerOnly"
+    ],
+    "ir.EntitlementStatus": [
+      "ir:EntitlementStatus/enforced",
+      "ir:EntitlementStatus/shadow"
+    ],
+    "ir.EntityAuthorityDomain": [
+      "ir:EntityAuthorityDomain/accounting",
+      "ir:EntityAuthorityDomain/compliance",
+      "ir:EntityAuthorityDomain/inventory",
+      "ir:EntityAuthorityDomain/settlement",
+      "ir:EntityAuthorityDomain/tax"
+    ],
+    "ir.EntityFieldV1.type": [
+      "ir:EntityFieldV1.type/array",
+      "ir:EntityFieldV1.type/boolean",
+      "ir:EntityFieldV1.type/enum",
+      "ir:EntityFieldV1.type/integer",
+      "ir:EntityFieldV1.type/number",
+      "ir:EntityFieldV1.type/object",
+      "ir:EntityFieldV1.type/string",
+      "ir:EntityFieldV1.type/text"
+    ],
+    "ir.EntityMutationAuthority.kind": [
+      "ir:EntityMutationAuthority.kind/domain_engine",
+      "ir:EntityMutationAuthority.kind/generic_action"
+    ],
+    "ir.ExecutableBoundary": [
+      "ir:ExecutableBoundary/capability_rpc",
+      "ir:ExecutableBoundary/trusted_rust"
+    ],
+    "ir.ExhaustedResource": [
+      "ir:ExhaustedResource/cpu",
+      "ir:ExhaustedResource/memory",
+      "ir:ExhaustedResource/output",
+      "ir:ExhaustedResource/wall"
+    ],
+    "ir.ExternalSubjectKind": [
+      "ir:ExternalSubjectKind/group",
+      "ir:ExternalSubjectKind/principal"
+    ],
+    "ir.FilterOperator": [
+      "ir:FilterOperator/eq",
+      "ir:FilterOperator/ge",
+      "ir:FilterOperator/gt",
+      "ir:FilterOperator/le",
+      "ir:FilterOperator/lt",
+      "ir:FilterOperator/ne"
+    ],
+    "ir.FoldOrderKind": [
+      "ir:FoldOrderKind/integer",
+      "ir:FoldOrderKind/string"
+    ],
+    "ir.FreshnessMode": [
+      "ir:FreshnessMode/append_only",
+      "ir:FreshnessMode/destination_cas",
+      "ir:FreshnessMode/relevant_state"
+    ],
+    "ir.FreshnessPolicy.kind": [
+      "ir:FreshnessPolicy.kind/as_of",
+      "ir:FreshnessPolicy.kind/delayed",
+      "ir:FreshnessPolicy.kind/live"
+    ],
+    "ir.GapReason": [
+      "ir:GapReason/defaulted",
+      "ir:GapReason/deferred",
+      "ir:GapReason/derived_elsewhere",
+      "ir:GapReason/not_in_source"
+    ],
+    "ir.GenericActionSelector.kind": [
+      "ir:GenericActionSelector.kind/allAdmittedActions"
+    ],
+    "ir.GenericTargetSelector.kind": [
+      "ir:GenericTargetSelector.kind/allAdmittedObjectTypes"
+    ],
+    "ir.GlossaryMode.kind": [
+      "ir:GlossaryMode.kind/do_not_translate",
+      "ir:GlossaryMode.kind/fixed"
+    ],
+    "ir.HitPolicyV3": [
+      "ir:HitPolicyV3/collect",
+      "ir:HitPolicyV3/first",
+      "ir:HitPolicyV3/unique"
+    ],
+    "ir.HttpMethod": [
+      "ir:HttpMethod/DELETE",
+      "ir:HttpMethod/GET",
+      "ir:HttpMethod/POST",
+      "ir:HttpMethod/PUT"
+    ],
+    "ir.IncrementalHint": [
+      "ir:IncrementalHint/ledger_delta",
+      "ir:IncrementalHint/recompute"
+    ],
+    "ir.InterpretationRole": [
+      "ir:InterpretationRole/law_interpretation"
+    ],
+    "ir.IrVersion01": [
+      "ir:IrVersion01/0.1"
+    ],
+    "ir.JdmExecutionMode": [
+      "ir:JdmExecutionMode/loop",
+      "ir:JdmExecutionMode/single"
+    ],
+    "ir.JdmHitPolicy": [
+      "ir:JdmHitPolicy/collect",
+      "ir:JdmHitPolicy/first",
+      "ir:JdmHitPolicy/unique"
+    ],
+    "ir.JdmNode.type": [
+      "ir:JdmNode.type/customNode",
+      "ir:JdmNode.type/decisionNode",
+      "ir:JdmNode.type/decisionTableNode",
+      "ir:JdmNode.type/expressionNode",
+      "ir:JdmNode.type/functionNode",
+      "ir:JdmNode.type/inputNode",
+      "ir:JdmNode.type/outputNode",
+      "ir:JdmNode.type/switchNode"
+    ],
+    "ir.JoinKind": [
+      "ir:JoinKind/inner",
+      "ir:JoinKind/left"
+    ],
+    "ir.LabelReview": [
+      "ir:LabelReview/needs_review",
+      "ir:LabelReview/reviewed"
+    ],
+    "ir.LabelTarget.kind": [
+      "ir:LabelTarget.kind/action",
+      "ir:LabelTarget.kind/enumValue",
+      "ir:LabelTarget.kind/law",
+      "ir:LabelTarget.kind/objectType",
+      "ir:LabelTarget.kind/page",
+      "ir:LabelTarget.kind/property",
+      "ir:LabelTarget.kind/refusal",
+      "ir:LabelTarget.kind/rule",
+      "ir:LabelTarget.kind/uiString"
+    ],
+    "ir.LawEffectiveAt.kind": [
+      "ir:LawEffectiveAt.kind/property"
+    ],
+    "ir.LawModality.kind": [
+      "ir:LawModality.kind/always",
+      "ir:LawModality.kind/eventually",
+      "ir:LawModality.kind/never",
+      "ir:LawModality.kind/until"
+    ],
+    "ir.LawResponse.kind": [
+      "ir:LawResponse.kind/action",
+      "ir:LawResponse.kind/invariant",
+      "ir:LawResponse.kind/predicate",
+      "ir:LawResponse.kind/transition",
+      "ir:LawResponse.kind/translation_preserves"
+    ],
+    "ir.LawRoot.kind": [
+      "ir:LawRoot.kind/app",
+      "ir:LawRoot.kind/cell",
+      "ir:LawRoot.kind/company",
+      "ir:LawRoot.kind/entity",
+      "ir:LawRoot.kind/pack"
+    ],
+    "ir.LawSeverity": [
+      "ir:LawSeverity/error",
+      "ir:LawSeverity/warning"
+    ],
+    "ir.LawTiming.kind": [
+      "ir:LawTiming.kind/before_deadline",
+      "ir:LawTiming.kind/within"
+    ],
+    "ir.LedgerFundingPolicy": [
+      "ir:LedgerFundingPolicy/gross",
+      "ir:LedgerFundingPolicy/net"
+    ],
+    "ir.LifecycleOutcome": [
+      "ir:LifecycleOutcome/breached_visible",
+      "ir:LifecycleOutcome/cancelled",
+      "ir:LifecycleOutcome/compensated",
+      "ir:LifecycleOutcome/completed",
+      "ir:LifecycleOutcome/resting"
+    ],
+    "ir.LineageKind": [
+      "ir:LineageKind/config",
+      "ir:LineageKind/query",
+      "ir:LineageKind/view"
+    ],
+    "ir.ListQuery.kind": [
+      "ir:ListQuery.kind/at",
+      "ir:ListQuery.kind/distinct-count",
+      "ir:ListQuery.kind/has-key",
+      "ir:ListQuery.kind/lookup"
+    ],
+    "ir.Literal.kind": [
+      "ir:Literal.kind/bool",
+      "ir:Literal.kind/date",
+      "ir:Literal.kind/decimal",
+      "ir:Literal.kind/enum",
+      "ir:Literal.kind/int",
+      "ir:Literal.kind/none",
+      "ir:Literal.kind/text"
+    ],
+    "ir.MappingRelation": [
+      "ir:MappingRelation/broad_match",
+      "ir:MappingRelation/close_match",
+      "ir:MappingRelation/exact_match",
+      "ir:MappingRelation/narrow_match",
+      "ir:MappingRelation/related_match"
+    ],
+    "ir.MarkingSeverity": [
+      "ir:MarkingSeverity/critical",
+      "ir:MarkingSeverity/high",
+      "ir:MarkingSeverity/low",
+      "ir:MarkingSeverity/moderate"
+    ],
+    "ir.MaskPolicy.kind": [
+      "ir:MaskPolicy.kind/last-n",
+      "ir:MaskPolicy.kind/null",
+      "ir:MaskPolicy.kind/pseudonym",
+      "ir:MaskPolicy.kind/redacted",
+      "ir:MaskPolicy.kind/refuse"
+    ],
+    "ir.Member.kind": [
+      "ir:Member.kind/artifact",
+      "ir:Member.kind/law",
+      "ir:Member.kind/link",
+      "ir:Member.kind/object_map",
+      "ir:Member.kind/property",
+      "ir:Member.kind/state",
+      "ir:Member.kind/transition",
+      "ir:Member.kind/type"
+    ],
+    "ir.MetricAdditivity.kind": [
+      "ir:MetricAdditivity.kind/additive",
+      "ir:MetricAdditivity.kind/non_additive",
+      "ir:MetricAdditivity.kind/semi_additive"
+    ],
+    "ir.ModelInput.kind": [
+      "ir:ModelInput.kind/objectType"
+    ],
+    "ir.Multiplicity": [
+      "ir:Multiplicity/many",
+      "ir:Multiplicity/one"
+    ],
+    "ir.NamingGapPolicy": [
+      "ir:NamingGapPolicy/allow_gaps",
+      "ir:NamingGapPolicy/gapless_within_commit"
+    ],
+    "ir.NamingResetPolicy": [
+      "ir:NamingResetPolicy/day",
+      "ir:NamingResetPolicy/month",
+      "ir:NamingResetPolicy/never",
+      "ir:NamingResetPolicy/year"
+    ],
+    "ir.Normalization": [
+      "ir:Normalization/collapse-whitespace",
+      "ir:Normalization/lowercase",
+      "ir:Normalization/nfc",
+      "ir:Normalization/nfkc",
+      "ir:Normalization/trim",
+      "ir:Normalization/uppercase"
+    ],
+    "ir.NormalizedType": [
+      "ir:NormalizedType/binary",
+      "ir:NormalizedType/boolean",
+      "ir:NormalizedType/date",
+      "ir:NormalizedType/datetime",
+      "ir:NormalizedType/decimal",
+      "ir:NormalizedType/duration",
+      "ir:NormalizedType/integer",
+      "ir:NormalizedType/json",
+      "ir:NormalizedType/reference",
+      "ir:NormalizedType/string",
+      "ir:NormalizedType/text",
+      "ir:NormalizedType/time",
+      "ir:NormalizedType/unknown"
+    ],
+    "ir.OntologyLinkKind": [
+      "ir:OntologyLinkKind/link"
+    ],
+    "ir.OntologyPackKind": [
+      "ir:OntologyPackKind/ontology"
+    ],
+    "ir.OntologyTermKind": [
+      "ir:OntologyTermKind/action",
+      "ir:OntologyTermKind/class",
+      "ir:OntologyTermKind/concept_scheme_root",
+      "ir:OntologyTermKind/predicate",
+      "ir:OntologyTermKind/property",
+      "ir:OntologyTermKind/value_object"
+    ],
+    "ir.OntologyTermStatus": [
+      "ir:OntologyTermStatus/active",
+      "ir:OntologyTermStatus/deprecated",
+      "ir:OntologyTermStatus/superseded"
+    ],
+    "ir.Op.kind": [
+      "ir:Op.kind/add-days",
+      "ir:Op.kind/add-seconds",
+      "ir:Op.kind/agree-by",
+      "ir:Op.kind/bin",
+      "ir:Op.kind/const",
+      "ir:Op.kind/date-add-months",
+      "ir:Op.kind/days-between",
+      "ir:Op.kind/declassify",
+      "ir:Op.kind/div",
+      "ir:Op.kind/endorse",
+      "ir:Op.kind/exists",
+      "ir:Op.kind/field",
+      "ir:Op.kind/fold",
+      "ir:Op.kind/if",
+      "ir:Op.kind/intervals-overlap",
+      "ir:Op.kind/list",
+      "ir:Op.kind/list-concat",
+      "ir:Op.kind/list-query",
+      "ir:Op.kind/match",
+      "ir:Op.kind/param",
+      "ir:Op.kind/read",
+      "ir:Op.kind/read-setting",
+      "ir:Op.kind/record",
+      "ir:Op.kind/resolve-local-timestamp",
+      "ir:Op.kind/scaled-binary",
+      "ir:Op.kind/seconds-between",
+      "ir:Op.kind/starts-with",
+      "ir:Op.kind/take",
+      "ir:Op.kind/tally",
+      "ir:Op.kind/tokens",
+      "ir:Op.kind/un",
+      "ir:Op.kind/unwrap"
+    ],
+    "ir.Origin": [
+      "ir:Origin/declared",
+      "ir:Origin/inferred",
+      "ir:Origin/observed_candidate"
+    ],
+    "ir.PackArtifactKind": [
+      "ir:PackArtifactKind/action",
+      "ir:PackArtifactKind/business_pack",
+      "ir:PackArtifactKind/connector",
+      "ir:PackArtifactKind/customization",
+      "ir:PackArtifactKind/defined_concept",
+      "ir:PackArtifactKind/derived",
+      "ir:PackArtifactKind/entity",
+      "ir:PackArtifactKind/labels",
+      "ir:PackArtifactKind/law",
+      "ir:PackArtifactKind/mapping",
+      "ir:PackArtifactKind/model",
+      "ir:PackArtifactKind/policy",
+      "ir:PackArtifactKind/relation",
+      "ir:PackArtifactKind/rule",
+      "ir:PackArtifactKind/setting",
+      "ir:PackArtifactKind/source_schema",
+      "ir:PackArtifactKind/widget"
+    ],
+    "ir.Pat.kind": [
+      "ir:Pat.kind/bool",
+      "ir:Pat.kind/dec-interval",
+      "ir:Pat.kind/enum-in",
+      "ir:Pat.kind/int-range",
+      "ir:Pat.kind/none",
+      "ir:Pat.kind/some",
+      "ir:Pat.kind/text-in",
+      "ir:Pat.kind/wild"
+    ],
+    "ir.PrincipalAttributeSource.kind": [
+      "ir:PrincipalAttributeSource.kind/attribute",
+      "ir:PrincipalAttributeSource.kind/role",
+      "ir:PrincipalAttributeSource.kind/roleProfile"
+    ],
+    "ir.PrincipalAttributeType": [
+      "ir:PrincipalAttributeType/bool",
+      "ir:PrincipalAttributeType/long",
+      "ir:PrincipalAttributeType/string",
+      "ir:PrincipalAttributeType/stringSet"
+    ],
+    "ir.ProfileMethod": [
+      "ir:ProfileMethod/full_scan",
+      "ir:ProfileMethod/sample"
+    ],
+    "ir.PropertyAdditivity.kind": [
+      "ir:PropertyAdditivity.kind/additive",
+      "ir:PropertyAdditivity.kind/non_additive",
+      "ir:PropertyAdditivity.kind/ratio",
+      "ir:PropertyAdditivity.kind/semi_additive",
+      "ir:PropertyAdditivity.kind/undeclared"
+    ],
+    "ir.PropertyOrigin": [
+      "ir:PropertyOrigin/actor",
+      "ir:PropertyOrigin/caller",
+      "ir:PropertyOrigin/clock",
+      "ir:PropertyOrigin/default",
+      "ir:PropertyOrigin/derived",
+      "ir:PropertyOrigin/receipt"
+    ],
+    "ir.PropertyType.kind": [
+      "ir:PropertyType.kind/boolean",
+      "ir:PropertyType.kind/date",
+      "ir:PropertyType.kind/decimal",
+      "ir:PropertyType.kind/decimal-binding",
+      "ir:PropertyType.kind/duration",
+      "ir:PropertyType.kind/enum",
+      "ir:PropertyType.kind/integer",
+      "ir:PropertyType.kind/json-ext",
+      "ir:PropertyType.kind/record",
+      "ir:PropertyType.kind/ref",
+      "ir:PropertyType.kind/text",
+      "ir:PropertyType.kind/timestamp"
+    ],
+    "ir.ProposalActor": [
+      "ir:ProposalActor/agent",
+      "ir:ProposalActor/user"
+    ],
+    "ir.ProposalMode": [
+      "ir:ProposalMode/preview"
+    ],
+    "ir.ProvenanceSource": [
+      "ir:ProvenanceSource/agent",
+      "ir:ProvenanceSource/authoring_sdk",
+      "ir:ProvenanceSource/import",
+      "ir:ProvenanceSource/migration",
+      "ir:ProvenanceSource/system"
+    ],
+    "ir.QuantityLedgerKind": [
+      "ir:QuantityLedgerKind/quantity_ledger"
+    ],
+    "ir.Reaggregate": [
+      "ir:Reaggregate/first",
+      "ir:Reaggregate/last",
+      "ir:Reaggregate/max",
+      "ir:Reaggregate/min",
+      "ir:Reaggregate/sum"
+    ],
+    "ir.Redaction": [
+      "ir:Redaction/hashed",
+      "ir:Redaction/masked",
+      "ir:Redaction/none",
+      "ir:Redaction/withheld"
+    ],
+    "ir.RefreshPolicy": [
+      "ir:RefreshPolicy/manual",
+      "ir:RefreshPolicy/on_read"
+    ],
+    "ir.RelationCardinalityV1": [
+      "ir:RelationCardinalityV1/many_to_many",
+      "ir:RelationCardinalityV1/many_to_one",
+      "ir:RelationCardinalityV1/one_to_many",
+      "ir:RelationCardinalityV1/one_to_one"
+    ],
+    "ir.RelEndpoint": [
+      "ir:RelEndpoint/principal",
+      "ir:RelEndpoint/resource"
+    ],
+    "ir.ResidualReason": [
+      "ir:ResidualReason/canon_gap",
+      "ir:ResidualReason/non_conforming",
+      "ir:ResidualReason/system_specific"
+    ],
+    "ir.ResourceCompareOp": [
+      "ir:ResourceCompareOp/eq",
+      "ir:ResourceCompareOp/ge",
+      "ir:ResourceCompareOp/gt",
+      "ir:ResourceCompareOp/in",
+      "ir:ResourceCompareOp/le",
+      "ir:ResourceCompareOp/lt",
+      "ir:ResourceCompareOp/ne"
+    ],
+    "ir.ResourceStatus.state": [
+      "ir:ResourceStatus.state/active",
+      "ir:ResourceStatus.state/deprecated",
+      "ir:ResourceStatus.state/experimental"
+    ],
+    "ir.ResourceStatus2.state": [
+      "ir:ResourceStatus2.state/active",
+      "ir:ResourceStatus2.state/deprecated",
+      "ir:ResourceStatus2.state/experimental"
+    ],
+    "ir.Rounding": [
+      "ir:Rounding/floor",
+      "ir:Rounding/half_away_from_zero",
+      "ir:Rounding/half_even",
+      "ir:Rounding/refuse",
+      "ir:Rounding/toward_zero"
+    ],
+    "ir.RowComparison": [
+      "ir:RowComparison/equal",
+      "ir:RowComparison/greater",
+      "ir:RowComparison/greater-or-equal",
+      "ir:RowComparison/less",
+      "ir:RowComparison/less-or-equal",
+      "ir:RowComparison/not-equal"
+    ],
+    "ir.RuleConditionV1.op": [
+      "ir:RuleConditionV1.op/between",
+      "ir:RuleConditionV1.op/eq",
+      "ir:RuleConditionV1.op/exists",
+      "ir:RuleConditionV1.op/gt",
+      "ir:RuleConditionV1.op/gte",
+      "ir:RuleConditionV1.op/in",
+      "ir:RuleConditionV1.op/lt",
+      "ir:RuleConditionV1.op/lte",
+      "ir:RuleConditionV1.op/neq"
+    ],
+    "ir.RuleContractV2": [
+      "ir:RuleContractV2/decide",
+      "ir:RuleContractV2/sub_decision"
+    ],
+    "ir.RuleDecisionV1.kind": [
+      "ir:RuleDecisionV1.kind/decision_table",
+      "ir:RuleDecisionV1.kind/literal"
+    ],
+    "ir.RuleHitPolicyV1": [
+      "ir:RuleHitPolicyV1/first",
+      "ir:RuleHitPolicyV1/unique"
+    ],
+    "ir.RuleTrigger.on": [
+      "ir:RuleTrigger.on/created",
+      "ir:RuleTrigger.on/deleted",
+      "ir:RuleTrigger.on/modified",
+      "ir:RuleTrigger.on/observed",
+      "ir:RuleTrigger.on/transitioned"
+    ],
+    "ir.RuleValueTypeV1": [
+      "ir:RuleValueTypeV1/boolean",
+      "ir:RuleValueTypeV1/json",
+      "ir:RuleValueTypeV1/number",
+      "ir:RuleValueTypeV1/string"
+    ],
+    "ir.RuleVersionV3": [
+      "ir:RuleVersionV3/3"
+    ],
+    "ir.SafeAggregation": [
+      "ir:SafeAggregation/symmetric"
+    ],
+    "ir.ScaledOp": [
+      "ir:ScaledOp/add",
+      "ir:ScaledOp/divide",
+      "ir:ScaledOp/multiply",
+      "ir:ScaledOp/subtract"
+    ],
+    "ir.ScopeDimension": [
+      "ir:ScopeDimension/businessUnit",
+      "ir:ScopeDimension/environment",
+      "ir:ScopeDimension/org",
+      "ir:ScopeDimension/tenant",
+      "ir:ScopeDimension/workspace"
+    ],
+    "ir.SemanticAuthority": [
+      "ir:SemanticAuthority/semantic_only"
+    ],
+    "ir.SeparationOfDutiesDecl.kind": [
+      "ir:SeparationOfDutiesDecl.kind/emergencyStop",
+      "ir:SeparationOfDutiesDecl.kind/independentActor",
+      "ir:SeparationOfDutiesDecl.kind/priorApproval"
+    ],
+    "ir.SettingPayload.valueType": [
+      "ir:SettingPayload.valueType/boolean",
+      "ir:SettingPayload.valueType/json",
+      "ir:SettingPayload.valueType/number",
+      "ir:SettingPayload.valueType/text"
+    ],
+    "ir.SettingReviewState": [
+      "ir:SettingReviewState/active",
+      "ir:SettingReviewState/approved",
+      "ir:SettingReviewState/draft",
+      "ir:SettingReviewState/proposed",
+      "ir:SettingReviewState/rejected",
+      "ir:SettingReviewState/superseded"
+    ],
+    "ir.SettingValueType": [
+      "ir:SettingValueType/boolean",
+      "ir:SettingValueType/json",
+      "ir:SettingValueType/number",
+      "ir:SettingValueType/text"
+    ],
+    "ir.ShapeValueType": [
+      "ir:ShapeValueType/boolean",
+      "ir:ShapeValueType/category_ref",
+      "ir:ShapeValueType/date_time",
+      "ir:ShapeValueType/decimal",
+      "ir:ShapeValueType/external_identifier",
+      "ir:ShapeValueType/integer",
+      "ir:ShapeValueType/iri",
+      "ir:ShapeValueType/string",
+      "ir:ShapeValueType/term_ref"
+    ],
+    "ir.SliceKey": [
+      "ir:SliceKey/triggerAfter",
+      "ir:SliceKey/triggerBefore",
+      "ir:SliceKey/triggerChanges",
+      "ir:SliceKey/triggerObject"
+    ],
+    "ir.SliceReadPolicy": [
+      "ir:SliceReadPolicy/action_governed",
+      "ir:SliceReadPolicy/explicit_grant"
+    ],
+    "ir.SortDirection": [
+      "ir:SortDirection/asc",
+      "ir:SortDirection/desc"
+    ],
+    "ir.SourceImportMode": [
+      "ir:SourceImportMode/import",
+      "ir:SourceImportMode/map_only",
+      "ir:SourceImportMode/study_only"
+    ],
+    "ir.SourceRedistribution": [
+      "ir:SourceRedistribution/reference_only",
+      "ir:SourceRedistribution/vendored"
+    ],
+    "ir.SubjectScope": [
+      "ir:SubjectScope/resource"
+    ],
+    "ir.TallyMeasure.kind": [
+      "ir:TallyMeasure.kind/count",
+      "ir:TallyMeasure.kind/sum-compare"
+    ],
+    "ir.TemporalScopeMode": [
+      "ir:TemporalScopeMode/as_of_param",
+      "ir:TemporalScopeMode/current"
+    ],
+    "ir.TextFormat": [
+      "ir:TextFormat/email",
+      "ir:TextFormat/uri",
+      "ir:TextFormat/uuid"
+    ],
+    "ir.TimeGrain": [
+      "ir:TimeGrain/day",
+      "ir:TimeGrain/month",
+      "ir:TimeGrain/quarter",
+      "ir:TimeGrain/week",
+      "ir:TimeGrain/year"
+    ],
+    "ir.TimezonePolicy": [
+      "ir:TimezonePolicy/offset",
+      "ir:TimezonePolicy/utc"
+    ],
+    "ir.TransitionMode": [
+      "ir:TransitionMode/fact",
+      "ir:TransitionMode/request"
+    ],
+    "ir.TransitionTrigger.kind": [
+      "ir:TransitionTrigger.kind/event",
+      "ir:TransitionTrigger.kind/timer"
+    ],
+    "ir.TrustLevel": [
+      "ir:TrustLevel/contract_checked",
+      "ir:TrustLevel/native",
+      "ir:TrustLevel/opaque",
+      "ir:TrustLevel/proven"
+    ],
+    "ir.UiSemanticAnchor.kind": [
+      "ir:UiSemanticAnchor.kind/action_trigger",
+      "ir:UiSemanticAnchor.kind/approval_gate",
+      "ir:UiSemanticAnchor.kind/interval_view",
+      "ir:UiSemanticAnchor.kind/lifecycle_badge",
+      "ir:UiSemanticAnchor.kind/measure_display",
+      "ir:UiSemanticAnchor.kind/provenance_trigger"
+    ],
+    "ir.UnitSystem": [
+      "ir:UnitSystem/qudt",
+      "ir:UnitSystem/ucum"
+    ],
+    "ir.UnknownPolicy": [
+      "ir:UnknownPolicy/refuse",
+      "ir:UnknownPolicy/require_approval"
+    ],
+    "ir.UnOp": [
+      "ir:UnOp/abs",
+      "ir:UnOp/is-some",
+      "ir:UnOp/len",
+      "ir:UnOp/neg",
+      "ir:UnOp/not",
+      "ir:UnOp/trim"
+    ],
+    "ir.UpsertWriteMode.kind": [
+      "ir:UpsertWriteMode.kind/create_only",
+      "ir:UpsertWriteMode.kind/draft_only",
+      "ir:UpsertWriteMode.kind/update_only",
+      "ir:UpsertWriteMode.kind/upsert"
+    ],
+    "ir.Vendor": [
+      "ir:Vendor/COMMON",
+      "ir:Vendor/DATABRICKS",
+      "ir:Vendor/DBT",
+      "ir:Vendor/GOODDATA",
+      "ir:Vendor/SALESFORCE",
+      "ir:Vendor/SNOWFLAKE"
+    ],
+    "ir.ViewInputKind": [
+      "ir:ViewInputKind/derived",
+      "ir:ViewInputKind/entity",
+      "ir:ViewInputKind/relation"
+    ],
+    "ir.ViewMaintenance": [
+      "ir:ViewMaintenance/incremental",
+      "ir:ViewMaintenance/materialized",
+      "ir:ViewMaintenance/recompute_on_read"
+    ],
+    "ir.ViewNode.op": [
+      "ir:ViewNode.op/aggregate",
+      "ir:ViewNode.op/dedupe",
+      "ir:ViewNode.op/filter",
+      "ir:ViewNode.op/join",
+      "ir:ViewNode.op/project",
+      "ir:ViewNode.op/scan",
+      "ir:ViewNode.op/union",
+      "ir:ViewNode.op/window"
+    ],
+    "ir.WidgetActionLocation": [
+      "ir:WidgetActionLocation/detail",
+      "ir:WidgetActionLocation/form_footer",
+      "ir:WidgetActionLocation/row",
+      "ir:WidgetActionLocation/selection",
+      "ir:WidgetActionLocation/toolbar"
+    ],
+    "ir.WidgetActionSeverity": [
+      "ir:WidgetActionSeverity/confirm",
+      "ir:WidgetActionSeverity/destructive",
+      "ir:WidgetActionSeverity/irreversible",
+      "ir:WidgetActionSeverity/safe"
+    ],
+    "ir.WidgetCallOutcome": [
+      "ir:WidgetCallOutcome/accepted",
+      "ir:WidgetCallOutcome/answer_moved",
+      "ir:WidgetCallOutcome/cancelled",
+      "ir:WidgetCallOutcome/network_failure",
+      "ir:WidgetCallOutcome/not_served",
+      "ir:WidgetCallOutcome/pending_approval",
+      "ir:WidgetCallOutcome/refused",
+      "ir:WidgetCallOutcome/stale",
+      "ir:WidgetCallOutcome/subscription_refused",
+      "ir:WidgetCallOutcome/timeout"
+    ],
+    "ir.WidgetComponent.kind": [
+      "ir:WidgetComponent.kind/action",
+      "ir:WidgetComponent.kind/catalog",
+      "ir:WidgetComponent.kind/child_grid",
+      "ir:WidgetComponent.kind/composition",
+      "ir:WidgetComponent.kind/control",
+      "ir:WidgetComponent.kind/detail",
+      "ir:WidgetComponent.kind/dialog",
+      "ir:WidgetComponent.kind/field",
+      "ir:WidgetComponent.kind/form",
+      "ir:WidgetComponent.kind/list",
+      "ir:WidgetComponent.kind/navigation",
+      "ir:WidgetComponent.kind/section"
+    ],
+    "ir.WidgetConfirmationStrength": [
+      "ir:WidgetConfirmationStrength/click",
+      "ir:WidgetConfirmationStrength/none",
+      "ir:WidgetConfirmationStrength/typed"
+    ],
+    "ir.WidgetConflictBehavior": [
+      "ir:WidgetConflictBehavior/reject_and_retain_draft"
+    ],
+    "ir.WidgetControlInput": [
+      "ir:WidgetControlInput/choice",
+      "ir:WidgetControlInput/text",
+      "ir:WidgetControlInput/trigger"
+    ],
+    "ir.WidgetDataQuery.kind": [
+      "ir:WidgetDataQuery.kind/link_traversal",
+      "ir:WidgetDataQuery.kind/object_detail",
+      "ir:WidgetDataQuery.kind/object_list",
+      "ir:WidgetDataQuery.kind/object_runtime_detail"
+    ],
+    "ir.WidgetDensity": [
+      "ir:WidgetDensity/focus",
+      "ir:WidgetDensity/read",
+      "ir:WidgetDensity/scan"
+    ],
+    "ir.WidgetDismissalMethod": [
+      "ir:WidgetDismissalMethod/escape",
+      "ir:WidgetDismissalMethod/scrim",
+      "ir:WidgetDismissalMethod/swipe",
+      "ir:WidgetDismissalMethod/visible_close"
+    ],
+    "ir.WidgetEffectHandler.kind": [
+      "ir:WidgetEffectHandler.kind/confirm_guard",
+      "ir:WidgetEffectHandler.kind/error_banner",
+      "ir:WidgetEffectHandler.kind/outcome_surface",
+      "ir:WidgetEffectHandler.kind/result_surface"
+    ],
+    "ir.WidgetFieldControl": [
+      "ir:WidgetFieldControl/checkbox",
+      "ir:WidgetFieldControl/date",
+      "ir:WidgetFieldControl/date_time",
+      "ir:WidgetFieldControl/display",
+      "ir:WidgetFieldControl/link",
+      "ir:WidgetFieldControl/number",
+      "ir:WidgetFieldControl/select",
+      "ir:WidgetFieldControl/text",
+      "ir:WidgetFieldControl/text_area"
+    ],
+    "ir.WidgetFieldFormat": [
+      "ir:WidgetFieldFormat/boolean",
+      "ir:WidgetFieldFormat/currency",
+      "ir:WidgetFieldFormat/date",
+      "ir:WidgetFieldFormat/date_time",
+      "ir:WidgetFieldFormat/decimal",
+      "ir:WidgetFieldFormat/integer",
+      "ir:WidgetFieldFormat/metric_buckets",
+      "ir:WidgetFieldFormat/percent",
+      "ir:WidgetFieldFormat/text"
+    ],
+    "ir.WidgetFieldTarget.kind": [
+      "ir:WidgetFieldTarget.kind/child_row_property",
+      "ir:WidgetFieldTarget.kind/form_input",
+      "ir:WidgetFieldTarget.kind/parent_property",
+      "ir:WidgetFieldTarget.kind/property"
+    ],
+    "ir.WidgetFilterOperator": [
+      "ir:WidgetFilterOperator/eq",
+      "ir:WidgetFilterOperator/gt",
+      "ir:WidgetFilterOperator/gte",
+      "ir:WidgetFilterOperator/in",
+      "ir:WidgetFilterOperator/lt",
+      "ir:WidgetFilterOperator/lte",
+      "ir:WidgetFilterOperator/neq"
+    ],
+    "ir.WidgetFilterValue.kind": [
+      "ir:WidgetFilterValue.kind/context_parameter",
+      "ir:WidgetFilterValue.kind/literal",
+      "ir:WidgetFilterValue.kind/record"
+    ],
+    "ir.WidgetFormMode": [
+      "ir:WidgetFormMode/action_input",
+      "ir:WidgetFormMode/create",
+      "ir:WidgetFormMode/edit"
+    ],
+    "ir.WidgetLayout": [
+      "ir:WidgetLayout/dashboard",
+      "ir:WidgetLayout/detail",
+      "ir:WidgetLayout/form",
+      "ir:WidgetLayout/kanban",
+      "ir:WidgetLayout/table"
+    ],
+    "ir.WidgetListState": [
+      "ir:WidgetListState/empty",
+      "ir:WidgetListState/loading",
+      "ir:WidgetListState/unavailable"
+    ],
+    "ir.WidgetMachineCall.kind": [
+      "ir:WidgetMachineCall.kind/action",
+      "ir:WidgetMachineCall.kind/operation",
+      "ir:WidgetMachineCall.kind/read"
+    ],
+    "ir.WidgetMachineEffect.kind": [
+      "ir:WidgetMachineEffect.kind/cancel",
+      "ir:WidgetMachineEffect.kind/navigate",
+      "ir:WidgetMachineEffect.kind/start"
+    ],
+    "ir.WidgetMachineEventSource.kind": [
+      "ir:WidgetMachineEventSource.kind/outcome",
+      "ir:WidgetMachineEventSource.kind/page_opened",
+      "ir:WidgetMachineEventSource.kind/subscription",
+      "ir:WidgetMachineEventSource.kind/timer",
+      "ir:WidgetMachineEventSource.kind/user"
+    ],
+    "ir.WidgetNativeProjection": [
+      "ir:WidgetNativeProjection/history",
+      "ir:WidgetNativeProjection/object_inspector",
+      "ir:WidgetNativeProjection/permissions",
+      "ir:WidgetNativeProjection/why"
+    ],
+    "ir.WidgetNavigationDestination.kind": [
+      "ir:WidgetNavigationDestination.kind/native_projection",
+      "ir:WidgetNavigationDestination.kind/object",
+      "ir:WidgetNavigationDestination.kind/page"
+    ],
+    "ir.WidgetOutcomeState": [
+      "ir:WidgetOutcomeState/failure",
+      "ir:WidgetOutcomeState/pending",
+      "ir:WidgetOutcomeState/success",
+      "ir:WidgetOutcomeState/unknown_outcome"
+    ],
+    "ir.WidgetOverrideValue.kind": [
+      "ir:WidgetOverrideValue.kind/action_placement",
+      "ir:WidgetOverrideValue.kind/control",
+      "ir:WidgetOverrideValue.kind/grouping",
+      "ir:WidgetOverrideValue.kind/label",
+      "ir:WidgetOverrideValue.kind/order",
+      "ir:WidgetOverrideValue.kind/visibility"
+    ],
+    "ir.WidgetQuery.kind": [
+      "ir:WidgetQuery.kind/object_detail",
+      "ir:WidgetQuery.kind/object_list",
+      "ir:WidgetQuery.kind/relation_traversal"
+    ],
+    "ir.WidgetRefusalCategory": [
+      "ir:WidgetRefusalCategory/conflict",
+      "ir:WidgetRefusalCategory/internal",
+      "ir:WidgetRefusalCategory/invalid",
+      "ir:WidgetRefusalCategory/limit",
+      "ir:WidgetRefusalCategory/permission",
+      "ir:WidgetRefusalCategory/precondition",
+      "ir:WidgetRefusalCategory/visibility"
+    ],
+    "ir.WidgetRenderer": [
+      "ir:WidgetRenderer/native",
+      "ir:WidgetRenderer/openui",
+      "ir:WidgetRenderer/react",
+      "ir:WidgetRenderer/shadcn"
+    ],
+    "ir.WidgetSectionKind": [
+      "ir:WidgetSectionKind/section",
+      "ir:WidgetSectionKind/tab"
+    ],
+    "ir.WidgetSelectionMode": [
+      "ir:WidgetSelectionMode/multiple",
+      "ir:WidgetSelectionMode/none",
+      "ir:WidgetSelectionMode/single"
+    ],
+    "ir.WidgetSortDirection": [
+      "ir:WidgetSortDirection/asc",
+      "ir:WidgetSortDirection/desc"
+    ],
+    "ir.WidgetStateRole": [
+      "ir:WidgetStateRole/error",
+      "ir:WidgetStateRole/idle",
+      "ir:WidgetStateRole/pending",
+      "ir:WidgetStateRole/terminal"
+    ],
+    "ir.WidgetTier": [
+      "ir:WidgetTier/catalog_t1",
+      "ir:WidgetTier/escape_hatch_t2"
+    ],
+    "ir.WidgetTrust": [
+      "ir:WidgetTrust/contract_checked",
+      "ir:WidgetTrust/native",
+      "ir:WidgetTrust/opaque_island"
+    ],
+    "ir.WidgetValueHandling": [
+      "ir:WidgetValueHandling/exact",
+      "ir:WidgetValueHandling/masked"
+    ],
+    "ir.WidgetValueType": [
+      "ir:WidgetValueType/boolean",
+      "ir:WidgetValueType/date",
+      "ir:WidgetValueType/duration",
+      "ir:WidgetValueType/integer",
+      "ir:WidgetValueType/json",
+      "ir:WidgetValueType/number",
+      "ir:WidgetValueType/text",
+      "ir:WidgetValueType/timestamp"
+    ],
+    "ir.WidgetViewKind": [
+      "ir:WidgetViewKind/collection",
+      "ir:WidgetViewKind/dashboard",
+      "ir:WidgetViewKind/decision_inbox",
+      "ir:WidgetViewKind/form",
+      "ir:WidgetViewKind/lifecycle",
+      "ir:WidgetViewKind/lineage",
+      "ir:WidgetViewKind/question",
+      "ir:WidgetViewKind/record",
+      "ir:WidgetViewKind/run"
+    ],
+    "ir.WidgetViewStateKind": [
+      "ir:WidgetViewStateKind/empty",
+      "ir:WidgetViewStateKind/error",
+      "ir:WidgetViewStateKind/loading",
+      "ir:WidgetViewStateKind/preview",
+      "ir:WidgetViewStateKind/ready"
+    ],
+    "ir.WidgetViewSubject.kind": [
+      "ir:WidgetViewSubject.kind/action",
+      "ir:WidgetViewSubject.kind/dashboard",
+      "ir:WidgetViewSubject.kind/decisions",
+      "ir:WidgetViewSubject.kind/flow",
+      "ir:WidgetViewSubject.kind/object_type",
+      "ir:WidgetViewSubject.kind/question",
+      "ir:WidgetViewSubject.kind/transform"
+    ],
+    "ir.WindowFn": [
+      "ir:WindowFn/dense_rank",
+      "ir:WindowFn/lag",
+      "ir:WindowFn/lead",
+      "ir:WindowFn/rank",
+      "ir:WindowFn/row_number",
+      "ir:WindowFn/running_sum"
+    ],
+    "ir.WriteChange": [
+      "ir:WriteChange/created",
+      "ir:WriteChange/deleted",
+      "ir:WriteChange/modified"
+    ],
+    "model.action": [
+      "action:company_leave.approve",
+      "action:company_leave.create",
+      "action:company_leave.decline",
+      "action:company_leave.edit",
+      "action:company_leave.submit",
+      "action:company_leave.withdraw",
+      "action:receivables.apply_allocation",
+      "action:receivables.choose_credit",
+      "action:receivables.correct_credit",
+      "action:receivables.decide_allocation",
+      "action:receivables.open_receivable",
+      "action:receivables.propose_allocation",
+      "action:receivables.record_credit",
+      "action:receivables.record_report",
+      "action:receivables.request_evidence",
+      "action:receivables.resolve_evidence_request",
+      "action:report_reconciliation.decide_case",
+      "action:report_reconciliation.open_case",
+      "action:report_reconciliation.submit_correction",
+      "action:treasury.close_shift",
+      "action:treasury.open_shift",
+      "action:treasury.reconcile_count",
+      "action:treasury.register_account",
+      "action:treasury.submit_count"
+    ],
+    "model.property": [
+      "property:company_leave.Record.code",
+      "property:company_leave.Record.created_by",
+      "property:company_leave.Record.days",
+      "property:company_leave.Record.end_date",
+      "property:company_leave.Record.id",
+      "property:company_leave.Record.label",
+      "property:company_leave.Record.name",
+      "property:company_leave.Record.reference",
+      "property:company_leave.Record.revision",
+      "property:company_leave.Record.stage",
+      "property:company_leave.Record.start_date",
+      "property:company_leave.Record.updated_at",
+      "property:company_leave.Record.updated_by",
+      "property:company_leave.StepEvent.actor_id",
+      "property:company_leave.StepEvent.from_stage",
+      "property:company_leave.StepEvent.occurred_at",
+      "property:company_leave.StepEvent.record_ref",
+      "property:company_leave.StepEvent.revision",
+      "property:company_leave.StepEvent.step_key",
+      "property:company_leave.StepEvent.step_label",
+      "property:company_leave.StepEvent.to_stage",
+      "property:receivables.AllocationProposal.amount_minor",
+      "property:receivables.AllocationProposal.credit_code",
+      "property:receivables.AllocationProposal.decided_at",
+      "property:receivables.AllocationProposal.decision_reason",
+      "property:receivables.AllocationProposal.definition_version",
+      "property:receivables.AllocationProposal.expires_on",
+      "property:receivables.AllocationProposal.order_amount_minor",
+      "property:receivables.AllocationProposal.order_received_minor",
+      "property:receivables.AllocationProposal.order_ref",
+      "property:receivables.AllocationProposal.order_report_code",
+      "property:receivables.AllocationProposal.order_report_reference",
+      "property:receivables.AllocationProposal.order_reported_minor",
+      "property:receivables.AllocationProposal.order_selection",
+      "property:receivables.AllocationProposal.proposal_code",
+      "property:receivables.AllocationProposal.requested_at",
+      "property:receivables.AllocationProposal.requested_by",
+      "property:receivables.AllocationProposal.reviewer",
+      "property:receivables.AllocationProposal.source_digest",
+      "property:receivables.AllocationProposal.source_ref",
+      "property:receivables.AllocationProposal.source_system",
+      "property:receivables.AllocationProposal.source_version",
+      "property:receivables.AllocationProposal.status",
+      "property:receivables.BankCredit.account_ref",
+      "property:receivables.BankCredit.allocated_amount_minor",
+      "property:receivables.BankCredit.allocated_at",
+      "property:receivables.BankCredit.allocated_by",
+      "property:receivables.BankCredit.allocated_proposal",
+      "property:receivables.BankCredit.allocated_to",
+      "property:receivables.BankCredit.amount_minor",
+      "property:receivables.BankCredit.booking_date",
+      "property:receivables.BankCredit.credit_code",
+      "property:receivables.BankCredit.currency",
+      "property:receivables.BankCredit.customer",
+      "property:receivables.BankCredit.digest",
+      "property:receivables.BankCredit.direction",
+      "property:receivables.BankCredit.id",
+      "property:receivables.BankCredit.observed_at",
+      "property:receivables.BankCredit.order_ref",
+      "property:receivables.BankCredit.recorded_at",
+      "property:receivables.BankCredit.recorded_by",
+      "property:receivables.BankCredit.source_ref",
+      "property:receivables.BankCredit.source_system",
+      "property:receivables.BankCredit.source_version",
+      "property:receivables.BankCredit.status",
+      "property:receivables.BuyerReport.id",
+      "property:receivables.BuyerReport.order_ref",
+      "property:receivables.BuyerReport.recorded_at",
+      "property:receivables.BuyerReport.recorded_by",
+      "property:receivables.BuyerReport.report_code",
+      "property:receivables.BuyerReport.report_reference",
+      "property:receivables.BuyerReport.reported_minor",
+      "property:receivables.CreditSource.current_credit_code",
+      "property:receivables.CreditSource.current_version",
+      "property:receivables.CreditSource.id",
+      "property:receivables.CreditSource.source_ref",
+      "property:receivables.CreditSource.source_system",
+      "property:receivables.EvidenceRequest.account_ref",
+      "property:receivables.EvidenceRequest.currency",
+      "property:receivables.EvidenceRequest.customer",
+      "property:receivables.EvidenceRequest.order_ref",
+      "property:receivables.EvidenceRequest.reason",
+      "property:receivables.EvidenceRequest.request_code",
+      "property:receivables.EvidenceRequest.requested_at",
+      "property:receivables.EvidenceRequest.requested_by",
+      "property:receivables.EvidenceRequest.resolved_at",
+      "property:receivables.EvidenceRequest.resolved_by",
+      "property:receivables.EvidenceRequest.resolved_credit_code",
+      "property:receivables.EvidenceRequest.resolved_reference",
+      "property:receivables.EvidenceRequest.status",
+      "property:receivables.Receivable.account_ref",
+      "property:receivables.Receivable.amount_minor",
+      "property:receivables.Receivable.currency",
+      "property:receivables.Receivable.customer",
+      "property:receivables.Receivable.id",
+      "property:receivables.Receivable.last_applied_by",
+      "property:receivables.Receivable.last_credit_code",
+      "property:receivables.Receivable.order_ref",
+      "property:receivables.Receivable.received_minor",
+      "property:receivables.Receivable.report_code",
+      "property:receivables.Receivable.report_reference",
+      "property:receivables.Receivable.reported_minor",
+      "property:receivables.Receivable.selected_credit_at",
+      "property:receivables.Receivable.selected_credit_by",
+      "property:receivables.Receivable.selected_credit_code",
+      "property:receivables.Receivable.selection",
+      "property:receivables.Receivable.status",
+      "property:report_reconciliation.ReconciliationCase.case_ref",
+      "property:report_reconciliation.ReconciliationCase.currency",
+      "property:report_reconciliation.ReconciliationCase.decision_by",
+      "property:report_reconciliation.ReconciliationCase.decision_reason",
+      "property:report_reconciliation.ReconciliationCase.difference_minor",
+      "property:report_reconciliation.ReconciliationCase.duplicate_line",
+      "property:report_reconciliation.ReconciliationCase.duplicate_page",
+      "property:report_reconciliation.ReconciliationCase.duplicate_signal",
+      "property:report_reconciliation.ReconciliationCase.id",
+      "property:report_reconciliation.ReconciliationCase.line",
+      "property:report_reconciliation.ReconciliationCase.line_total_minor",
+      "property:report_reconciliation.ReconciliationCase.observed_rows",
+      "property:report_reconciliation.ReconciliationCase.opened_at",
+      "property:report_reconciliation.ReconciliationCase.opened_by",
+      "property:report_reconciliation.ReconciliationCase.outstanding_signal_count",
+      "property:report_reconciliation.ReconciliationCase.page",
+      "property:report_reconciliation.ReconciliationCase.page_digests",
+      "property:report_reconciliation.ReconciliationCase.page_printed_totals_minor",
+      "property:report_reconciliation.ReconciliationCase.printed_total_minor",
+      "property:report_reconciliation.ReconciliationCase.receipt_digest",
+      "property:report_reconciliation.ReconciliationCase.receipt_schema",
+      "property:report_reconciliation.ReconciliationCase.redacted_source_key",
+      "property:report_reconciliation.ReconciliationCase.repeated_pairs",
+      "property:report_reconciliation.ReconciliationCase.repeated_printed_total_minor",
+      "property:report_reconciliation.ReconciliationCase.repeated_rows",
+      "property:report_reconciliation.ReconciliationCase.report_digest",
+      "property:report_reconciliation.ReconciliationCase.report_schema",
+      "property:report_reconciliation.ReconciliationCase.revision",
+      "property:report_reconciliation.ReconciliationCase.source_evidence_key",
+      "property:report_reconciliation.ReconciliationCase.source_receipt_ref",
+      "property:report_reconciliation.ReconciliationCase.status",
+      "property:report_reconciliation.ReconciliationCase.window_complete",
+      "property:report_reconciliation.RevisionLink.correction_reason",
+      "property:report_reconciliation.RevisionLink.id",
+      "property:report_reconciliation.RevisionLink.linked_at",
+      "property:report_reconciliation.RevisionLink.next_case_ref",
+      "property:report_reconciliation.RevisionLink.next_revision",
+      "property:report_reconciliation.RevisionLink.prior_case_ref",
+      "property:report_reconciliation.RevisionLink.prior_revision",
+      "property:treasury.CashAccount.account_kind",
+      "property:treasury.CashAccount.assigned_cashier_id",
+      "property:treasury.CashAccount.closed_by",
+      "property:treasury.CashAccount.code",
+      "property:treasury.CashAccount.currency",
+      "property:treasury.CashAccount.expected_balance",
+      "property:treasury.CashAccount.id",
+      "property:treasury.CashAccount.label",
+      "property:treasury.CashAccount.resource_code",
+      "property:treasury.CashAccount.shift_number",
+      "property:treasury.CashAccount.status",
+      "property:treasury.CashCount.account_code",
+      "property:treasury.CashCount.assigned_cashier_id",
+      "property:treasury.CashCount.counted_amount",
+      "property:treasury.CashCount.currency",
+      "property:treasury.CashCount.inspector_principal",
+      "property:treasury.CashCount.shift_number",
+      "property:treasury.CountReview.account_code",
+      "property:treasury.CountReview.assigned_cashier_id",
+      "property:treasury.CountReview.outcome",
+      "property:treasury.CountReview.reconciler_principal",
+      "property:treasury.CountReview.shift_number",
+      "property:treasury.CountVariance.account_code",
+      "property:treasury.CountVariance.counted_amount",
+      "property:treasury.CountVariance.expected_amount_snapshot",
+      "property:treasury.CountVariance.shift_number",
+      "property:treasury.CountVariance.variance_amount"
+    ],
+    "model.refusal": [
+      "refusal:company_leave.edit_locked",
+      "refusal:company_leave.independent_step",
+      "refusal:company_leave.missing_field",
+      "refusal:company_leave.positive",
+      "refusal:company_leave.revision_exhausted",
+      "refusal:company_leave.route_condition",
+      "refusal:company_leave.stale_revision",
+      "refusal:company_leave.within_year",
+      "refusal:company_leave.wrong_stage",
+      "refusal:receivables.already_decided",
+      "refusal:receivables.credit_not_current",
+      "refusal:receivables.credit_used",
+      "refusal:receivables.missing_reference",
+      "refusal:receivables.not_approved",
+      "refusal:receivables.not_eligible",
+      "refusal:receivables.proposal_expired",
+      "refusal:receivables.self_review",
+      "refusal:report_reconciliation.missing_evidence",
+      "refusal:report_reconciliation.missing_reason",
+      "refusal:report_reconciliation.not_independent",
+      "refusal:report_reconciliation.reconciliation_blocked",
+      "refusal:report_reconciliation.reused_evidence",
+      "refusal:report_reconciliation.revision_mismatch",
+      "refusal:report_reconciliation.stale_case",
+      "refusal:report_reconciliation.wrong_state",
+      "refusal:treasury.cashier_cannot_reconcile",
+      "refusal:treasury.missing_reference",
+      "refusal:treasury.not_assigned_cashier",
+      "refusal:treasury.shift_not_closed",
+      "refusal:treasury.shift_not_counted",
+      "refusal:treasury.shift_not_open",
+      "refusal:treasury.shift_not_reconciled",
+      "refusal:treasury.stale_count"
+    ],
+    "wire.ApplyOutcome": [
+      "wire:ApplyOutcome/installed",
+      "wire:ApplyOutcome/unchanged"
+    ],
+    "wire.GuestChange.operation": [
+      "wire:GuestChange.operation/approve",
+      "wire:GuestChange.operation/reissue",
+      "wire:GuestChange.operation/renew",
+      "wire:GuestChange.operation/revoke",
+      "wire:GuestChange.operation/revokeEngagement"
+    ],
+    "wire.GuestScope.kind": [
+      "wire:GuestScope.kind/evidence",
+      "wire:GuestScope.kind/proposal"
+    ],
+    "wire.NornIrArtifactKind": [
+      "wire:NornIrArtifactKind/action",
+      "wire:NornIrArtifactKind/business_pack",
+      "wire:NornIrArtifactKind/connector",
+      "wire:NornIrArtifactKind/customization",
+      "wire:NornIrArtifactKind/defined_concept",
+      "wire:NornIrArtifactKind/derived",
+      "wire:NornIrArtifactKind/entity",
+      "wire:NornIrArtifactKind/labels",
+      "wire:NornIrArtifactKind/law",
+      "wire:NornIrArtifactKind/mapping",
+      "wire:NornIrArtifactKind/model",
+      "wire:NornIrArtifactKind/policy",
+      "wire:NornIrArtifactKind/relation",
+      "wire:NornIrArtifactKind/rule",
+      "wire:NornIrArtifactKind/setting",
+      "wire:NornIrArtifactKind/source_schema",
+      "wire:NornIrArtifactKind/widget"
+    ],
+    "wire.NornIrArtifactLifecycle": [
+      "wire:NornIrArtifactLifecycle/active",
+      "wire:NornIrArtifactLifecycle/approved",
+      "wire:NornIrArtifactLifecycle/deprecated",
+      "wire:NornIrArtifactLifecycle/draft",
+      "wire:NornIrArtifactLifecycle/proposed",
+      "wire:NornIrArtifactLifecycle/rejected",
+      "wire:NornIrArtifactLifecycle/superseded"
+    ],
+    "wire.NornIrDataQualityRuleRef.kind": [
+      "wire:NornIrDataQualityRuleRef.kind/builtin",
+      "wire:NornIrDataQualityRuleRef.kind/invariant",
+      "wire:NornIrDataQualityRuleRef.kind/law"
+    ],
+    "wire.NornIrInvariantOwner.kind": [
+      "wire:NornIrInvariantOwner.kind/interface",
+      "wire:NornIrInvariantOwner.kind/object"
+    ],
+    "wire.NornIrProvenanceSource": [
+      "wire:NornIrProvenanceSource/agent",
+      "wire:NornIrProvenanceSource/authoring_sdk",
+      "wire:NornIrProvenanceSource/import",
+      "wire:NornIrProvenanceSource/migration",
+      "wire:NornIrProvenanceSource/system"
+    ],
+    "wire.NornLabelReview": [
+      "wire:NornLabelReview/needs_review",
+      "wire:NornLabelReview/reviewed"
+    ],
+    "wire.NornMaskMode": [
+      "wire:NornMaskMode/last-n",
+      "wire:NornMaskMode/null",
+      "wire:NornMaskMode/pseudonym",
+      "wire:NornMaskMode/redacted",
+      "wire:NornMaskMode/refuse"
+    ],
+    "wire.NornSortDirection": [
+      "wire:NornSortDirection/asc",
+      "wire:NornSortDirection/desc"
+    ],
+    "wire.ProvisionOutcome": [
+      "wire:ProvisionOutcome/provisioned",
+      "wire:ProvisionOutcome/replayed"
+    ],
+    "wire.RefusalCategory": [
+      "wire:RefusalCategory/conflict",
+      "wire:RefusalCategory/internal",
+      "wire:RefusalCategory/invalid",
+      "wire:RefusalCategory/limit",
+      "wire:RefusalCategory/permission",
+      "wire:RefusalCategory/precondition",
+      "wire:RefusalCategory/visibility"
+    ]
+  },
+  "act": {
+    "model.action": [
+      "action:company_leave.approve",
+      "action:company_leave.create",
+      "action:company_leave.decline",
+      "action:company_leave.edit",
+      "action:company_leave.submit",
+      "action:company_leave.withdraw",
+      "action:receivables.apply_allocation",
+      "action:receivables.choose_credit",
+      "action:receivables.correct_credit",
+      "action:receivables.decide_allocation",
+      "action:receivables.open_receivable",
+      "action:receivables.propose_allocation",
+      "action:receivables.record_credit",
+      "action:receivables.record_report",
+      "action:receivables.request_evidence",
+      "action:receivables.resolve_evidence_request",
+      "action:report_reconciliation.decide_case",
+      "action:report_reconciliation.open_case",
+      "action:report_reconciliation.submit_correction",
+      "action:treasury.close_shift",
+      "action:treasury.open_shift",
+      "action:treasury.reconcile_count",
+      "action:treasury.register_account",
+      "action:treasury.submit_count"
+    ]
+  },
+  "author": {
+    "ir.ActionCommandOperation": [
+      "ir:ActionCommandOperation/cancel",
+      "ir:ActionCommandOperation/create",
+      "ir:ActionCommandOperation/submit",
+      "ir:ActionCommandOperation/update"
+    ],
+    "ir.ActionEffectProgram.kind": [
+      "ir:ActionEffectProgram.kind/fire_transition",
+      "ir:ActionEffectProgram.kind/mutate_parent_with_rows",
+      "ir:ActionEffectProgram.kind/upsert_input_object"
+    ],
+    "ir.ActionQuantityOperation.kind": [
+      "ir:ActionQuantityOperation.kind/post",
+      "ir:ActionQuantityOperation.kind/post_reservation",
+      "ir:ActionQuantityOperation.kind/reserve"
+    ],
+    "ir.AdditivityAxis": [
+      "ir:AdditivityAxis/time"
+    ],
+    "ir.AggregateFn": [
+      "ir:AggregateFn/count",
+      "ir:AggregateFn/count_distinct",
+      "ir:AggregateFn/max",
+      "ir:AggregateFn/min",
+      "ir:AggregateFn/sum"
+    ],
+    "ir.AggregateFunction.kind": [
+      "ir:AggregateFunction.kind/count",
+      "ir:AggregateFunction.kind/sum"
+    ],
+    "ir.ApiKeyFormat.kind": [
+      "ir:ApiKeyFormat.kind/pair",
+      "ir:ApiKeyFormat.kind/raw"
+    ],
+    "ir.ApiKeyPlacement": [
+      "ir:ApiKeyPlacement/header",
+      "ir:ApiKeyPlacement/query"
+    ],
+    "ir.ArtifactKind": [
+      "ir:ArtifactKind/action",
+      "ir:ArtifactKind/business_pack",
+      "ir:ArtifactKind/connector",
+      "ir:ArtifactKind/customization",
+      "ir:ArtifactKind/defined_concept",
+      "ir:ArtifactKind/derived",
+      "ir:ArtifactKind/entity",
+      "ir:ArtifactKind/labels",
+      "ir:ArtifactKind/law",
+      "ir:ArtifactKind/mapping",
+      "ir:ArtifactKind/model",
+      "ir:ArtifactKind/policy",
+      "ir:ArtifactKind/relation",
+      "ir:ArtifactKind/rule",
+      "ir:ArtifactKind/setting",
+      "ir:ArtifactKind/source_schema",
+      "ir:ArtifactKind/widget"
+    ],
+    "ir.ArtifactLifecycle": [
+      "ir:ArtifactLifecycle/active",
+      "ir:ArtifactLifecycle/approved",
+      "ir:ArtifactLifecycle/deprecated",
+      "ir:ArtifactLifecycle/draft",
+      "ir:ArtifactLifecycle/proposed",
+      "ir:ArtifactLifecycle/rejected",
+      "ir:ArtifactLifecycle/superseded"
+    ],
+    "ir.AuthorityKind": [
+      "ir:AuthorityKind/actor",
+      "ir:AuthorityKind/service"
+    ],
+    "ir.BinOp": [
+      "ir:BinOp/add",
+      "ir:BinOp/and",
+      "ir:BinOp/eq",
+      "ir:BinOp/ge",
+      "ir:BinOp/gt",
+      "ir:BinOp/le",
+      "ir:BinOp/lt",
+      "ir:BinOp/max",
+      "ir:BinOp/min",
+      "ir:BinOp/mul",
+      "ir:BinOp/ne",
+      "ir:BinOp/nearest-quotients",
+      "ir:BinOp/or",
+      "ir:BinOp/sub",
+      "ir:BinOp/try-mul"
+    ],
+    "ir.CalcExpr.kind": [
+      "ir:CalcExpr.kind/effectful_ts",
+      "ir:CalcExpr.kind/field_projection",
+      "ir:CalcExpr.kind/relational"
+    ],
+    "ir.CompareOp": [
+      "ir:CompareOp/eq",
+      "ir:CompareOp/ge",
+      "ir:CompareOp/gt",
+      "ir:CompareOp/le",
+      "ir:CompareOp/lt",
+      "ir:CompareOp/ne"
+    ],
+    "ir.CompositionPackKind": [
+      "ir:CompositionPackKind/composition"
+    ],
+    "ir.ConceptRole": [
+      "ir:ConceptRole/happening",
+      "ir:ConceptRole/thing"
+    ],
+    "ir.ConnectorAuth.kind": [
+      "ir:ConnectorAuth.kind/api_key",
+      "ir:ConnectorAuth.kind/none",
+      "ir:ConnectorAuth.kind/oauth2"
+    ],
+    "ir.ConnectorConflictCategory": [
+      "ir:ConnectorConflictCategory/duplicate",
+      "ir:ConnectorConflictCategory/unique",
+      "ir:ConnectorConflictCategory/version"
+    ],
+    "ir.ConnectorLookupValue": [
+      "ir:ConnectorLookupValue/action_id",
+      "ir:ConnectorLookupValue/document_type",
+      "ir:ConnectorLookupValue/idempotency_key",
+      "ir:ConnectorLookupValue/operation",
+      "ir:ConnectorLookupValue/parent_field",
+      "ir:ConnectorLookupValue/parent_type",
+      "ir:ConnectorLookupValue/target_name"
+    ],
+    "ir.ConnectorMapping.kind": [
+      "ir:ConnectorMapping.kind/external_id",
+      "ir:ConnectorMapping.kind/field"
+    ],
+    "ir.ConnectorPageMode": [
+      "ir:ConnectorPageMode/offset",
+      "ir:ConnectorPageMode/page"
+    ],
+    "ir.ConnectorResource.kind": [
+      "ir:ConnectorResource.kind/csv_import",
+      "ir:ConnectorResource.kind/cursor",
+      "ir:ConnectorResource.kind/delta",
+      "ir:ConnectorResource.kind/paginated",
+      "ir:ConnectorResource.kind/webhook"
+    ],
+    "ir.ConstraintClass": [
+      "ir:ConstraintClass/integrity",
+      "ir:ConstraintClass/quality"
+    ],
+    "ir.ConstraintKind": [
+      "ir:ConstraintKind/check",
+      "ir:ConstraintKind/foreign_key",
+      "ir:ConstraintKind/logical_reference",
+      "ir:ConstraintKind/parent_child",
+      "ir:ConstraintKind/primary_key",
+      "ir:ConstraintKind/unique"
+    ],
+    "ir.ConsumptionMode": [
+      "ir:ConsumptionMode/affine",
+      "ir:ConsumptionMode/linear",
+      "ir:ConsumptionMode/unrestricted"
+    ],
+    "ir.ContractRule.kind": [
+      "ir:ContractRule.kind/finite",
+      "ir:ContractRule.kind/notNull",
+      "ir:ContractRule.kind/oneOf",
+      "ir:ContractRule.kind/range"
+    ],
+    "ir.CoreType.kind": [
+      "ir:CoreType.kind/bool",
+      "ir:CoreType.kind/currency",
+      "ir:CoreType.kind/date",
+      "ir:CoreType.kind/decimal",
+      "ir:CoreType.kind/duration",
+      "ir:CoreType.kind/enum",
+      "ir:CoreType.kind/instant",
+      "ir:CoreType.kind/int",
+      "ir:CoreType.kind/json-ext",
+      "ir:CoreType.kind/list",
+      "ir:CoreType.kind/option",
+      "ir:CoreType.kind/quantity",
+      "ir:CoreType.kind/record",
+      "ir:CoreType.kind/text"
+    ],
+    "ir.CorrespondenceRelation": [
+      "ir:CorrespondenceRelation/derived",
+      "ir:CorrespondenceRelation/equivalent",
+      "ir:CorrespondenceRelation/subsumed_by",
+      "ir:CorrespondenceRelation/subsumes"
+    ],
+    "ir.CountPrecision": [
+      "ir:CountPrecision/approximate",
+      "ir:CountPrecision/exact"
+    ],
+    "ir.CsvDelimiter": [
+      "ir:CsvDelimiter/\t",
+      "ir:CsvDelimiter/,",
+      "ir:CsvDelimiter/;"
+    ],
+    "ir.CustomizationApprovalState": [
+      "ir:CustomizationApprovalState/active",
+      "ir:CustomizationApprovalState/approved",
+      "ir:CustomizationApprovalState/draft",
+      "ir:CustomizationApprovalState/proposed",
+      "ir:CustomizationApprovalState/rejected"
+    ],
+    "ir.CustomizationOverlayKind": [
+      "ir:CustomizationOverlayKind/connector",
+      "ir:CustomizationOverlayKind/field",
+      "ir:CustomizationOverlayKind/pack",
+      "ir:CustomizationOverlayKind/policy",
+      "ir:CustomizationOverlayKind/rule",
+      "ir:CustomizationOverlayKind/validation",
+      "ir:CustomizationOverlayKind/widget"
+    ],
+    "ir.CustomizationOverlayOp.op": [
+      "ir:CustomizationOverlayOp.op/add_field",
+      "ir:CustomizationOverlayOp.op/add_validation",
+      "ir:CustomizationOverlayOp.op/add_widget_binding",
+      "ir:CustomizationOverlayOp.op/custom_hook",
+      "ir:CustomizationOverlayOp.op/remove_field",
+      "ir:CustomizationOverlayOp.op/update_field",
+      "ir:CustomizationOverlayOp.op/update_validation"
+    ],
+    "ir.CustomizationRequester": [
+      "ir:CustomizationRequester/agent",
+      "ir:CustomizationRequester/user"
+    ],
+    "ir.CustomizationTargetKind": [
+      "ir:CustomizationTargetKind/action",
+      "ir:CustomizationTargetKind/business_pack",
+      "ir:CustomizationTargetKind/connector",
+      "ir:CustomizationTargetKind/customization",
+      "ir:CustomizationTargetKind/entity",
+      "ir:CustomizationTargetKind/policy",
+      "ir:CustomizationTargetKind/relation",
+      "ir:CustomizationTargetKind/rule",
+      "ir:CustomizationTargetKind/widget"
+    ],
+    "ir.DatasetKind": [
+      "ir:DatasetKind/child_document",
+      "ir:DatasetKind/document",
+      "ir:DatasetKind/file",
+      "ir:DatasetKind/sheet",
+      "ir:DatasetKind/stream",
+      "ir:DatasetKind/table",
+      "ir:DatasetKind/view"
+    ],
+    "ir.DateOverflowMode": [
+      "ir:DateOverflowMode/clamp",
+      "ir:DateOverflowMode/reject"
+    ],
+    "ir.DeadLetterRoute": [
+      "ir:DeadLetterRoute/ledger",
+      "ir:DeadLetterRoute/queue"
+    ],
+    "ir.DedupeKeep": [
+      "ir:DedupeKeep/first",
+      "ir:DedupeKeep/last"
+    ],
+    "ir.DerivationBound.kind": [
+      "ir:DerivationBound.kind/bounded",
+      "ir:DerivationBound.kind/non_negative"
+    ],
+    "ir.Dialect": [
+      "ir:Dialect/ANSI_SQL",
+      "ir:Dialect/DATABRICKS",
+      "ir:Dialect/MAQL",
+      "ir:Dialect/MDX",
+      "ir:Dialect/SNOWFLAKE",
+      "ir:Dialect/TABLEAU"
+    ],
+    "ir.EntitlementConditionMap.kind": [
+      "ir:EntitlementConditionMap.kind/linkedRecord",
+      "ir:EntitlementConditionMap.kind/none",
+      "ir:EntitlementConditionMap.kind/ownerOnly"
+    ],
+    "ir.EntitlementCoverageStatus": [
+      "ir:EntitlementCoverageStatus/exact",
+      "ir:EntitlementCoverageStatus/missing",
+      "ir:EntitlementCoverageStatus/narrowed"
+    ],
+    "ir.EntitlementGranteeKind": [
+      "ir:EntitlementGranteeKind/group",
+      "ir:EntitlementGranteeKind/principal",
+      "ir:EntitlementGranteeKind/role"
+    ],
+    "ir.EntitlementJoinCardinality": [
+      "ir:EntitlementJoinCardinality/atMostOne",
+      "ir:EntitlementJoinCardinality/many"
+    ],
+    "ir.EntitlementJoinMode": [
+      "ir:EntitlementJoinMode/anti",
+      "ir:EntitlementJoinMode/inner"
+    ],
+    "ir.EntitlementMatchKind.kind": [
+      "ir:EntitlementMatchKind.kind/linkedRecord",
+      "ir:EntitlementMatchKind.kind/none",
+      "ir:EntitlementMatchKind.kind/ownerOnly"
+    ],
+    "ir.EntitlementStatus": [
+      "ir:EntitlementStatus/enforced",
+      "ir:EntitlementStatus/shadow"
+    ],
+    "ir.EntityAuthorityDomain": [
+      "ir:EntityAuthorityDomain/accounting",
+      "ir:EntityAuthorityDomain/compliance",
+      "ir:EntityAuthorityDomain/inventory",
+      "ir:EntityAuthorityDomain/settlement",
+      "ir:EntityAuthorityDomain/tax"
+    ],
+    "ir.EntityFieldV1.type": [
+      "ir:EntityFieldV1.type/array",
+      "ir:EntityFieldV1.type/boolean",
+      "ir:EntityFieldV1.type/enum",
+      "ir:EntityFieldV1.type/integer",
+      "ir:EntityFieldV1.type/number",
+      "ir:EntityFieldV1.type/object",
+      "ir:EntityFieldV1.type/string",
+      "ir:EntityFieldV1.type/text"
+    ],
+    "ir.EntityMutationAuthority.kind": [
+      "ir:EntityMutationAuthority.kind/domain_engine",
+      "ir:EntityMutationAuthority.kind/generic_action"
+    ],
+    "ir.ExecutableBoundary": [
+      "ir:ExecutableBoundary/capability_rpc",
+      "ir:ExecutableBoundary/trusted_rust"
+    ],
+    "ir.ExhaustedResource": [
+      "ir:ExhaustedResource/cpu",
+      "ir:ExhaustedResource/memory",
+      "ir:ExhaustedResource/output",
+      "ir:ExhaustedResource/wall"
+    ],
+    "ir.ExternalSubjectKind": [
+      "ir:ExternalSubjectKind/group",
+      "ir:ExternalSubjectKind/principal"
+    ],
+    "ir.FilterOperator": [
+      "ir:FilterOperator/eq",
+      "ir:FilterOperator/ge",
+      "ir:FilterOperator/gt",
+      "ir:FilterOperator/le",
+      "ir:FilterOperator/lt",
+      "ir:FilterOperator/ne"
+    ],
+    "ir.FoldOrderKind": [
+      "ir:FoldOrderKind/integer",
+      "ir:FoldOrderKind/string"
+    ],
+    "ir.FreshnessMode": [
+      "ir:FreshnessMode/append_only",
+      "ir:FreshnessMode/destination_cas",
+      "ir:FreshnessMode/relevant_state"
+    ],
+    "ir.FreshnessPolicy.kind": [
+      "ir:FreshnessPolicy.kind/as_of",
+      "ir:FreshnessPolicy.kind/delayed",
+      "ir:FreshnessPolicy.kind/live"
+    ],
+    "ir.GapReason": [
+      "ir:GapReason/defaulted",
+      "ir:GapReason/deferred",
+      "ir:GapReason/derived_elsewhere",
+      "ir:GapReason/not_in_source"
+    ],
+    "ir.GenericActionSelector.kind": [
+      "ir:GenericActionSelector.kind/allAdmittedActions"
+    ],
+    "ir.GenericTargetSelector.kind": [
+      "ir:GenericTargetSelector.kind/allAdmittedObjectTypes"
+    ],
+    "ir.GlossaryMode.kind": [
+      "ir:GlossaryMode.kind/do_not_translate",
+      "ir:GlossaryMode.kind/fixed"
+    ],
+    "ir.HitPolicyV3": [
+      "ir:HitPolicyV3/collect",
+      "ir:HitPolicyV3/first",
+      "ir:HitPolicyV3/unique"
+    ],
+    "ir.HttpMethod": [
+      "ir:HttpMethod/DELETE",
+      "ir:HttpMethod/GET",
+      "ir:HttpMethod/POST",
+      "ir:HttpMethod/PUT"
+    ],
+    "ir.IncrementalHint": [
+      "ir:IncrementalHint/ledger_delta",
+      "ir:IncrementalHint/recompute"
+    ],
+    "ir.InterpretationRole": [
+      "ir:InterpretationRole/law_interpretation"
+    ],
+    "ir.IrVersion01": [
+      "ir:IrVersion01/0.1"
+    ],
+    "ir.JdmExecutionMode": [
+      "ir:JdmExecutionMode/loop",
+      "ir:JdmExecutionMode/single"
+    ],
+    "ir.JdmHitPolicy": [
+      "ir:JdmHitPolicy/collect",
+      "ir:JdmHitPolicy/first",
+      "ir:JdmHitPolicy/unique"
+    ],
+    "ir.JdmNode.type": [
+      "ir:JdmNode.type/customNode",
+      "ir:JdmNode.type/decisionNode",
+      "ir:JdmNode.type/decisionTableNode",
+      "ir:JdmNode.type/expressionNode",
+      "ir:JdmNode.type/functionNode",
+      "ir:JdmNode.type/inputNode",
+      "ir:JdmNode.type/outputNode",
+      "ir:JdmNode.type/switchNode"
+    ],
+    "ir.JoinKind": [
+      "ir:JoinKind/inner",
+      "ir:JoinKind/left"
+    ],
+    "ir.LabelReview": [
+      "ir:LabelReview/needs_review",
+      "ir:LabelReview/reviewed"
+    ],
+    "ir.LabelTarget.kind": [
+      "ir:LabelTarget.kind/action",
+      "ir:LabelTarget.kind/enumValue",
+      "ir:LabelTarget.kind/law",
+      "ir:LabelTarget.kind/objectType",
+      "ir:LabelTarget.kind/page",
+      "ir:LabelTarget.kind/property",
+      "ir:LabelTarget.kind/refusal",
+      "ir:LabelTarget.kind/rule",
+      "ir:LabelTarget.kind/uiString"
+    ],
+    "ir.LawEffectiveAt.kind": [
+      "ir:LawEffectiveAt.kind/property"
+    ],
+    "ir.LawModality.kind": [
+      "ir:LawModality.kind/always",
+      "ir:LawModality.kind/eventually",
+      "ir:LawModality.kind/never",
+      "ir:LawModality.kind/until"
+    ],
+    "ir.LawResponse.kind": [
+      "ir:LawResponse.kind/action",
+      "ir:LawResponse.kind/invariant",
+      "ir:LawResponse.kind/predicate",
+      "ir:LawResponse.kind/transition",
+      "ir:LawResponse.kind/translation_preserves"
+    ],
+    "ir.LawRoot.kind": [
+      "ir:LawRoot.kind/app",
+      "ir:LawRoot.kind/cell",
+      "ir:LawRoot.kind/company",
+      "ir:LawRoot.kind/entity",
+      "ir:LawRoot.kind/pack"
+    ],
+    "ir.LawSeverity": [
+      "ir:LawSeverity/error",
+      "ir:LawSeverity/warning"
+    ],
+    "ir.LawTiming.kind": [
+      "ir:LawTiming.kind/before_deadline",
+      "ir:LawTiming.kind/within"
+    ],
+    "ir.LedgerFundingPolicy": [
+      "ir:LedgerFundingPolicy/gross",
+      "ir:LedgerFundingPolicy/net"
+    ],
+    "ir.LifecycleOutcome": [
+      "ir:LifecycleOutcome/breached_visible",
+      "ir:LifecycleOutcome/cancelled",
+      "ir:LifecycleOutcome/compensated",
+      "ir:LifecycleOutcome/completed",
+      "ir:LifecycleOutcome/resting"
+    ],
+    "ir.LineageKind": [
+      "ir:LineageKind/config",
+      "ir:LineageKind/query",
+      "ir:LineageKind/view"
+    ],
+    "ir.ListQuery.kind": [
+      "ir:ListQuery.kind/at",
+      "ir:ListQuery.kind/distinct-count",
+      "ir:ListQuery.kind/has-key",
+      "ir:ListQuery.kind/lookup"
+    ],
+    "ir.Literal.kind": [
+      "ir:Literal.kind/bool",
+      "ir:Literal.kind/date",
+      "ir:Literal.kind/decimal",
+      "ir:Literal.kind/enum",
+      "ir:Literal.kind/int",
+      "ir:Literal.kind/none",
+      "ir:Literal.kind/text"
+    ],
+    "ir.MappingRelation": [
+      "ir:MappingRelation/broad_match",
+      "ir:MappingRelation/close_match",
+      "ir:MappingRelation/exact_match",
+      "ir:MappingRelation/narrow_match",
+      "ir:MappingRelation/related_match"
+    ],
+    "ir.MarkingSeverity": [
+      "ir:MarkingSeverity/critical",
+      "ir:MarkingSeverity/high",
+      "ir:MarkingSeverity/low",
+      "ir:MarkingSeverity/moderate"
+    ],
+    "ir.MaskPolicy.kind": [
+      "ir:MaskPolicy.kind/last-n",
+      "ir:MaskPolicy.kind/null",
+      "ir:MaskPolicy.kind/pseudonym",
+      "ir:MaskPolicy.kind/redacted",
+      "ir:MaskPolicy.kind/refuse"
+    ],
+    "ir.Member.kind": [
+      "ir:Member.kind/artifact",
+      "ir:Member.kind/law",
+      "ir:Member.kind/link",
+      "ir:Member.kind/object_map",
+      "ir:Member.kind/property",
+      "ir:Member.kind/state",
+      "ir:Member.kind/transition",
+      "ir:Member.kind/type"
+    ],
+    "ir.MetricAdditivity.kind": [
+      "ir:MetricAdditivity.kind/additive",
+      "ir:MetricAdditivity.kind/non_additive",
+      "ir:MetricAdditivity.kind/semi_additive"
+    ],
+    "ir.ModelInput.kind": [
+      "ir:ModelInput.kind/objectType"
+    ],
+    "ir.Multiplicity": [
+      "ir:Multiplicity/many",
+      "ir:Multiplicity/one"
+    ],
+    "ir.NamingGapPolicy": [
+      "ir:NamingGapPolicy/allow_gaps",
+      "ir:NamingGapPolicy/gapless_within_commit"
+    ],
+    "ir.NamingResetPolicy": [
+      "ir:NamingResetPolicy/day",
+      "ir:NamingResetPolicy/month",
+      "ir:NamingResetPolicy/never",
+      "ir:NamingResetPolicy/year"
+    ],
+    "ir.Normalization": [
+      "ir:Normalization/collapse-whitespace",
+      "ir:Normalization/lowercase",
+      "ir:Normalization/nfc",
+      "ir:Normalization/nfkc",
+      "ir:Normalization/trim",
+      "ir:Normalization/uppercase"
+    ],
+    "ir.NormalizedType": [
+      "ir:NormalizedType/binary",
+      "ir:NormalizedType/boolean",
+      "ir:NormalizedType/date",
+      "ir:NormalizedType/datetime",
+      "ir:NormalizedType/decimal",
+      "ir:NormalizedType/duration",
+      "ir:NormalizedType/integer",
+      "ir:NormalizedType/json",
+      "ir:NormalizedType/reference",
+      "ir:NormalizedType/string",
+      "ir:NormalizedType/text",
+      "ir:NormalizedType/time",
+      "ir:NormalizedType/unknown"
+    ],
+    "ir.OntologyLinkKind": [
+      "ir:OntologyLinkKind/link"
+    ],
+    "ir.OntologyPackKind": [
+      "ir:OntologyPackKind/ontology"
+    ],
+    "ir.OntologyTermKind": [
+      "ir:OntologyTermKind/action",
+      "ir:OntologyTermKind/class",
+      "ir:OntologyTermKind/concept_scheme_root",
+      "ir:OntologyTermKind/predicate",
+      "ir:OntologyTermKind/property",
+      "ir:OntologyTermKind/value_object"
+    ],
+    "ir.OntologyTermStatus": [
+      "ir:OntologyTermStatus/active",
+      "ir:OntologyTermStatus/deprecated",
+      "ir:OntologyTermStatus/superseded"
+    ],
+    "ir.Op.kind": [
+      "ir:Op.kind/add-days",
+      "ir:Op.kind/add-seconds",
+      "ir:Op.kind/agree-by",
+      "ir:Op.kind/bin",
+      "ir:Op.kind/const",
+      "ir:Op.kind/date-add-months",
+      "ir:Op.kind/days-between",
+      "ir:Op.kind/declassify",
+      "ir:Op.kind/div",
+      "ir:Op.kind/endorse",
+      "ir:Op.kind/exists",
+      "ir:Op.kind/field",
+      "ir:Op.kind/fold",
+      "ir:Op.kind/if",
+      "ir:Op.kind/intervals-overlap",
+      "ir:Op.kind/list",
+      "ir:Op.kind/list-concat",
+      "ir:Op.kind/list-query",
+      "ir:Op.kind/match",
+      "ir:Op.kind/param",
+      "ir:Op.kind/read",
+      "ir:Op.kind/read-setting",
+      "ir:Op.kind/record",
+      "ir:Op.kind/resolve-local-timestamp",
+      "ir:Op.kind/scaled-binary",
+      "ir:Op.kind/seconds-between",
+      "ir:Op.kind/starts-with",
+      "ir:Op.kind/take",
+      "ir:Op.kind/tally",
+      "ir:Op.kind/tokens",
+      "ir:Op.kind/un",
+      "ir:Op.kind/unwrap"
+    ],
+    "ir.Origin": [
+      "ir:Origin/declared",
+      "ir:Origin/inferred",
+      "ir:Origin/observed_candidate"
+    ],
+    "ir.PackArtifactKind": [
+      "ir:PackArtifactKind/action",
+      "ir:PackArtifactKind/business_pack",
+      "ir:PackArtifactKind/connector",
+      "ir:PackArtifactKind/customization",
+      "ir:PackArtifactKind/defined_concept",
+      "ir:PackArtifactKind/derived",
+      "ir:PackArtifactKind/entity",
+      "ir:PackArtifactKind/labels",
+      "ir:PackArtifactKind/law",
+      "ir:PackArtifactKind/mapping",
+      "ir:PackArtifactKind/model",
+      "ir:PackArtifactKind/policy",
+      "ir:PackArtifactKind/relation",
+      "ir:PackArtifactKind/rule",
+      "ir:PackArtifactKind/setting",
+      "ir:PackArtifactKind/source_schema",
+      "ir:PackArtifactKind/widget"
+    ],
+    "ir.Pat.kind": [
+      "ir:Pat.kind/bool",
+      "ir:Pat.kind/dec-interval",
+      "ir:Pat.kind/enum-in",
+      "ir:Pat.kind/int-range",
+      "ir:Pat.kind/none",
+      "ir:Pat.kind/some",
+      "ir:Pat.kind/text-in",
+      "ir:Pat.kind/wild"
+    ],
+    "ir.PrincipalAttributeSource.kind": [
+      "ir:PrincipalAttributeSource.kind/attribute",
+      "ir:PrincipalAttributeSource.kind/role",
+      "ir:PrincipalAttributeSource.kind/roleProfile"
+    ],
+    "ir.PrincipalAttributeType": [
+      "ir:PrincipalAttributeType/bool",
+      "ir:PrincipalAttributeType/long",
+      "ir:PrincipalAttributeType/string",
+      "ir:PrincipalAttributeType/stringSet"
+    ],
+    "ir.ProfileMethod": [
+      "ir:ProfileMethod/full_scan",
+      "ir:ProfileMethod/sample"
+    ],
+    "ir.PropertyAdditivity.kind": [
+      "ir:PropertyAdditivity.kind/additive",
+      "ir:PropertyAdditivity.kind/non_additive",
+      "ir:PropertyAdditivity.kind/ratio",
+      "ir:PropertyAdditivity.kind/semi_additive",
+      "ir:PropertyAdditivity.kind/undeclared"
+    ],
+    "ir.PropertyOrigin": [
+      "ir:PropertyOrigin/actor",
+      "ir:PropertyOrigin/caller",
+      "ir:PropertyOrigin/clock",
+      "ir:PropertyOrigin/default",
+      "ir:PropertyOrigin/derived",
+      "ir:PropertyOrigin/receipt"
+    ],
+    "ir.PropertyType.kind": [
+      "ir:PropertyType.kind/boolean",
+      "ir:PropertyType.kind/date",
+      "ir:PropertyType.kind/decimal",
+      "ir:PropertyType.kind/decimal-binding",
+      "ir:PropertyType.kind/duration",
+      "ir:PropertyType.kind/enum",
+      "ir:PropertyType.kind/integer",
+      "ir:PropertyType.kind/json-ext",
+      "ir:PropertyType.kind/record",
+      "ir:PropertyType.kind/ref",
+      "ir:PropertyType.kind/text",
+      "ir:PropertyType.kind/timestamp"
+    ],
+    "ir.ProposalActor": [
+      "ir:ProposalActor/agent",
+      "ir:ProposalActor/user"
+    ],
+    "ir.ProposalMode": [
+      "ir:ProposalMode/preview"
+    ],
+    "ir.ProvenanceSource": [
+      "ir:ProvenanceSource/agent",
+      "ir:ProvenanceSource/authoring_sdk",
+      "ir:ProvenanceSource/import",
+      "ir:ProvenanceSource/migration",
+      "ir:ProvenanceSource/system"
+    ],
+    "ir.QuantityLedgerKind": [
+      "ir:QuantityLedgerKind/quantity_ledger"
+    ],
+    "ir.Reaggregate": [
+      "ir:Reaggregate/first",
+      "ir:Reaggregate/last",
+      "ir:Reaggregate/max",
+      "ir:Reaggregate/min",
+      "ir:Reaggregate/sum"
+    ],
+    "ir.Redaction": [
+      "ir:Redaction/hashed",
+      "ir:Redaction/masked",
+      "ir:Redaction/none",
+      "ir:Redaction/withheld"
+    ],
+    "ir.RefreshPolicy": [
+      "ir:RefreshPolicy/manual",
+      "ir:RefreshPolicy/on_read"
+    ],
+    "ir.RelationCardinalityV1": [
+      "ir:RelationCardinalityV1/many_to_many",
+      "ir:RelationCardinalityV1/many_to_one",
+      "ir:RelationCardinalityV1/one_to_many",
+      "ir:RelationCardinalityV1/one_to_one"
+    ],
+    "ir.RelEndpoint": [
+      "ir:RelEndpoint/principal",
+      "ir:RelEndpoint/resource"
+    ],
+    "ir.ResidualReason": [
+      "ir:ResidualReason/canon_gap",
+      "ir:ResidualReason/non_conforming",
+      "ir:ResidualReason/system_specific"
+    ],
+    "ir.ResourceCompareOp": [
+      "ir:ResourceCompareOp/eq",
+      "ir:ResourceCompareOp/ge",
+      "ir:ResourceCompareOp/gt",
+      "ir:ResourceCompareOp/in",
+      "ir:ResourceCompareOp/le",
+      "ir:ResourceCompareOp/lt",
+      "ir:ResourceCompareOp/ne"
+    ],
+    "ir.ResourceStatus.state": [
+      "ir:ResourceStatus.state/active",
+      "ir:ResourceStatus.state/deprecated",
+      "ir:ResourceStatus.state/experimental"
+    ],
+    "ir.ResourceStatus2.state": [
+      "ir:ResourceStatus2.state/active",
+      "ir:ResourceStatus2.state/deprecated",
+      "ir:ResourceStatus2.state/experimental"
+    ],
+    "ir.Rounding": [
+      "ir:Rounding/floor",
+      "ir:Rounding/half_away_from_zero",
+      "ir:Rounding/half_even",
+      "ir:Rounding/refuse",
+      "ir:Rounding/toward_zero"
+    ],
+    "ir.RowComparison": [
+      "ir:RowComparison/equal",
+      "ir:RowComparison/greater",
+      "ir:RowComparison/greater-or-equal",
+      "ir:RowComparison/less",
+      "ir:RowComparison/less-or-equal",
+      "ir:RowComparison/not-equal"
+    ],
+    "ir.RuleConditionV1.op": [
+      "ir:RuleConditionV1.op/between",
+      "ir:RuleConditionV1.op/eq",
+      "ir:RuleConditionV1.op/exists",
+      "ir:RuleConditionV1.op/gt",
+      "ir:RuleConditionV1.op/gte",
+      "ir:RuleConditionV1.op/in",
+      "ir:RuleConditionV1.op/lt",
+      "ir:RuleConditionV1.op/lte",
+      "ir:RuleConditionV1.op/neq"
+    ],
+    "ir.RuleContractV2": [
+      "ir:RuleContractV2/decide",
+      "ir:RuleContractV2/sub_decision"
+    ],
+    "ir.RuleDecisionV1.kind": [
+      "ir:RuleDecisionV1.kind/decision_table",
+      "ir:RuleDecisionV1.kind/literal"
+    ],
+    "ir.RuleHitPolicyV1": [
+      "ir:RuleHitPolicyV1/first",
+      "ir:RuleHitPolicyV1/unique"
+    ],
+    "ir.RuleTrigger.on": [
+      "ir:RuleTrigger.on/created",
+      "ir:RuleTrigger.on/deleted",
+      "ir:RuleTrigger.on/modified",
+      "ir:RuleTrigger.on/observed",
+      "ir:RuleTrigger.on/transitioned"
+    ],
+    "ir.RuleValueTypeV1": [
+      "ir:RuleValueTypeV1/boolean",
+      "ir:RuleValueTypeV1/json",
+      "ir:RuleValueTypeV1/number",
+      "ir:RuleValueTypeV1/string"
+    ],
+    "ir.RuleVersionV3": [
+      "ir:RuleVersionV3/3"
+    ],
+    "ir.SafeAggregation": [
+      "ir:SafeAggregation/symmetric"
+    ],
+    "ir.ScaledOp": [
+      "ir:ScaledOp/add",
+      "ir:ScaledOp/divide",
+      "ir:ScaledOp/multiply",
+      "ir:ScaledOp/subtract"
+    ],
+    "ir.ScopeDimension": [
+      "ir:ScopeDimension/businessUnit",
+      "ir:ScopeDimension/environment",
+      "ir:ScopeDimension/org",
+      "ir:ScopeDimension/tenant",
+      "ir:ScopeDimension/workspace"
+    ],
+    "ir.SemanticAuthority": [
+      "ir:SemanticAuthority/semantic_only"
+    ],
+    "ir.SeparationOfDutiesDecl.kind": [
+      "ir:SeparationOfDutiesDecl.kind/emergencyStop",
+      "ir:SeparationOfDutiesDecl.kind/independentActor",
+      "ir:SeparationOfDutiesDecl.kind/priorApproval"
+    ],
+    "ir.SettingPayload.valueType": [
+      "ir:SettingPayload.valueType/boolean",
+      "ir:SettingPayload.valueType/json",
+      "ir:SettingPayload.valueType/number",
+      "ir:SettingPayload.valueType/text"
+    ],
+    "ir.SettingReviewState": [
+      "ir:SettingReviewState/active",
+      "ir:SettingReviewState/approved",
+      "ir:SettingReviewState/draft",
+      "ir:SettingReviewState/proposed",
+      "ir:SettingReviewState/rejected",
+      "ir:SettingReviewState/superseded"
+    ],
+    "ir.SettingValueType": [
+      "ir:SettingValueType/boolean",
+      "ir:SettingValueType/json",
+      "ir:SettingValueType/number",
+      "ir:SettingValueType/text"
+    ],
+    "ir.ShapeValueType": [
+      "ir:ShapeValueType/boolean",
+      "ir:ShapeValueType/category_ref",
+      "ir:ShapeValueType/date_time",
+      "ir:ShapeValueType/decimal",
+      "ir:ShapeValueType/external_identifier",
+      "ir:ShapeValueType/integer",
+      "ir:ShapeValueType/iri",
+      "ir:ShapeValueType/string",
+      "ir:ShapeValueType/term_ref"
+    ],
+    "ir.SliceKey": [
+      "ir:SliceKey/triggerAfter",
+      "ir:SliceKey/triggerBefore",
+      "ir:SliceKey/triggerChanges",
+      "ir:SliceKey/triggerObject"
+    ],
+    "ir.SliceReadPolicy": [
+      "ir:SliceReadPolicy/action_governed",
+      "ir:SliceReadPolicy/explicit_grant"
+    ],
+    "ir.SortDirection": [
+      "ir:SortDirection/asc",
+      "ir:SortDirection/desc"
+    ],
+    "ir.SourceImportMode": [
+      "ir:SourceImportMode/import",
+      "ir:SourceImportMode/map_only",
+      "ir:SourceImportMode/study_only"
+    ],
+    "ir.SourceRedistribution": [
+      "ir:SourceRedistribution/reference_only",
+      "ir:SourceRedistribution/vendored"
+    ],
+    "ir.SubjectScope": [
+      "ir:SubjectScope/resource"
+    ],
+    "ir.TallyMeasure.kind": [
+      "ir:TallyMeasure.kind/count",
+      "ir:TallyMeasure.kind/sum-compare"
+    ],
+    "ir.TemporalScopeMode": [
+      "ir:TemporalScopeMode/as_of_param",
+      "ir:TemporalScopeMode/current"
+    ],
+    "ir.TextFormat": [
+      "ir:TextFormat/email",
+      "ir:TextFormat/uri",
+      "ir:TextFormat/uuid"
+    ],
+    "ir.TimeGrain": [
+      "ir:TimeGrain/day",
+      "ir:TimeGrain/month",
+      "ir:TimeGrain/quarter",
+      "ir:TimeGrain/week",
+      "ir:TimeGrain/year"
+    ],
+    "ir.TimezonePolicy": [
+      "ir:TimezonePolicy/offset",
+      "ir:TimezonePolicy/utc"
+    ],
+    "ir.TransitionMode": [
+      "ir:TransitionMode/fact",
+      "ir:TransitionMode/request"
+    ],
+    "ir.TransitionTrigger.kind": [
+      "ir:TransitionTrigger.kind/event",
+      "ir:TransitionTrigger.kind/timer"
+    ],
+    "ir.TrustLevel": [
+      "ir:TrustLevel/contract_checked",
+      "ir:TrustLevel/native",
+      "ir:TrustLevel/opaque",
+      "ir:TrustLevel/proven"
+    ],
+    "ir.UiSemanticAnchor.kind": [
+      "ir:UiSemanticAnchor.kind/action_trigger",
+      "ir:UiSemanticAnchor.kind/approval_gate",
+      "ir:UiSemanticAnchor.kind/interval_view",
+      "ir:UiSemanticAnchor.kind/lifecycle_badge",
+      "ir:UiSemanticAnchor.kind/measure_display",
+      "ir:UiSemanticAnchor.kind/provenance_trigger"
+    ],
+    "ir.UnitSystem": [
+      "ir:UnitSystem/qudt",
+      "ir:UnitSystem/ucum"
+    ],
+    "ir.UnknownPolicy": [
+      "ir:UnknownPolicy/refuse",
+      "ir:UnknownPolicy/require_approval"
+    ],
+    "ir.UnOp": [
+      "ir:UnOp/abs",
+      "ir:UnOp/is-some",
+      "ir:UnOp/len",
+      "ir:UnOp/neg",
+      "ir:UnOp/not",
+      "ir:UnOp/trim"
+    ],
+    "ir.UpsertWriteMode.kind": [
+      "ir:UpsertWriteMode.kind/create_only",
+      "ir:UpsertWriteMode.kind/draft_only",
+      "ir:UpsertWriteMode.kind/update_only",
+      "ir:UpsertWriteMode.kind/upsert"
+    ],
+    "ir.Vendor": [
+      "ir:Vendor/COMMON",
+      "ir:Vendor/DATABRICKS",
+      "ir:Vendor/DBT",
+      "ir:Vendor/GOODDATA",
+      "ir:Vendor/SALESFORCE",
+      "ir:Vendor/SNOWFLAKE"
+    ],
+    "ir.ViewInputKind": [
+      "ir:ViewInputKind/derived",
+      "ir:ViewInputKind/entity",
+      "ir:ViewInputKind/relation"
+    ],
+    "ir.ViewMaintenance": [
+      "ir:ViewMaintenance/incremental",
+      "ir:ViewMaintenance/materialized",
+      "ir:ViewMaintenance/recompute_on_read"
+    ],
+    "ir.ViewNode.op": [
+      "ir:ViewNode.op/aggregate",
+      "ir:ViewNode.op/dedupe",
+      "ir:ViewNode.op/filter",
+      "ir:ViewNode.op/join",
+      "ir:ViewNode.op/project",
+      "ir:ViewNode.op/scan",
+      "ir:ViewNode.op/union",
+      "ir:ViewNode.op/window"
+    ],
+    "ir.WidgetActionLocation": [
+      "ir:WidgetActionLocation/detail",
+      "ir:WidgetActionLocation/form_footer",
+      "ir:WidgetActionLocation/row",
+      "ir:WidgetActionLocation/selection",
+      "ir:WidgetActionLocation/toolbar"
+    ],
+    "ir.WidgetActionSeverity": [
+      "ir:WidgetActionSeverity/confirm",
+      "ir:WidgetActionSeverity/destructive",
+      "ir:WidgetActionSeverity/irreversible",
+      "ir:WidgetActionSeverity/safe"
+    ],
+    "ir.WidgetCallOutcome": [
+      "ir:WidgetCallOutcome/accepted",
+      "ir:WidgetCallOutcome/answer_moved",
+      "ir:WidgetCallOutcome/cancelled",
+      "ir:WidgetCallOutcome/network_failure",
+      "ir:WidgetCallOutcome/not_served",
+      "ir:WidgetCallOutcome/pending_approval",
+      "ir:WidgetCallOutcome/refused",
+      "ir:WidgetCallOutcome/stale",
+      "ir:WidgetCallOutcome/subscription_refused",
+      "ir:WidgetCallOutcome/timeout"
+    ],
+    "ir.WidgetComponent.kind": [
+      "ir:WidgetComponent.kind/action",
+      "ir:WidgetComponent.kind/catalog",
+      "ir:WidgetComponent.kind/child_grid",
+      "ir:WidgetComponent.kind/composition",
+      "ir:WidgetComponent.kind/control",
+      "ir:WidgetComponent.kind/detail",
+      "ir:WidgetComponent.kind/dialog",
+      "ir:WidgetComponent.kind/field",
+      "ir:WidgetComponent.kind/form",
+      "ir:WidgetComponent.kind/list",
+      "ir:WidgetComponent.kind/navigation",
+      "ir:WidgetComponent.kind/section"
+    ],
+    "ir.WidgetConfirmationStrength": [
+      "ir:WidgetConfirmationStrength/click",
+      "ir:WidgetConfirmationStrength/none",
+      "ir:WidgetConfirmationStrength/typed"
+    ],
+    "ir.WidgetConflictBehavior": [
+      "ir:WidgetConflictBehavior/reject_and_retain_draft"
+    ],
+    "ir.WidgetControlInput": [
+      "ir:WidgetControlInput/choice",
+      "ir:WidgetControlInput/text",
+      "ir:WidgetControlInput/trigger"
+    ],
+    "ir.WidgetDataQuery.kind": [
+      "ir:WidgetDataQuery.kind/link_traversal",
+      "ir:WidgetDataQuery.kind/object_detail",
+      "ir:WidgetDataQuery.kind/object_list",
+      "ir:WidgetDataQuery.kind/object_runtime_detail"
+    ],
+    "ir.WidgetDensity": [
+      "ir:WidgetDensity/focus",
+      "ir:WidgetDensity/read",
+      "ir:WidgetDensity/scan"
+    ],
+    "ir.WidgetDismissalMethod": [
+      "ir:WidgetDismissalMethod/escape",
+      "ir:WidgetDismissalMethod/scrim",
+      "ir:WidgetDismissalMethod/swipe",
+      "ir:WidgetDismissalMethod/visible_close"
+    ],
+    "ir.WidgetEffectHandler.kind": [
+      "ir:WidgetEffectHandler.kind/confirm_guard",
+      "ir:WidgetEffectHandler.kind/error_banner",
+      "ir:WidgetEffectHandler.kind/outcome_surface",
+      "ir:WidgetEffectHandler.kind/result_surface"
+    ],
+    "ir.WidgetFieldControl": [
+      "ir:WidgetFieldControl/checkbox",
+      "ir:WidgetFieldControl/date",
+      "ir:WidgetFieldControl/date_time",
+      "ir:WidgetFieldControl/display",
+      "ir:WidgetFieldControl/link",
+      "ir:WidgetFieldControl/number",
+      "ir:WidgetFieldControl/select",
+      "ir:WidgetFieldControl/text",
+      "ir:WidgetFieldControl/text_area"
+    ],
+    "ir.WidgetFieldFormat": [
+      "ir:WidgetFieldFormat/boolean",
+      "ir:WidgetFieldFormat/currency",
+      "ir:WidgetFieldFormat/date",
+      "ir:WidgetFieldFormat/date_time",
+      "ir:WidgetFieldFormat/decimal",
+      "ir:WidgetFieldFormat/integer",
+      "ir:WidgetFieldFormat/metric_buckets",
+      "ir:WidgetFieldFormat/percent",
+      "ir:WidgetFieldFormat/text"
+    ],
+    "ir.WidgetFieldTarget.kind": [
+      "ir:WidgetFieldTarget.kind/child_row_property",
+      "ir:WidgetFieldTarget.kind/form_input",
+      "ir:WidgetFieldTarget.kind/parent_property",
+      "ir:WidgetFieldTarget.kind/property"
+    ],
+    "ir.WidgetFilterOperator": [
+      "ir:WidgetFilterOperator/eq",
+      "ir:WidgetFilterOperator/gt",
+      "ir:WidgetFilterOperator/gte",
+      "ir:WidgetFilterOperator/in",
+      "ir:WidgetFilterOperator/lt",
+      "ir:WidgetFilterOperator/lte",
+      "ir:WidgetFilterOperator/neq"
+    ],
+    "ir.WidgetFilterValue.kind": [
+      "ir:WidgetFilterValue.kind/context_parameter",
+      "ir:WidgetFilterValue.kind/literal",
+      "ir:WidgetFilterValue.kind/record"
+    ],
+    "ir.WidgetFormMode": [
+      "ir:WidgetFormMode/action_input",
+      "ir:WidgetFormMode/create",
+      "ir:WidgetFormMode/edit"
+    ],
+    "ir.WidgetLayout": [
+      "ir:WidgetLayout/dashboard",
+      "ir:WidgetLayout/detail",
+      "ir:WidgetLayout/form",
+      "ir:WidgetLayout/kanban",
+      "ir:WidgetLayout/table"
+    ],
+    "ir.WidgetListState": [
+      "ir:WidgetListState/empty",
+      "ir:WidgetListState/loading",
+      "ir:WidgetListState/unavailable"
+    ],
+    "ir.WidgetMachineCall.kind": [
+      "ir:WidgetMachineCall.kind/action",
+      "ir:WidgetMachineCall.kind/operation",
+      "ir:WidgetMachineCall.kind/read"
+    ],
+    "ir.WidgetMachineEffect.kind": [
+      "ir:WidgetMachineEffect.kind/cancel",
+      "ir:WidgetMachineEffect.kind/navigate",
+      "ir:WidgetMachineEffect.kind/start"
+    ],
+    "ir.WidgetMachineEventSource.kind": [
+      "ir:WidgetMachineEventSource.kind/outcome",
+      "ir:WidgetMachineEventSource.kind/page_opened",
+      "ir:WidgetMachineEventSource.kind/subscription",
+      "ir:WidgetMachineEventSource.kind/timer",
+      "ir:WidgetMachineEventSource.kind/user"
+    ],
+    "ir.WidgetNativeProjection": [
+      "ir:WidgetNativeProjection/history",
+      "ir:WidgetNativeProjection/object_inspector",
+      "ir:WidgetNativeProjection/permissions",
+      "ir:WidgetNativeProjection/why"
+    ],
+    "ir.WidgetNavigationDestination.kind": [
+      "ir:WidgetNavigationDestination.kind/native_projection",
+      "ir:WidgetNavigationDestination.kind/object",
+      "ir:WidgetNavigationDestination.kind/page"
+    ],
+    "ir.WidgetOutcomeState": [
+      "ir:WidgetOutcomeState/failure",
+      "ir:WidgetOutcomeState/pending",
+      "ir:WidgetOutcomeState/success",
+      "ir:WidgetOutcomeState/unknown_outcome"
+    ],
+    "ir.WidgetOverrideValue.kind": [
+      "ir:WidgetOverrideValue.kind/action_placement",
+      "ir:WidgetOverrideValue.kind/control",
+      "ir:WidgetOverrideValue.kind/grouping",
+      "ir:WidgetOverrideValue.kind/label",
+      "ir:WidgetOverrideValue.kind/order",
+      "ir:WidgetOverrideValue.kind/visibility"
+    ],
+    "ir.WidgetQuery.kind": [
+      "ir:WidgetQuery.kind/object_detail",
+      "ir:WidgetQuery.kind/object_list",
+      "ir:WidgetQuery.kind/relation_traversal"
+    ],
+    "ir.WidgetRefusalCategory": [
+      "ir:WidgetRefusalCategory/conflict",
+      "ir:WidgetRefusalCategory/internal",
+      "ir:WidgetRefusalCategory/invalid",
+      "ir:WidgetRefusalCategory/limit",
+      "ir:WidgetRefusalCategory/permission",
+      "ir:WidgetRefusalCategory/precondition",
+      "ir:WidgetRefusalCategory/visibility"
+    ],
+    "ir.WidgetRenderer": [
+      "ir:WidgetRenderer/native",
+      "ir:WidgetRenderer/openui",
+      "ir:WidgetRenderer/react",
+      "ir:WidgetRenderer/shadcn"
+    ],
+    "ir.WidgetSectionKind": [
+      "ir:WidgetSectionKind/section",
+      "ir:WidgetSectionKind/tab"
+    ],
+    "ir.WidgetSelectionMode": [
+      "ir:WidgetSelectionMode/multiple",
+      "ir:WidgetSelectionMode/none",
+      "ir:WidgetSelectionMode/single"
+    ],
+    "ir.WidgetSortDirection": [
+      "ir:WidgetSortDirection/asc",
+      "ir:WidgetSortDirection/desc"
+    ],
+    "ir.WidgetStateRole": [
+      "ir:WidgetStateRole/error",
+      "ir:WidgetStateRole/idle",
+      "ir:WidgetStateRole/pending",
+      "ir:WidgetStateRole/terminal"
+    ],
+    "ir.WidgetTier": [
+      "ir:WidgetTier/catalog_t1",
+      "ir:WidgetTier/escape_hatch_t2"
+    ],
+    "ir.WidgetTrust": [
+      "ir:WidgetTrust/contract_checked",
+      "ir:WidgetTrust/native",
+      "ir:WidgetTrust/opaque_island"
+    ],
+    "ir.WidgetValueHandling": [
+      "ir:WidgetValueHandling/exact",
+      "ir:WidgetValueHandling/masked"
+    ],
+    "ir.WidgetValueType": [
+      "ir:WidgetValueType/boolean",
+      "ir:WidgetValueType/date",
+      "ir:WidgetValueType/duration",
+      "ir:WidgetValueType/integer",
+      "ir:WidgetValueType/json",
+      "ir:WidgetValueType/number",
+      "ir:WidgetValueType/text",
+      "ir:WidgetValueType/timestamp"
+    ],
+    "ir.WidgetViewKind": [
+      "ir:WidgetViewKind/collection",
+      "ir:WidgetViewKind/dashboard",
+      "ir:WidgetViewKind/decision_inbox",
+      "ir:WidgetViewKind/form",
+      "ir:WidgetViewKind/lifecycle",
+      "ir:WidgetViewKind/lineage",
+      "ir:WidgetViewKind/question",
+      "ir:WidgetViewKind/record",
+      "ir:WidgetViewKind/run"
+    ],
+    "ir.WidgetViewStateKind": [
+      "ir:WidgetViewStateKind/empty",
+      "ir:WidgetViewStateKind/error",
+      "ir:WidgetViewStateKind/loading",
+      "ir:WidgetViewStateKind/preview",
+      "ir:WidgetViewStateKind/ready"
+    ],
+    "ir.WidgetViewSubject.kind": [
+      "ir:WidgetViewSubject.kind/action",
+      "ir:WidgetViewSubject.kind/dashboard",
+      "ir:WidgetViewSubject.kind/decisions",
+      "ir:WidgetViewSubject.kind/flow",
+      "ir:WidgetViewSubject.kind/object_type",
+      "ir:WidgetViewSubject.kind/question",
+      "ir:WidgetViewSubject.kind/transform"
+    ],
+    "ir.WindowFn": [
+      "ir:WindowFn/dense_rank",
+      "ir:WindowFn/lag",
+      "ir:WindowFn/lead",
+      "ir:WindowFn/rank",
+      "ir:WindowFn/row_number",
+      "ir:WindowFn/running_sum"
+    ],
+    "ir.WriteChange": [
+      "ir:WriteChange/created",
+      "ir:WriteChange/deleted",
+      "ir:WriteChange/modified"
+    ]
+  }
+}

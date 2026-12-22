@@ -181,11 +181,13 @@ fn denied_read_documents_do_not_reveal_the_physical_scope(tc: hegel::TestCase) {
 }
 
 use crate::hosted_read::Mapping;
+use norn_api::object_routes::lineage::get_object_lineage;
 use norn_api::object_routes::{
     ObjectAccess, get_object, get_object_page, get_object_query, get_queried_object,
 };
 use norn_api::privacy::{NornRevealRequest, reveal, serialize_disclosed};
 use norn_cell::engine::{NativeEngine, SqlEngine};
+use serde_json::{Value, json};
 
 struct Contact {
     host: DevHost<NativeEngine>,
@@ -205,10 +207,7 @@ fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
 fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: bool) -> Contact {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::FactWriteRow;
-    use serde_json::{Value, json};
 
-    let temp = tempfile::tempdir().expect("temp");
-    let path = temp.path().join("cell.sqlite");
     let mut object = json!({
         "name": "marking.Contact",
         "properties": [{
@@ -223,6 +222,38 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
             json!([{"name":"primary","properties":["email"]}]),
         );
     }
+    let (mut store, temp) = marked_store(&object);
+    for (logical_time, email) in
+        std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
+    {
+        let mut writes = vec![FactWriteRow::Put {
+            object_type: "marking.Contact".into(),
+            key: "contact-1".into(),
+            values: BTreeMap::from([("email".into(), email.into())]),
+        }];
+        if include_second && logical_time == 2 {
+            writes.push(FactWriteRow::Put {
+                object_type: "marking.Contact".into(),
+                key: "contact-2".into(),
+                values: BTreeMap::from([("email".into(), "other@example.test".into())]),
+            });
+        }
+        store
+            .commit(&norn_cell::CommitBatch {
+                world: norn_cell::MAIN_WORLD.into(),
+                scope: "example/dev".into(),
+                logical_time,
+                writes,
+                ..Default::default()
+            })
+            .expect("write contact");
+    }
+    marked_host(store, temp)
+}
+
+fn marked_store(object: &Value) -> (HostStore<NativeEngine>, tempfile::TempDir) {
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("cell.sqlite");
     let object_type = serde_json::from_value(object.clone()).expect("object type");
     let model = Model::from_definitions(&[object_type], &[]).expect("model");
     let envelope = |artifact_id: &str, name: &str, payload: Value| {
@@ -264,31 +295,10 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
         1,
     )
     .expect("install");
-    for (logical_time, email) in
-        std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
-    {
-        let mut writes = vec![FactWriteRow::Put {
-            object_type: "marking.Contact".into(),
-            key: "contact-1".into(),
-            values: BTreeMap::from([("email".into(), email.into())]),
-        }];
-        if include_second && logical_time == 2 {
-            writes.push(FactWriteRow::Put {
-                object_type: "marking.Contact".into(),
-                key: "contact-2".into(),
-                values: BTreeMap::from([("email".into(), "other@example.test".into())]),
-            });
-        }
-        store
-            .commit(&norn_cell::CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: "example/dev".into(),
-                logical_time,
-                writes,
-                ..Default::default()
-            })
-            .expect("write contact");
-    }
+    (store, temp)
+}
+
+fn marked_host(store: HostStore<NativeEngine>, directory: tempfile::TempDir) -> Contact {
     let reveal = Arc::new(AtomicBool::new(true));
     let values = Arc::new(AtomicBool::new(true));
     let host = DevHost::from_store(store, scope(), |_| BTreeMap::new())
@@ -298,7 +308,7 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
         host,
         reveal,
         values,
-        directory: temp,
+        directory,
     }
 }
 
@@ -697,7 +707,6 @@ fn review_grid_rows() -> Vec<norn_cell::FactWriteRow> {
 fn review_grid_fixture() -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::BindingIndexSpec;
-    use serde_json::{Value, json};
 
     let dir = tempfile::tempdir().expect("temp");
     let item = json!({"name":"review.Item","properties":[
@@ -988,4 +997,65 @@ fn indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots() 
         &dir.path().join("cell.sqlite"),
         cursors,
     );
+}
+
+fn tills(revisions: usize) -> Contact {
+    use crate::query_support::governed::{Governed, commit_on};
+    let (store, temp) = marked_store(&json!({
+        "name": "marking.Contact",
+        "properties": [
+            {"id": "amount", "type": {"kind": "text"}, "markings": ["pii.contact"]},
+            {"id": "label", "type": {"kind": "text"}}
+        ]
+    }));
+    let mut cell =
+        Governed::new(store, "example/dev", |command| command.payload.clone()).expect("cell");
+    for (at, amount) in (2_u64..).zip(0..revisions) {
+        let row = crate::cell_fixture::put_row(
+            "marking.Contact",
+            "till",
+            [
+                ("amount", format!("secret-{amount}").into()),
+                ("label", "front".into()),
+            ],
+        );
+        let batch = crate::cell_fixture::writes("example/dev".into(), at, vec![row]);
+        commit_on(&mut cell, &batch).expect("revision");
+    }
+    marked_host(cell.into_store(), temp)
+}
+
+#[test]
+fn a_partial_history_shows_hidden_writes_only_through_the_record_version() {
+    for count in [1, 256, 257, 1030] {
+        let days = if count > 256 {
+            json!([])
+        } else {
+            json!([{"day": "1970-01-01", "changedProperties": ["label"],
+                "withheldProperties": ["amount"]}])
+        };
+        let cell = tills(count);
+        let history = |granted| {
+            cell.reveal.store(granted, Ordering::SeqCst);
+            let doc = get_object_lineage(
+                &cell.host,
+                &scope_query("example", "dev"),
+                Some("viewer"),
+                "marking.Contact",
+                "till",
+                &Mapping,
+            )
+            .expect("history");
+            serde_json::to_value(doc).expect("history")
+        };
+        assert_eq!(
+            history(false),
+            json!({"objectType": "marking.Contact", "id": "till", "versions": [],
+                "truncated": count > 256, "partial": true, "days": days})
+        );
+        let full = history(true);
+        let versions = full.get("versions").and_then(Value::as_array);
+        assert_eq!(versions.map(Vec::len), Some(count.min(32)));
+        assert_eq!(full.get("partial"), None);
+    }
 }
