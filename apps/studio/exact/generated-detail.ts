@@ -111,11 +111,9 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
 
-export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string): DetailStep[] {
+export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string, stopped: boolean): DetailStep[] {
   const route = walked(object.path, state), at = route.indexOf(state)
   if (at < 0) return []
-  const tones = object.fields.find(field => field.key === object.path?.property)?.tones ?? {}
-  const stopped = tones[state] === "critical"
   return route.map((id, i) => {
     const event = i <= at ? events.find(item => item.to === id) : undefined
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",

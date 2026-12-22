@@ -341,7 +341,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
+  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
   const used = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
