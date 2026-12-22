@@ -52,7 +52,7 @@ fn fieldName(field: VersionField): string = field.kind == "stage" ? t("Stage") :
 fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Not shown") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
 fn known(field: VersionField): bool = field.state == "value" or field.state == "empty"
 fn fieldAt(stop: VersionStop[], id: string): VersionField[] = match first(stop) { case some(s) => s.fields.filter(f => f.id == id), case none => [] }
-fn differs(before: VersionField[], after: VersionField, at: number, low: number, high: number): bool = match first(before) { case some(b) => known(b) and known(after) ? b.value != after.value : high == at ? after.touched > low : b.touched > low, case none => after.touched == at }
+fn differs(before: VersionField[], after: VersionField, at: number, low: number, high: number): bool = match first(before) { case some(b) => known(b) and known(after) ? b.value != after.value : high == at ? after.touched > low : b.touched > low, case none => after.touched == at and after.state != "empty" }
 fn beforeText(before: VersionField[], existed: bool): string = match first(before) { case some(b) => fieldText(b), case none => existed ? t("Not shown") : "—" }
 fn figure(kind: string): string = ["money", "number", "date", "instant"].includes(kind) ? "ltr" : "auto"
 
