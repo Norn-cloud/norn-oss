@@ -9,7 +9,7 @@ import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import { periodOf } from "./cardinality.ts"
-import { walked } from "./generated-measures.ts"
+import { roundOf, walked } from "./generated-measures.ts"
 import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
@@ -125,7 +125,9 @@ function stateOf(object: GeneratedObject, row: CellRow) {
 }
 
 function toneOf(object: GeneratedObject, state: string, attention: boolean): Tone {
-  if (attention) return "amber"
+  const round = roundOf(object.path, state)
+  if (round === "resting") return "neutral"
+  if (attention && round !== "closing") return "amber"
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
   if (hint === "positive") return "emerald"
   if (hint === "critical") return "rose"
@@ -790,6 +792,7 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
 }
 
 function turnOf(object: GeneratedObject, state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
+  if (roundOf(object.path, state) === "resting") return { kind: "done", step: "" }
   if (!tasks.length) return { kind: waiting.length ? "other" : "", step: waiting[0] ?? "" }
   return { kind: tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
 }
@@ -823,7 +826,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
     if (to && ahead.length === 1) ahead[0]!.primary = true
   }
-  const attention = tasks.length > 0
+  const attention = tasks.length > 0 && roundOf(object.path, state) !== "resting"
   const amountField = money_(object)
   const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({

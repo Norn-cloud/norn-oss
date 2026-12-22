@@ -296,6 +296,7 @@ component DateLine
                 view width=(i == shown ? "size.iconAction" : "size.iconMicro") height=(i == shown ? "size.iconAction" : "size.iconMicro") flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=chartInk(s.tone) background-color=(s.place == "ahead" ? "surface.island" : chartInk(s.tone))
           for s, i in data.stops key=s.id
             view position="absolute" top=0 bottom=0 inset-inline-start=`${s.from}%` width=`${s.width}%` pointermove=pick(i) pointerdown=pick(i)
-        row gap="space.sm" align-items="baseline" justify-content="center" min-width=0
-          view width="focus.ring" height="size.iconMicro" flex-shrink=0 border-radius="radius.mark" background-color="ink.primary" aria-hidden=true
+        row align-items="baseline" min-width=0 padding-inline="space.md" testId=`${tid}-today`
+          view flex-grow=data.nowAt flex-shrink=1 flex-basis=0 aria-hidden=true
           FigureValue(label=t("Today"), shown=data.now)
+          view flex-grow=(100 - data.nowAt) flex-shrink=1 flex-basis=0 aria-hidden=true
