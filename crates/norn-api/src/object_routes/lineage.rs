@@ -136,7 +136,7 @@ fn is_unmarked<E: SqlEngine>(
             .map_err(|_error| not_found())?)
 }
 
-fn known<'r>(row: &'r ObjectRecord, property: &str) -> Option<&'r serde_json::Value> {
+fn known<'r>(row: &'r ObjectRecord, property: &str) -> Option<&'r norn_ir::RuntimeValue> {
     row.values.get(property).filter(|value| !value.is_null())
 }
 
