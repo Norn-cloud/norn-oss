@@ -1,0 +1,111 @@
+export type AssignPlace = { day: number; shift: number; starts: number; ends: number; skill: number }
+export type AssignPerson = { number: number; contract: number; most: number; nights: number; rate: number | null; earliest: number; latest: number }
+export type AssignCell = { person: number; place: number }
+export type AssignWish = { person: number; want: boolean; weekday: number | null; shift: number | null; strength: number }
+export type AssignProblem = {
+  people: AssignPerson[]; places: AssignPlace[]
+  skills: { person: number; skill: number }[]
+  away: { person: number; day: number }[]
+  offs: { person: number; weekday: number; shift: number }[]
+  wishes: AssignWish[]
+  base: AssignCell[]; locked: AssignCell[]
+  rest: number; nightShift: number; nightBonus: number; overtime: number
+  maxChanges: number | null
+}
+export type AssignRule = "right_skill" | "not_away" | "not_unavailable" | "enough_rest" | "weekly_hours" | "night_limit" | "rest_between_weeks" | "one_person_per_place" | "every_place_counted" | "known_people"
+export type AssignBreak = { rule: AssignRule; person: number; place: number; other: number; is: number; limit: number }
+export type AssignScore = { cost: number | null; overtime: number; changes: number; burden: number; wishes: number; refused: number; open: number }
+export type AssignStanding = "proved" | "found"
+export type AssignPhase = { aim: AssignAim; status: string; value: number; bound: number; gap: number; seconds: number; nodes: number }
+export type AssignAim = "cost" | "overtime" | "changes" | "burden" | "wishes"
+export type AssignOption = { id: "cheapest" | "calmest" | "fairest"; standing: AssignStanding; cells: AssignCell[]; score: AssignScore; phases: AssignPhase[] }
+export type AssignGroup = { rule: "cover" | AssignRule; person: number; day: number; shift: number; skill: number }
+export type AssignFix = { kind: "open" | "hours" | "nights" | "rest" | "ask"; amount: number; standing: AssignStanding; cells: AssignCell[]; where: AssignBreak[]; open: number[] }
+export type AssignSize = { variables: number; integers: number; rows: number; entries: number }
+export type AssignResult = {
+  state: "solved" | "impossible" | "unknown"
+  options: AssignOption[]; tradeoff: { changes: number; cost: number; standing: AssignStanding }[]
+  conflict: AssignGroup[]; irreducible: boolean; fixes: AssignFix[]
+  size: AssignSize; seconds: number; solves: number; engine: string; model: string
+}
+
+export const placeGroup = (place: AssignPlace) => `${place.day}-${place.shift}-${place.skill}`
+export const hasSkill = (p: AssignProblem, person: number, skill: number) => p.skills.some(item => item.person === person && item.skill === skill)
+export const isAway = (p: AssignProblem, person: number, place: AssignPlace) => p.away.some(item => item.person === person &&
+  (item.day === place.day || (item.day === place.day + 1 && place.ends > (place.day + 1) * 1440)))
+export const isOff = (p: AssignProblem, person: number, place: AssignPlace) => p.offs.some(item => item.person === person && item.weekday === place.day && item.shift === place.shift)
+export const inOrder = (places: AssignPlace[], cells: readonly AssignCell[]) => [...cells].sort((a, b) => a.person - b.person || places[a.place]!.starts - places[b.place]!.starts || a.place - b.place)
+
+const asked = (wish: AssignWish, place: AssignPlace) => (wish.weekday === null || wish.weekday === place.day) && (wish.shift === null || wish.shift === place.shift)
+export const wishRefusal = (wish: AssignWish, places: AssignPlace[]) => {
+  const met = places.some(place => asked(wish, place))
+  return wish.want ? !met : met
+}
+
+export function breaks(p: AssignProblem, cells: readonly AssignCell[], gaps: readonly number[] = []): AssignBreak[] {
+  const found: AssignBreak[] = [], people = new Map(p.people.map(person => [person.number, person])), seen = new Set<number>()
+  const add = (rule: AssignRule, cell: AssignCell, other = -1, is = 0, limit = 0) => { found.push({ rule, person: cell.person, place: cell.place, other, is, limit }) }
+  const known = inOrder(p.places, cells.filter(cell => {
+    if (people.has(cell.person) && p.places[cell.place]) return true
+    add("known_people", cell)
+    return false
+  }))
+  let last: AssignCell | null = null, minutes = 0, nights = 0
+  for (const cell of known) {
+    const person = people.get(cell.person)!, place = p.places[cell.place]!
+    if (seen.has(cell.place)) add("one_person_per_place", cell)
+    seen.add(cell.place)
+    if (!hasSkill(p, cell.person, place.skill)) add("right_skill", cell)
+    if (isAway(p, cell.person, place)) add("not_away", cell)
+    if (isOff(p, cell.person, place)) add("not_unavailable", cell)
+    if (place.starts < person.earliest || place.ends > person.latest) add("rest_between_weeks", cell)
+    const same = last?.person === cell.person
+    minutes = (same ? minutes : 0) + place.ends - place.starts
+    nights = (same ? nights : 0) + (place.shift === p.nightShift ? 1 : 0)
+    if (same) {
+      const rest = place.starts - p.places[last!.place]!.ends
+      if (rest < p.rest) add("enough_rest", cell, last!.place, rest, p.rest)
+    }
+    if (minutes > person.most) add("weekly_hours", cell, -1, minutes, person.most)
+    if (place.shift === p.nightShift && nights > person.nights) add("night_limit", cell, -1, nights, person.nights)
+    last = cell
+  }
+  const open = p.places.length - seen.size - new Set(gaps.filter(gap => p.places[gap] && !seen.has(gap))).size
+  if (open !== 0) found.push({ rule: "every_place_counted", person: -1, place: p.places.findIndex((_, at) => !seen.has(at) && !gaps.includes(at)), other: -1, is: seen.size, limit: p.places.length })
+  return found
+}
+
+export const kept = (p: AssignProblem, cells: readonly AssignCell[]) => {
+  const count = (list: readonly AssignCell[]) => list.reduce((sum, cell) => {
+    const place = p.places[cell.place]
+    if (place) sum.set(cell.person + ":" + placeGroup(place), (sum.get(cell.person + ":" + placeGroup(place)) ?? 0) + 1)
+    return sum
+  }, new Map<string, number>())
+  const base = count(p.base)
+  return [...count(cells)].reduce((sum, [key, times]) => sum + Math.min(times, base.get(key) ?? 0), 0)
+}
+
+export function score(p: AssignProblem, cells: readonly AssignCell[]): AssignScore {
+  const byPerson = Map.groupBy(cells.filter(cell => p.places[cell.place]), cell => cell.person)
+  let cost: number | null = 0, overtime = 0, burden = 0
+  for (const person of p.people) {
+    const places = (byPerson.get(person.number) ?? []).map(cell => p.places[cell.place]!)
+    const worked = places.reduce((sum, place) => sum + place.ends - place.starts, 0), extra = Math.max(0, worked - person.contract)
+    const night = places.reduce((sum, place) => sum + (place.shift === p.nightShift ? place.ends - place.starts : 0), 0)
+    overtime += extra
+    burden = Math.max(burden, places.filter(place => place.shift === p.nightShift || place.day > 4).length)
+    cost = cost === null || person.rate === null ? null : cost + Math.round(person.rate * (worked * 10000 + extra * p.overtime + night * p.nightBonus) / 600000)
+  }
+  const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!))).length
+  return { cost, overtime, changes: cells.length - kept(p, cells), burden, wishes: p.wishes.length, refused, open: p.places.length - new Set(cells.map(cell => cell.place)).size }
+}
+
+export function greedy(p: AssignProblem): AssignCell[] {
+  const cells: AssignCell[] = []
+  for (const at of p.places.map((_, place) => place).sort((a, b) => p.places[a]!.starts - p.places[b]!.starts || a - b)) {
+    const fit = p.people.filter(person => !breaks(p, [...cells.filter(cell => cell.person === person.number), { person: person.number, place: at }])
+      .some(item => item.rule !== "every_place_counted")).sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0) || a.number - b.number)
+    if (fit[0]) cells.push({ person: fit[0].number, place: at })
+  }
+  return cells
+}
