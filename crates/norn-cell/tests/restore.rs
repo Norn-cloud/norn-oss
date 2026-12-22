@@ -104,6 +104,22 @@ fn expected_fenced_state(store: &HostStore, count: u64) -> BTreeMap<String, Vec<
     image
 }
 
+fn with_gap(
+    mut image: BTreeMap<String, Vec<String>>,
+    report: &norn_cell::RestoreReport,
+) -> BTreeMap<String, Vec<String>> {
+    let gap = json!([{
+        "fromCommit": 1,
+        "headHash": report.manifest.head_hash,
+        "restoredAt": null,
+        "throughCommit": report.manifest.head_commit_seq,
+    }]);
+    let metadata = image.get_mut("_norn_meta").expect("metadata");
+    metadata.push(json!(["restore:action_sight_gaps", gap.to_string()]).to_string());
+    metadata.sort();
+    image
+}
+
 #[hegel::test(cases(4))]
 fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
     check_restore(draw(&tc, 2u64..6));
@@ -151,6 +167,7 @@ async fn check_legacy_restore(
     let legacy_restored =
         HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
     assert_eq!(legacy_report.fenced_commands, fenced_commands);
+    expected = with_gap(expected, &legacy_report);
     assert_eq!(legacy_report.manifest, legacy_head);
     let mut actual = legacy_restored.read().dump().expect("legacy state");
     for image in [&mut expected, &mut actual] {
@@ -214,7 +231,10 @@ fn check_restore(count: u64) {
         let reopened = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
         let expected = expected_fenced_state(&store, count);
         assert_eq!(u64::try_from(report.fenced_commands), Ok(count));
-        assert_eq!(reopened.read().dump().expect("restored state"), expected);
+        assert_eq!(
+            reopened.read().dump().expect("restored state"),
+            with_gap(expected.clone(), &report)
+        );
         assert_eq!(
             reopened.read().verify_ledger().expect("h"),
             store.read().verify_ledger().expect("sh")
@@ -259,6 +279,7 @@ fn check_restore(count: u64) {
             "org_demo/dev",
             &manifest.bindings,
             StoreOptions::default(),
+            norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
         )
         .await
         .expect_err("tamper");

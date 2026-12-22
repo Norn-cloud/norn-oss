@@ -792,7 +792,7 @@ impl HostStore<NativeEngine> {
     }
 }
 
-fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+pub(crate) fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
     engine.query_optional(
         &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
         params![key],
@@ -800,14 +800,18 @@ fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellE
     )
 }
 
-fn meta_insert<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+pub(crate) fn meta_insert<E: SqlEngine>(
+    engine: &E,
+    key: &str,
+    value: &str,
+) -> Result<(), CellError> {
     engine.execute(
         &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
         params![key, value],
     )
 }
 
-fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
+pub(crate) fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
     Ok(engine
         .query_optional(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",

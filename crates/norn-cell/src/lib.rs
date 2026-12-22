@@ -17,11 +17,17 @@ pub mod due_retry;
 pub mod engine;
 #[cfg(feature = "native")]
 pub use engine::WalCheckpoint;
+#[cfg(feature = "native")]
+mod companion;
 pub mod engine_release;
 pub mod error;
 pub mod export;
 mod export_journal;
 pub mod federation;
+#[cfg(feature = "native")]
+pub use companion::CompanionKey;
+#[cfg(feature = "native")]
+mod companion_core;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
@@ -63,6 +69,10 @@ pub(crate) mod sealed_fields;
 pub mod search;
 mod shown_seal;
 mod sight_core;
+#[cfg(feature = "native")]
+mod sight_restore;
+#[cfg(feature = "native")]
+pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
@@ -107,7 +117,10 @@ pub use read::{
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
 };
 #[cfg(feature = "native")]
-pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};
+pub use restore::{
+    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, UnprovenEntry,
+    WithoutSights,
+};
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
     SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,

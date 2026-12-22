@@ -7,6 +7,8 @@ mod quantity_support;
 
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
+#[path = "../tests/companion.rs"]
+mod companion;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
 #[path = "../tests/ledger_export.rs"]

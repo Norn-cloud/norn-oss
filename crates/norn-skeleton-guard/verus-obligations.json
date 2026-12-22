@@ -98,6 +98,11 @@
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
+  "crates/norn-cell/src/companion_core.rs": {
+    "@specification": "d360f2ad6dc2c5f1807a62971ab90f4d6534bcb6fa584d3aba0244f662991174",
+    "padding": "result => ensures\n    result matches Some(padding) ==> used + padding <= usize::MAX\n        && step((used + padding) as nat)\n        && (used + padding == 65_536 || (used + padding) / 2 < used),",
+    "within": "result => ensures\n    result == part_within(from, to, through),\n    result matches Some(end) ==> from <= end && end <= to && end <= through,"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
