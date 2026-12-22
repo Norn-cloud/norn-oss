@@ -54,6 +54,7 @@ export const messages = {
   "Allowed:": "المسموح:",
   "Past records these rules affect": "السجلات السابقة التي تتأثر بهذه القواعد",
   "Showing the first {count} of {total}.": "يظهر أول {count} من {total}.",
+  "{count} s": "{count} ث",
   "Checking past records… {count} s": "جارٍ فحص السجلات السابقة… {count} ث",
   "{count} could not be checked: the saved record is not valid, such as one with no reference.": "تعذّر فحص {count}: السجل المحفوظ غير صالح، مثل سجل بلا مرجع.",
   "{count} could not be checked: the engine gave no answer.": "تعذّر فحص {count}: لم يُجب المحرّك.",

@@ -174,6 +174,15 @@ component TestBar
       if failing
         text t("Couldn’t stop the test. Open Manage test and try again.") role="alert" font="type.row" color="ink.amber" padding-inline="space.lg" padding-bottom="space.lg" overflow-wrap="anywhere"
 
+component ReleaseClock
+  props
+    publishing: bool
+    seconds: number
+  view
+    row gap="space.xs" align-items="baseline" testId="studio-release-clock"
+      text (publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
+      text t("{count} s", count=seconds) font="type.row" color="ink.muted" aria-hidden=true
+
 component NoAnswer
   props
     message: string
@@ -293,11 +302,21 @@ component Designer
   state late = false
   state tries = 0
   derive waiting = busy or pending(panel)
+  derive releasing = busy and (command == "publish" or command == "review")
   derive outdated = failed(panel) and current(panel) and panel.stamp != "" and !waiting
   task noticeWait when waiting and !late key=`${busy ? "answer" : "page"}/${tries}`
-    after(5000, noteWait)
+    after(releasing ? 20000 : 5000, noteWait)
   action noteWait
     late = true
+  state seconds = 0
+  task countSeconds when releasing key=seconds
+    after(1000, countSecond)
+  action countSecond
+    seconds = seconds + 1
+  task settleSeconds when !releasing and seconds > 0
+    after(1, clearSeconds)
+  action clearSeconds
+    seconds = 0
   task settleWait when late and !waiting
     after(1, clearWait)
   action clearWait
@@ -523,6 +542,7 @@ component Designer
   derive doubted = panel.section == "releases" and values.filter(v => v.key == "anyway" and v.value == "confirm").length > 0
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
+  derive counting = releasing and panel.section == "releases" and !discarding and panel.controls.length > 0
   derive nearby = panel.section == "releases" and error and notice != "" and !busy and !discarding and panel.controls.length > 0
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
@@ -866,15 +886,17 @@ component Designer
                       text t("Keep editing")
                     button class=StudioPress press=discardAndGo disabled=busy testId="studio-discard-edits"
                       text (reloading ? t("Discard edits and reload") : t("Discard and continue")) color="ink.rose"
-                if elsewhere or panel.stale or (notice != "" and !sheeted and !onField and !nearby and panel.section != "access" and (!ontology or !error)) or (busy and !sheeted and panel.section != "access")
+                if elsewhere or panel.stale or (notice != "" and !counting and !sheeted and !onField and !nearby and panel.section != "access" and (!ontology or !error)) or (busy and !counting and !sheeted and panel.section != "access")
                   column padding=(compact ? "10px 14px" : "10px 22px") gap=5 background-color=(!busy and warning and notice != "" ? "viz.rose.soft" : warning or panel.stale or elsewhere ? "space.gold" : "space.credit")
                     if elsewhere
                       text t("This link opens a page that is not available. {name} is shown instead.", name=title) font="type.row" role="status" color="ink.amber" overflow-wrap="anywhere" testId="studio-elsewhere"
                     if panel.stale
                       text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
-                    if busy
-                      text (command == "publish" ? t("Publishing…") : command == "discard" ? t("Discarding…") : command == "try" ? t("Running the real checks…") : command.startsWith("save") or command == "capture" or command == "create" ? t("Saving…") : t("Checking…")) font="type.row" role="status" color="ink.emerald"
-                    else if notice != "" and !onField and !nearby
+                    if releasing and !counting
+                      ReleaseClock(publishing=(command == "publish"), seconds=seconds)
+                    else if busy and !counting
+                      text (command == "discard" ? t("Discarding…") : command == "try" ? t("Running the real checks…") : command.startsWith("save") or command == "capture" or command == "create" ? t("Saving…") : t("Checking…")) font="type.row" role="status" color="ink.emerald"
+                    else if notice != "" and !counting and !onField and !nearby
                       if warning
                         text notice font="type.row" role="alert" overflow-wrap="anywhere" color="ink.rose" testId="studio-notice"
                       else
@@ -1177,6 +1199,8 @@ component Designer
                             if modified and !leaving and !strayed and !discarding and !doubted and (!trying or settingsOpen) and !ruling
                               button class=StudioLink press=reset disabled=busy
                                 text t("Reset form") color="ink.muted"
+                          if counting
+                            ReleaseClock(publishing=(command == "publish"), seconds=seconds)
                           if panel.section == "releases" and !doubted and actions.filter(c => c.id == "discard").length > 0
                             for field in values.filter(v => v.key == "discard").slice(0, 1) key=field.key
                               if discarding
