@@ -368,6 +368,11 @@ describe("the resettable demo company", () => {
     const typed = { reference: "PO-9", currency: "USD", product: "Oats", units: "5", unit_cost_minor: "1", unit_price_minor: "2", ordered_on: "2026-12-22", promised_on: "2026-12-29" }
     await expect(Promise.resolve().then(() => started.commandFields!(typed))).rejects.toThrow("Choose Supplier")
     expect((await started.commandFields!({ ...typed, x_ref_supplier: "mill-lane" })).ids.supplier).toBe("mill-lane")
+    const { currency, ...entered } = { ...typed, x_ref_supplier: "mill-lane" }
+    expect(started.fields!.some(field => field.key === "currency")).toBe(false)
+    expect(started.fields!.find(field => field.key === "unit_cost_minor")).toMatchObject({ kind: "money", unitFrom: "x_ref_supplier" })
+    expect(await started.supply!(entered)).toMatchObject({ currency })
+    await expect(Promise.resolve().then(() => started.supply!({ ...entered, x_ref_supplier: "" }))).rejects.toThrow("Choose Supplier")
     const own = pages.find(entry => entry.page.source === "supply.Supplier")!
     const from = (await own.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Supplier" ? suppliers : rows })).rows[0]!
     const offer = from.offers.find(item => item.action === "supply.create")!

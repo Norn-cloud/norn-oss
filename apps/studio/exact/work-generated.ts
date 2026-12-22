@@ -319,14 +319,20 @@ const routine = new Set(["id", "code", "label", "reference", "revision", "create
 
 const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)
 
-export function actionOffer(model: MemberModel, object: GeneratedObject, action: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
+export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
-  const own = row ? action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
+  const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
   const labelOf = (binding: GeneratedBinding) => model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
+  const automatic = (input: GeneratedInput) => !!input.supply && input.supply !== "source" &&
+    !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property]))
+  const action: GeneratedAction = { ...declared, input: declared.input.map(input => {
+    const source = input.money?.input ? declared.input.find(other => other.key === input.money!.input) : undefined
+    return source?.supply === "exact" && source.follow && automatic(source)
+      ? { ...input, money: { input: "", binding: source.follow.binding, property: source.follow.property } } : input
+  }) }
   const held = (binding: string, answers: Readonly<Record<string, string>>) => binding === own?.name ? row!.values
     : lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "")?.find(option => option.id === answers[refKey(binding)])?.values
-  const auto = action.input.filter(input => input.supply && input.supply !== "source" &&
-    !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property])))
+  const auto = action.input.filter(automatic)
   const fixedCurrency = (input: GeneratedInput) => input.money && !input.money.input && input.money.binding === own?.name ? row!.values[input.money.property] : undefined
   const currencyFor = (input: GeneratedInput, answers: Readonly<Record<string, string>>) => {
     if (!input.money) return undefined
