@@ -32,13 +32,25 @@ export function uiPack(dir: string) {
     ? resolve(dir,"../../../packs/studio-ui") : join(dir,"studio-ui")
 }
 
+export function refusal(stdout:string,stderr:string) {
+  const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(stdout + stderr)?.[1]
+  const reasons = [stdout,...stdout.split("\n")].flatMap((text):string[] => {
+    try {
+      const doc = JSON.parse(text)
+      const found = Array.isArray(doc?.diagnostics) ? doc.diagnostics.map((d:{message?:unknown}) => d?.message) : [doc?.message]
+      return found.filter((message:unknown):message is string => typeof message === "string" && message !== "")
+    } catch { return [] }
+  })
+  const reason = reasons[0] ?? stderr.trim().split("\n").find(line => line.trim())?.replace(/^norn: /,"") ?? ""
+  return (code ? " (" + code + ")" : "") + (reason ? ": " + reason.slice(0,300) : "")
+}
+
 function run(args: string[], cwd?:string) {
   const binary = nativeCli()
   const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 60000})
   if (result.exitedDueToTimeout) throw Error("Native admission timed out: " + args[0])
   if (result.exitCode !== 0) {
-    const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
-    throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
+    throw Error("Native admission refused" + refusal(result.stdout.toString(),result.stderr.toString()))
   }
   return JSON.parse(result.stdout.toString())
 }
