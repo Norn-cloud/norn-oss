@@ -120,6 +120,10 @@ function targets(active: Active) {
   return { pages, kept: kept.map(design => ({ id: design.source + ".Record", label: design.title, note: "" })) }
 }
 
+export function recordedType(active: Active, page: string): string {
+  return active.activity === "" ? "" : [...targets(active).pages].find(([, id]) => id === page)?.[0] ?? ""
+}
+
 const seenPeople = new Map<string, Set<string>>()
 
 function remembered(pin: string, found: readonly string[]) {

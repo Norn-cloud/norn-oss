@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { changeLines, currencyAt, loadActivity, readActivity, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
+import { changeLines, currencyAt, loadActivity, readActivity, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -96,6 +96,13 @@ test("each refusal has its own state, and a later one keeps what was read", asyn
   expect(await cell([new Response(null, { status: 409 }), new Response(page([]))]).load()).toMatchObject({ state: "ready", days: [] })
   expect(await cell([new Response(page([hidden], "c1")), new Response(null, { status: 413 })]).load({ pages: 2 }))
     .toMatchObject({ state: "ready", stopped: "wide", days: [{ id: "1970-01-03" }] })
+})
+
+test("a record of a built-in app has activity when the runtime can read it", () => {
+  const type = (profile: Record<string, unknown>, page: string) => recordedType(workSession(profile, [cashCount]), page)
+  expect(type(me, "cash-count")).toBe("treasury.CashAccount")
+  expect(type(me, "@inbox")).toBe("")
+  expect(type({ ...me, activity: undefined }, "cash-count")).toBe("")
 })
 
 test("without the runtime read nothing is asked and no page is offered", async () => {

@@ -82,20 +82,20 @@ component ActivityItem
   action toggle
     open = !open
   view
-    row gap="space.lg" align-items="flex-start" min-width=0 padding-block="space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
+    row gap="space.lg" align-items="flex-start" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
       column flex=1 min-width=0 gap="space.sm"
         row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
           text kindWord(entry) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
           if named
             if entry.page != ""
-              button class=WorkLink press=openRecord(entry.page, entry.record) testId=`activity-open-${entry.id}` aria-label=(t("Open") + " " + entry.object + " " + entry.record)
+              button class=WorkLink press=openRecord(entry.page, entry.record) padding=0 testId=`activity-open-${entry.id}` aria-label=(t("Open") + " " + entry.object + " " + entry.record)
                 text (entry.object + " · " + entry.record) font="type.row" color="ink.primary" overflow-wrap="anywhere" text-align="start"
             else
               text (entry.object + " · " + entry.record) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
           if entry.by != ""
             if named
-              button class=WorkLink press=pickPerson(entry.person) testId=`activity-person-${entry.id}` aria-label=(t("Show changes by") + " " + entry.by)
+              button class=WorkLink press=pickPerson(entry.person) padding=0 testId=`activity-person-${entry.id}` aria-label=(t("Show changes by") + " " + entry.by)
                 text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere" text-align="start"
             else
               text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -111,7 +111,7 @@ component ActivityItem
             for line in shown key=line.id
               ActivityChange(line=line)
         if entry.lines.length > 3
-          button class=WorkLink press=toggle aria-expanded=open align-self="flex-start" testId=`activity-more-${entry.id}`
+          button class=WorkLink press=toggle aria-expanded=open align-self="flex-start" padding=0 testId=`activity-more-${entry.id}`
             text (open ? t("Show fewer fields") : t("Show all fields") + ` · ${entry.lines.length}`) font="type.meta"
         if entry.partial
           row gap="space.sm" align-items="center" min-width=0
@@ -156,7 +156,7 @@ component ActivityLoading
   view
     Skeleton(still=false, tid="activity-loading")
       for line in [1, 2, 3, 4] key=line
-        column gap="space.sm" padding-block="space.lg"
+        column gap="space.sm" padding-top="space.lg" padding-bottom="space.lg"
           SkeletonLine(size="strong", width="42%")
           SkeletonLine(size="meta", width="28%")
           SkeletonLine(size="row", width="64%")
@@ -209,6 +209,12 @@ component ActivityScreen
   action pickPeriod(id: string)
     period = id
     pages = 1
+  action clearFilters
+    type = ""
+    person = ""
+    act = ""
+    period = ""
+    pages = 1
   action older
     pages = pages + 1
   action retry
@@ -224,10 +230,17 @@ component ActivityScreen
             image glyph("refresh") class=IconControl aria-hidden=true
         if feed.state != ""
           row gap="space.md" flex-wrap="wrap" align-items="center" min-width=0 role="group" aria-label=t("Filter activity")
-            OptionPicker(items=feed.objects, selected=(feed.whole ? type : feed.type), label=t("Object"), empty=t("Any object"), entry=false, optional=feed.whole, typed=false, busy=false, hintId="", pick=pickType, tid="activity-object")
-            OptionPicker(items=feed.people, selected=person, label=t("Person"), empty=t("Any person"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickPerson, tid="activity-person")
-            OptionPicker(items=feed.actions, selected=act, label=t("Action"), empty=t("Any action"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickAction, tid="activity-action")
-            OptionPicker(items=[PickItem(id="", label=t("Any time"), note=""), PickItem(id="today", label=t("Today"), note=""), PickItem(id="week", label=t("Last 7 days"), note=""), PickItem(id="month", label=t("Last 30 days"), note="")], selected=period, label=t("Time"), empty=t("Any time"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=pickPeriod, tid="activity-period")
+            column flex="1 1 164px" max-width=224 min-width=0
+              OptionPicker(items=feed.objects, selected=(feed.whole ? type : feed.type), label=t("Object"), empty=t("Any object"), entry=false, optional=feed.whole, typed=false, busy=false, hintId="", pick=pickType, tid="activity-object")
+            column flex="1 1 164px" max-width=224 min-width=0
+              OptionPicker(items=feed.people, selected=person, label=t("Person"), empty=t("Any person"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickPerson, tid="activity-person")
+            column flex="1 1 164px" max-width=224 min-width=0
+              OptionPicker(items=feed.actions, selected=act, label=t("Action"), empty=t("Any action"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickAction, tid="activity-action")
+            column flex="1 1 164px" max-width=224 min-width=0
+              OptionPicker(items=[PickItem(id="", label=t("Any time"), note=""), PickItem(id="today", label=t("Today"), note=""), PickItem(id="week", label=t("Last 7 days"), note=""), PickItem(id="month", label=t("Last 30 days"), note="")], selected=period, label=t("Time"), empty=t("Any time"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=pickPeriod, tid="activity-period")
+            if type != "" or person != "" or act != "" or period != ""
+              button class=WorkLink press=clearFilters testId="activity-clear"
+                text t("Clear filters") font="type.meta"
         if person != "" or act != ""
           text t("Changes with hidden details are left out while you filter by person or action.") font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
         if failed(feed)
