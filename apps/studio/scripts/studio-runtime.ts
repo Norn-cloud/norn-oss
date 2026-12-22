@@ -20,6 +20,7 @@ import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
+import { sourceObject } from "./studio-source-rules.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
 import { openStudioStore } from "./studio-store.ts"
@@ -341,7 +342,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const speak = isArabic(param("locale")), words = () => panelWords(store.draft(editor.id).project,dir)
+    const speak = isArabic(param("locale")), words = () => {
+      const {project}=store.draft(editor.id)
+      return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
+    }
     const attempt = async <T>(work: () => T | Promise<T>) => {
       try { return await work() }
       catch (error) {
