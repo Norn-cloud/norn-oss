@@ -65,7 +65,7 @@ export function readWorkspace(path: string): WorkspaceFolder {
   return { root, id, name, people, folders, sourcePaths }
 }
 
-type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root"> & { assets: string }
+type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string }
 export function openWorkspace({ id, name, people, sourcePaths }: WorkspaceFolder, { assets, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => id,
