@@ -11,6 +11,7 @@ export type UiPolicy = {
   content: string[]
   brandMarks: string[]
   markDirs: string[]
+  appMarks?: { dir: string, component: string }
   sharedStyles: string[]
   directional: { helper: string, logical: string[], physical: string[] }
   budget: string
@@ -167,6 +168,8 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
     for (const f of readdirSync(path))
       if (![...brands].some(b => basename(b) === f)) errors.push(`${markDir}/${f}: image asset is not in brandMarks`)
   }
+  const drawn = new Set(policy.appMarks ? readdirSync(resolve(root, policy.appMarks.dir)).map(f => "assets/app-" + f) : [])
+  const shown = new Set<string>()
   for (const f of readdirSync(dir).sort()) {
     const path = join(dir, f)
     if (f.endsWith(".ts")) {
@@ -179,11 +182,15 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
     for (const [n, { text, component }] of lines(path).entries()) {
       const at = `${f}:${n + 1}`
       if (definition.test(text)) continue
+      const image = element(text, "image")
+      const marks = component === policy.appMarks?.component && image !== undefined ? drawn : new Set<string>()
       if (/^\s*svg(?:\s|$)/.test(text) && !policy.drawing.includes(component))
         errors.push(`${at}: svg outside the drawing allowlist (${component || "top level"})`)
       for (const s of literals(text)) {
         if (/^symbol:/.test(s)) errors.push(`${at}: raw "${s}" bypasses ${policy.helpers.join("/")}`)
-        if (IMAGE_ASSET.test(s) && !brands.has(s) && !/^\s*font\s/.test(text)) errors.push(`${at}: image asset "${s}" is not in brandMarks`)
+        if (marks.has(s)) shown.add(s)
+        else if (drawn.has(s)) errors.push(`${at}: app icon "${s}" outside ${policy.appMarks?.component}`)
+        else if (IMAGE_ASSET.test(s) && !brands.has(s) && !/^\s*font\s/.test(text)) errors.push(`${at}: image asset "${s}" is not in brandMarks`)
         if (HEX.test(s)) errors.push(`${at}: raw hex colour "${s}"`)
         if (RAW_COLOR.test(s)) errors.push(`${at}: raw colour function "${s}"`)
         if (/\burl\(/.test(s)) errors.push(`${at}: url() asset reference`)
@@ -193,10 +200,9 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
         if (logical.has(m[1]!)) errors.push(`${at}: directional "${m[1]}" must use ${policy.directional.helper}(name, dir)`)
       for (const m of text.matchAll(new RegExp(`\\b${policy.directional.helper}\\(\\s*"([^"]*)"`, "g")))
         if (!logical.has(m[1]!)) errors.push(`${at}: "${m[1]}" is not a directional name (${policy.directional.logical.join(", ")})`)
-      const image = element(text, "image")
       if (image !== undefined && !policy.content.includes(component))
         for (const leaf of leaves(image))
-          if (!helper.test(leaf) && !(leaf.startsWith("\"") && brands.has(leaf.slice(1, -1))))
+          if (!helper.test(leaf) && !(leaf.startsWith("\"") && (brands.has(leaf.slice(1, -1)) || marks.has(leaf.slice(1, -1)))))
             errors.push(`${at}: image source ${leaf} must go through ${helpers.join("/")} or be a brand mark`)
       const label = element(text, "text")
       if (label !== undefined)
@@ -207,6 +213,7 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
         }
     }
   }
+  for (const mark of drawn) if (!shown.has(mark)) errors.push(`${policy.appMarks?.dir}/${mark.slice(11)}: not shown by ${policy.appMarks?.component}`)
   return errors
 }
 
