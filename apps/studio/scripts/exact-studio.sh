@@ -60,7 +60,7 @@ case "$mode" in
     mode=operations
     output="$(cd ../.. && pwd)/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
-    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
+    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! ( ${EXACT_STUDIO_SAMPLE:-} == 1 && $EXACT_STUDIO_ORIGIN =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ) && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
       echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
       exit 2
     fi
@@ -278,6 +278,10 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
+      } else if (file === "operations.ts" && mode === "operations" && process.env.EXACT_STUDIO_SAMPLE === "1") {
+        const module = readFileSync(source, "utf8"), mark = "export const sampleOrigin = " + JSON.stringify("http://127.0.0.1:8791")
+        if (module.split(mark).length !== 2) throw Error("Unexpected sample origin")
+        writeFileSync(tmp, module.replace(mark, "export const sampleOrigin = " + JSON.stringify(origin)))
       } else if (file === "behavior-locale.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../scripts/exact-strings.ts", "./studio-strings.ts"))
       } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "decide.ts" || file === "budget.ts") {
