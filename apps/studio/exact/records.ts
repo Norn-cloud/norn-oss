@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -117,7 +117,7 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
   const creator = values.created_by === context.actor
   const updater = values.updated_by === context.actor
   if (independent && (creator || updater)) return "A different person must take this step."
-  for (const rule of app.model.rules) {
+  for (const rule of enforcedRules(app.model)) {
     if (rule.on !== action || !rule.kind || rule.kind === "condition") continue
     if (rule.when?.length && (action === "edit" || !rule.when.every(test => matchesRecord(app.model.fields,values,test)))) continue
     if ((creator && rule.kind !== "different_updater") || (updater && rule.kind !== "different_creator")) return rule.label

@@ -5,6 +5,7 @@ import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
 import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
+import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
 
 const operators: CellOperator[] = ["eq", "ne", "gt", "ge", "lt", "le", "present", "empty"]
@@ -14,7 +15,12 @@ function checkedValue(app: AppDesign, key: string, operator: CellOperator, value
   if (!field) throw Error("Choose a field for this condition.")
   if (!supportsComparison(field.kind, operator === "empty" ? "present" : operator)) throw Error("This comparison does not fit " + field.label + ". Choose another one.")
   if (operator === "present" || operator === "empty") return ""
-  if (field.kind === "int" && !isRecordInteger(value)) throw Error("Enter a whole number for " + field.label + ", such as 500.")
+  if (field.kind === "int") {
+    const number = value.replace(/[\s,\u066c\u060c\u200e\u200f]/g, "").replace(/[\u0660-\u0669]/g, digit => String(digit.charCodeAt(0) - 0x660)).replace(/^[\u2212\u2013]/, "-").replace(/^\+/, "").replace(/^(-?)0+(?=\d)/, "$1").replace(/^-0$/, "0")
+    if (/^-?\d+$/.test(number) && !isRecordInteger(number)) throw Error("Use a number from -1,000,000,000 to 1,000,000,000 for " + field.label + ".")
+    if (!isRecordInteger(number)) throw Error("Enter a whole number for " + field.label + ", such as 500.")
+    return number
+  }
   if (field.kind === "date" && !isRecordDate(value)) throw Error("Choose a date for " + field.label + ".")
   if (!value) throw Error("Enter a value for " + field.label + ".")
   return value
@@ -28,9 +34,9 @@ function freeKey(app: AppDesign, label: string) {
   return key
 }
 
-export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
+export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: ReadPast) {
   const { app } = ctx, { fields, rules, steps } = app.model
-  const actions = [choice("all", "Do anything"), choice("create", "Create"), choice("edit", "Edit"), ...steps.map(option)]
+  const actions = [choice("all", "Any action"), choice("create", "Create"), choice("edit", "Edit"), ...steps.map(option)]
   const item = rules.find(rule => rule.key === f.panel.item)?.key ?? ""
   f.list("Rules", "", "Rules", rules.map(rule => entry(rule.key, rule.label)))
   f.panel.item = item
@@ -78,7 +84,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
   const sheet: RuleSheet = {
     rows, fields: fields.map(({ key, label, kind, required }) => ({ key, label, kind, required: !!required })), actions,
     paths: actions.slice(1).map(action => ({ action: action.id, steps: pathFor(app, action.id) })),
-    complete: report.complete, findings: report.findings, blocked: report.blocked,
+    complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })),
     saved: (app.examples ?? []).map(test => ({ id: "case/" + test.key, values: caseInputs(test.steps) })),
   }
@@ -113,6 +119,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
     switch (v["edit.column"]) {
       case "on": return { ...row, on: value }
       case "person": return { ...row, person: value as RulePerson }
+      case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes", parts: row.parts.map(part => ({ ...part, need: value === "yes" || part.need })) }
       case "label":
         if (!value) throw Error(emptyMessage)
@@ -126,7 +133,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
     const on = fieldValue(v, "edit.row")
     if (!actions.some(action => action.id === on)) throw Error("Choose when this rule applies.")
     const key = freeKey(app, label)
-    rules.push(rowRule({ key, label, on, person: "", either: false, parts: [{ id: "new", need: false, ...condition(v) }] }))
+    rules.push(rowRule({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: false, ...condition(v) }] }))
     return { item: key, message: "" }
   })
   f.action("move", "Move rule", v => {
@@ -163,6 +170,13 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
     const { cases, seen } = observe(v)
     keepCase(ctx, cases, seen, (actions.find(action => action.id === v["try.action"])?.label ?? "Test") + " · " + (ctx.people.find(person => person.id === cases.at(-1)!.user)?.name ?? ""))
     return { message: "" }
+  }, "quiet")
+  f.action("past", "Try on past records", async () => {
+    const past = await tryPastRecords(app, ctx.people, await readPast(app.source), f.panel.stamp, (action, given, who) => inputs({
+      "try.action": action, ...Object.fromEntries(Object.entries(given).map(([key, value]) => ["try.value." + key, value])),
+      ...Object.fromEntries(Object.entries(who).filter(([, id]) => id).map(([key, id]) => ["try.who." + key, id])),
+    }))
+    return { readOnly: true, message: "", past }
   }, "quiet")
   if (app.examples?.length) f.action("cases", "Run saved tests", () => replayCases(ctx, app.examples!, record), "quiet")
 }

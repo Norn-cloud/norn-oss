@@ -1,3 +1,4 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
@@ -112,7 +113,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const code = (key: string) => app.source + "." + key
   const outcomes = [
     choice("ok","Allowed"),choice("denied","Permission denied"),
-    ...app.model.rules.filter(r => r.on === "all" || r.on === action).map(r => choice(code(r.key),r.label)),
+    ...enforcedRules(app.model).filter(r => r.on === "all" || r.on === action).map(r => choice(code(r.key),r.label)),
     ...["route_condition","independent_step","stale_revision","wrong_stage","edit_locked","missing_field"].map(key => choice(code(key),names(key))),
   ]
   f.heading((before ? "Test " : "Add ") + title(action),"Choose who runs the action and what should happen.")
