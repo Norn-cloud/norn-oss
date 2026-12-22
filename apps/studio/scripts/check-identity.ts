@@ -1,11 +1,12 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join, relative, resolve } from "node:path"
 import { packLooks, typeIdentities, identityTones } from "../exact/identity.ts"
+import { modelGraph } from "../exact/model-graph.ts"
 import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
 import { domainProgram } from "./domain-source.ts"
 import { domainImpact } from "./studio-domain-impact.ts"
 import { messages } from "./exact-strings.ts"
-import { identityWords, keepLooks } from "./studio-identity.ts"
+import { identityWords, keepLooks, projectIdentities, rowLooks } from "./studio-identity.ts"
 import { blank } from "./studio-project.ts"
 import { resolveBase } from "./check-ui-lint.ts"
 
@@ -90,6 +91,12 @@ export function keptErrors(names: readonly string[]) {
   if (domainImpact(bare, first).changes.length) errors.push("Saving the usual look showed up as a change to review")
   extra.domains![0]!.objects.unshift({ ...structuredClone(extra.domains![0]!.objects[0]!), name: "AddedLater" })
   keepLooks(bare, extra)
+  const terms: { id: string; kind: string; flag: boolean }[] = []
+  rowLooks({ panel: { terms } }, first)
+  for (const card of modelGraph(first, projectIdentities(first)).cards) {
+    const listed = terms.find(term => term.kind === "look/" + card.id)?.id, drawn = card.look[0]
+    if (!drawn || listed !== drawn.icon + "/" + drawn.tone) errors.push(`${card.title}: the list and the diagram show different icons or colours`)
+  }
   for (const object of first.domains![0]!.objects) {
     const later = extra.domains![0]!.objects.find(item => item.name === object.name)?.identity
     if (later?.icon !== object.identity?.icon || later?.tone !== object.identity?.tone) errors.push(`${object.name}: an unsaved look changed when a type was added`)

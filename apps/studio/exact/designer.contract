@@ -1,5 +1,5 @@
-use typeMark from "./identity-mark.contract"
-use IdentityIcons, IdentityTones, IdentityPreview, usualLook from "./identity.contract"
+use typeMark, Identity from "./identity-mark.contract"
+use IdentityIcons, IdentityTones, IdentityPreview, rowMarks, usualLook from "./identity.contract"
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, PanelControl, Options from "./registry.contract"
 
@@ -889,9 +889,11 @@ component Designer
                               if rowItem.id == listed
                                 view position="absolute" width=2 top=9 bottom=9 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
                               row align-items="center" gap=6 flex-wrap="wrap"
-                                if ontology
+                                for mark in rowMarks(panel.terms, rowItem.id) key="mark"
+                                  Identity(mark=mark, size="small")
+                                if ontology and rowMarks(panel.terms, rowItem.id).length == 0
                                   image glyph(rowItem.id == "+" ? "plus" : rowItem.id == "+packs" ? "package" : rowItem.tag == "Domain" ? "layers" : "document") class=IconSmall color="ink.muted" aria-hidden=true
-                                if panel.section == "apps"
+                                if panel.section == "apps" and rowMarks(panel.terms, rowItem.id).length == 0
                                   image (rowItem.id == "+records" ? glyph("plus") : rowItem.id == "+cash-count" ? glyph("chart") : rowItem.id == "+receivables" ? glyph("timer") : glyph("list")) color="ink.muted" class=IconControl aria-hidden=true
                                 text (ontology and (rowItem.id == "+" or rowItem.id == "+packs") ? modelTerm(rowItem.label) : panel.section == "rules" and rowItem.id == "+" ? ruleTerm(rowItem.label) : rowItem.label) font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color="ink.primary"
                                 if rowItem.tag != ""
@@ -906,7 +908,7 @@ component Designer
                             case some(info)
                               RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=busy, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
                             case none
-                              ModelDeclarations(items=panel.starters, selected=panel.item, busy=busy, pick=pickItem)
+                              ModelDeclarations(items=panel.starters, terms=panel.terms, selected=panel.item, busy=busy, pick=pickItem)
                         StudioDivider()
                       if splitCanvas
                         StudioDivider()
@@ -920,19 +922,21 @@ component Designer
                           if !formOpen
                             column min-width=0 gap=4
                               row align-items="center" gap="space.md" min-width=0
+                                for mark in rowMarks(panel.terms, panel.item) key="mark"
+                                  Identity(mark=mark, size="card")
                                 text modelTerm(modelHeading(panel.heading)) font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
                                 if panel.controls.filter(c => c.id == "save").length > 0
                                   button class=StudioPress press=toggleModelForm disabled=busy testId="model-properties" flex-shrink=0
                                     text t("Properties")
                               if panel.description != ""
                                 text modelHint(panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                            ModelGroups(items=panel.starters.filter(m => m.tag != "Properties"), selected=panel.item, busy=busy, pick=pickItem)
+                            ModelGroups(terms=panel.terms, items=panel.starters.filter(m => m.tag != "Properties"), selected=panel.item, busy=busy, pick=pickItem)
                         else if ontology and !wideModel and panel.starters.length > 0 and (!compact or modelPane == "members")
                           match panel.actionOverview
                             case some(info)
                               RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=busy, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
                             case none
-                              ModelDeclarations(items=panel.starters, selected=panel.item, busy=busy, pick=pickItem)
+                              ModelDeclarations(items=panel.starters, terms=panel.terms, selected=panel.item, busy=busy, pick=pickItem)
                         if relating ? formOpen or panel.starters.length == 0 : !ontology or !compact or modelPane == "inspector" or panel.starters.length == 0
                           if ontology and error and notice != "" and !onField and command != "try"
                             text notice role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId="model-diagnostic"
@@ -1088,6 +1092,7 @@ fn tagged(group: string): bool = group == "Rules" or group == "Links" or group =
 
 component ModelGroups
   props
+    terms: StudioTerm[]
     items: StudioEntry[]
     selected: string
     busy: bool
@@ -1105,13 +1110,14 @@ component ModelGroups
                   width=44 min-height=44
                 image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
           for member in grouped(items, group) key=member.id
-            MemberRow(member=member, note=(tagged(group) ? modelTerm(member.tag) : member.tag == "Field" ? kindName(member.detail) : member.detail), detail=(tagged(group) ? member.detail : ""), chosen=(selected == member.id or selected.startsWith(member.id + "/type")), inset=false, busy=busy, pick=pick)
+            MemberRow(terms=terms, member=member, note=(tagged(group) ? modelTerm(member.tag) : member.tag == "Field" ? kindName(member.detail) : member.detail), detail=(tagged(group) ? member.detail : ""), chosen=(selected == member.id or selected.startsWith(member.id + "/type")), inset=false, busy=busy, pick=pick)
       column min-width=0
         for add in items.filter(m => m.tag == "" and grouped(items, memberGroup(m)).length == 0) key=add.id
-          MemberRow(member=add, note="", detail="", chosen=(selected == add.id), inset=false, busy=busy, pick=pick)
+          MemberRow(terms=terms, member=add, note="", detail="", chosen=(selected == add.id), inset=false, busy=busy, pick=pick)
 
 component MemberRow
   props
+    terms: StudioTerm[]
     member: StudioEntry
     note: string
     detail: string
@@ -1123,8 +1129,10 @@ component MemberRow
     button class=StudioLink min-width=0 flex-shrink=0 padding=(inset ? "11px 18px" : "11px 0") border-radius=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
       press=pick(member.id) disabled=busy aria-pressed=chosen testId=("studio-member-" + member.id)
       background-color=(chosen ? "surface.well" : "transparent")
-      if inset or member.tag == ""
-        image glyph(member.tag == "" ? "plus" : member.tag == "Field" ? "list" : member.tag == "Properties" ? "settings" : member.tag == "Object" ? "document" : "link") class=IconSmall color="ink.muted" aria-hidden=true
+      for mark in rowMarks(terms, member.id) key="mark"
+        Identity(mark=mark, size="small")
+      if (inset or member.tag == "") and rowMarks(terms, member.id).length == 0
+        image glyph(member.tag == "" ? "plus" : member.tag == "Field" ? "list" : member.tag == "Properties" ? "settings" : "link") class=IconSmall color="ink.muted" aria-hidden=true
       column flex=1 min-width=0 gap=4
         row min-width=0 gap=6 flex-wrap="wrap"
           text (member.tag == "" ? modelCommand(member.label) : member.label) font="type.row" color="ink.primary" overflow-wrap="anywhere" flex=1 min-width=80
@@ -1135,6 +1143,7 @@ component MemberRow
 
 component ModelDeclarations
   props
+    terms: StudioTerm[]
     items: StudioEntry[]
     selected: string
     busy: bool
@@ -1143,7 +1152,7 @@ component ModelDeclarations
     column min-width=0 gap=0 testId="model-declarations"
       text t("Details") padding="20px 18px" font="type.strong" role="heading" aria-level=2
       for member in items key=member.id
-        MemberRow(member=member, note=modelTerm(member.tag), detail=(member.tag == "Field" ? kindName(member.detail) : member.detail), chosen=(selected == member.id or selected.startsWith(member.id + "/type")), inset=true, busy=busy, pick=pick)
+        MemberRow(terms=terms, member=member, note=modelTerm(member.tag), detail=(member.tag == "Field" ? kindName(member.detail) : member.detail), chosen=(selected == member.id or selected.startsWith(member.id + "/type")), inset=true, busy=busy, pick=pick)
 
 component StarterPreview
   props

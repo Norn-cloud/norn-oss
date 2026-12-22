@@ -6,6 +6,7 @@ import { choice, directions, entry, fieldValue, names, option, options, quantity
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { starterModel } from "./model-source.ts"
+import { rowLooks } from "./studio-identity.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
 import { pageActions, typedSource } from "./studio-compile.ts"
 
@@ -22,6 +23,7 @@ export function apps(f: Form, ctx:Context) {
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add an app","Company object")),
     ...project.apps.map(app=>entry(app.id,app.title,app.space,"App")),
   ])
+  rowLooks(f,project)
   const projection = project.apps.find(a => a.id === key)
   if (projection) {
     const existing=resolveApp(project,projection)

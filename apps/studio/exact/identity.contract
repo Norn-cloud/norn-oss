@@ -71,6 +71,7 @@ component IdentityLink
 
 fn usualLook(terms: StudioTerm[], part: number): string = match first(terms.filter(term => term.kind == "identity")) { case some(term) => term.id.split("/").slice(part, part + 1).join(""), case none => "" }
 fn identityWord(terms: StudioTerm[], locale: string, word: string): string = locale == "ar" ? (match first(terms.filter(term => term.kind == `ar/${word}`)) { case some(term) => term.id, case none => word }) : word
+fn rowMarks(terms: StudioTerm[], id: string): IdentityMark[] = terms.filter(term => term.kind == `look/${id}`).slice(0, 1).map(term => typeMark(term.id.split("/").slice(0, 1).join(""), term.id.split("/").slice(1, 2).join("")))
 fn iconWords(terms: StudioTerm[], id: string): string = terms.filter(term => term.kind == `icon/${id}`).map(term => term.id).join(" ")
 component IdentityChoice
   props

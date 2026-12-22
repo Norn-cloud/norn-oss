@@ -1,4 +1,4 @@
-import { identityChoice, identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "../exact/identity.ts"
+import { appIdentities, identityChoice, identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "../exact/identity.ts"
 import { behaviorText } from "../exact/behavior-locale.ts"
 import { objectType } from "../exact/blueprint.ts"
 import type { Blueprint } from "../exact/studio-schema.ts"
@@ -37,6 +37,15 @@ export function keepLooks(before: Blueprint, project: Blueprint) {
   }
   const fresh = resolve(types, item => item.holder.identity)
   for (const item of types) keep(item, fresh.get(item.type)!)
+}
+
+export function rowLooks(f: { panel: Pick<Form["panel"], "terms"> }, project: Blueprint) {
+  const looks = projectIdentities(project)
+  const row = (id: string, look: TypeIdentity | undefined) => { if (look) f.panel.terms.push({ id: look.icon + "/" + look.tone, kind: "look/" + id, flag: false }) }
+  for (const domain of project.domains ?? []) for (const object of domain.objects) row(domain.namespace + "/object/" + object.name, looks.get(domain.namespace + "." + object.name))
+  for (const object of project.objects) for (const id of ["+app/", "object/"]) row(id + object.source, looks.get(objectType(object)))
+  const types = new Map(project.objects.map(object => [object.source, objectType(object)]))
+  for (const [id, look] of appIdentities(project.apps.map(app => ({ id: app.id, type: types.get(app.source) ?? "", label: app.title })), looks)) row(id, look)
 }
 
 export function identityFields(f: Form, project: Blueprint, type: string) {
