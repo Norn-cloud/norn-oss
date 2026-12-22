@@ -11,9 +11,9 @@ use serde::Serialize;
 
 use super::super::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
 use super::{
-    ActionAuthorizer, ActionCall, ActionRefusal, CellHost, FactEvent, FactKey, FactMutation,
-    FactWrite, JsonObject, RefusalCategory, TypeCatalog, V2_EXTENSION, cached_label_catalog,
-    cached_v2_action, declares_v2, resolve_clearance,
+    ActionAuthorizer, ActionCall, ActionCallRecord, ActionRefusal, CellHost, FactEvent, FactKey,
+    FactMutation, FactWrite, JsonObject, RefusalCategory, TypeCatalog, V2_EXTENSION,
+    cached_label_catalog, cached_v2_action, declares_v2, resolve_clearance,
 };
 
 const ACCEPTED_DOMAIN: &[u8] = b"norn.review.accept.v2\0";
@@ -39,7 +39,6 @@ pub enum Finding {
     InsufficientEvidence,
     ApprovalRequired,
     StaleEvidence,
-    Unopened,
     Replay,
 }
 
@@ -437,11 +436,16 @@ fn validate_mapping(
     Ok(compiled)
 }
 
+pub struct Decided {
+    pub idempotency_key: String,
+    pub recorded_as: Option<String>,
+}
+
 pub struct EvidenceState {
     pub version: u64,
     pub property: PropertyId,
     pub markings: Vec<String>,
-    pub decided: bool,
+    pub decided: Option<Decided>,
     pub compared_records: usize,
 }
 
@@ -483,10 +487,14 @@ pub fn evidence_state<H: CellHost + ?Sized>(
         );
     }
     let call = stored_call(template, source)?;
-    let decided = host
+    let saved = host
         .load(&FactKey::new(super::ACTION_CALL_TYPE, &call.turn.id))
-        .map_err(|_error| Finding::Unavailable)?
-        .exists();
+        .map_err(|_error| Finding::Unavailable)?;
+    let decided = saved.values.map(|values| Decided {
+        recorded_as: ActionCallRecord::from_values(&values)
+            .and_then(|record| recorded_content(&record, &call).map(str::to_owned)),
+        idempotency_key: call.idempotency_key,
+    });
     let compared_records = decl
         .contract
         .bindings
@@ -704,12 +712,7 @@ where
         }
         Ok(super::ActionOutcome::Replayed { record }) => {
             if source.is_some()
-                && let Some((_, recorded)) = record
-                    .turn
-                    .strip_prefix(&format!("{}/review/", call.turn.id))
-                    .and_then(|accepted| accepted.split_once('/'))
-                && record.attribution.effect_kind.as_deref() == Some("v2")
-                && record.actor == call.actor
+                && let Some(recorded) = recorded_content(&record, &call)
             {
                 replay = Some((call.idempotency_key.clone(), recorded.to_owned()));
             }
@@ -837,6 +840,14 @@ fn accepted_content(
     ))
     .map_err(|_error| Finding::InvalidEvidence)?;
     Ok(HashProfile::Norn1.hash_canonical_bytes(&[ACCEPTED_DOMAIN, &content].concat()))
+}
+
+fn recorded_content<'r>(record: &'r ActionCallRecord, call: &ActionCall<'_>) -> Option<&'r str> {
+    (record.attribution.effect_kind.as_deref() == Some("v2") && record.actor == call.actor)
+        .then_some(record.turn.as_str())?
+        .strip_prefix(&format!("{}/review/", call.turn.id))?
+        .split_once('/')
+        .map(|(_, recorded)| recorded)
 }
 
 fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<ActionCall<'a>, Finding> {

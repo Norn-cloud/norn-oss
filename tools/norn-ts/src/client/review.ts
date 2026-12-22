@@ -5,7 +5,7 @@ import { clientRefusal, decodeRefusal, field } from "./wire.ts"
 
 const Fact = Schema.Struct({ objectType: Schema.String, key: Schema.String, version: Schema.Natural })
 const Finding = Schema.Union([
-  Schema.Literals(["invalidMapping", "invalidEvidence", "contradictoryEvidence", "unavailable", "invalidInput", "insufficientEvidence", "approvalRequired", "staleEvidence", "unopened", "replay"]),
+  Schema.Literals(["invalidMapping", "invalidEvidence", "contradictoryEvidence", "unavailable", "invalidInput", "insufficientEvidence", "approvalRequired", "staleEvidence", "replay"]),
   Schema.Struct({ missing: Schema.String }),
   Schema.Struct({ ambiguous: Schema.String }),
   Schema.Struct({ contradiction: Schema.Struct({ code: Schema.String }) }),
@@ -48,7 +48,7 @@ const Protected = Schema.Struct({
   finding: Schema.NullOr(Schema.Literal("replay")),
   acceptance: Schema.NullOr(Schema.String),
 })
-type Blocked = { readonly ok: false; readonly finding: typeof Finding.Type } | { readonly ok: false; readonly refusal: Refusal }
+type Blocked = { readonly ok: false; readonly finding: typeof Finding.Type; readonly message?: string } | { readonly ok: false; readonly refusal: Refusal }
 type Reviewed = typeof Answer.Type
 export type ProtectedReview = typeof Protected.Type & { readonly actionId: string }
 export type OpenedReview = Reviewed | Blocked
@@ -164,7 +164,8 @@ export function acceptReview(transport: NornTransport, answer: ReviewAnswer): Pr
     const receiptHash = field(raw, "receiptHash")
     if (field(raw, "ok") === true && typeof receiptHash === "string" && receiptHash.length > 0) return { ok: true, receiptHash }
     const finding = Schema.decodeUnknownOption(Finding)(field(raw, "finding"))
-    if (Option.isSome(finding)) return { ok: false, finding: finding.value }
+    const message = field(raw, "message")
+    if (Option.isSome(finding)) return { ok: false, finding: finding.value, ...(typeof message === "string" ? { message } : {}) }
     return { ok: false, refusal: decodeRefusal(field(raw, "refusal")) }
   }))
 }

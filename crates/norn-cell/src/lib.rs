@@ -131,8 +131,8 @@ pub use store::{
     DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
     HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange,
     MAIN_WORLD, MarkingDeclassification, MarkingReveal, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, StoreOptions, TimerEntry,
-    WrittenRow,
+    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, StoreOptions,
+    TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

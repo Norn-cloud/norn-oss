@@ -230,6 +230,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.record_reveal(&format!("reveal::{head}"), reveal)
     }
 
+    pub fn record_refused_acceptance(
+        &mut self,
+        refused: &crate::store::RefusedAcceptance,
+    ) -> Result<CommitOutcome, CellError> {
+        let (_, head) = self.store.read().ledger_tail()?;
+        self.record_privacy_event(&format!("review-refused::{head}"), refused.ledger_event()?)
+    }
+
     pub fn record_privacy_event(
         &mut self,
         idempotency_key: &str,

@@ -13,7 +13,9 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
 };
-use norn_cell::{HostStore, MAIN_WORLD, MarkingDeclassification, MarkingReveal, StoreOptions};
+use norn_cell::{
+    HostStore, MAIN_WORLD, MarkingDeclassification, MarkingReveal, RefusedAcceptance, StoreOptions,
+};
 use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -817,7 +819,7 @@ enum ReviewStep {
     OpenUnrecorded,
 }
 
-fn opened_reviews_are_recorded(steps: &[ReviewStep]) -> Test {
+fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Test {
     let mut desk = ReviewDesk::new()?;
     let mut expected: Vec<MarkingReveal> = Vec::new();
     let mut code_bytes = None;
@@ -869,18 +871,37 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep]) -> Test {
     let opened = expected.contains(&desk.entry());
     let runtime = desk.cell.runtime(&[])?;
     let code = desk.hidden(opened, &runtime)?;
-    let accept = |code: &str| -> Test<Value> {
+    let accept = |desk: &ReviewDesk, code: &str| -> Test<Value> {
         let answer = desk.send(&runtime, (true, "reviewer"), ("accept-review", Some(code)))?;
         expect_json(&answer, 200)
     };
-    let answer = accept(&code)?;
+    let answer = accept(&desk, &code)?;
     if desk.acceptable() {
         assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
         assert_eq!(desk.recorded_opened()?, json!(u8::from(opened)));
-        assert_eq!(accept(&code)?, answer);
+        let accepted = desk.version;
+        desk.put_evidence(changed, 100)?;
+        desk.version = accepted;
+        assert_eq!(accept(&desk, &code)?, answer);
     } else {
-        let finding = if opened { "staleEvidence" } else { "unopened" };
-        assert_eq!(answer, json!({"ok": false, "finding": finding}));
+        let refused = json!({
+            "ok": false,
+            "finding": "staleEvidence",
+            "message": "The evidence changed. Review it again.",
+        });
+        assert_eq!(answer, refused);
+        assert_eq!(accept(&desk, &code)?, refused);
+        let entry = RefusedAcceptance {
+            action_id: "sample.from_scan".to_owned(),
+            object_type: "sample.Scan".to_owned(),
+            key: "e1".to_owned(),
+            version: desk.version,
+            actor: REVIEWER.to_owned(),
+        }
+        .ledger_event()?;
+        let ledger = desk.cell.reopen_store()?.read().ledger(1)?;
+        let entries = ledger.iter().filter(|found| found.event == entry);
+        assert_eq!(entries.count(), 2);
     }
     assert_eq!(desk.cell.reveals()?, expected);
     Ok(())
@@ -902,9 +923,12 @@ fn review_evidence_is_shown_only_with_a_recorded_opening(tc: hegel::TestCase) {
             }
         })
         .collect();
+    let changed = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(gs::integers::<i64>().min_value(100).max_value(1_400)));
     assert_eq!(
-        opened_reviews_are_recorded(&steps).map_err(|error| error.to_string()),
+        opened_reviews_are_recorded(&steps, changed).map_err(|error| error.to_string()),
         Ok(()),
-        "{steps:?}"
+        "{steps:?} {changed:?}"
     );
 }

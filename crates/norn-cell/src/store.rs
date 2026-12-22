@@ -170,6 +170,12 @@ store_dto! {
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
+    pub struct RefusedAcceptance {
+        pub action_id: String, pub object_type: String, pub key: String,
+        pub version: u64, pub actor: String,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
     pub struct WrittenRow {
         pub object_type: String, pub key: String, pub version: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub snapshot_sha256: Option<String>,
@@ -316,6 +322,12 @@ impl MarkingReveal {
             return None;
         }
         norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+impl RefusedAcceptance {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event("review.acceptance_refused", self)
     }
 }
 
