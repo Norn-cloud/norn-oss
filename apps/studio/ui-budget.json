@@ -1,5 +1,5 @@
 {
-  "total": {"px":2573,"styles":63,"text":492,"missingArabic":0,"identicalArabic":0,"tsText":682},
+  "total": {"px":2573,"styles":63,"text":492,"missingArabic":0,"identicalArabic":0,"tsText":679},
   "files": {
     "access.contract": {"px":0,"styles":1,"text":3,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "action.contract": {"px":26,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
@@ -51,7 +51,7 @@
     "exact/flow-graph.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":8},
     "exact/grid.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1},
     "exact/intent.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":9},
-    "exact/layout-preview.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":18},
+    "exact/layout-preview.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":16},
     "exact/object-governance.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":59},
     "exact/objects.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":8},
     "exact/ontology.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":9},
@@ -59,7 +59,7 @@
     "exact/provenance-weave.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":66},
     "exact/receivables-import.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":20},
     "exact/receivables.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":82},
-    "exact/record-blocks.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":9},
+    "exact/record-blocks.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":8},
     "exact/record-history.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":9},
     "exact/record-model.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":40},
     "exact/record-surface.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1},

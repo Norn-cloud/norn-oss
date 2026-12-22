@@ -1,6 +1,6 @@
 import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
 import { plainName } from "../exact/model-graph.ts"
-import type { Form, Result } from "./studio-form.ts"
+import { keyFor, type Form, type Result } from "./studio-form.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 
 type Owner = DraftObject | DraftInterface
@@ -258,15 +258,17 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
   if (section === "setting") {
     if (indexText === "+") {
       f.heading("New setting", "Add an effective dated domain setting.")
-      f.field("key", "Setting key", "setting_" + (domain.settings.length + 1))
+      f.field("key", "Setting name", "")
       f.select("kind", "Value type", kinds, "text")
-      f.field("effectiveFrom", "Effective from", "")
+      f.field("effectiveFrom", "Effective from", new Date().toISOString().slice(0, 10))
       f.field("effectiveTo", "Effective to", "")
-      f.rest("effectiveTo")
+      f.rest("effectiveFrom", "effectiveTo")
       f.action("add", "Add setting", (v) => {
-        const type = scalar(v.kind!), value = defaultValue(type)
+        const type = scalar(v.kind!), value = defaultValue(type), key = keyFor(v.key!, 48)
+        if (!v.key!.trim()) throw new FormRefusal("Write the setting name.", "key")
+        if (!/^[a-z]/.test(key)) throw new FormRefusal("Start the name with a letter from A to Z, such as Delivery site.", "key")
         domain.settings.push({
-          key: v.key!,
+          key,
           type,
           value,
           effectiveFrom: v.effectiveFrom!,

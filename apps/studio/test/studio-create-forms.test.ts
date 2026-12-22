@@ -26,7 +26,7 @@ test("every create form asks for a name and at most two more things", async () =
     expect(view("ontology", "stock/object/Parcel/link/+")).toEqual(["name", "target", "cardinality"])
     expect(view("ontology", "stock/object/Parcel/owned/+")).toEqual(["name", "of"])
     expect(view("ontology", "stock/object/Parcel/series/0")).toEqual(["prefix", "reset"])
-    expect(view("ontology", "stock/setting/+")).toEqual(["key", "kind", "effectiveFrom"])
+    expect(view("ontology", "stock/setting/+")).toEqual(["key", "kind"])
     expect(view("model", "+")).toEqual(["label", "kind"])
     expect(view("apps", "+records")).toEqual(["title", "workflow"])
     expect(view("apps", "+object")).toEqual(["name", "workflow"])
@@ -80,5 +80,25 @@ test("a typed field keeps the name people wrote", async () => {
     const refusal = async (values: Record<string, string>) => studio.run("ontology", item, "add", values, "site-requests").then(() => undefined, (error) => [error.field, error.message])
     expect(await refusal({ label: "" })).toEqual(["label", "Write the field name."])
     expect(await refusal({ label: "Delivery Date" })).toEqual(["label", "This name is already in use."])
+  } finally { studio.close() }
+})
+
+test("relationships, rows and settings take a plain name and show objects by title", async () => {
+  const studio = await setup()
+  const field = (item: string, key: string) => studio.view("ontology", item, "site-requests").fields.find((entry) => entry.key === key)!
+  const refusal = async (item: string, command: string, values: Record<string, string>) => studio.run("ontology", item, command, values, "site-requests").then(() => undefined, (error) => error.field)
+  try {
+    const target = field("stock/object/Parcel/link/+", "target")
+    expect(target.options).toEqual([{ id: "stock.Parcel", label: "Parcel" }])
+    expect(field("stock/object/Parcel/owned/+", "of").options).toEqual(target.options)
+    await studio.run("ontology", "stock/object/Parcel/link/+", "create", { name: "Return parcel" }, "site-requests")
+    await studio.run("ontology", "stock/object/Parcel/owned/+", "create", { name: "Packed lines" }, "site-requests")
+    await studio.run("ontology", "stock/setting/+", "add", { key: "Handling days", kind: "int" }, "site-requests")
+    const domain = studio.project().domains![0]!, parcel = domain.objects[0]!
+    expect([parcel.links[0]!.name, parcel.ownedRows[0]!.name, domain.settings[0]!.key]).toEqual(["return_parcel", "packed_lines", "handling_days"])
+    expect(domain.settings[0]!.effectiveFrom).toBe(new Date().toISOString().slice(0, 10))
+    expect(await refusal("stock/object/Parcel/link/+", "create", { name: "" })).toBe("name")
+    expect(await refusal("stock/object/Parcel/link/+", "create", { name: "Return parcel" })).toBe("name")
+    expect(await refusal("stock/setting/+", "add", { key: "", kind: "int" })).toBe("key")
   } finally { studio.close() }
 })

@@ -30,7 +30,7 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
   }
   const copying = mode === "copy" && app
   f.heading(copying ? "Duplicate " + app.title : "Import a design",copying ?
-    "Both apps will use "+app.name+" and its existing records, workflow and roles." :
+    "Both apps will use the same object and its existing records, workflow and roles." :
     "This creates a new company object and unassigned roles.")
   if (copying) f.note("Page settings and mappings can change independently. Saved tests, sample inputs, shared pages and source connections stay in the original app.")
   else f.note(personal,"Review conditions, destination settings and mapping constants before publishing.")
@@ -38,7 +38,7 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
     f.note("Creating a new app requires permission to assign roles.")
     return
   }
-  if (!copying) f.field("importText","App design JSON","",[],"Choose a Studio app file or paste its contents. Up to 128 KB.",true)
+  if (!copying) f.field("importText","File contents","",[],"Up to 128 KB.",true)
   f.field("title","New app name",copying ? app.title + " copy" : "")
   f.field("id","New app address","",[],copying ? "Optional. Generated from the name." :
     "Defaults to the app name. Use receivables or cash-count for the corresponding finance template.")
