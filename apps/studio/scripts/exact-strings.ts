@@ -9,6 +9,10 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "{count} more": "{count} أخرى",
+  "Nights and weekends": "الليالي وعطلات نهاية الأسبوع",
+  "Hide the steps": "إخفاء الخطوات",
+  "Show the steps": "عرض الخطوات",
   "The move was refused when checked against the live rules.": "رُفض النقل عند التحقق منه وفق القواعد السارية.",
   "People on shift": "الأشخاص في الوردية",
   "1 place stays open. Say why before you send it.": "يبقى مكان واحد شاغرًا. اذكر السبب قبل الإرسال.",
