@@ -330,16 +330,22 @@ fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<
         let (model, input) = definitions(&fields(Some(note("integer"))), &interface, 1)?;
         let mut store = HostStore::open_in_memory(model.clone())?;
         store.install_definitions(model, input, Some(0), SCOPE)?;
-        let row = |values: Value| -> Outcome<_> { Ok(put_row(PARENT, "t1", from_value(values)?)) };
+        let row = |id: &str, values: Value| -> Outcome<_> {
+            Ok(put_row(PARENT, id, from_value(values)?))
+        };
         store.commit(&writes_batch(
             SCOPE,
             2,
-            vec![row(json!({"f0": "a", "note": 5}))?],
+            vec![row("t1", json!({"f0": "a", "note": 5}))?],
         ))?;
         store.commit(&writes_batch(SCOPE, 3, vec![delete_row(PARENT, "t1")]))?;
         let (model, input) = definitions(&fields(None), &interface, 4)?;
         store.install_definitions(model, input, Some(1), SCOPE)?;
-        store.commit(&writes_batch(SCOPE, 5, vec![row(json!({"f0": "b"}))?]))?;
+        store.commit(&writes_batch(
+            SCOPE,
+            5,
+            vec![row("t2", json!({"f0": "b"}))?],
+        ))?;
 
         let (model, input) = definitions(&fields(Some(note("text"))), &interface, 6)?;
         let again = store.install_definitions(model, input, Some(2), SCOPE);
@@ -347,7 +353,7 @@ fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<
 
         let now = store
             .read()
-            .object(MAIN_WORLD, PARENT, "t1")?
+            .object(MAIN_WORLD, PARENT, "t2")?
             .ok_or("the record is live")?;
         assert_eq!(
             now.values.get("f0"),
