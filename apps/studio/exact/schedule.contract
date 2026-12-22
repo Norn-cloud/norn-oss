@@ -2,7 +2,7 @@ use IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, Writing, glyph
 use Choice, Options, OptionControl from "./registry.contract"
 use Identity, IdentityMark, hasMark, identityFill, identityInk, identitySoft from "./identity.contract"
 use moveReason from "./record-surface.contract"
-use ActionStatus from "./action.contract"
+use ActionStatus, ActionTool from "./action.contract"
 
 shape ScheduleMove
   step: string
@@ -730,7 +730,7 @@ component ScheduleRefusal
       row gap="space.sm" align-items="center" min-width=0
         row flex=1 min-width=0
           ActionStatus(status="refused", label="", tid=`${tid}-refusal-status`)
-        button class=PillAction press=dismiss tabindex=-1 aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+        button class=ActionTool width="segment.desktop" padding=0 border-radius="radius.pill" press=dismiss tabindex=-1 aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
           image glyph("close") class=IconSmall aria-hidden=true
       text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
       text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-why`
