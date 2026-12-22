@@ -204,11 +204,10 @@ async function setup(host: Host) {
   assert.match(ruleTest.lines[2]!,/Plane → PLANE/)
   assert.equal((await alex.run("data","?","check",{csv})).samples[0]?.steps[0]?.value,"train → TRAIN")
   await alex.run("data","step/normalize","save",onlyLarge)
-  for (const id of ["condition","skip","join"]) {
-    const dataStep=await alex.get("data",id+"/normalize")
-    assert.equal(dataStep.item,"step/normalize")
-    assert.equal(dataStep.fields.find(field=>field.key==="when1_value")?.value,"135")
-  }
+  const guarded=await alex.get("data","step/normalize")
+  assert.equal(guarded.fields.find(field=>field.key==="when1_value")?.value,"135")
+  const shown=guarded.path!.cards.find(card=>card.id==="step/normalize")!
+  assert(["Only if","Skipped rows","Held rows"].every(label=>shown.facts.some(fact=>fact.label===label)),"a conditional step shows its condition and what happened to the sample")
   const normalized=await alex.run("data","?","check",{csv:rows})
   assert.match(normalized.samples[0]?.steps[0]?.value??"",/Skipped/)
   assert.equal(normalized.samples[2]?.steps.length,1)

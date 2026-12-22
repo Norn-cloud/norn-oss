@@ -20,7 +20,7 @@ import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
 import { modelRules } from "./studio-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
-import { pipelineGraph } from "../exact/flow-graph.ts"
+import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
 import { views } from "./studio-views.ts"
 import { vocabulary, pruneVocabulary } from "./studio-vocabulary.ts"
@@ -254,8 +254,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current : panel.item
       panel.matrices.push(accessMatrix(selected,section,id))
     }
-    if (section === "data") panel.graphs.push(
-      pipelineGraph(app,panel.item,designs.find(source => source.id === app.feed?.app)))
+    if (section === "data") panel.path = dataGraph(app,designs.find(source => source.id === app.feed?.app))
     if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),

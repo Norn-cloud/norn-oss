@@ -1,10 +1,10 @@
 import type { AppDesign, AppStep, Comparison } from "./blueprint.ts"
-import type { GraphCard, GraphFact, GraphFork, GraphInput, GraphLink } from "./graph.ts"
+import { fact, link, pill, type GraphCard, type GraphFact, type GraphFork, type GraphInput, type GraphLink } from "./graph.ts"
 import { stageLabel } from "./record-model.ts"
 
 const symbols: Record<Comparison["operator"], string> = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤", present: "≠ ∅" }
 
-function clause(app: AppDesign, test: Comparison) {
+export function clause(app: AppDesign, test: Comparison) {
   const field = app.model.fields.find(item => item.key === test.field)
   const value = field?.kind === "bool" ? (test.value === "true" ? "Yes" : "No") : test.value
   return [field?.label ?? stageLabel(test.field), symbols[test.operator], test.operator === "present" ? "" : value].filter(Boolean).join(" ")
@@ -12,14 +12,13 @@ function clause(app: AppDesign, test: Comparison) {
 
 function facts(app: AppDesign, step?: AppStep): GraphFact[] {
   const { roles, rules, initial } = app.model
-  const fact = (label: string, value: string, next = ""): GraphFact => ({ label, value, next })
   const active = rules.filter(rule => rule.on === "all" || rule.on === (step?.key ?? "create"))
   const checks = active.length === 1 ? [fact("Rule", active[0]!.label)] : active.length ? [fact("Rules", String(active.length))] : []
   if (!step) return [fact("Who", roles.filter(item => item.create).map(item => item.label).join(", ") || "—"), fact("Status", stageLabel(initial)), ...checks]
   const when = step.when ?? []
   return [
     fact("Who", step.role ? roles.find(item => item.key === step.role)?.label ?? stageLabel(step.role) : "—"),
-    fact("Status", stageLabel(step.from), step.to ? stageLabel(step.to) : "…"),
+    fact("Status", stageLabel(step.from), { next: step.to ? stageLabel(step.to) : "…" }),
     ...(step.independent ? [fact("Requester", "Excluded")] : []),
     ...(when.length === 1 ? [fact("Only if", clause(app, when[0]!))] : when.length ? [fact("Conditions", String(when.length))] : []),
     ...checks,
@@ -31,8 +30,6 @@ export function workflowGraph(app: AppDesign, editable: boolean, draft?: { step:
   const idOf = (step: AppStep) => step === draft?.step ? draft.id : step.key
   const cards: GraphCard[] = [], links: GraphLink[] = [], forks: GraphFork[] = []
   const seen = new Set<string>()
-  const link = (id: string, from: string, to: string, rest: Partial<GraphLink> = {}): GraphLink => ({ id, from, to, label: "", insert: "", insertLabel: "", tone: "", dashed: false, ...rest })
-  const pill = (id: string, rest: Partial<GraphCard>): GraphCard => ({ id, form: "pill", tone: "neutral", icon: "", title: "", lead: "", tag: "", facts: [], press: "", foot: "", footValue: "", footPress: "", ...rest })
 
   function visit(id: string, stage: string, name: string, trail: string[], step?: AppStep) {
     const fresh = step !== undefined && step === draft?.step
