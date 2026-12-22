@@ -304,7 +304,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     technical: hidden ? [] : [{ id: "type", text: type }, { id: "record", text: item.id }, ...(watched ?? []).map(key => ({ id: "field" as const, text: key })),
       ...act?.action ? [{ id: "action" as const, text: act.action }] : [],
       ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) },
-        { id: "time" as const, text: new Date(latest.logicalTime).toISOString().slice(0, 19).replace("T", " ") + " UTC" }] : [],
+        { id: "time" as const, text: at(latest.logicalTime) }] : [],
       ...limits.flatMap(line => line.place === "later" || !line.release ? [] : [{ id: line.place === "now" ? "limit-now" as const : "limit-then" as const, text: String(line.release) }])],
   }
 }
