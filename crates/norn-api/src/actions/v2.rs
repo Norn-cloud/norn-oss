@@ -301,7 +301,10 @@ fn permitted_cell<E: SqlEngine>(
     permits: impl Fn() -> bool,
 ) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
     for _ in 0..PERMIT_ATTEMPTS {
-        let before = head(&host.cell().ok()?)?;
+        let before = {
+            let cell = host.cell().ok()?;
+            head(&cell)?
+        };
         let permitted = permits();
         let cell = host.cell().ok()?;
         if !permitted || head(&cell)? == before {
