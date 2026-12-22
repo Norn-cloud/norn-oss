@@ -363,7 +363,7 @@ const PIN_CONTRACTS: &[(&str, &str, &str)] = &[
     (
         "timerRetryCorrespondence",
         "timer retry",
-        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs verification/hosted-timers-v1/models/hosted-timers.qnt verification/hosted-timers-v1/models/HostedTimersProofs.lean verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs crates/norn-cell/src/timer_hold.rs crates/norn-api/src/timer_service.rs crates/norn-cell-rivet/src/alarm.rs verification/hosted-timers-v1/models/hosted-timers.qnt verification/hosted-timers-v1/models/HostedTimersProofs.lean verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
     ),
     (
         "approvalFencingCorrespondence",

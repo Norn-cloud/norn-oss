@@ -432,15 +432,19 @@
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
     "@specification": "66c2a9dde83511126cc027376d89bd6ba1ec421626f6085b9219b883942591e4",
+    "alarm_after_firing": "r => ensures\n    match next { Some(at) => r != None && r->0 <= at, None => true },\n    match requested { Some(at) => r != None && r->0 <= at, None => true },\n    match stored { Some(at) => r != None && r->0 <= at, None => true },\n    r == next || r == requested || r == stored,",
     "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
     "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",
     "double_backoff": "r => ensures\n    r <= cap,\n    delay <= cap ==> r >= delay,\n    if (delay as int + delay as int) < cap as int {\n        r as int == delay as int + delay as int\n    } else {\n        r == cap\n    },",
     "earliest": "r => ensures first_wake(left, right, r),",
     "effective_now": "r => ensures\n    r as int == effective_now_spec(sample, floor),\n    r >= sample,\n    r >= floor,",
     "eligible": "r => ensures\n    r == (due <= sample || due <= floor),",
+    "hold_retry": "r => ensures\n    match r {\n        None => now == u64::MAX || now as int >= since as int + window as int,\n        Some(at) => {\n            &&& at > now\n            &&& at as int <= since as int + window as int\n            &&& pause > 0 ==> at as int <= now as int + pause as int\n        },\n    },",
     "proof:deadline_never_wraps_or_precedes_floor": "proof fn deadline_never_wraps_or_precedes_floor(\n        sample: u64,\n        floor: u64,\n        delay: u64,\n        now: u64,\n        result: Option<u64>,\n    )\n        requires\n            now as int == effective_now_spec(sample, floor),\n            deadline_spec(sample, floor, delay, result),\n        ensures\n            now >= floor && now >= sample,\n            match result {\n                Some(due) => due >= now && due - now == delay,\n                None => delay > u64::MAX - now,\n            },",
     "retry_attempt": "r => ensures\n    r >= 1,\n    match previous {\n        None => r == 1,\n        Some((generation, count)) => {\n            if generation != incarnation { r == 1 }\n            else if count == u32::MAX { r == u32::MAX }\n            else { r as int == count as int + 1 }\n        },\n    },",
     "retry_deadline": "r => ensures\n    r >= due,\n    match retry {\n        None => r == due,\n        Some((generation, at)) => {\n            if generation == incarnation {\n                r >= at && (r == due || r == at)\n            } else {\n                r == due\n            }\n        },\n    },",
+    "steady_now": "r => ensures\n    r >= wall,\n    r >= anchor,\n    r == wall || r as int <= anchor as int + elapsed as int / 2,\n    r == u64::MAX || r as int >= anchor as int + elapsed as int / 2,",
+    "timer_wake": "r => ensures\n    check_every == None ==> r == next,\n    match next { Some(due) => r != None && r->0 <= due, None => true },\n    match check_every {\n        Some(every) => r != None && r->0 as int <= now as int + every as int,\n        None => true,\n    },\n    r == None ==> next == None && check_every == None,",
     "wake_after_turn": "r => ensures\n    more ==> r == Some(now),\n    !more ==> first_wake(pending, scrub, r),"
   },
   "crates/norn-kernel/src/version_check.rs": {
