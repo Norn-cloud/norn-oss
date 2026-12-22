@@ -1,7 +1,7 @@
 import { programOf, type Program, type Slot } from "./generated-people.ts"
 
 type Dict = Record<string, unknown>
-export type Leaf = { input: string } | { binding: string; property: string } | { value: number }
+export type Leaf = { input: string } | { binding: string; property: string } | { value: number | string }
 export type Sum = Leaf | { op: "add" | "sub" | "mul"; left: Sum; right: Sum }
 export type RuleLimit = { code: string; value: Sum; bound: Sum; shift: -1 | 0 | 1; most: boolean; field: { type: string; property: string } | null }
 export type SavedValue = { binding: string; property: string; input: string; value: string | number | boolean | null; calculated: boolean }
@@ -25,6 +25,7 @@ function sumOf(program: Program, id: unknown, depth = 0): Sum | null {
   if (slot?.kind === "field") return { binding: slot.binding, property: slot.property }
   const value = constant(op)
   if (typeof value === "number" && Number.isSafeInteger(value)) return { value }
+  if (typeof value === "string" && dict(op.value) && op.value.kind === "decimal") return { value }
   if (op.kind !== "bin" || (op.fun !== "add" && op.fun !== "sub" && op.fun !== "mul")) return null
   const left = sumOf(program, op.lhs, depth + 1), right = sumOf(program, op.rhs, depth + 1)
   return left && right ? { op: op.fun, left, right } : null
@@ -72,23 +73,37 @@ export function savedValue(binding: string, property: string, rule: unknown, typ
 const isDay = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
 const leafValue = (leaf: Leaf, input: Readonly<Dict>, held: Values) => "value" in leaf ? leaf.value : "input" in leaf ? input[leaf.input] : held(leaf.binding)?.[leaf.property]
 
-function total(sum: Sum, input: Readonly<Dict>, held: Values, swap?: { key: string; value: bigint }): bigint | undefined {
-  if (!("op" in sum)) {
-    if (swap && "input" in sum && sum.input === swap.key) return swap.value
-    const value = leafValue(sum, input, held)
-    return typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : typeof value === "string" && /^-?\d{1,18}$/.test(value) ? BigInt(value) : undefined
-  }
+type Exact = { steps: bigint; scale: number }
+
+export function exactOf(value: unknown): Exact | undefined {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? { steps: BigInt(value), scale: 0 } : undefined
+  const parts = typeof value === "string" ? /^(-?\d{1,18})(?:\.(\d{1,9}))?$/.exec(value) : null
+  return parts ? { steps: BigInt(parts[1]! + (parts[2] ?? "")), scale: parts[2]?.length ?? 0 } : undefined
+}
+const at = ({ steps, scale }: Exact, wanted: number) => steps * 10n ** BigInt(wanted - scale)
+const shownExact = ({ steps, scale }: Exact): bigint | string => {
+  if (!scale) return steps
+  const digits = String(steps < 0n ? -steps : steps).padStart(scale + 1, "0")
+  return (steps < 0n ? "-" : "") + digits.slice(0, -scale) + "." + digits.slice(-scale)
+}
+
+function total(sum: Sum, input: Readonly<Dict>, held: Values, swap?: { key: string; value: Exact }): Exact | undefined {
+  if (!("op" in sum)) return swap && "input" in sum && sum.input === swap.key ? swap.value : exactOf(leafValue(sum, input, held))
   const left = total(sum.left, input, held, swap), right = total(sum.right, input, held, swap)
-  if (left === undefined || right === undefined) return undefined
-  return sum.op === "add" ? left + right : sum.op === "sub" ? left - right : left * right
+  if (!left || !right) return undefined
+  if (sum.op === "mul") return left.scale && right.scale ? undefined : { steps: left.steps * right.steps, scale: left.scale + right.scale }
+  const scale = Math.max(left.scale, right.scale), a = at(left, scale), b = at(right, scale)
+  return { steps: sum.op === "add" ? a + b : a - b, scale }
 }
 
 const floor = (a: bigint, b: bigint) => { const q = a / b; return a % b !== 0n && (a < 0n) !== (b < 0n) ? q - 1n : q }
 
-function passing(limit: RuleLimit, key: string, input: Readonly<Dict>, held: Values) {
+function passing(limit: RuleLimit, key: string, steps: number, input: Readonly<Dict>, held: Values) {
   const over = (value: bigint) => {
-    const left = total(limit.value, input, held, { key, value }), right = total(limit.bound, input, held, { key, value })
-    return left === undefined || right === undefined ? undefined : left - right - BigInt(limit.shift)
+    const swap = { key, value: { steps: value, scale: steps } }, left = total(limit.value, input, held, swap), right = total(limit.bound, input, held, swap)
+    if (!left || !right) return undefined
+    const scale = Math.max(left.scale, right.scale)
+    return at(left, scale) - at(right, scale) - BigInt(limit.shift)
   }
   const base = over(0n), next = over(1n)
   if (base === undefined || next === undefined || next === base) return undefined
@@ -96,27 +111,27 @@ function passing(limit: RuleLimit, key: string, input: Readonly<Dict>, held: Val
   return { value: rising ? floor(-base, slope) : -floor(base, slope), most: rising }
 }
 
-export type Broken = { kind: "most" | "least" | "latest" | "earliest"; value: bigint | string; bound: bigint | string; pass: { input: string; value: bigint; most: boolean } | null }
+export type Broken = { kind: "most" | "least" | "latest" | "earliest"; value: bigint | string; bound: bigint | string; pass: { input: string; value: bigint | string; most: boolean } | null }
 
-export function brokenLimit(limit: RuleLimit, input: Readonly<Dict>, held: Values, preferred: readonly string[], range: (key: string) => { lo: bigint; hi: bigint } | undefined): Broken | null {
+export function brokenLimit(limit: RuleLimit, input: Readonly<Dict>, held: Values, preferred: readonly string[], range: (key: string) => { lo: bigint; hi: bigint; scale?: number } | undefined): Broken | null {
   if (!("op" in limit.value) && !("op" in limit.bound)) {
     const value = leafValue(limit.value, input, held), bound = leafValue(limit.bound, input, held)
     if (isDay(value) && isDay(bound))
       return limit.shift === 0 && (limit.most ? value > bound : value < bound) ? { kind: limit.most ? "latest" : "earliest", value, bound, pass: null } : null
   }
   const value = total(limit.value, input, held), against = total(limit.bound, input, held)
-  if (value === undefined || against === undefined) return null
-  const bound = against + BigInt(limit.shift)
-  if (limit.most ? value <= bound : value >= bound) return null
-  const kind = limit.most ? "most" : "least"
-  if (!("op" in limit.value)) return { kind, value, bound, pass: null }
+  if (!value || !against) return null
+  const scale = Math.max(value.scale, against.scale), tried = at(value, scale), edge = at(against, scale) + BigInt(limit.shift)
+  if (limit.most ? tried <= edge : tried >= edge) return null
+  const kind = limit.most ? "most" : "least", said = { kind, value: shownExact({ steps: tried, scale }), bound: shownExact({ steps: edge, scale }) } as const
+  if (!("op" in limit.value)) return { ...said, pass: null }
   const used = [...leaves(limit.value), ...leaves(limit.bound)].flatMap(leaf => "input" in leaf ? [leaf.input] : [])
   const single = [...new Set(used)].filter(key => used.filter(other => other === key).length === 1)
   for (const key of [...preferred.filter(item => single.includes(item)), ...single.filter(item => !preferred.includes(item))]) {
-    const pass = passing(limit, key, input, held), allowed = range(key)
-    if (pass && allowed && pass.value >= allowed.lo && pass.value <= allowed.hi) return { kind, value, bound, pass: { input: key, ...pass } }
+    const allowed = range(key), steps = allowed?.scale ?? 0, pass = passing(limit, key, steps, input, held)
+    if (pass && allowed && pass.value >= allowed.lo && pass.value <= allowed.hi) return { ...said, pass: { input: key, value: shownExact({ steps: pass.value, scale: steps }), most: pass.most } }
   }
-  return { kind, value, bound, pass: null }
+  return { ...said, pass: null }
 }
 
 export const sameSum = (a: Sum | null, b: Sum) => !!a && JSON.stringify(a) === JSON.stringify(b)
