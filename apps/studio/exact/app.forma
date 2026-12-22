@@ -196,6 +196,7 @@ icons
   icon.mail = icon(svg "lucide-mail.svg")
   icon.mapper = icon(svg "lucide-arrow-right-left.svg")
   icon.minus = icon(svg "lucide-minus.svg")
+  icon.money = icon(svg "lucide-banknote.svg")
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
   icon.ontology = icon(svg "lucide-network.svg")
@@ -206,6 +207,7 @@ icons
   icon.person = icon(svg "lucide-user-round.svg")
   icon.plus = icon(svg "lucide-plus.svg")
   icon.purchasing = icon(svg "lucide-shopping-cart.svg")
+  icon.quantity = icon(svg "lucide-boxes.svg")
   icon.refresh = icon(svg "lucide-refresh-cw.svg")
   icon.requests = icon(svg "lucide-clipboard-list.svg")
   icon.review = icon(svg "lucide-list-checks.svg")
@@ -214,5 +216,6 @@ icons
   icon.settings = icon(svg "lucide-settings.svg")
   icon.spaces = icon(svg "lucide-briefcase-business.svg")
   icon.sun = icon(svg "lucide-sun.svg")
+  icon.tag = icon(svg "lucide-tag.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
   icon.up = icon.send

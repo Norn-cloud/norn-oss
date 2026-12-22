@@ -40,7 +40,6 @@ export const hostBindings: CoveredBinding[] = [
   {id:"loadPlan",name:"loadPlan",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"previewPlan",name:"previewPlan",effect:"read",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
   {id:"checkPlan",name:"checkPlan",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web,covers:[]},
-  {id:"previewBudget",name:"previewBudget",effect:"read",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
   {id:"actBudget",name:"actBudget",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,u,t,t],surfaces:web,covers:[]},
   {id:"applyPlan",name:"applyPlan",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,u,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},

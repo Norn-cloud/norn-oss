@@ -34,6 +34,7 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { installer } from "./source-modules.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -55,6 +56,7 @@ export type StudioHost = {
   native: NativeRequest
   financePolicy: FinancePolicyReader
   current: () => Promise<boolean>
+  install: () => Promise<void>
   test: TestSession
 }
 
@@ -66,7 +68,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
-      return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
+      return entry(p.id,p.name,quantity(grants.length,"company role","company roles"),p.id === test.person ? "In test" : "")
     }),test.person || people.find(p => able.has(p.id))?.id)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
@@ -95,7 +97,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
@@ -105,7 +107,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
-      (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+      (h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
   ])
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
@@ -158,6 +160,16 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.review = review.digest
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  const refused = store.refusedInstall()
+  if (refused) {
+    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    if (editor.publish) f.action("install","Try the update again",async () => {
+      await install()
+      const reason = store.refusedInstall()
+      if (reason) throw Error(reason)
+      return {readOnly:true,restart:true,message:"The updated source is installed."}
+    },"quiet")
+  }
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
@@ -236,7 +248,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
-  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (section === "transfer") reuse(f,ctx,app,store)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -263,7 +275,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx)
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }

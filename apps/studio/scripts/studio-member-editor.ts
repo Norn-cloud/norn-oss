@@ -148,7 +148,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "Links point to a qualified object type and set the permitted number of targets.",
     )
     f.field("name", "Relationship name", current?.name ?? rawIndex!.slice(1))
-    const targets = [...new Set([...declarations, ...(current ? [current.target] : [])])]
+    const targets = [...new Set([...declarations, ...(project.modules ?? []).flatMap(module=>module.types), ...(current ? [current.target] : [])])]
     f.select("target", "Target object", targets.map(id=>({id,label:id})), current?.target, "Choose an object declared in any domain in this draft.")
     f.select(
       "cardinality",

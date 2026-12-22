@@ -3,8 +3,8 @@ import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
 import { currencyDigits, isCurrency } from "../exact/work-items.ts"
 import { formulaKeys, formulaText, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
 import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
+import type { SourceModule } from "./source-modules.ts"
 
-export type SourceModule = { path: string; source: string }
 export type SourceAction = { id: string; label: string; creates: boolean }
 export type SourceRow = RuleRow & { source: SourceTest | null; edited: boolean; clash: boolean }
 export type SourceObject = {
