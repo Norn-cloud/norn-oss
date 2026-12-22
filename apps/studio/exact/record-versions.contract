@@ -138,7 +138,8 @@ component VersionSlider
             row gap="space.lg" align-items="center" min-width=0
               button class=PillAction press=older disabled=(at == 1) aria-label=t("Previous version") title=t("Previous version") testId="version-older"
                 image glyphDir("back", dir) class=IconControl aria-hidden=true
-              input type="range" class=RangeControl flex=1 min=1 max=last step=1 value=at input=move disabled=(last == 1) aria-label=t("Version") aria-valuetext=(stopTitle(stop) + ", " + stop.at) testId="version-range"
+              for end in [last] key=`${end}`
+                input type="range" class=RangeControl flex=1 min=1 max=end step=1 value=at input=move disabled=(end == 1) aria-label=t("Version") aria-valuetext=(stopTitle(stop) + ", " + stop.at) testId="version-range"
               button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
                 image glyphDir("forward", dir) class=IconControl aria-hidden=true
             row gap="space.lg" align-items="baseline" flex-wrap="wrap" min-width=0
