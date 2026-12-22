@@ -37,6 +37,12 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
+function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
+  const names=new Set(next.map(item=>item.artifactId))
+  const lost=installed.find(item=>!names.has(item.artifactId))
+  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Undo that change and review the release again.")
+}
+
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
@@ -313,7 +319,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
     comparisons.delete(editor.id)
-    const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}))
+    const installed = scoped(target,(await catalog()).artifacts)
+    const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
+      new Set(installed.map(item=>item.artifactId)))
+    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
     await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
