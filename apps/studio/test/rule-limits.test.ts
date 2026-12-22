@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { brokenLimit, limitsOf, type RuleLimit } from "../exact/rule-limits.ts"
+import { addedRule, addsUp, brokenLimit, fieldRule, followsRule, limitsOf, savedValue, type RuleLimit } from "../exact/rule-limits.ts"
 
 type Op = Record<string, unknown>
 const params = ["cost", "units", "from", "to", "base"]
@@ -70,5 +70,48 @@ describe("limits read from a rule", () => {
     expect(limitsOf("shop.limit", rule(param("units"), int(5), bin("gt", 0, 1), param("cost"), int(3), bin("gt", 3, 4), bin("and", 2, 5)), types)).toEqual([])
     expect(limitsOf("shop.limit", rule(yes, param("units"), int(5), bin("gt", 1, 2), bin("and", 0, 3)), types)).toHaveLength(1)
     expect(brokenLimit(spend, { cost: 546 }, none, [], range)).toBeNull()
+  })
+})
+
+describe("a saved amount names its rule", () => {
+  const save = (property: string, ...ops: Op[]) => {
+    const { saved, sum } = savedValue("record", property, rule(...ops), types)
+    return sum ? { ...saved, sum } : saved
+  }
+  const action = (id: string, ...saved: ReturnType<typeof save>[]) => ({ id, ...id.endsWith("create") ? { saved: [], makes: saved } : { saved, makes: [] }, bindings: [{ name: "record", objectType: "shop.Order" }] })
+  const product = save("total", param("cost"), param("units"), bin("mul", 0, 1))
+  const inputs = [save("cost", param("cost")), save("units", param("units"))]
+  const make = action("shop.create", ...inputs, product)
+  const flipped = action("shop.edit", ...inputs, save("total", param("units"), param("cost"), bin("mul", 0, 1)))
+
+  test("only when every action that saves it, or a part of it, follows the same rule", () => {
+    expect(fieldRule([make, flipped], "shop.Order", "total")).toEqual({ op: "mul", left: "cost", right: "units" })
+    expect(fieldRule([make, action("shop.reprice", save("cost", param("cost")))], "shop.Order", "total")).toBeUndefined()
+    expect(fieldRule([make, action("shop.adjust", ...inputs, save("total", param("cost")))], "shop.Order", "total")).toBeUndefined()
+    expect(fieldRule([make, action("shop.adjust", ...inputs, save("total", param("cost"), param("units"), bin("add", 0, 1)))], "shop.Order", "total")).toBeUndefined()
+    expect(fieldRule([action("shop.create", save("units", param("units")), product)], "shop.Order", "total")).toBeUndefined()
+    expect(fieldRule([make], "shop.Order", "units")).toBeUndefined()
+    expect(fieldRule([make], "shop.Other", "total")).toBeUndefined()
+  })
+
+  test("and only when the saved numbers agree with it", () => {
+    const found = fieldRule([make], "shop.Order", "total")!
+    expect(followsRule(found, "total", { cost: "546", units: 1200, total: "655200" })).toBe(true)
+    expect(followsRule(found, "total", { cost: "546", units: 1200, total: "655201" })).toBe(false)
+    expect(followsRule(found, "total", { units: 1200, total: "655200" })).toBe(false)
+  })
+
+  test("and a running total names the one action that adds to it", () => {
+    const sum = { op: "add" as const, left: { binding: "supplier", property: "owed" }, right: { binding: "order", property: "total" } }
+    const saved = (more: object) => ({ binding: "supplier", property: "owed", input: "", value: null, calculated: true, ...more })
+    const bindings = [{ name: "supplier", objectType: "shop.Supplier" }, { name: "order", objectType: "shop.Order" }]
+    const approve = { id: "shop.approve", saved: [saved({ sum })], makes: [], bindings, moves: [{ binding: "order", property: "stage", to: "approved" }] }
+    const start = (value: number) => ({ id: "shop.add", saved: [], makes: [saved({ value, calculated: false })], bindings: bindings.slice(0, 1), moves: [] })
+    const found = { action: "shop.approve", type: "shop.Order", property: "total", when: { property: "stage", is: "approved" } }
+    expect(addedRule([start(0), approve], "shop.Supplier", "owed")).toEqual(found)
+    expect(addedRule([start(5), approve], "shop.Supplier", "owed")).toBeUndefined()
+    expect(addedRule([start(0), approve, { ...approve, id: "shop.again" }], "shop.Supplier", "owed")).toBeUndefined()
+    expect(addedRule([{ ...approve, saved: [saved({ sum: { ...sum, op: "sub" } })] }], "shop.Supplier", "owed")).toBeUndefined()
+    expect([addsUp("30", ["10", 20]), addsUp("30", ["10"]), addsUp("30", ["10", null]), addsUp("0", [])]).toEqual([true, false, false, true])
   })
 })

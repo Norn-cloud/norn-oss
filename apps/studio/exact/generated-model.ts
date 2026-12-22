@@ -73,6 +73,7 @@ export type GeneratedAction = {
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
   saved: SavedValue[]
+  makes: SavedValue[]
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
   effectSummary: string
@@ -428,8 +429,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
     const known = evidence.actions.get(id)
-    const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item)).map(({ sum, ...item }) =>
-      sum && leaves(sum).every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) ? { ...item, sum } : item)
+    const open = ({ sum, ...item }: SavedValue): SavedValue =>
+      sum && leaves(sum).every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) ? { ...item, sum } : item
+    const made = new Map(bindings.filter(binding => binding.mode === "produce").map(binding => [binding.name, objects.get(binding.objectType)!]))
+    const makes = (known?.saved ?? []).filter(item => made.get(item.binding)?.fields.some(field => field.key === item.property && !field.marking)).map(open)
+    const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item)).map(open)
     const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
     const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
       (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
@@ -438,7 +442,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, saved, makes, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }

@@ -9,8 +9,8 @@ export type ValueRef =
 export type KnownState = "shown" | "hidden" | "not-recorded" | "unavailable" | "empty"
 export type Known = { state: KnownState; text: string }
 
-export type OriginMethod = "stored" | "copied" | "count" | "total" | "difference" | "product" | "sum" | "calculated" | "model" | "estimate"
-export type OriginStep = { id: "is" | "amount" | "from" | "rule" | "fields" | "add"; label: string; text: string }
+export type OriginMethod = "stored" | "copied" | "count" | "total" | "difference" | "product" | "sum" | "running" | "calculated" | "model" | "estimate"
+export type OriginStep = { id: "is" | "amount" | "from" | "rule" | "fields" | "add" | "by"; label: string; text: string }
 export type OriginInput = { id: string; label: string; detail: string; value: Known; ref: OriginRef }
 export type OriginSource = { id: string; field: string; system: string; record: string; version: string; fields: string; rule: string; at: Known }
 export type OriginChange = {
