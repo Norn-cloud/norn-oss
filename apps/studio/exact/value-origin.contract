@@ -268,6 +268,8 @@ component ValueOriginPanel
                     OriginFact(label=t("Source record"), value=Known(state="shown", text=source.record))
                     OriginFact(label=t("Source version"), value=Known(state="shown", text=source.version))
                     OriginFact(label=t("Imported"), value=source.at)
+                if origin.sources.items.length > 0 and origin.sources.more
+                  text t("Hidden from you") font="type.row" color="ink.muted"
             OriginSection(title=t("Changes"), tid="origin-changes")
               if origin.changes.items.length == 0
                 text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : origin.changes.state == "not-recorded" ? t("No changes to show.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"

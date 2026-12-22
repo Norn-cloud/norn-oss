@@ -56,6 +56,10 @@ export function fieldChanges(history: History, version: number, fields: readonly
   }))
 }
 
+export function sourceConcealed(history: History, fields: readonly string[]): boolean {
+  return fields.some(field => history.versions.find(entry => entry.fields.includes(field))?.hidden === true)
+}
+
 function sourcesOf(history: History, fields: readonly string[], object: GeneratedObject | undefined, at: (ms: number) => string): OriginSource[] {
   return fields.flatMap(field => {
     const row = history.versions.find(entry => entry.fields.includes(field)), rule = row?.report?.rules.get(field)
@@ -151,7 +155,9 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const value = ref.asOf && !hidden && (!settled || later) ? known("unavailable") : held.value
   const days = history ? dayChanges(history, watched, object, day => displayText("date", day, [], locale), ref.asOf?.at.slice(0, 10)) : []
   const changes = history ? [...fieldChanges(history, later ? -1 : item.version, watched, value, object, at, limit), ...days] : []
-  const sources = history && watched ? sourcesOf({ ...history, versions: history.versions.filter(entry => entry.commit <= limit) }, watched, object, at) : []
+  const upTo = history && { ...history, versions: history.versions.filter(entry => entry.commit <= limit) }
+  const sources = upTo && watched ? sourcesOf(upTo, watched, object, at) : []
+  const concealed = !!upTo && !!watched && sourceConcealed(upTo, watched)
   const from = stored === undefined ? undefined : sources[0]
   const steps: OriginStep[] = from ? [...from.fields ? [{ id: "fields" as const, label: "", text: from.fields }] : [], ...from.rule ? [{ id: "rule" as const, label: "", text: from.rule }] : []] : []
   const inputs = (terms && !ref.asOf ? terms.fields : []).map((key): OriginInput => ({ id: key, label: partName(item, object, key), detail: "", value: rawValue(object, row, key, locale),
@@ -168,7 +174,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? "difference" : stored === undefined ? "calculated" : "stored", name: "", version: "", steps },
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs),
-    sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
+    sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
     uses: hidden ? section("hidden") : section(used.length ? "shown" : stored === undefined ? "not-recorded" : views ? "empty" : "unavailable", used.slice(0, originLimit), used.length > originLimit),
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },

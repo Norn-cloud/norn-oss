@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { flatRef, known, shown, valueRef } from "../exact/value-origin.ts"
-import { dayChanges, fieldChanges, modelUses, sumShown } from "../exact/value-origin-work.ts"
+import { dayChanges, fieldChanges, modelUses, sourceConcealed, sumShown } from "../exact/value-origin-work.ts"
 import { readHistory } from "../exact/record-history.ts"
 import type { GeneratedObject, MemberModel } from "../exact/generated-model.ts"
 
@@ -50,4 +50,11 @@ test("a history with skipped versions or only days is read without comment", () 
   expect(rows.map(row => [row.at, row.fields, row.after.state])).toEqual([["2026-03-04", "", "unavailable"]])
   expect(JSON.stringify(rows)).not.toContain("cost")
   expect(dayChanges(daily, ["amount"], undefined, day => day, "2026-03-02")).toEqual([])
+})
+
+test("the newest change of each field decides whether its source can be shown", () => {
+  const read = (rows: object[]) => readHistory({ objectType: "a.B", id: "x", truncated: false, versions: rows }, "a.B", "x", 3)
+  const newest = read([{ ...line(3, ["amount"]), reportedSourceHidden: true }, line(1, ["amount", "note"])])
+  expect([sourceConcealed(newest, ["amount"]), sourceConcealed(newest, ["note"]), sourceConcealed(newest, ["note", "amount"])]).toEqual([true, false, true])
+  expect(sourceConcealed(read([line(3, ["amount"]), { ...line(1, ["amount"]), reportedSourceHidden: true }]), ["amount"])).toBe(false)
 })

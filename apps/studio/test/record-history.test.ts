@@ -80,6 +80,18 @@ test("history accepts any descending list up to the open version",async () => {
     await expect(load({versions},40)).rejects.toThrow()
 })
 
+test("a source this reader can't see is not called undeclared",async () => {
+  const entry = (version:number,body:object) => ({version,commit:version,logicalTime:Date.parse("2026-12-01T09:00:00Z"),definitionsVersion:1,changedProperties:["reading"],reportedSource:null,...body})
+  const load = (versions:unknown[]) => recordHistory(async path =>
+    Response.json(path === "/api/me" ? me : {objectType:type,id:"a",versions,truncated:false}),type,"a",pin,2)
+  const doc = await load([entry(2,{reportedSourceHidden:true}),entry(1,{reportedSourceHidden:false,reportedSource:record})])
+  expect(reportedField(doc,"reading")).toMatchObject({status:"hidden",source:"",mapping:"",sourceFields:[]})
+  expect(sourceSummary(doc)).toEqual([{id:"reading",value:"A source was reported, but you can’t see it · 1 Dec 2026, 09:00 UTC"}])
+  expect(changeTimeline(doc).events.map(event=>event.source)).toEqual(["A source was reported, but you can’t see it","Reported for reading · instrument · measures/9 · 7"])
+  for (const body of [{},{reportedSourceHidden:false}]) expect(reportedField(await load([entry(2,body)]),"reading").status).toBe("undeclared")
+  for (const body of [{reportedSourceHidden:"yes"},{reportedSourceHidden:true,reportedSource:record}]) await expect(load([entry(2,body)])).rejects.toThrow()
+})
+
 test("history by day lists days and fields without values",async () => {
   const day = (value:unknown,changedProperties=["label"]) => ({day:value,changedProperties,withheldProperties:["reading"]})
   const load = (days:unknown[],body={}) => recordHistory(async path => Response.json(path === "/api/me" ? me :
@@ -89,6 +101,9 @@ test("history by day lists days and fields without values",async () => {
     {id:"History",value:"Older changes may exist."}])
   expect(JSON.stringify(changeTimeline(doc))).not.toContain("reading")
   expect(reportedField(doc,"label")).toMatchObject({status:"undeclared",recordedAt:"3 Dec 2026"})
+  const empty = await load([],{truncated:false})
+  expect(changeSummary(empty)).toEqual([{id:"History",value:"No changes to show."}])
+  expect(changeTimeline(empty)).toEqual({events:[],truncated:false})
   for (const days of [[day(20574)],[day("2026-02-30")],[day("2026-12-01"),day("2026-12-02")],[day("2026-12-01"),day("2026-12-01")],
     Array.from({length:33},(_,index)=>day(new Date(1.7e12-index*86_400_000).toISOString().slice(0,10))),
     [{day:"2026-12-01",changedProperties:["label"]}]])
