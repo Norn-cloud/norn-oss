@@ -162,7 +162,8 @@ export type Offer = {
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
-export type Fact = { id?: string; label: string; value: string; reading?: string; technical?: boolean }
+export type FactSource = { how: "same" | "minus"; fields: readonly string[] }
+export type Fact = { id?: string; label: string; value: string; reading?: string; from?: FactSource; technical?: boolean }
 export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
@@ -199,6 +200,8 @@ export type WorkItem = {
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
+  amountField?: string
+  stateField?: string
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>

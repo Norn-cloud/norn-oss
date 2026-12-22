@@ -18,6 +18,7 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { rebaseDraft } from "./studio-rebase.ts"
 import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
+import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
@@ -112,6 +113,18 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       }
     }
     return addresses
+  }
+  const limits = limitHistory(sources)
+  let limited = 0
+  function valueLimits() {
+    if (limited < live.revision) {
+      const after = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision>? ORDER BY revision")
+      for (const row of after.iterate(limited)) {
+        limits.add(decode(row))
+        limited = row.revision
+      }
+    }
+    return limits.all()
   }
   function checkAddresses(before: Blueprint, next: Blueprint) {
     keepPublishedObjects(live.blueprint,next)
@@ -434,7 +447,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
