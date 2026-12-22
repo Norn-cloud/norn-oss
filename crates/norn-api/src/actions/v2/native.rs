@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use http::StatusCode;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine};
+use norn_cell::{
+    ActionSight, HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine,
+};
 use norn_cell_wasm::ActionMsg;
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
@@ -392,13 +394,25 @@ fn execute<E: SqlEngine>(
         )
     })?;
     let Asked { msg, seen } = msg;
-    let seen = match (mode, seen) {
-        (Execution::Commit, Some(given)) => {
-            let marks = crate::seen::SeenMarks::new(host, &key, retained.version)?;
-            let given = named_marks(action, &msg.ids, given);
-            crate::seen::compared(host, cell.owner(), &marks, &subject, given)?
+    let (seen, _sight) = match mode {
+        Execution::Commit => {
+            let mut shown = crate::seen::ShownNow::new(host, cell.owner(), &subject);
+            let (seen, versions) = match seen {
+                Some(given) => {
+                    let marks = crate::seen::SeenMarks::new(host, &key, retained.version)?;
+                    let given = named_marks(action, &msg.ids, given);
+                    crate::seen::compared(&mut shown, &marks, given)?
+                }
+                None => (SeenRecords::NotGiven, BTreeMap::new()),
+            };
+            let sight = ActionSight {
+                call: format!("{action_id}/{}", msg.idempotency_key),
+                records: shown.sights(subjects(&cell, action, &msg.ids)?, &versions)?,
+            };
+            let kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
+            (seen, Some(kept))
         }
-        (Execution::Commit | Execution::Preview | Execution::Replay, _) => SeenRecords::NotGiven,
+        Execution::Preview | Execution::Replay => (SeenRecords::NotGiven, None),
     };
     let call = ActionCall {
         seen,
@@ -449,6 +463,46 @@ fn execute<E: SqlEngine>(
         )));
     }
     receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
+}
+
+fn subjects<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    action: &norn_ir::ActionRoot,
+    ids: &BTreeMap<String, String>,
+) -> Result<Vec<crate::seen::Subject>, Refusal> {
+    let max_bytes = ResourceLimitProfile::norn_limits_v1()
+        .slice
+        .max_canonical_bytes;
+    let mut keys = BTreeMap::<String, FactKey>::new();
+    let mut found = Vec::new();
+    for declared in crate::actions::timers::existing_bindings(action) {
+        let id = match (ids.get(&declared.binding), &declared.link) {
+            (Some(id), _) => Some(id.clone()),
+            (None, Some((from, link))) => match keys.get(from) {
+                Some(source) => cell
+                    .read_link_targets(source, link, 1, max_bytes)
+                    .map_err(Refusal::host)?
+                    .and_then(|mut targets| targets.pop())
+                    .map(|target| target.key.target.key),
+                None => None,
+            },
+            (None, None) => None,
+        };
+        let Some(key) = id
+            .map(|id| FactKey::new(declared.object_type.as_str(), id))
+            .filter(|key| norn_kernel::check_fact_key_identity::<()>(key).is_ok())
+        else {
+            continue;
+        };
+        found.push(crate::seen::Subject {
+            binding: declared.binding.clone(),
+            object_type: declared.object_type,
+            id: key.key.clone(),
+            written: declared.written,
+        });
+        keys.insert(declared.binding, key);
+    }
+    Ok(found)
 }
 
 fn named_marks(

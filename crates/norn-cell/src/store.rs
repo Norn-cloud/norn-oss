@@ -712,6 +712,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) instance_identity: Arc<()>,
     pub(crate) model: Model,
     pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
+    pub(crate) action_sight: crate::action_sight::SightSlot,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
@@ -1071,6 +1072,7 @@ impl<E: SqlEngine> HostStore<E> {
             instance_identity: Arc::new(()),
             model,
             action_definitions_version: Arc::default(),
+            action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
@@ -2069,6 +2071,7 @@ impl<E: SqlEngine> HostStore<E> {
                 params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
             )?;
             crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+            self.record_sight(effective_batch, commit_seq)?;
             let export_head_hash = export_journal::record(
                 &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,

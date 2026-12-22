@@ -150,6 +150,10 @@
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),",
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
+  "crates/norn-cell/src/sight_core.rs": {
+    "@specification": "25ee4a80fb9d7eb735714c79903e18ab9e190ef297fe08db8494d8bf4b03b767",
+    "writes_call": "result => ensures\n    result == call_written(puts@, call_type@, call@),"
+  },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
     "admit": "r => ensures\n    r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),",

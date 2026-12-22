@@ -1,5 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod action_sight;
+pub use action_sight::{ActionSight, GivenVersion, KeptSight, RecordSight};
 pub mod analytics;
 pub mod cell_identity;
 pub mod classification;
@@ -60,6 +62,7 @@ pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;
 pub mod search;
 mod shown_seal;
+mod sight_core;
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
-use norn_cell::{HostStore, MAIN_WORLD, SealBinding, SealPurpose, ShownSeal};
+use norn_cell::{
+    GivenVersion, HostStore, MAIN_WORLD, RecordSight, SealBinding, SealPurpose, ShownSeal,
+};
 use norn_ir::canonical::canonical_json_exact_of;
 use norn_kernel::{SeenRecord, SeenRecords};
 use zeroize::Zeroizing;
@@ -108,14 +110,14 @@ impl SeenMarks {
         properties: &[String],
         shown: &NornQueriedRecord,
         mark: &str,
-    ) -> Result<SeenRecord, Refusal> {
+    ) -> Result<(SeenRecord, Option<u64>), Refusal> {
         let now = self.digests(properties, shown)?;
         let content = self.seal.open(&self.binding(reader, shown), mark);
-        let Some(then) = content
+        let Some((version, then)) = content
             .as_ref()
             .and_then(|content| digests_in(content, now.len()))
         else {
-            return Ok(SeenRecord::Unusable);
+            return Ok((SeenRecord::Unusable, None));
         };
         let changed = properties
             .iter()
@@ -123,14 +125,15 @@ impl SeenMarks {
             .filter(|(_, (then, now))| then != now)
             .map(|(property, _)| property.clone())
             .collect();
-        Ok(SeenRecord::Compared(changed))
+        Ok((SeenRecord::Compared(changed), Some(version)))
     }
 }
 
-fn digests_in(content: &[u8], fields: usize) -> Option<Digests> {
-    let (_version, digests) = content.split_first_chunk::<VERSION_BYTES>()?;
+fn digests_in(content: &[u8], fields: usize) -> Option<(u64, Digests)> {
+    let (version, digests) = content.split_first_chunk::<VERSION_BYTES>()?;
     let (digests, rest) = digests.as_chunks::<DIGEST_BYTES>();
-    (rest.is_empty() && digests.len() == fields).then(|| digests.to_vec())
+    (rest.is_empty() && digests.len() == fields)
+        .then(|| (u64::from_be_bytes(*version), digests.to_vec()))
 }
 
 fn properties<E: SqlEngine>(
@@ -195,14 +198,96 @@ pub(crate) struct GivenMark {
     pub(crate) mark: String,
 }
 
+pub(crate) struct Subject {
+    pub(crate) binding: String,
+    pub(crate) object_type: String,
+    pub(crate) id: String,
+    pub(crate) written: Vec<String>,
+}
+
+pub(crate) struct ShownNow<'a, E: SqlEngine> {
+    host: &'a DevHost<E>,
+    store: &'a HostStore<E>,
+    reader: &'a str,
+    rows: BTreeMap<(String, String), Option<NornQueriedRecord>>,
+}
+
+impl<'a, E: SqlEngine> ShownNow<'a, E> {
+    pub(crate) const fn new(
+        host: &'a DevHost<E>,
+        store: &'a HostStore<E>,
+        reader: &'a str,
+    ) -> Self {
+        Self {
+            host,
+            store,
+            reader,
+            rows: BTreeMap::new(),
+        }
+    }
+
+    fn row(&mut self, object_type: &str, id: &str) -> Result<Option<&NornQueriedRecord>, Refusal> {
+        let key = (object_type.to_owned(), id.to_owned());
+        if !self.rows.contains_key(&key) {
+            let row = shown(self.host, self.store, self.reader, (object_type, id))?;
+            self.rows.insert(key.clone(), row);
+        }
+        Ok(self.rows.get(&key).and_then(Option::as_ref))
+    }
+
+    pub(crate) fn sights(
+        &mut self,
+        subjects: Vec<Subject>,
+        given: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, RecordSight>, Refusal> {
+        subjects
+            .into_iter()
+            .map(|subject| {
+                let row = self.row(&subject.object_type, &subject.id)?;
+                let written = subject
+                    .written
+                    .into_iter()
+                    .map(|field| {
+                        let clear = row.is_some_and(|row| in_the_clear(row, &field));
+                        (field, clear)
+                    })
+                    .collect();
+                let acted_on = self
+                    .store
+                    .read()
+                    .version(MAIN_WORLD, &subject.object_type, &subject.id)
+                    .map_err(Refusal::host)?;
+                let given = given
+                    .get(&subject.binding)
+                    .map_or(GivenVersion::NotGiven, |version| {
+                        GivenVersion::Version(*version)
+                    });
+                let sight = RecordSight {
+                    object_type: subject.object_type,
+                    object_id: subject.id,
+                    given,
+                    acted_on,
+                    written,
+                };
+                Ok((subject.binding, sight))
+            })
+            .collect()
+    }
+}
+
+fn in_the_clear(row: &NornQueriedRecord, field: &str) -> bool {
+    !row.withheld
+        && !row.withheld_properties.iter().any(|name| name == field)
+        && !row.masked.contains_key(field)
+}
+
 pub(crate) fn compared<E: SqlEngine>(
-    host: &DevHost<E>,
-    store: &HostStore<E>,
+    now: &mut ShownNow<'_, E>,
     marks: &SeenMarks,
-    reader: &str,
     given: Vec<GivenMark>,
-) -> Result<SeenRecords, Refusal> {
-    let mut records = BTreeMap::new();
+) -> Result<(SeenRecords, BTreeMap<String, u64>), Refusal> {
+    let (store, reader) = (now.store, now.reader);
+    let (mut records, mut versions) = (BTreeMap::new(), BTreeMap::new());
     for GivenMark {
         binding,
         record,
@@ -211,17 +296,21 @@ pub(crate) fn compared<E: SqlEngine>(
     {
         let seen = match record {
             None => SeenRecord::Unusable,
-            Some((object_type, id)) => match shown(host, store, reader, (&object_type, &id))? {
+            Some((object_type, id)) => match now.row(&object_type, &id)? {
                 None => SeenRecord::Gone,
-                Some(now) => {
-                    let properties = properties(store, &now.object_type)?;
-                    marks.compare(reader, &properties, &now, &mark)?
+                Some(row) => {
+                    let properties = properties(store, &row.object_type)?;
+                    let (seen, version) = marks.compare(reader, &properties, row, &mark)?;
+                    if let Some(version) = version {
+                        versions.insert(binding.clone(), version);
+                    }
+                    seen
                 }
             },
         };
         records.insert(binding, seen);
     }
-    Ok(SeenRecords::Given(records))
+    Ok((SeenRecords::Given(records), versions))
 }
 
 pub(crate) fn marks<E: SqlEngine>(
@@ -287,7 +376,7 @@ mod tests {
         content.extend(digests.iter().flatten());
         assert_eq!(
             digests_in(&content, asked),
-            (asked == digests.len()).then(|| digests.clone())
+            (asked == digests.len()).then(|| (version, digests.clone()))
         );
         content.push(0);
         assert_eq!(digests_in(&content, digests.len()), None);
