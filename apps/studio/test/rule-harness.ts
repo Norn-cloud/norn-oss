@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Blueprint } from "../exact/studio-schema.ts"
 import { studioEditor, type StudioHost, type TestSession } from "../scripts/studio-editor.ts"
 import { openStudioStore } from "../scripts/studio-store.ts"
 
@@ -32,6 +33,7 @@ export function ruleHarness() {
       return submit(panel.stamp, { command, digest: panel.review, values })
     },
     project: () => store.draft("alex").project,
+    restore: (project: Blueprint) => store.save(host.editor, store.draft("alex").stamp, project),
     close() {
       store.close()
       rmSync(home, { recursive: true, force: true })

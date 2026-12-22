@@ -8,6 +8,7 @@ import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
+import { formRefusal } from "./studio-form-errors.ts"
 import { modelFields } from "./studio-model.ts"
 import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
@@ -265,6 +266,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   } else apps(f,ctx)
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
+    try { return await apply(expected,input) }
+    catch (error) { throw formRefusal(error,panel,input) }
+  }
+  async function apply(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
     const before = section==="access" ? structuredClone(project) : undefined
     const result = await f.submit(input)

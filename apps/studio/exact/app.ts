@@ -9,7 +9,7 @@ import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrig
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { reportProblem, reportedProblems } from "./work-problems.ts"
-import { workReturn } from "./work-session.ts"
+import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -357,6 +357,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "reportedProblems" && typeof args[0] === "string") return reportedProblems(workSend,adapters,args[0],limits)
   if (name === "reportProblem") return reportProblem(workSend,adapters,...args as [string,string,string])
+  if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")

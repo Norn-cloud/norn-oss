@@ -1,6 +1,6 @@
 import type { PageBlock } from "../exact/blueprint.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
-import { choice, entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("instruction","Instruction"),choice("field","Selected record field"),
   choice("total","Total whole number field"),choice("count","Record count"),choice("list","Field values")]
@@ -9,7 +9,7 @@ const stages = ({app}: Active) => [...new Set(["",app.model.initial,...app.model
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 
 function saveKey(values: Values, before?: PageBlock) {
-  return before?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
+  return before?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
 }
 
 export function blocks(f: Form, ctx: Active) {
