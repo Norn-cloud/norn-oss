@@ -4,7 +4,8 @@ import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
-import { applySourceRules, sourceRuleChanges } from "./source-rules.ts"
+import { formulaWords, parseFormula } from "../exact/formula.ts"
+import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -234,7 +235,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
 
-export function impact(live: Blueprint, draft: Blueprint): string[] {
+export function impact(live: Blueprint, draft: Blueprint, modules: readonly SourceModule[] = []): string[] {
   const items = (value: Blueprint) => new Map(resolveApps(value).map(a => [a.id,a]))
   const old = items(live), next = items(draft)
   const changes: string[] = []
@@ -242,13 +243,17 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   const fieldLabel = (app: CompanyObject, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
   const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
   const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
-  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string}) => {
+  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string;other?:boolean | undefined}) => {
+    const words = (formula: string) => text(formulaWords(parseFormula(formula),key => fieldLabel(app,key)),80)
+    if (condition.other) return words(condition.field) + " " + opName(condition.operator) + " " + words(condition.value)
+    if (typeof parseFormula(condition.field) !== "string") return words(condition.field) + " " + opName(condition.operator) + " " + condition.value
     const field=app.model.fields.find(candidate => candidate.key === condition.field)
+    if (field?.kind === "date") return fieldLabel(app,condition.field) + " " + opName(condition.operator) + " " + condition.value
     const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
       ? " " + condition.value : ""
     return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
   }
-  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string;other?:boolean | undefined}[] = [], combine = "all") =>
     values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
   const mappingSource = (value: {column:string;transform:string}) =>
     value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
@@ -259,7 +264,8 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
-  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [])) add(line)
+  const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
