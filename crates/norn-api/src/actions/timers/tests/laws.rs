@@ -105,8 +105,9 @@ fn issue(host: &Host, pass: &str, day: u64) -> Checked {
     Ok(())
 }
 
-fn touch(host: &Host, pass: &str) -> Checked {
+fn touch(host: &Host, pass: &str, now: u64) -> Checked {
     let mut cell = host.cell().map_err(refused)?;
+    cell.advance_to(LogicalTime::from_millis(now));
     let key = FactKey::new("passes.DayPass", pass);
     let state = cell.load(&key)?;
     let _receipt = cell.commit(CellCommit {
@@ -213,7 +214,11 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
             4 => {
                 let _was = desk.deny.fetch_xor(true, Ordering::AcqRel);
             }
-            5 => touch(&host, &passes.iter().cycle().nth(index).ok_or("no pass")?.0)?,
+            5 => touch(
+                &host,
+                &passes.iter().cycle().nth(index).ok_or("no pass")?.0,
+                now,
+            )?,
             6 => {
                 let _work = turn(&host, now.saturating_sub(DAY))?;
             }
@@ -231,7 +236,7 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
     desk.deny.store(false, Ordering::Release);
     now = now.max(FIRST_DUE + DAY);
     for (pass, _) in &passes {
-        touch(&host, pass)?;
+        touch(&host, pass, now)?;
     }
     settle(&host, now, passes.len().saturating_add(1))?;
     let (_, firings) = receipts(&host)?;
@@ -283,7 +288,7 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     for _ in 0..changes {
         now = now.saturating_add(DAY);
         assert_eq!(turn(&host, now)?.failed.len(), 0);
-        touch(&host, "p0")?;
+        touch(&host, "p0", now)?;
         assert_eq!(next_due(&host).map_err(refused)?, Some(FIRST_DUE));
         let work = turn(&host, now)?;
         assert_eq!((work.failed.len(), work.next), (1, None));
@@ -303,7 +308,7 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     );
     assert_eq!(receipts(&host)?.0.values().sum::<usize>(), 1);
     desk.deny.store(false, Ordering::Release);
-    touch(&host, "p0")?;
+    touch(&host, "p0", now)?;
     settle(&host, now, 1)?;
     assert!(expired(&host, "p0")?);
     let held: i64 = i64::try_from(
