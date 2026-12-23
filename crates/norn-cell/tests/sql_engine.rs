@@ -86,3 +86,24 @@ fn sql_engine_transactions_identifiers_and_limits_hold(tc: TestCase) {
             .is_err()
     );
 }
+
+#[hegel::test(cases(16))]
+fn a_repeated_statement_keeps_its_plan_for_every_value(tc: TestCase) {
+    const REPEATED: &str = "SELECT a.id FROM item AS a JOIN item AS b ON b.id = a.id \
+         AND b.kind = ?2 WHERE a.kind = ?1 ORDER BY a.id LIMIT ?3";
+    let values = draw(&tc, VecOf((0i64..4, 0i64..64), 2..32));
+    let engine = NativeEngine::open_in_memory().expect("open");
+    engine
+        .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY, kind INTEGER)")
+        .expect("schema");
+    for (kind, limit) in values {
+        let kind = SqlValue::Integer(kind);
+        engine
+            .query(REPEATED, &[kind.clone(), kind, SqlValue::Integer(limit)])
+            .expect("rows");
+    }
+    let repeated = engine.conn.prepare_cached(REPEATED).expect("statement");
+    let status = |which| repeated.get_status(which);
+    assert!(status(rusqlite::StatementStatus::Run) >= 2);
+    assert_eq!(status(rusqlite::StatementStatus::RePrepare), 0);
+}
