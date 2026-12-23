@@ -884,6 +884,12 @@ mod confidential_outcome {
             let kind = format!("treasury.{kind}");
             assert!(!read.stores_link_markings("main", &kind, link).unwrap());
         }
+        if bound {
+            let receipt = read
+                .receipt_for_fact_version("main", "treasury.CashCount", "count-1", 1)
+                .unwrap();
+            assert!(receipt.body.linked.iter().any(|row| row.link == "shift"));
+        }
     }
 
     #[test]
@@ -2042,6 +2048,13 @@ mod confidential_outcome {
     }
 
     fn shared_change(changed: norn_cell::FactWriteRow) -> HostStore<NativeEngine> {
+        shared_by(changed, [("kim", "till"), ("sam", "other")])
+    }
+
+    fn shared_by(
+        changed: norn_cell::FactWriteRow,
+        calls: [(&str, &str); 2],
+    ) -> HostStore<NativeEngine> {
         let ty = norn_kernel::ACTION_CALL_TYPE;
         let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
         let first = store
@@ -2060,7 +2073,8 @@ mod confidential_outcome {
                 values: call.to_values(),
             }
         };
-        let rows = vec![changed, call("kim", "till"), call("sam", "other")];
+        let mut rows = vec![changed];
+        rows.extend(calls.map(|(actor, about)| call(actor, about)));
         store
             .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
             .unwrap();
@@ -2114,6 +2128,97 @@ mod confidential_outcome {
         assert_eq!(change["actions"], json!([taken("kim")]));
         assert_eq!(named(&reserved, Some("kim")), change);
         assert_eq!(named(&reserved, Some("sam")), Value::Null);
+    }
+
+    #[test]
+    fn a_reader_finds_their_own_action_beside_one_that_is_not_named() {
+        let taken = |actor: &str| json!({"actionId": "treasury.disburse", "actor": actor});
+        for calls in [
+            [("kim", "other"), ("auditor", "other")],
+            [("auditor", "other"), ("kim", "other")],
+        ] {
+            let store = || shared_by(labelled("treasury.Vault", "till", 3), calls);
+            let both = calls.map(|(actor, _about)| taken(actor)).to_vec();
+            let open = dev_host(store(), demo_scope(), TreasuryAuthz).unwrap();
+            let reserved = dev_host(store(), demo_scope(), Reserved).unwrap();
+            for (host, expected) in [(open, both), (reserved, vec![taken("auditor")])] {
+                let page = activity(&host, "auditor", &till()).unwrap();
+                let change = &page["entries"][0]["change"];
+                assert_eq!(change["attribution"], "recorded");
+                assert_eq!(change["actions"], Value::Array(expected.clone()));
+                let asked = ActivityParams {
+                    actor: Some("kim".into()),
+                    ..till()
+                };
+                let found = activity(&host, "auditor", &asked).unwrap();
+                let listed = !found["entries"].as_array().unwrap().is_empty();
+                assert_eq!(listed, expected.len() == 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_needs_every_value_unmarked_as_its_commit_left_it_and_now() {
+        for (then, now) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+            let note = |key: &str, text: &str| {
+                put_row("treasury.Ledger", key, [("note", text.to_owned().into())])
+            };
+            let beside = if then {
+                note("l2", "new")
+            } else {
+                labelled("treasury.Vault", "other", 5)
+            };
+            let call = call_by_kim(&store, "treasury.Ledger", "l1");
+            let rows = vec![note("l1", "counted"), beside, call];
+            store
+                .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
+                .unwrap();
+            let version = |key: &str| {
+                store
+                    .read()
+                    .version(norn_cell::MAIN_WORLD, "treasury.Vault", key)
+                    .unwrap()
+            };
+            let (till, other) = (version("till"), version("other"));
+            let mut later = writes("org_demo/dev".into(), 3 * DAY_MS, vec![]);
+            if then {
+                later.writes = vec![note("l2", "later")];
+                if !now {
+                    later.marking_reads = vec![norn_kernel::FactExpectation {
+                        key: norn_kernel::FactKey::new("treasury.Vault", "till"),
+                        expected: norn_kernel::FactVersion(till),
+                    }];
+                }
+            } else if now {
+                let lifted = norn_cell::MarkingDeclassification {
+                    object_type: "treasury.Vault".into(),
+                    key: "other".into(),
+                    property: "balance".into(),
+                    expected_version: other,
+                    markings: vec!["treasury.balance".into()],
+                    actor: "auditor".into(),
+                    reason: "published".into(),
+                };
+                later.events = vec![lifted.ledger_event().unwrap()];
+                later.marking_declassifications = vec![lifted];
+            } else {
+                later.writes = vec![labelled("treasury.Vault", "other", 6)];
+            }
+            store.commit(&later).unwrap();
+            let host = dev_host(store, demo_scope(), TreasuryAuthz).unwrap();
+            let asked = ActivityParams {
+                object_type: Some("treasury.Ledger".into()),
+                id: Some("l1".into()),
+                ..ActivityParams::default()
+            };
+            let page = activity(&host, "operator", &asked).unwrap();
+            let change = &page["entries"][0]["change"];
+            let word = if then && now { "recorded" } else { "unclear" };
+            assert_eq!(change["attribution"], word, "{then} {now}");
+            let count = change["actions"].as_array().unwrap().len();
+            assert_eq!(count, usize::from(then && now), "{then} {now}");
+        }
     }
 
     #[hegel::test(crate::hegel_cases(16))]
@@ -2366,12 +2471,15 @@ mod confidential_outcome {
         docs
     }
 
-    #[hegel::test(crate::hegel_cases(24))]
-    fn a_moved_link_hides_a_name_only_where_marked_links_are_held(tc: hegel::TestCase) {
+    #[test]
+    fn a_moved_link_hides_a_name_only_where_marked_links_are_held() {
+        for case in 0_u8..32 {
+            moved_link([1, 2, 4, 8, 16].map(|bit| case & bit != 0));
+        }
+    }
+
+    fn moved_link([removed, again, deleted, held, here]: [bool; 5]) {
         use norn_cell::engine::SqlEngine as _;
-        let flag = || hegel::generators::booleans();
-        let (removed, again, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
-        let (held, here) = (tc.draw(flag()), tc.draw(flag()));
         let dir = tempfile::tempdir().unwrap();
         let open = || {
             NativeEngine::open(&dir.path().join("links.sqlite"), StoreOptions::default()).unwrap()
@@ -2444,7 +2552,11 @@ mod confidential_outcome {
         let host = dev_host(store, demo_scope(), Shelved).unwrap();
         for actor in ["auditor", "supervisor"] {
             let expected = !held || (!removed && (!here || actor == "auditor"));
-            assert_eq!(named_by_kim(&host, actor, "desk"), expected, "{actor}");
+            assert_eq!(
+                named_by_kim(&host, actor, "desk"),
+                expected,
+                "{actor} {removed} {again} {deleted} {held} {here}"
+            );
         }
     }
 
