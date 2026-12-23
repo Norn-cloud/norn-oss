@@ -229,7 +229,7 @@ opt-level = 2
 # overflow checks for binary size and throughput.
 [profile.release]
 overflow-checks = true
-strip = "symbols"
+strip = "none"
 lto = "thin"
 
 [profile.release.package."*"]
