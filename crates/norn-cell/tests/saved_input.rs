@@ -12,7 +12,7 @@ use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, MAIN_WORLD, Model, SqliteCell};
+use norn_cell::{HostStore, MAIN_WORLD, Model, ReportedMarkings, SqliteCell};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord, FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
@@ -221,13 +221,36 @@ fn commit(store: &mut HostStore, case: &Case) {
         .expect("commit");
 }
 
-fn store(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
+fn installed(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
     let types = types(case, marks, label_marks);
     let mut store = HostStore::open_in_memory(model(&types)).expect("store");
     store.bind("scope", SCOPE).expect("scope");
     install(&mut store, &types, declared.then(|| action(case)), 1);
+    store
+}
+
+fn store(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
+    let mut store = installed(case, marks, label_marks, declared);
     commit(&mut store, case);
     store
+}
+
+fn reported(store: &HostStore, fields: &[&str]) -> ReportedMarkings {
+    let reader = store.read();
+    let row = |object_type: &str, id: &str| {
+        reader
+            .object(MAIN_WORLD, object_type, id)
+            .expect("read")
+            .expect("row")
+    };
+    reader
+        .reported_markings(
+            MAIN_WORLD,
+            &row(ACTION_CALL_TYPE, CALL),
+            &row(ITEM, "i1"),
+            fields.iter().copied(),
+        )
+        .expect("markings")
 }
 
 fn marks(store: &HostStore) -> Marks {
@@ -439,21 +462,7 @@ fn a_source_is_judged_by_the_fields_it_lists_and_the_fields_its_call_filled(tc: 
     }
     for (marks, expected) in [(vec![SECRET], vec![SECRET]), (vec![], vec![])] {
         let store = store(&case, &marks, &[], true);
-        let reader = store.read();
-        let row = |object_type: &str, id: &str| {
-            reader
-                .object(MAIN_WORLD, object_type, id)
-                .expect("read")
-                .expect("row")
-        };
-        let found = reader
-            .reported_markings(
-                MAIN_WORLD,
-                &row(ACTION_CALL_TYPE, CALL),
-                &row(ITEM, "i1"),
-                ["label", case.field, "gone"].into_iter(),
-            )
-            .expect("markings");
+        let found = reported(&store, &["label", case.field, "gone"]);
         let labels = |names: &[&str]| -> BTreeSet<String> {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
@@ -463,6 +472,25 @@ fn a_source_is_judged_by_the_fields_it_lists_and_the_fields_its_call_filled(tc: 
         assert_eq!(found.listed[case.field], labels(&expected));
         assert_eq!(found.listed["gone"], labels(gone));
     }
+}
+
+#[hegel::test(cases(24))]
+fn a_call_has_the_same_protection_on_main_and_in_every_fork(tc: TestCase) {
+    let case = draw_case(&tc);
+    let choices: [&[&str]; 2] = [&[], &[SECRET]];
+    let field_marks = choices[draw(&tc, 0usize..2)];
+    let label_marks = choices[draw(&tc, 0usize..2)];
+    let mut main = installed(&case, field_marks, label_marks, true);
+    let head = main.verified_head().expect("head");
+    let mut fork = main.fork("simulation", &head).expect("fork");
+    let head = fork.verified_head().expect("fork head");
+    let mut nested = fork.fork("nested", &head).expect("nested fork");
+    let [on_main, in_fork, in_nested] = [&mut main, &mut fork, &mut nested].map(|store| {
+        commit(store, &case);
+        (marks(store), reported(store, &["label", case.field]))
+    });
+    assert_eq!(in_fork, on_main, "{case:?}");
+    assert_eq!(in_nested, on_main, "{case:?}");
 }
 
 #[hegel::test(cases(12))]
