@@ -1,3 +1,4 @@
+mod stranded_records;
 pub(crate) mod v2_laws;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -604,6 +605,10 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         }
     }
     if retained.is_none() {
+        if let Some(held) = previous_canonical_set {
+            let sets = (held, candidate_canonical_set);
+            stranded_records::check(engine, previous, &candidate_catalog, sets)?;
+        }
         crate::identity::preflight(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {

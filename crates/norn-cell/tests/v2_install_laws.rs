@@ -220,3 +220,86 @@ fn failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged()
     assert_eq!(store.live_law_checked(), 1);
     Ok(())
 }
+
+#[hegel::test(cases(24))]
+fn an_install_keeps_an_action_for_every_type_that_holds_records(tc: TestCase) {
+    let flag = || draw(&tc, 0u64..2) == 1;
+    let (before, after) = ([flag(), flag()], [flag(), flag()]);
+    let result = check_reach(before, after, flag());
+    result.unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn check_reach(
+    before: [bool; 2],
+    after: [bool; 2],
+    stored: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+    let documents: Vec<Value> = serde_json::from_str(text)?;
+    let of_kind = |kind: &str| -> Vec<Value> {
+        let mut found = documents.clone();
+        found.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some(kind));
+        for scope in found.iter_mut().filter_map(|doc| doc.get_mut("scope")) {
+            *scope = json!({});
+        }
+        found
+    };
+    let part = |doc: &Value, at: &str| doc.pointer(at).cloned().ok_or_else(|| at.to_owned());
+    let mut entities = of_kind("entity");
+    let [bin, location] = entities.as_mut_slice() else {
+        return Err("expected stock.Bin and inventory.Location".into());
+    };
+    *bin.pointer_mut("/payload/objectType/invariants")
+        .ok_or("no invariants")? = json!([]);
+    let action = of_kind("action").pop().ok_or("no action")?;
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    defs.push(from_value(part(bin, "/payload/objectType")?)?);
+    let interface = from_value(part(location, "/payload/interface")?)?;
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
+    let set = |writes: [bool; 2], at: u64| {
+        let declared: Vec<Value> = ["created", "modified"]
+            .iter()
+            .zip(writes)
+            .filter(|(_, declared)| *declared)
+            .map(|(change, _)| json!({"entityKind": "stock.Bin", "change": change}))
+            .collect();
+        let mut action = action.clone();
+        action
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("no payload")?
+            .insert("writes".to_owned(), json!(declared));
+        let set = RuntimeValue::from_json(json!([bin, location, action]))?;
+        Ok::<_, Box<dyn std::error::Error>>(install_input(
+            String::from_utf8(set.canonical_json()?)?,
+            format!("reach-{at}"),
+            json!({}),
+            at,
+        ))
+    };
+    let scope = "example/dev";
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model.clone(), set(before, 1)?, Some(0), scope)?;
+    if stored {
+        let row = from_value(json!({"on_hand": 5, "reserved": 1, "blocked": false}))?;
+        store.commit(&writes_batch(
+            scope,
+            2,
+            vec![put_row("stock.Bin", "b", row)],
+        ))?;
+    }
+    let [created, modified] = before;
+    let [_, still_modified] = after;
+    let lost = (modified && !still_modified) || ((created || modified) && after == [false, false]);
+    let head = store.verified_head()?;
+    match store.install_definitions(model, set(after, 3)?, Some(1), scope) {
+        Ok(installed) => assert_eq!((stored && lost, installed.version), (false, 2)),
+        Err(CellError::DefinitionMigrationRefused(reason)) => {
+            assert!(stored && lost, "{reason}");
+            assert!(reason.contains("`stock.Bin`"));
+            assert_eq!(store.verified_head()?, head);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
