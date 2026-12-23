@@ -493,7 +493,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
                 .authorize(owned_rows, None)?
                 .check(&model, &view)?
                 .into_versions();
-            let fks = commit
+            let fks: Vec<_> = commit
                 .writes
                 .iter()
                 .map(|w| model.canonical(&w.key))
