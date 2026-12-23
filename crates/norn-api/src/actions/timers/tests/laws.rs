@@ -319,7 +319,7 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     settle(&host, now.saturating_add(HOLD_PAUSES.after_change_ms), 1)?;
     assert!(expired(&host, "p0")?);
     let cell = host.cell().map_err(refused)?;
-    assert!(cell.owner().read().due_retries("timer/")?.is_empty());
+    assert_eq!(cell.owner().read().due_retries("timer/")?.len(), 0);
     Ok(())
 }
 
@@ -463,7 +463,7 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
         })
         .collect();
     assert_eq!(ended, ["timer.instance_missing"]);
-    assert!(cell.owner().read().overdue_action_timers(now)?.is_empty());
+    assert_eq!(cell.owner().read().overdue_action_timers(now)?.len(), 0);
     Ok(())
 }
 
