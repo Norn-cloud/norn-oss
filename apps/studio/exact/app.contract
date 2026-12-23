@@ -143,6 +143,8 @@ component App
       watching = true
   action hearNotice
     noticed = sessionNotice
+    if sessionNotice % 2 == 1
+      choosing = true
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -167,6 +169,7 @@ component App
     announce(presence.signedOut)
     if presence.signedOut
       tabSession = "out"
+      choosing = true
     rechecking = true
     refresh identity
   task followLoss when presenceKnown and !agreed and presenceMark != judged
