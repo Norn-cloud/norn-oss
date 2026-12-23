@@ -27,7 +27,7 @@ const apart = (text: string, separator: string) => text.split(RegExp(separator +
 export function phraseBook(table: Table) {
   const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
     .map(key => ({ key, weight: key.replace(slot, "").length,
-      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
+      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$|^time$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
     .sort((a, b) => b.weight - a.weight)
 
   function word(text: string, { names, labels, ours }: Words) {
@@ -83,7 +83,7 @@ export function phraseBook(table: Table) {
     const several = /\. (?=[A-Z“])/.test(text.replace(/“[^”]*”/g, "“”"))
     for (const { key, form } of patterns) {
       const slots = (key.endsWith("}") && text.endsWith(".")) || (several && !/\. |\{details\}/.test(key)) ? undefined : form.exec(text)?.groups
-      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
+      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => word(part, words) ?? list(part, words)).join(" · ")])), isolate)
     }
     return undefined
   }

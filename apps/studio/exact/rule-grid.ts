@@ -2,7 +2,7 @@ import { isArabic, isolate } from "./area-text.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
-import { localDate } from "./record-model.ts"
+import { localDate, localInstant } from "./record-model.ts"
 import { ordered, ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type PastReport, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
@@ -126,7 +126,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const origins = new Map(sheet.origins.map(item => [item.row, item]))
   const words = sheet.rows.map((row): RuleWords => {
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
-    const who = origin && { name: origin.person, date: localDate(origin.at, locale) }
+    const who = origin && { name: origin.person, date: localInstant(origin.at, locale) }
     const source = origin?.source.length ? stated(origin.source, row.either) : "", field = row.parts[0]?.field ?? ""
     const now = row.parts.length ? firstly(row.parts, row.either, field) : "", first = origin?.source.length ? firstly(origin.source, row.either, field) : "", before = origin?.before.length ? firstly(origin.before, row.either, field) : ""
     return {
