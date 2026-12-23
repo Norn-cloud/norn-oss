@@ -77,7 +77,7 @@ for (let round = 0; round < 6000; round++) {
   const lost = Object.entries(before.fields).some(([id, was]) => { const now = after.fields[id]; return !!now && !(kindsOf(was.type) === kindsOf(now.type) && keeps(was.type, now.type)) })
   if (stopped !== unfit || !!stopped !== lost) throw Error("With an engine that follows table rules, only values that no longer fit may stop a release.")
 }
-const names = fieldNames([], []), number = built({ fields: { phone: { type: types[2]!, required: false } }, unique: [] }), must = built({ fields: { phone: { type: types[1]!, required: true } }, unique: [] })
+const names = fieldNames([], []), number = built({ fields: { phone: { type: types[2]!, required: false } }, unique: [] }), must = built({ fields: { phone: { type: types[1]!, required: true } }, unique: [] }), moved = built({ fields: { email: { type: types[1]!, required: true } }, unique: [] })
 for (const [before, after, filled, wanted] of [
   [held, bare, true, "“Phone” can’t be removed while “Note” has records."],
   [held, bare, false, undefined],
@@ -85,6 +85,7 @@ for (const [before, after, filled, wanted] of [
   [bare, must, true, "“Phone” can’t be required while “Note” has records without it."],
   [held, must, true, "“Phone” can’t be required while “Note” has records without it."],
   [held, bare, undefined, "“Phone” can’t be removed while “Note” has records."],
+  [held, moved, undefined, "“Phone” can’t be removed while “Note” has records."],
   [held, held, true, undefined],
 ] as const) {
   const found = (await storedText(before, after, names, async () => filled))?.text

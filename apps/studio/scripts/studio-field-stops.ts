@@ -135,7 +135,7 @@ export async function storedText(before: FieldShapes, after: FieldShapes, names:
   const removed = await known(gone)
   if (removed) return removed
   if (changed[0]) return answer(changed[0])
-  return await known(wanted) ?? (unknown.length === 1 ? answer(unknown[0]!) : undefined)
+  return await known(wanted) ?? (new Set(unknown.map(item => item.type)).size === 1 ? answer(unknown[0]!) : undefined)
 }
 
 export function fieldPlace(project: Pick<Blueprint, "objects" | "apps" | "domains">, type: string, fields: string[], names: Names): Entry | undefined {

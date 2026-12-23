@@ -331,9 +331,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
     try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }
     catch (error) {
-      if (!(error instanceof Unmovable) || !count) throw error
+      if (!(error instanceof Unmovable)) throw error
       const next = JSON.parse(compiled.artifacts), names = fieldNames([project,live.blueprint],[...next,...installed])
-      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
+      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count?.(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
       throw found ? new Stopped(found.text,fieldPlace(project,found.type,found.fields,names),error) : error
     }
   }

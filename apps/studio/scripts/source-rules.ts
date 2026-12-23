@@ -267,13 +267,14 @@ export function sourceRuleChanges(before: readonly SourceRule[], after: readonly
   return [
     ...after.flatMap(rule => {
       const old = before.find(same(rule)), was = old ?? sourceOf(rule)
-      if (!was) return [told("Add rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
+      if (!was) return [rule.off ? told("Add rule “{name}” in {object}, turned off.", place(rule)) : told("Add rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
       if (old && sameTest(old, rule) && old.label === rule.label && said(old).arabic === said(rule).arabic) return []
-      return change(rule, old ? said(old) : sourceSaid(rule), said(rule), sameTest(was, rule), told("Change rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule, was), second: tested(rule) }))
+      return change(rule, old ? said(old) : sourceSaid(rule), said(rule), sameTest(was, rule), rule.off ? was.off ? told("Change rule “{name}” in {object}, which stays turned off.", place(rule)) : told("Turn off rule “{name}” in {object}.", place(rule))
+        : was.off ? told("Turn on rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) }) : told("Change rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule, was), second: tested(rule) }))
     }),
     ...before.filter(rule => !after.some(same(rule))).flatMap(rule => {
       const source = sourceOf(rule)
-      return source ? change(rule, said(rule), sourceSaid(rule), sameTest(rule, source), told("Use the source again for rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule), second: tested(rule, source) })) : [told("Remove rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
+      return source ? change(rule, said(rule), sourceSaid(rule), sameTest(rule, source), rule.off ? told("Turn on the source’s rule “{name}” in {object} again (refuses when {details}).", { ...place(rule), details: tested(rule, source) }) : told("Use the source again for rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule), second: tested(rule, source) })) : [rule.off ? told("Remove rule “{name}” in {object}, which is turned off.", place(rule)) : told("Remove rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
     }),
   ]
 }
