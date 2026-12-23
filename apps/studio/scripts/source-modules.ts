@@ -10,6 +10,7 @@ import { plainName } from "../exact/model-graph.ts"
 import { exportedObjects } from "./view-page-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { hash } from "./screen-admission.ts"
+import { told } from "./studio-told.ts"
 
 export type SourceModule = { path:string; source:string }
 export type FirstRoles = Record<string,string[]>
@@ -33,7 +34,7 @@ function linkImports(namespace:string,file:string,source:string,installed:Readon
     const target=statement.moduleSpecifier
     if (!target || !ts.isStringLiteral(target) || !target.text.startsWith(".")) continue
     const owner=installed.get(resolve(dirname(file),target.text))
-    if (!owner) throw Error("The module "+namespace+" imports "+target.text+", which is not an installed module. Install that file too.")
+    if (!owner) throw Error(told("The module {name} imports {file}, which is not an installed module. Install that file too.",{name:namespace,file:target.text}))
     linked=linked.slice(0,target.end-target.text.length-2)+JSON.stringify("./"+stagedSource(owner))+linked.slice(target.end)
   }
   return linked
@@ -49,7 +50,7 @@ export async function readSources(paths:Record<string,string>):Promise<SourceMod
 export function checkSources(project:Blueprint,sources:readonly SourceModule[]) {
   const expected=(project.modules ?? []).map(({namespace,digest})=>[namespace,digest])
   if (!isDeepStrictEqual(expected,sources.map(module=>[namespaceOf(module),hash(module.source)])))
-    throw Error("The installed source differs from this release. Restart the workspace to install it.")
+    throw Error(told("The installed source differs from this release. Restart the workspace to install it.",{}))
 }
 
 const decodeType=Schema.decodeUnknownOption(DraftTypeSchema,{onExcessProperty:"error"})
@@ -85,17 +86,17 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
   try {
     for (const module of sources) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
-    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").replace(/\bsource_(?=[a-z0-9_]+\.norn\.ts)/g,"")))
+    if (result.exitCode!==0) throw Error(told("The source does not compile. {details}",{details:compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").replace(/\bsource_(?=[a-z0-9_]+\.norn\.ts)/g,""))}))
     const artifacts:unknown=JSON.parse(result.stdout.toString())
-    if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
+    if (!Array.isArray(artifacts)) throw Error(told("The installed source has no compiled definitions.",{}))
     const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))
     const found=new Set<string>()
     for (const artifact of artifacts) {
-      if (!record(artifact) || typeof artifact.artifactId!=="string" || !record(artifact.payload)) throw Error("The installed source has an invalid definition.")
+      if (!record(artifact) || typeof artifact.artifactId!=="string" || !record(artifact.payload)) throw Error(told("The installed source has an invalid definition.",{}))
       const extensions=record(artifact.payload.extensions) ? artifact.payload.extensions["norn.v2/1.0.0"] : undefined
       if (record(extensions) && extensions.synthesizedStub===true) continue
       const namespace=rootOf(artifact.artifactId), held=roles.get(namespace)
-      if (!held) throw Error("The installed source declares "+artifact.artifactId+", but no installed module owns the name "+namespace+".")
+      if (!held) throw Error(told("The installed source declares {id}, but no installed module owns the name {name}.",{id:artifact.artifactId,name:namespace}))
       found.add(namespace)
       if (artifact.artifactId.endsWith(".entity") && record(extensions) && record(extensions.object)) entities.set(artifact.artifactId.slice(0,-7),extensions.object)
       const access=record(extensions) && record(extensions.access) ? extensions.access : {}
@@ -103,7 +104,7 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
     }
     return sources.map(module=>{
       const namespace=namespaceOf(module)
-      if (!found.has(namespace)) throw Error("The installed module "+namespace+" does not declare its own name.")
+      if (!found.has(namespace)) throw Error(told("The installed module {name} does not declare its own name.",{name:namespace}))
       return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort(),objects:describeObjects(module,entities)}
     })
   } finally { rmSync(staging,{recursive:true,force:true}) }
@@ -135,14 +136,14 @@ export function installModules(live:Blueprint,modules:InstalledModule[],firstRol
 {
     const roles=new Set(known.get(namespace)!.roles)
     const parts=listed(moduleUses(live).filter(use=>rootOf(use.id)===namespace || roles.has(use.id)).map(use=>use.part))
-    throw Error("Keep the installed module "+namespace+". "+(parts ? "These Studio parts use it: "+parts+"." : "Its records stay in this workspace."))
+    throw Error(parts ? told("Keep the installed module {name}. These Studio parts use it: {parts}.",{name:namespace,parts}) : told("Keep the installed module {name}. Its records stay in this workspace.",{name:namespace}))
   }
   const project=structuredClone(live)
   const was=new Set(before.flatMap(module=>module.roles)), now=new Set(modules.flatMap(module=>module.roles))
   const gone=new Set([...was].filter(role=>!now.has(role)))
   const namespaces=new Set(modules.map(module=>module.namespace)), types=new Set(modules.flatMap(module=>module.objects.map(object=>module.namespace+"."+object.name)))
   const broken=moduleUses(live).filter(use=>gone.has(use.id) || (namespaces.has(rootOf(use.id)) && use.id.includes(".") && !types.has(use.id)))
-  if (broken.length) throw Error("The updated source no longer has "+listed(broken.map(use=>use.id))+". These Studio parts use it: "+listed(broken.map(use=>use.part))+".")
+  if (broken.length) throw Error(told("The updated source no longer has {names}. These Studio parts use it: {parts}.",{names:listed(broken.map(use=>use.id)),parts:listed(broken.map(use=>use.part))}))
   project.modules=modules
   project.duties=project.duties.filter(duty=>!gone.has(duty.id))
   project.assignments=project.assignments.filter(grant=>!gone.has(grant.duty))
@@ -150,10 +151,10 @@ export function installModules(live:Blueprint,modules:InstalledModule[],firstRol
   for (const id of now) if (!project.duties.some(duty=>duty.id===id)) project.duties.push({id,label:plainName(id)})
   const fresh=new Set(modules.filter(module=>!known.has(module.namespace)).flatMap(module=>module.roles).filter(role=>!was.has(role)))
   for (const [user,roles] of Object.entries(firstRoles)) for (const duty of roles) {
-    if (!people.some(person=>person.id===user)) throw Error("First roles name someone outside this workspace.")
+    if (!people.some(person=>person.id===user)) throw Error(told("First roles name someone outside this workspace.",{}))
     if (!now.has(duty)) {
       if (was.has(duty)) continue
-      throw Error("No installed module uses the first role "+duty+".")
+      throw Error(told("No installed module uses the first role {name}.",{name:duty}))
     }
     if (fresh.has(duty) && !project.assignments.some(grant=>grant.user===user && grant.duty===duty)) project.assignments.push({user,duty})
   }
