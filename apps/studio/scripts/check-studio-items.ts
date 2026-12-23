@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { markLines, shownLines, sinceShown } from "../exact/item-rows.ts"
+import { markLines, newerList, shownLines, sinceShown } from "../exact/item-rows.ts"
 import type { WorkColumn } from "../exact/work-items.ts"
 
 let state = 41
@@ -32,5 +32,14 @@ for (let page = 0; page < 500; page++) {
     assert.equal(view.changed, view.lines.some(line => line.mark), "the notice shows exactly when a line is marked")
   }
   assert.ok(!sinceShown(String(page), { state: "ready", label: "", columns: [], lines: lists[0]!, total: "", totalLabel: "", changed: false }).changed, "going back to the first list takes the marks away")
+}
+const written = () => Array.from({ length: 1 + roll(5) }, () => ["ab"[roll(2)], "xyz"[roll(3)], 1 + roll(4), roll(4) + ".50"].join("\t")).join("\n")
+for (let round = 0; round < 2000; round++) {
+  const from = written(), now = written(), ask = { columns, summed: "price", label: "", total: "Total", unit: "USD" }, [view, ...rest] = newerList({ ...ask, from, now })
+  assert.equal(rest.length, 0)
+  assert.equal(!!view, from !== now, "a newer list appears exactly when the list differs from the one the person started from")
+  if (view) assert.equal(view.lines.filter(line => line.mark !== "removed").length, now.split("\n").length, "every line of the newer list is shown")
+  assert.equal(newerList({ ...ask, from: "", now }).length, 0, "without an edit there is nothing to compare")
+  assert.equal(newerList({ ...ask, from, now: "" })[0]!.state, "failed", "a list that can’t be read is never shown as empty")
 }
 console.log("items: 5000 pairs of lists, " + marks + " marks, every one says what changed")
