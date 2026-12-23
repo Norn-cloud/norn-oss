@@ -229,6 +229,7 @@ shape WorkQueue
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
+  behind: bool
   naming: bool
   hideAfter: number
   title: string
@@ -299,7 +300,6 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
-fn holderOf(pin: string): string = match first(pin.split("],")) { case some(head) => head, case none => "" }
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
@@ -359,6 +359,7 @@ fn noticeText(m: string, now: string, was: string): string = was != "" and m == 
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind.startsWith("latest") ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
+fn holderOf(pin: string): string = match first(pin.split("],")) { case some(head) => head, case none => "" }
 fn heldText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held" ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + heldText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
@@ -765,7 +766,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(person=holderOf(pin), noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -802,6 +803,7 @@ shape InboxGroup
   id: string
   plan: string
   available: bool
+  behind: bool
   title: string
   space: string
   accent: string
@@ -815,7 +817,6 @@ shape InboxGroup
 
 component WorkInbox
   props
-    person: string
     pin: string
     compact: bool
     visit: action
@@ -835,18 +836,17 @@ component WorkInbox
   state subject = ""
   state receipt = ""
   state outcome = ""
+  state held = ""
+  state moving = false
+  derive holder = holderOf(pin)
+  derive ready = current(inboxes) or (held == holder and !failed(inboxes))
+  derive behind = inboxes.filter(g => g.behind).length > 0
   derive firstGroup = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => g.id, case none => "" }
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
+  derive idle = !compact and ready and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
   state typedOn = ""
-  state heldFor = ""
-  derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))
-  derive idle = !compact and shown and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
-  action holdPlace
-    heldFor = person
-  task keepPlace when current(inboxes) key=person
-    change(holdPlace)
   action typeOn(place: string)
     typedOn = place
   action tellTyped
@@ -859,6 +859,20 @@ component WorkInbox
       selected = firstRow
   task defaultRow when current(inboxes) and firstGroup != "" key=(firstGroup + ":" + firstRow)
     change(selectDefault)
+  action hold
+    held = holder
+  task holdInbox when current(inboxes) key=holder
+    change(hold)
+  action askAgain
+    refresh inboxes
+  task catchUp when current(inboxes) and !pending(inboxes) and behind
+    after(300, askAgain)
+  action takeFirst
+    moving = false
+    inspecting = firstGroup
+    selected = firstRow
+  task moveOn when moving and current(inboxes) and !behind
+    after(1, takeFirst)
   action clearNotice
     message = ""
     label = ""
@@ -866,12 +880,11 @@ component WorkInbox
     receipt = ""
     outcome = ""
   action refreshInbox
-    inspecting = ""
-    selected = ""
     reviewing = ""
     if failed(inboxes)
       reload()
     else
+      moving = true
       refresh inboxes
   action retry
     clearNotice()
@@ -907,7 +920,7 @@ component WorkInbox
   action openPage
     visit(active, currentRow)
   view
-    PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+    PageHead(title=t("My work"), note=(ready and behind ? t("Updating") : ""), level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
       view flex=1
       HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
     if message != ""
@@ -919,7 +932,7 @@ component WorkInbox
         if !idle and (!compact or reviewing == "")
           column class=WorkDirectory
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
-              if !shown
+              if !ready
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
               else
                 column padding="0 0 16px"
@@ -927,7 +940,7 @@ component WorkInbox
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
         if !compact and !idle
           view class=WorkDivider aria-hidden=true
-        if shown
+        if ready
           match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
             case some(target)
               scroll flex=1 min-width=0 min-height=0
@@ -937,7 +950,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(person=person, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1143,8 +1156,8 @@ component WorkBoard
   action typeOn(place: string)
     typedOn = place
   derive offline = failed(board) or (current(board) and !board.available)
-  derive viewed = holderOf(pin) + "|" + app.id
-  derive ready = current(board) or (seen == viewed and !failed(board))
+  derive holder = holderOf(pin)
+  derive ready = current(board) or (seen == holder + "|" + app.id and board.available and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   state importChosen = false
   action noteChosen(value: bool)
@@ -1215,6 +1228,8 @@ component WorkBoard
       refreshWork()
   action reread
     refresh board
+  task catchUp when current(board) and !pending(board) and board.behind
+    after(board.incomplete ? 1000 : 300, reread)
   action afterImport(outcome: string)
     mode = "import"
     refresh board
@@ -1242,7 +1257,7 @@ component WorkBoard
   task followPage when true key=app.id
     change(switchPage)
   action markSeen
-    seen = viewed
+    seen = holder + "|" + app.id
   action findRecord
     if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
       requestedFilter = openingFilter(0)
@@ -1254,7 +1269,7 @@ component WorkBoard
       scrollIntoView("work-item-" + selected, block="nearest", behavior="instant")
   task revealRecord when current(board) and board.rows.map(r => r.id).includes(selected) key=(app.id + "/" + selected)
     change(showRecord)
-  task remember when current(board) key=viewed
+  task remember when current(board) key=(holder + "|" + app.id)
     change(markSeen)
   action positionRecord
     if compact and selected != ""
@@ -1417,7 +1432,7 @@ component WorkBoard
   derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count, writing.lang) : activeMetric != "" ? activeMetric + " · " + countText(board.count, writing.lang) : asked ? "" : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all, writing.lang)
   view
     if !compact or !showPane
-      PageHead(title=app.title, note=(compact and searching ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
+      PageHead(title=app.title, note=(compact and searching ? "" : ready and board.behind ? t("Updating") : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
         if searching
           row flex=1 min-width=0 height="segment.desktop" align-items="center" gap="space.sm" margin-inline-start="space.lg" padding-inline="space.lg space.xs" border-radius="radius.pill" background-color="surface.well"
             @media (max-width: 819px)
@@ -1479,7 +1494,7 @@ component WorkBoard
     else
       if ready and board.incomplete
         row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
-          text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
+          text (board.behind ? t("New records keep being saved. This page shows the last complete state, and changes wait until it has caught up.") : t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.")) font="type.row" color="ink.amber" flex=1 min-width=160
           button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
             image glyph("refresh") class=IconControl aria-hidden=true
             text t("Refresh")
@@ -1538,7 +1553,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(person=holderOf(pin), page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1886,7 +1901,6 @@ component WorkSummary
 
 component WorkRecord
   props
-    person: string
     page: string
     title: string
     pin: string
@@ -1918,19 +1932,39 @@ component WorkRecord
   state chosenLang = ""
   state chosenBasis = ""
   state chosenPin = ""
-  state heldFor = ""
-  derive place = person + "|" + page + "|" + recordId
-  derive held = heldFor == place and info.hideAfter == 0 and !failed(info)
-  action holdPlace
-    heldFor = place
-  task keepPlace when current(info) and info.available key=place
-    change(holdPlace)
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
-  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "" and o.inputs.filter(f => f.kind == "rows").length == 0) : []
+  state held = ""
+  state heldPast = ""
+  derive place = holderOf(pin) + "|" + page + "|" + recordId
+  derive ready = current(info) or (held == place and info.available and info.hideAfter == 0 and !failed(info))
+  derive pastReady = !failed(past) and (current(past) or (heldPast == place and past.available and past.hideAfter == 0))
+  state stepped = false
+  derive fresh = !info.behind and (!stepped or (current(info) and !pending(info)))
+  action settleStep
+    stepped = false
+  task settle when stepped and current(info) and !pending(info)
+    after(1, settleStep)
+  action hold
+    held = place
+  task holdRecord when current(info) and info.available key=place
+    change(hold)
+  action holdPast
+    heldPast = place
+  task holdVersions when current(past) and past.available key=place
+    change(holdPast)
+  action askAgain
+    refresh info
+  task catchUp when current(info) and !pending(info) and info.behind
+    after(info.incomplete ? 1000 : 300, askAgain)
+  action askPast
+    refresh past
+  task catchUpPast when current(past) and !pending(past) and past.behind
+    after(past.incomplete ? 1000 : 300, askPast)
+  derive tryable = ready and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "" and o.inputs.filter(f => f.kind == "rows").length == 0) : []
   action store
     match kept
       case some(r)
@@ -2047,6 +2081,7 @@ component WorkRecord
   action inspectSummary(id: string)
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action complete(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
+    stepped = true
     cancel()
     done(message, hash, after, status, step, was, (about != "" ? about : match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }), recordId, page)
     refresh info
@@ -2062,13 +2097,13 @@ component WorkRecord
               image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
               text title overflow-wrap="anywhere"
             view flex=1
-            if current(info) and info.next != ""
+            if ready and info.next != ""
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
           WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
-        else if !current(info) and !held
+        else if !ready
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
           match first(info.detail)
@@ -2090,9 +2125,11 @@ component WorkRecord
                         text record.intake
                     match first(record.layers)
                       case some(l)
-                        RecordActions(steps=info.offers.filter(o => !o.reveal), onward=l.onward, choose=choose, visit=visit)
+                        RecordActions(steps=info.offers.filter(o => fresh and !o.reveal), onward=l.onward, choose=choose, visit=visit)
                       case none
-                        WorkOffers(steps=info.offers, choose=choose)
+                        WorkOffers(steps=info.offers.filter(o => fresh), choose=choose)
+                  if info.behind and !info.incomplete
+                    text t("Updating") font="type.meta" color="ink.muted" role="status" testId="record-updating"
                   if !compact
                     if inbox
                       button class=WorkLink press=back aria-label=(t("Open in") + " " + title) title=(t("Open in") + " " + title)
@@ -2106,7 +2143,7 @@ component WorkRecord
                         image glyph("close") class=IconControl aria-hidden=true
               if info.incomplete
                 row gap=10 align-items="center" flex-wrap="wrap" role="status" testId="record-incomplete"
-                  text t("Some records are unavailable. Refresh before making a change.") color="ink.amber" font="type.row" flex=1 min-width=160
+                  text (info.behind ? t("New records keep being saved. This page shows the last complete state, and changes wait until it has caught up.") : t("Some records are unavailable. Refresh before making a change.")) color="ink.amber" font="type.row" flex=1 min-width=160
                   button class=WorkButton press=reread disabled=pending(info) testId="record-incomplete-refresh"
                     image glyph("refresh") class=IconControl aria-hidden=true
                     text t("Refresh")
@@ -2139,13 +2176,13 @@ component WorkRecord
                 else if tab == "whatif" and tryable.length > 0
                   WhatIf(page=page, pin=pin, recordId=recordId, stamp=info.stamp, steps=tryable, days=info.days)
                 else if tab == "history"
-                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                  RecordVersions(sets=(pastReady ? past.detail.map(d => d.versions).flat() : []), loading=(!pastReady and !failed(past)))
                     RecordActivity(entries=eventEntries(record.history), more=false)
                 else if tab == "activity" and record.activityState == "ready"
-                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                  RecordVersions(sets=(pastReady ? past.detail.map(d => d.versions).flat() : []), loading=(!pastReady and !failed(past)))
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
-                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                  RecordVersions(sets=(pastReady ? past.detail.map(d => d.versions).flat() : []), loading=(!pastReady and !failed(past)))
                     text (record.activityState == "protected" ? t("The history of this record is protected.") : record.activityState == "denied" ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
