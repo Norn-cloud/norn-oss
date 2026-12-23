@@ -243,7 +243,7 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
 
 export async function actBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string, earlier: string): Promise<BudgetResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["set", "lock", "unlock", "send", "approve", "giveBack", "note"]), step)
-  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => ({ status, receipt: "", code: "", message: "", step, saved: 0, attempt: "", ...more })
+  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => earlier && (status === "stale" || status === "failed") ? answered("unknown", { ...more, attempt: earlier }) : ({ status, receipt: "", code: "", message: "", step, saved: 0, attempt: "", ...more })
   const attempt = earlier || crypto.randomUUID()
   let started = false, saved = 0, receipt = ""
   try {
