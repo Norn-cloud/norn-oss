@@ -233,6 +233,10 @@ component App
     workDraft = (value == "" ? [] : [`${identity.owner}/${key}=${value}`]).concat(workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${key}=`))).slice(0, 20).join("|")
   action dropDraft
     workDraft = ""
+  action dropForeign
+    workDraft = workDraft.split("|").filter(entry => entry.startsWith(identity.owner + "/")).join("|")
+  task dropOthers when ownerKnown and workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(identity.owner + "/")).length > 0 key=identity.owner
+    after(1, dropForeign)
   task expireDraft when workDraft != "" key=workDraft
     after(43200000, dropDraft)
   state workViews = "" persist
