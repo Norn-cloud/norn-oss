@@ -232,7 +232,7 @@ component RuleEditor
   state typed: RuleTyped[] = []
   state open = item
   state column = ""
-  state fixed = false
+  state fixed = true
   action toggleFixed
     fixed = !fixed
   derive inputs = fields.map(f => StudioInput(f, value=(match first(typed.filter(v => v.key == f.key)) { case some(v) => v.value, case none => f.value })))
@@ -374,7 +374,7 @@ component RuleEditor
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
                 button class=StudioLink press=toggleFixed aria-expanded=fixed align-self="flex-start" padding="space.xs 0px" testId="rule-locked-toggle"
                   image glyph("dropdown") class=IconControl rotate=(fixed ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
-                  text t("Also checked, but not editable here") font="type.row" color="ink.primary"
+                  text t("Also checked. These rules can’t be edited here yet.") font="type.row" color="ink.primary"
                 if fixed
                   for line in drawn.locked key=line
                     text line font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"

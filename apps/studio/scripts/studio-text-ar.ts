@@ -2038,6 +2038,8 @@ export const messages = {
   "The rule “{name}” changed differently in the published release and this draft": "تغيّرت القاعدة «{name}» بشكل مختلف في الإصدار المنشور وفي هذه المسودة",
   "“{name}” has no order, so it can only be equal or different.": "ليس لقيم «{name}» ترتيب، لذلك لا يمكن إلا أن تتطابق أو تختلف.",
   "Only text can be empty. Compare “{name}” with a value.": "لا يكون فارغًا إلا النص. قارن «{name}» بقيمة.",
+  "Another check in the source": "فحص آخر في المصدر",
+  "“{name}” works out {field} itself, so a rule cannot check it there.": "يحسب «{name}» قيمة {field} بنفسه، لذلك لا يمكن فحصها هناك.",
   "“{name}” does not ask for {field}, so it cannot check it.": "لا تُطلب قيمة {field} في «{name}»، لذلك لا يمكن فحصها هناك.",
   "The source no longer has “{object}”. Remove its rule “{name}”.": "لم يعد «{object}» موجودًا في المصدر. أزل قاعدته «{name}».",
   "The source no longer has the action “{action}” used by the rule “{name}”.": "لم يعد الإجراء «{action}» الذي تستخدمه القاعدة «{name}» موجودًا في المصدر.",

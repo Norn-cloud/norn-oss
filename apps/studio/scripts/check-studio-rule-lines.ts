@@ -1,0 +1,180 @@
+import { strict as assert } from "node:assert"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import ts from "typescript"
+import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
+import { formulaKeys, numeric, parseFormula, type Measure } from "../exact/formula.ts"
+import { nativeCli } from "./native-cli.ts"
+import type { SourceModule } from "./source-modules.ts"
+import { applySourceRules, readSourceRules, rowTest, sameTest, type SourceObject } from "./source-rules.ts"
+
+const basket: SourceModule = { path: "till.norn.ts", source: `import { E, Norn, T } from "@norn/authoring/v2"
+
+const Text = T.text({ maxBytes: 120 })
+const Money = T.decimal({ scale: 2, lo: "0.00", hi: "1000000.00" })
+const Percent = T.int({ lo: 0, hi: 100 })
+
+export const till = Norn.domain({ namespace: "till", version: "1.0.0", scope: ["org", "environment"], access: "till.reader" })
+export const reader = Norn.access(till, { id: "reader", roles: ["seller"] })
+export const NotOpen = Norn.refusal(till, { code: "not_open", status: "conflict", message: "This basket is not open." })
+export const TooMuch = Norn.refusal(till, { code: "too_much_off", status: "precondition", message: "That is more than half off." })
+export const NotEnough = Norn.refusal(till, { code: "not_enough", status: "precondition", message: "The money received is less than the price." })
+export const Basket = Norn.object(till, {
+  name: "Basket",
+  implements: ["core.Process"],
+  properties: { id: Text, code: Text, label: Text, stage: Text, price: Money, off: Percent, due: Money, method: Text, received: Money },
+})
+
+export const open_basket = Norn.action(till, {
+  id: "open_basket",
+  access: "till.permissions",
+  produces: { basket: Basket },
+  input: { code: Text, price: Money },
+  refusal: [NotEnough],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.input.price <= E.dec("0.00"), NotEnough)],
+    write: { basket: { id: ctx.input.code, code: ctx.input.code, label: ctx.input.code, stage: "open", price: ctx.input.price, off: 0, due: ctx.input.price, method: "", received: E.dec("0.00") } },
+  }),
+})
+
+export const give_discount = Norn.action(till, {
+  id: "give_discount",
+  access: "till.permissions",
+  pins: { basket: Basket },
+  input: { off: Percent },
+  refusal: [NotOpen, TooMuch],
+  decide: ctx => {
+    const due = E.div(ctx.basket.price * (100 - ctx.input.off), 100, { scale: 2, rounding: "half_even" })
+    return {
+      refuse: [Norn.refuseIf(ctx.basket.stage !== "open", NotOpen), Norn.refuseIf(ctx.input.off > 50, TooMuch)],
+      write: { basket: { off: ctx.input.off, due: due } },
+    }
+  },
+})
+
+export const take_payment = Norn.action(till, {
+  id: "take_payment",
+  access: "till.permissions",
+  pins: { basket: Basket },
+  input: { method: Text, received: Money },
+  refusal: [NotOpen, NotEnough],
+  decide: ctx => {
+    const byCard = ctx.input.method === "card"
+    const received = E.if(byCard, ctx.basket.due, ctx.input.received)
+    return {
+      refuse: [
+        Norn.refuseIf(ctx.basket.stage !== "open", NotOpen),
+        Norn.refuseIf(received < ctx.basket.due, NotEnough),
+      ],
+      write: { basket: { stage: "paid", method: ctx.input.method, received: received } },
+    }
+  },
+})
+export const permissions = Norn.access(till, { id: "permissions", grants: { seller: [open_basket, give_discount, take_payment] } })
+` }
+
+function shapes(module: SourceModule) {
+  const file = ts.createSourceFile(module.path, module.source, ts.ScriptTarget.Latest, true), found = new Map<string, { front: string; checks: string[]; rest: string }>()
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === "Norn.action" && node.arguments[1] && ts.isObjectLiteralExpression(node.arguments[1])) {
+      const parts = node.arguments[1].properties, named = (key: string) => parts.find(item => item.name?.getText(file) === key)?.getText(file) ?? ""
+      const decide = parts.find(item => item.name?.getText(file) === "decide"), refuse = { at: undefined as ts.ArrayLiteralExpression | undefined }
+      const seek = (inner: ts.Node): void => {
+        if (!refuse.at && ts.isPropertyAssignment(inner) && inner.name.getText(file) === "refuse" && ts.isArrayLiteralExpression(inner.initializer)) refuse.at = inner.initializer
+        else ts.forEachChild(inner, seek)
+      }
+      if (decide) seek(decide)
+      const list = refuse.at, body = decide?.getText(file) ?? ""
+      found.set(named("id"), { front: list ? module.source.slice(decide!.getStart(file), list.getStart(file)) : body, checks: list ? list.elements.map(item => item.getText(file)) : [], rest: (list ? module.source.slice(list.getEnd(), decide!.getEnd()) : "") + named("pins") + named("produces") + named("input") + named("access") })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found
+}
+
+const sampleOf = (field: Measure) => field.kind === "bool" ? "true" : field.kind === "date" ? "2026-06-01" : field.kind === "text" ? field.values?.[0]?.id ?? "x" : numeric(field.kind) && field.scale ? "7.00" : "7"
+const ruleOf = (object: SourceObject, action: string, test: Omit<SourceTest, "on">, key = "new_rule"): SourceRule => ({ object: object.id, key, label: "New rule", on: [action], ...test, by: "sam", at: "2026-01-01T00:00:00.000Z" })
+
+let edits = 0, declined = 0, actions = 0
+function lawful(module: SourceModule) {
+  const before = shapes(module)
+  for (const object of readSourceRules([module])) {
+    const kept = (after: SourceObject, but = "") => after.rows.filter(row => row.key !== but).map(row => [row.key, rowTest(row)])
+    for (const action of object.actions) {
+      actions++
+      for (const field of object.fields) for (const operator of field.kind === "text" ? ["eq", "empty"] as const : field.kind === "bool" ? ["eq"] as const : ["gt", "le"] as const) {
+        const edit = ruleOf(object, action.id, { conditions: [{ field: field.key, operator, value: operator === "empty" ? "" : sampleOf(field) }] })
+        let changed: SourceModule
+        try { changed = applySourceRules([module], [edit])[0]! }
+        catch (error) {
+          assert.match(String(error), /does not ask for|itself, so a rule cannot check it there|has no list of refusals/, action.id + " " + field.key)
+          declined++
+          continue
+        }
+        edits++
+        const after = shapes(changed), read = readSourceRules([changed]).find(item => item.id === object.id)!, about = action.id + " " + field.key + " " + operator
+        assert.deepEqual([...after.keys()], [...before.keys()])
+        for (const [id, was] of before) {
+          const now = after.get(id)!, own = id.includes('"' + action.id + '"')
+          assert.deepEqual([now.front, now.rest], [was.front, was.rest], about + ": only the list of checks changes")
+          assert.deepEqual(own ? now.checks.slice(0, -1) : now.checks, was.checks, about + ": the checks in the source stay")
+        }
+        const added = read.rows.find(row => row.key === "new_rule")
+        assert.ok(added && sameTest(rowTest(added), { on: edit.on, conditions: edit.conditions }) || formulaKeys(parseFormula(field.key)).length > 1 || field.formula, about + ": the new rule reads back as written")
+        assert.deepEqual([kept(read, "new_rule"), read.locked, read.actions], [kept(object), object.locked, object.actions], about + ": every other rule stays")
+      }
+    }
+  }
+}
+
+const folders = process.argv.slice(2)
+const sources = (folder: string): SourceModule[] => readdirSync(folder, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.includes("node_modules")).map(path => ({ path, source: readFileSync(join(folder, path), "utf8") }) as SourceModule).filter(module => module.source.includes("Norn.domain"))
+lawful(basket)
+for (const folder of folders) for (const module of sources(folder)) lawful(module)
+
+const object = readSourceRules([basket])[0]!
+assert.deepEqual(object.actions.map(action => action.id), ["open_basket", "give_discount", "take_payment"], "an action with lines in front of its decision is listed")
+assert.deepEqual(object.locked.map(item => [item.key, item.actions]), [["not_open", ["Give discount", "Take payment"]], ["not_enough", ["Take payment"]]], "what cannot be edited is named with its action")
+assert.throws(() => applySourceRules([basket], [ruleOf(object, "take_payment", { conditions: [{ field: "off", operator: "gt", value: "7" }, { field: "due", operator: "gt", value: "x" }] })]))
+const closed = { ...basket, source: basket.source.replace("    const byCard", "    let byCard") }, hidden = readSourceRules([closed])[0]!
+assert.deepEqual(hidden.actions.map(action => action.id), ["open_basket", "give_discount"])
+assert.deepEqual(hidden.locked.map(item => [item.key, item.actions]).sort(), [["not_enough", ["Take payment"]], ["not_open", ["Give discount", "Take payment"]]], "an action Studio cannot read is still named")
+
+const tooMuch = object.rows.find(row => row.key === "too_much_off")!
+type Trial = { off: number; method: string; received: string; expect: [string, string]; due: string; got: string }
+const plain: Trial[] = [
+  { off: 10, method: "cash", received: "90.00", expect: ["", ""], due: "90.00", got: "90.00" }, { off: 10, method: "cash", received: "89.99", expect: ["", "not_enough"], due: "90.00", got: "0.00" },
+  { off: 30, method: "card", received: "0.00", expect: ["", ""], due: "70.00", got: "70.00" }, { off: 60, method: "card", received: "0.00", expect: ["too_much_off", ""], due: "100.00", got: "100.00" },
+]
+const cases: { name: string; edits: SourceRule[]; trials: Trial[] }[] = [
+  { name: "original", edits: [], trials: plain },
+  { name: "added", edits: [ruleOf(object, "give_discount", { conditions: [{ field: "off", operator: "gt", value: "20" }] }), ruleOf(object, "take_payment", { conditions: [{ field: "method", operator: "eq", value: "card" }] }, "no_cards")], trials: [
+    plain[0]!, plain[1]!, { ...plain[2]!, expect: ["new_rule", "no_cards"], due: "100.00", got: "0.00" }, { ...plain[3]!, expect: ["too_much_off", "no_cards"], got: "0.00" } ] },
+  { name: "limit", edits: [{ ...ruleOf(object, "give_discount", { conditions: [{ field: "off", operator: "gt", value: "5" }] }, tooMuch.key), label: tooMuch.label, source: tooMuch.source! }], trials: [
+    { ...plain[0]!, expect: ["too_much_off", "not_enough"], due: "100.00", got: "0.00" }, { ...plain[2]!, expect: ["too_much_off", ""], due: "100.00", got: "100.00" }, { ...plain[2]!, off: 5, expect: ["", ""], due: "95.00", got: "95.00" } ] },
+]
+const staging = mkdtempSync(join(tmpdir(), "norn-lines-"))
+try {
+  const files = cases.map(({ name, edits, trials }) => {
+    writeFileSync(join(staging, name + ".ts"), edits.length ? applySourceRules([basket], edits)[0]!.source : basket.source)
+    const steps = trials.flatMap(({ off, method, received, expect: [discount, payment], due, got }, at) => {
+      const id = "b" + at, actor = { userId: "sam", roles: ["seller"] }
+      const run = (action: string, input: object, code: string) => ({ op: "action", actionId: "till." + action, idempotencyKey: id + action, actor, input: { ids: { basket: id }, input }, expect: code ? { refusalCode: "till." + code } : { ok: true, assertReceipt: true } })
+      return [run("open_basket", { code: id, price: "100.00" }, ""), run("give_discount", { off }, discount), run("take_payment", { method, received }, payment),
+        { op: "get_object", type: "till.Basket", id, actor, expect: { fields: { due, received: got, stage: payment ? "open" : "paid" } } }]
+    })
+    const file = join(staging, name + ".json")
+    writeFileSync(file, JSON.stringify({ name, org: "org_demo", env: "dev", pack: { source: "./" + name + ".ts" }, steps }))
+    return file
+  })
+  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", ...files], { cwd: staging, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+  const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+  const report = JSON.parse(output || JSON.stringify({ problem })) as { scenarios?: { name: string; startupError?: string; steps: { passed: boolean; error?: string }[] }[] }
+  for (const { name, trials } of cases) {
+    const found = report.scenarios?.find(item => item.name === name)
+    assert.deepEqual(found?.steps.map(step => step.error ?? step.passed), Array(trials.length * 4).fill(true), name + " " + (found?.startupError ?? problem).slice(0, 600))
+  }
+} finally { rmSync(staging, { recursive: true, force: true }) }
+console.log("Rules on actions with lines in front: " + edits + " edits to " + actions + " actions leave everything else as written, " + declined + " declined with a reason, " + cases.length + " versions behave as asked in the engine.")

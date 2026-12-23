@@ -190,5 +190,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: { ...fixed(say("Otherwise")), note: say("Allows") }, on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, { ...fixed(say("Any")), mark: "quiet" as const }])), past: fixed(" "), add: fixed(" ") },
   }
-  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: [...new Set(sheet.locked.map(item => isolate(item.label.replace(/[^.!?؟]$/, "$&."))))], verdict, notices, past: summary, own }
+  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: [...new Set(sheet.locked.map(item => isolate(item.label.replace(/[^.!?؟]$/, "$&.")) + " " + isolate(item.actions.map(action => behaviorText(action, locale)).join(comma))))], verdict, notices, past: summary, own }
 }
