@@ -1920,8 +1920,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 target,
                 ..
             }) = change;
-            let (_, table) = self.model.link(object_type, link)?;
-            if !edges.insert((table.table.as_str(), source.as_str(), target.as_str())) {
+            let root = self.reader().root_type(object_type)?;
+            if !edges.insert((root, link.as_str(), source.as_str(), target.as_str())) {
                 return Ok(self.batch.links.iter().enumerate().collect());
             }
             if matches!(change, LinkChange::Remove { .. }) {
