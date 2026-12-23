@@ -1,8 +1,8 @@
-use glyph, IconControl, IconLarge, IconAction, RowChevron, Rule, Panel, Writing, PrimaryAction, PillAction, TextField from "./controls.contract"
-use ArtifactLink, SpaceArtifacts, Choice, OptionPicker, PickItem, PillSwitch, pill, WorkLink, Well from "./registry.contract"
-use HeadMenu, HeadOption, PageHead from "./page-head.contract"
+use glyph, IconControl, RowChevron, Writing, PillAction from "./controls.contract"
+use ArtifactLink, SpaceArtifacts, Choice, WorkLink from "./registry.contract"
+use HeadMenu, HeadOption from "./page-head.contract"
 use ChartPoint, ViewChart from "./view-chart.contract"
-use SkeletonChart, SkeletonLine, Skeleton, PageNotice, PageCanvas from "./shell.contract"
+use SkeletonChart, SkeletonLine, Skeleton from "./shell.contract"
 
 shape ArtifactTile
   id: string
@@ -149,215 +149,6 @@ component ArtifactTools
         for option in artifactOptions(item, spaces) key=option.id
           HeadOption(menu=tid, id=option.id, icon=option.icon, label=option.label, note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-${option.mark}`)
 
-component ArtifactRename
-  props
-    item: Artifact
-    busy: bool
-    submit: action
-    cancel: action
-  state title = item.title
-  derive usable = title.trim() != "" and title.trim().length <= 80
-  action typed(value: string)
-    title = value
-  action keep
-    if title.trim() == item.title
-      cancel()
-    else if usable and !busy
-      submit(ArtifactAsk(artifactAsk("rename", item), title=title.trim()))
-  action pressed(k: string, e: KeyboardEvent)
-    if k == "Escape" and !e.isComposing
-      preventDefault()
-      cancel()
-  view
-    column gap="space.sm" flex=1 min-width=0 padding="space.md space.lg"
-      row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
-        input id="artifact-name" class=TextField value=title input=typed submit=keep key=pressed flex=1 min-width=0 aria-label=t("Name") aria-invalid=(!usable) testId="artifact-name"
-        button class=PillAction press=cancel testId="artifact-rename-cancel"
-          text t("Cancel")
-        button class=PrimaryAction press=keep disabled=(!usable or busy) testId="artifact-rename-save"
-          text t("Save")
-      if title.trim().length > 80
-        text t("Use up to 80 characters.") font="type.meta" color="ink.rose" role="alert"
-
-component ArtifactSave
-  props
-    pin: string
-    kinds: string[]
-    draft: Artifact
-    spaces: Choice[]
-    done: action
-    cancel: action
-  state title = draft.title
-  state picked = ""
-  derive form = picked != "" ? picked : match first(kinds) { case some(k) => k, case none => "" }
-  state space = draft.space
-  mutation changed as shape ArtifactResult then settle
-  derive problem = match changed { case some(r) => artifactProblem(r.outcome), case none => "" }
-  derive usable = title.trim() != "" and title.trim().length <= 80
-  action settle
-    match changed
-      case some(r)
-        if r.outcome == "done"
-          done(ArtifactNews(op="save", title=title.trim(), place=spaceName(spaces, space), id=r.id, version=r.version))
-      case none
-        cancel()
-  action typed(value: string)
-    title = value
-  action pickKind(id: string)
-    picked = id
-  action pickSpace(id: string)
-    space = id
-  action keep
-    if usable and !pending(changed)
-      send changed = changeArtifact(pin, ArtifactAsk(artifactAsk(form, draft), title=title.trim(), space=space))
-  view
-    column gap="space.lg" padding="space.xl" min-width=0
-      column gap="space.xs" min-width=0
-        text t("Save to space") font="type.stat" role="heading" aria-level=2
-        text (draft.term != "" ? t("Only you will see this, because it keeps your search text. Clear the search to share it.") : t("Keeps the filter and layout, not the values. Everyone sees only what their own access allows.")) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="artifact-reach"
-      column gap="space.sm" min-width=0
-        text t("Name") font="type.label" color="ink.muted" aria-hidden=true
-        input id="artifact-name" class=TextField value=title input=typed submit=keep width="100%" aria-label=t("Name") aria-invalid=(!usable) testId="artifact-name"
-        if title.trim().length > 80
-          text t("Use up to 80 characters.") font="type.meta" color="ink.rose" role="alert"
-      if kinds.length > 1
-        column gap="space.sm" min-width=0 align-items="flex-start"
-          text t("Save as") font="type.label" color="ink.muted" aria-hidden=true
-          PillSwitch(items=kinds.map(k => pill(k, artifactKind(k))), selected=form, label=t("Save as"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=pickKind, tid="artifact-kind")
-      if spaces.length > 1
-        column gap="space.sm" min-width=0
-          text t("Space") font="type.label" color="ink.muted" aria-hidden=true
-          OptionPicker(items=spaces.map(s => PickItem(id=s.id, label=s.label, note="")), selected=space, label=t("Space"), empty=t("Space"), entry=true, optional=false, typed=false, busy=false, hintId="", pick=pickSpace, tid="artifact-space")
-      if problem != ""
-        text problem font="type.row" color="ink.rose" role="alert" overflow-wrap="anywhere"
-      row gap="space.sm" justify-content="flex-end" flex-wrap="wrap"
-        button class=PillAction press=cancel testId="artifact-cancel"
-          text t("Cancel")
-        button class=PrimaryAction press=keep disabled=(!usable or pending(changed)) testId="artifact-save"
-          text t("Save")
-
-component DashboardForm
-  props
-    space: string
-    choices: Artifact[]
-    busy: bool
-    submit: action
-    cancel: action
-  state title = ""
-  state chosen: string[] = []
-  derive usable = title.trim() != "" and title.trim().length <= 80 and chosen.length > 0 and chosen.length <= 8
-  action typed(value: string)
-    title = value
-  action toggle(id: string)
-    chosen = chosen.includes(id) ? chosen.filter(c => c != id) : chosen.concat([id])
-  action keep
-    if usable and !busy
-      submit(ArtifactAsk(artifactAsk("dashboard", blankArtifact()), title=title.trim(), space=space, tiles=choices.filter(c => chosen.includes(c.id)).map(c => ArtifactTile(id=c.id, title=c.title, figure=(c.kind == "chart" ? "status" : "count"), page=c.page, filter=c.filter, term=c.term, from=c.from)).concat(choices.filter(c => chosen.includes(c.id + ":amount")).map(c => ArtifactTile(id=c.id, title=c.title, figure="amount", page=c.page, filter=c.filter, term=c.term, from=c.from)))))
-  view
-    column class=Well gap="space.lg" padding="space.xl" min-width=0 testId="dashboard-form"
-      text t("New dashboard") font="type.stat" role="heading" aria-level=2
-      input id="dashboard-name" class=TextField value=title input=typed submit=keep width="100%" placeholder=t("Dashboard name") aria-label=t("Dashboard name") testId="dashboard-name"
-      if title.trim().length > 80
-        text t("Use up to 80 characters.") font="type.meta" color="ink.rose" role="alert"
-      column gap="space.xs" min-width=0 role="group" aria-label=t("Choose what to show")
-        text t("Choose what to show") font="type.label" color="ink.muted" aria-hidden=true
-        for choice in choices key=choice.id
-          button class=WorkLink press=toggle(choice.id) role="checkbox" aria-checked=chosen.includes(choice.id) width="100%" gap="space.md" color="ink.primary" testId=`dashboard-choice-${choice.id}`
-            image glyph(chosen.includes(choice.id) ? "checkmark" : "plus") class=IconControl color=(chosen.includes(choice.id) ? "ink.indigo" : "ink.muted") aria-hidden=true
-            text choice.title font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
-            text (choice.kind == "chart" ? t("Chart") : t("Count")) font="type.meta" color="ink.muted"
-          if choice.priced
-            button class=WorkLink press=toggle(choice.id + ":amount") role="checkbox" aria-checked=chosen.includes(choice.id + ":amount") width="100%" gap="space.md" color="ink.primary" testId=`dashboard-amount-${choice.id}`
-              image glyph(chosen.includes(choice.id + ":amount") ? "checkmark" : "plus") class=IconControl color=(chosen.includes(choice.id + ":amount") ? "ink.indigo" : "ink.muted") aria-hidden=true
-              text choice.title font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
-              text t("Total amount") font="type.meta" color="ink.muted"
-      if chosen.length > 8
-        text t("Choose up to 8.") font="type.meta" color="ink.rose" role="alert"
-      row gap="space.sm" justify-content="flex-end" flex-wrap="wrap"
-        button class=PillAction press=cancel testId="dashboard-cancel"
-          text t("Cancel")
-        button class=PrimaryAction press=keep disabled=(!usable or busy) testId="dashboard-save"
-          text t("Save")
-
-component ArtifactsPage
-  props
-    items: Artifact[]
-    busy: bool
-    problem: string
-    settled: string
-    loading: bool
-    unavailable: bool
-    space: string
-    spaces: Choice[]
-    compact: bool
-    open: action
-    submit: action
-    again: action
-    testing: string
-    manageTest: action
-  resource writing = exactPage() as shape Writing
-  state making = false
-  state renaming = ""
-  derive parts = items.filter(i => i.kind != "dashboard")
-  action make
-    making = true
-    focus("dashboard-name")
-  action stopMaking
-    making = false
-  action rename(id: string)
-    renaming = id
-    focus("artifact-name")
-  action stopRenaming
-    renaming = ""
-  action tidy
-    making = false
-    renaming = ""
-  task finish when settled != "" key=settled
-    change(tidy)
-  view
-    PageHead(title=t("Artifacts"), note="", level=1, testing=testing, manageTest=manageTest)
-      view flex=1
-      if parts.length > 0 and !making
-        button class=PillAction press=make testId="new-dashboard"
-          text t("New dashboard") white-space="nowrap"
-    scroll flex=1 min-height=0 min-width=0 testId="artifacts-list" aria-busy=loading
-      column class=PageCanvas
-        if problem != ""
-          text problem font="type.row" color="ink.rose" role="alert" overflow-wrap="anywhere"
-        if making
-          DashboardForm(space=space, choices=parts, busy=busy, submit=submit, cancel=stopMaking)
-        if unavailable
-          PageNotice(title=t("Saved items are unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="artifacts-unavailable")
-            button class=PillAction press=again
-              text t("Try again")
-        else if loading and items.length == 0
-          Skeleton(still=false, tid="artifacts-loading")
-            column gap="space.lg"
-              SkeletonLine(size="strong", width="42%")
-              SkeletonLine(size="strong", width="54%")
-        else if items.length == 0
-          PageNotice(title=t("Nothing saved here yet"), detail=t("Open a list, choose More, then Save to space."), urgent=false, tid="artifacts-empty")
-            view height=0
-        else
-          column min-width=0 role="list"
-            for item in items key=item.id
-              column role="listitem" min-width=0
-                if renaming == item.id
-                  ArtifactRename(item=item, busy=busy, submit=submit, cancel=stopRenaming)
-                else
-                  row align-items="center" gap="space.xs" min-width=0
-                    button class=WorkLink press=open(item.id) flex=1 min-width=0 gap="space.lg" padding="space.md space.lg" color="ink.primary" testId=`artifact-${item.id}`
-                      row width="segment.desktop" height="segment.desktop" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.search" background-color="surface.well"
-                        image glyph(item.icon) class=IconControl color="ink.muted" aria-hidden=true
-                      column flex=1 min-width=0
-                        text item.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
-                        text [artifactKind(item.kind), item.from, (item.reach == "none" ? t("Only you") : item.maker), item.day].filter(p => p != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                      if item.pinned
-                        image glyph("bookmark") class=IconControl color="ink.muted" role="img" aria-label=t("Pinned")
-                      RowChevron(dir=writing.dir)
-                    ArtifactTools(item=item, spaces=spaces, busy=busy, rename=rename, submit=submit, tid=`artifact-more-${item.id}`)
-                view class=Rule
-
 component ArtifactFigureState
   props
     tile: ArtifactTile
@@ -385,7 +176,7 @@ component ArtifactFigureState
         else
           children
 
-component ArtifactFigureCard
+component ArtifactReading
   props
     tile: ArtifactTile
     figures: ArtifactFigure[]
@@ -401,7 +192,7 @@ component ArtifactFigureCard
     open(tile.page)
   view
     if tile.figure != "status"
-      column class=Panel gap="space.xs" flex=(tile.figure == "amount" ? "1 1 15rem" : "1 1 9rem") max-width=(tile.figure == "amount" ? "24rem" : "18rem") testId=`figure-${tile.id}`
+      column gap="space.xs" min-width=0 flex=(tile.figure == "amount" ? "1 1 15rem" : "1 1 9rem") max-width=(tile.figure == "amount" ? "24rem" : "18rem") testId=`figure-${tile.id}`
         button class=WorkLink press=show width="100%" padding=0 flex="1 0 auto" align-items="flex-start" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
           column flex=1 min-width=0
             text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
@@ -413,7 +204,7 @@ component ArtifactFigureCard
         ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
           text count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" align-self="flex-start" max-width="100%" overflow-wrap="anywhere" testId=`figure-count-${tile.id}`
     else
-      column class=Panel gap="space.lg" flex="1 1 100%" testId=`figure-${tile.id}`
+      column gap="space.lg" min-width=0 flex="1 1 100%" testId=`figure-${tile.id}`
         button class=WorkLink press=show width="100%" padding=0 gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
           column flex=1 min-width=0
             text (alone or tile.from == tile.title ? tile.from : tile.title) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -427,47 +218,3 @@ component ArtifactFigureCard
                 ViewChart(kind="bar", points=f.points, valueLabel=t("Records by status"))
             case none
               view height=0
-
-component ArtifactPage
-  props
-    pin: string
-    item: Artifact
-    spaces: Choice[]
-    busy: bool
-    problem: string
-    settled: string
-    open: action
-    submit: action
-    testing: string
-    manageTest: action
-  resource writing = exactPage() as shape Writing
-  state renaming = false
-  derive tiles = item.kind == "chart" ? [ArtifactTile(id="0", title=item.title, figure="status", page=item.page, filter=item.filter, term=item.term, from=item.from)] : item.tiles
-  resource shelf = artifacts(pin, tiles.map(p => ArtifactSource(id=p.id, figure=p.figure, page=p.page, filter=p.filter, term=p.term)), writing.lang) as shape ArtifactShelf else empty()
-  action rename(id: string)
-    renaming = true
-    focus("artifact-name")
-  action stopRenaming
-    renaming = false
-  action again
-    refresh shelf
-  task finish when settled != "" key=settled
-    change(stopRenaming)
-  view
-    PageHead(title=item.title, note=[artifactKind(item.kind), (item.reach == "none" ? t("Only you") : item.maker)].filter(p => p != "").join(" · "), level=1, testing=testing, manageTest=manageTest)
-      view flex=1
-      ArtifactTools(item=item, spaces=spaces, busy=busy, rename=rename, submit=submit, tid="artifact-more")
-    if renaming
-      ArtifactRename(item=item, busy=busy, submit=submit, cancel=stopRenaming)
-      view class=Rule
-    scroll flex=1 min-height=0 min-width=0 testId="artifact-page"
-      column class=PageCanvas
-        if problem != ""
-          text problem font="type.row" color="ink.rose" role="alert" overflow-wrap="anywhere"
-        if item.partial
-          text t("Some parts of this dashboard are no longer available.") font="type.row" color="ink.muted" role="status" overflow-wrap="anywhere" testId="artifact-partial"
-        if item.reach == "part"
-          text t("Others don’t see every part of this. Parts with your search text or a protected filter show only to you.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="artifact-reach-part"
-        row gap="space.lg" flex-wrap="wrap" align-items="stretch" min-width=0
-          for tile in tiles key=tile.id
-            ArtifactFigureCard(tile=tile, figures=shelf.figures, alone=(item.kind == "chart"), loading=(!current(shelf)), unavailable=failed(shelf), again=again, open=open)
