@@ -193,8 +193,8 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
-      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
-      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
+      NORN_TEST_TIER: all
+      NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,6 +306,14 @@ jobs:
           bun scripts/ci/affected.ts task-times >> "$GITHUB_STEP_SUMMARY" ||
             echo "::notice::Moon timing report unavailable"
           exit "$status"
+      - name: Record which tests ran
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-core-${{ matrix.part }}-${{ github.run_attempt }}
+          path: target/tests
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Record the tested gate checksum
         id: gate
         if: matrix.part != 'checks' && needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
@@ -437,8 +445,8 @@ jobs:
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       NORN_CI_FEATURES_MODE: pr
-      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
-      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
+      NORN_TEST_TIER: all
+      NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
       NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
@@ -551,6 +559,14 @@ jobs:
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
           fi
           bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
+      - name: Record which tests ran
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ matrix.task }}-${{ github.run_attempt }}
+          path: target/tests
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Check for a CLI contract mismatch
         id: contract
         if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
@@ -717,6 +733,35 @@ jobs:
             elapsed=$(( $(date +%s) - 10#$STARTED ))
             echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  tests:
+    name: tests run and left out
+    needs: [plan, core, test]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out this commit to list its tests.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Collect what each job ran
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/tests
+      - name: List the tests that ran and the tests left out
+        env:
+          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
+        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
   assurance:
     name: engine assurance
@@ -1123,7 +1168,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, core, test, verus, spock, assurance]
+    needs: [plan, core, test, tests, verus, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1139,6 +1184,7 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
+          TESTS: ${{ needs.tests.result }}
           VERUS: ${{ needs.verus.result }}
           SPOCK: ${{ needs.spock.result }}
           ASSURANCE: ${{ needs.assurance.result }}
@@ -1157,6 +1203,7 @@ jobs:
           fi
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
+          [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }

@@ -104,6 +104,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
       - "/scripts/ci/test-tiers.ts"
+      - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
@@ -112,16 +113,20 @@ tasks:
       - "~:refresh"
     outputs:
       - "target/nextest/ci-rest-1/junit.xml"
+      - "target/tests/rust-tests-1.xml"
   tests-2:
     command: "bun scripts/ci/rust-nextest.ts shard-2"
     inputs:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
       - "/scripts/ci/test-tiers.ts"
+      - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+    outputs:
+      - "target/tests/rust-tests-2.xml"
     deps:
       - "~:refresh"
       - "authoring:install"

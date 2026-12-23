@@ -9,6 +9,7 @@ import {
   runMain,
   writeLine,
 } from "./lib/runtime.ts"
+import { recordPath } from "./test-report.ts"
 import { resolveEffectiveTestTier, scanWorkspaceTests, selectTsTestFiles } from "./test-tiers.ts"
 
 export function runReconcileTests(argv: readonly string[]): Effect.Effect<number, AppError> {
@@ -21,13 +22,9 @@ export function runReconcileTests(argv: readonly string[]): Effect.Effect<number
     const pkgDir = join(cwd, "packages/norn-reconcile")
     const { tier, profile } = yield* resolveEffectiveTestTier(env.NORN_TEST_TIER, env.NORN_TEST_PROFILE)
     const inventory = yield* scanWorkspaceTests(cwd)
-    const tests = [...selectTsTestFiles(inventory, "reconcile", tier)]
+    const tests = [...selectTsTestFiles(inventory, "reconcile")]
     if (tests.length === 0) {
-      if (tier === "fast" || tier === "heavy") {
-        yield* writeLine(`::notice::reconcile suite tier=${tier} profile=${profile} selects no test files; skipping`)
-        return 0
-      }
-      return yield* Effect.fail(new ScriptError({ message: `no reconcile tests discovered for tier=${tier}`, exitCode: 1 }))
+      return yield* Effect.fail(new ScriptError({ message: `no reconcile tests discovered`, exitCode: 1 }))
     }
     yield* writeLine(`::notice::reconcile suite tier=${tier} profile=${profile} files=${tests.length}`)
     const typecheckExit = yield* runInherit(["bunx", "tsrs", "--noEmit"], {
@@ -37,7 +34,7 @@ export function runReconcileTests(argv: readonly string[]): Effect.Effect<number
     if (typecheckExit !== 0) {
       return typecheckExit
     }
-    return yield* runInherit(["bun", "test", "--timeout", "60000", ...tests], {
+    return yield* runInherit(["bun", "test", "--timeout", "60000", "--reporter=junit", `--reporter-outfile=${yield* recordPath(cwd, "reconcile:test")}`, ...tests], {
       cwd: pkgDir,
       env,
     })
