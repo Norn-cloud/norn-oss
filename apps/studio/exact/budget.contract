@@ -8,6 +8,8 @@ use PageGround, PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape BudgetChange
+  page: string
+  version: string
   line: string
   text: string
 
@@ -136,27 +138,33 @@ fn stageTone(stage: string): string = stage == "approved" ? "emerald" : stage ==
 fn compareLine(view: BudgetView): string = view.differenceSide == 0 ? (view.against == "" ? t("Same result as the budget") : t("Same result as {plan}", plan=view.against)) : view.differenceSide > 0 ? (view.against == "" ? t("{money} better than the budget", money=view.difference) : t("{money} better than {plan}", money=view.difference, plan=view.against)) : view.against == "" ? t("{money} worse than the budget", money=view.difference) : t("{money} worse than {plan}", money=view.difference, plan=view.against)
 fn toneInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad" ? "ink.rose" : "ink.primary"
 
+fn versionOf(key: string): string = match first(key.split("|")) { case some(v) => v, case none => "" }
+fn lineOf(key: string): string = key.slice(versionOf(key).length + 1)
+fn leftOut(a: WorkFormAnswer, versions: BudgetVersion[], answers: WorkFormAnswer[]): WorkFormAnswer = WorkFormAnswer(key=versions.filter(v => v.id == versionOf(a.key)).map(v => v.name + " · ").join("") + (lineOf(a.key) == "" ? t("Note") : answerOf(answers, "@label:" + lineOf(a.key), lineOf(a.key))), value=(lineOf(a.key) == "" ? a.value : a.value + "%"))
+
 component BudgetSlide
   props
+    version: string
     slider: BudgetSlider
     editable: bool
     still: bool
     change: action
   state draft = ""
-  state drafting = false
+  state draftOf = ""
+  derive drafting = draftOf != "" and draftOf == version
   state held = false
   action slide(value: number)
-    drafting = false
-    change(slider.line, `${value / 100}`)
+    draftOf = ""
+    change(version, slider.line, `${value / 100}`)
   action hold
     held = true
   action write(value: string)
     draft = value
-    drafting = true
+    draftOf = version
   action commit
     if drafting
-      drafting = false
-      change(slider.line, draft)
+      draftOf = ""
+      change(version, slider.line, draft)
   view
     column gap="space.xs" min-width=0
       if editable or still
@@ -186,7 +194,6 @@ component BudgetPage
     shelf: string
     shelve: action
   resource writing = exactPage() as shape Writing
-  state version = ""
   state against = ""
   state line = ""
   state changes: BudgetChange[] = []
@@ -194,7 +201,9 @@ component BudgetPage
   state aboutLine = ""
   state aboutMonth = ""
   state from = ""
-  state note = ""
+  state notes: BudgetChange[] = []
+  state sentPage = ""
+  state sentVersion = ""
   state outcome = ""
   state step = ""
   state saved = 0
@@ -203,37 +212,52 @@ component BudgetPage
   state code = ""
   state attempt = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
-  derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
+  derive ask = BudgetAsk(version=record, against=against, line=line, changes=changes.filter(c => c.page == page), words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
+  derive mine = changes.concat(notes).filter(c => c.page == page)
+  derive note = notes.filter(c => c.page == page and c.version == plan.version).map(c => c.text).join("")
+  derive told = sentPage == page and sentVersion == plan.version ? outcome : ""
   mutation acted as shape BudgetResult then settle
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
-  derive unsaved = changes.length > 0 or note != ""
+  derive unsaved = mine.length > 0
   state dropped: WorkFormAnswer[] = []
-  state opening = heldText(shelf, page + "/" + record)
+  state opening = heldText(shelf, page + "/")
   state restored = false
-  resource earlier = workReturn(pin, opening, page, record, "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  state openedOn = page
+  action reopen
+    openedOn = page
+    opening = heldText(shelf, page + "/")
+    restored = false
+  task followPage when openedOn != page key=page
+    after(1, reopen)
+  resource earlier = workReturn(pin, opening, page, "", "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
   derive brought = resume.page == page and resume.step == "@budget" ? resume : earlier
   derive returning = !restored and brought.page == page and brought.step == "@budget"
   derive wanted = answerOf(brought.answers, "@version", "")
-  derive refused = outcome != "" and outcome != "confirmed"
-  derive unsure = outcome == "unknown" or (refused and saved > 0)
-  derive edits = [WorkFormAnswer(key="@version", value=plan.version), WorkFormAnswer(key="@against", value=against), WorkFormAnswer(key="@line", value=line)].concat(changes.map(c => WorkFormAnswer(key=c.line, value=c.text))).concat(changes.map(c => WorkFormAnswer(key="@label:" + c.line, value=plan.sliders.filter(s => s.line == c.line).map(s => s.label).join(""))))
+  derive refused = told != "" and told != "confirmed"
+  derive unsure = told == "unknown" or (refused and saved > 0)
+  derive edits = [WorkFormAnswer(key="@version", value=plan.version), WorkFormAnswer(key="@against", value=against), WorkFormAnswer(key="@line", value=line)].concat(mine.map(c => WorkFormAnswer(key=c.version + "|" + c.line, value=c.text))).concat(mine.filter(c => c.line != "").map(c => WorkFormAnswer(key="@label:" + c.line, value=plan.sliders.filter(s => s.line == c.line).map(s => s.label).join(""))))
   derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
   derive troubled = !gone and (failed(base) or failed(plan) or refused)
-  derive steady = open and current(base) and !busy
+  derive steady = open and current(base) and current(plan) and !busy
   action takeBack
-    if plan.version != wanted and plan.versions.map(v => v.id).includes(wanted)
-      version = wanted
+    if record == "" and plan.version != wanted and plan.versions.map(v => v.id).includes(wanted)
+      visit(page, wanted)
     else
       let typed = brought.answers.filter(a => !a.key.startsWith("@"))
-      let lines = plan.version == wanted and plan.canSet ? plan.sliders.map(s => s.line) : []
-      changes = typed.filter(a => lines.includes(a.key)).map(a => BudgetChange(line=a.key, text=a.value))
-      against = plan.versions.map(v => v.id).filter(id => id == answerOf(brought.answers, "@against", "")).join("")
+      let known = plan.versions.map(v => v.id)
+      let drafts = plan.versions.filter(v => v.stage == "draft" and !v.locked).map(v => v.id)
+      let lines = plan.sliders.map(s => s.line)
+      let sets = typed.filter(a => lineOf(a.key) != "" and lines.includes(lineOf(a.key)) and drafts.includes(versionOf(a.key)))
+      let remarks = typed.filter(a => lineOf(a.key) == "" and known.includes(versionOf(a.key)) and plan.canNote)
+      let kept = sets.concat(remarks).map(a => a.key)
+      changes = sets.map(a => BudgetChange(page=page, version=versionOf(a.key), line=lineOf(a.key), text=a.value))
+      notes = remarks.map(a => BudgetChange(page=page, version=versionOf(a.key), line="", text=a.value))
+      against = known.filter(id => id == answerOf(brought.answers, "@against", "")).join("")
       line = plan.rows.map(r => r.line).filter(id => id == answerOf(brought.answers, "@line", "")).join("")
-      note = plan.version == wanted and plan.canNote ? brought.value : ""
-      dropped = typed.filter(a => !lines.includes(a.key)).map(a => WorkFormAnswer(key=answerOf(brought.answers, "@label:" + a.key, a.key), value=a.value + "%")).concat(brought.value == "" or (plan.version == wanted and plan.canNote) ? [] : [WorkFormAnswer(key=t("Note"), value=brought.value)])
+      dropped = typed.filter(a => !kept.includes(a.key)).map(a => leftOut(a, plan.versions, brought.answers))
       resumed()
       restored = true
   task takeBackEdits when returning and base.state == "ready" and plan.state == "ready" and current(base) and current(plan) key=plan.version
@@ -245,31 +269,32 @@ component BudgetPage
     message = ""
     code = ""
   action show(id: string)
-    version = id
     against = against == id ? "" : against
-    changes = []
     clearOutcome()
+    visit(page, id)
   action compare(id: string)
     against = id == "@budget" ? "" : id
   action look(id: string)
     line = id
-  action change(id: string, text: string)
-    changes = changes.filter(c => c.line != id).concat([BudgetChange(line=id, text=text)])
+  action change(of: string, id: string, text: string)
+    changes = changes.filter(c => c.page != page or c.version != of or c.line != id).concat([BudgetChange(page=page, version=of, line=id, text=text)])
     clearOutcome()
   action undo
-    changes = []
+    changes = changes.filter(c => c.page != page or c.version != plan.version)
     clearOutcome()
   action write(value: string)
-    note = value
+    notes = notes.filter(c => c.page != page or c.version != plan.version).concat(value == "" ? [] : [BudgetChange(page=page, version=plan.version, line="", text=value)])
   action again
     clearOutcome()
     refresh base
   action perform(id: string)
     if steady
-      let same = step == id ? attempt : ""
+      let same = step == id and sentPage == page and sentVersion == plan.version ? attempt : ""
       clearOutcome()
       step = id
-      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "", same)
+      sentPage = page
+      sentVersion = plan.version
+      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes.filter(c => c.page == page and c.version == plan.version), words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "", same)
   action settle
     match acted
       case some(r)
@@ -281,9 +306,9 @@ component BudgetPage
         attempt = r.attempt
         if r.status == "confirmed" or r.saved > 0
           if r.step == "set" and r.status == "confirmed"
-            changes = []
+            changes = changes.filter(c => c.page != sentPage or c.version != sentVersion)
           if r.step == "note"
-            note = ""
+            notes = notes.filter(c => c.page != sentPage or c.version != sentVersion)
           refresh base
         if r.status != "confirmed"
           scrollIntoView("plan-problem", block="nearest")
@@ -329,7 +354,7 @@ component BudgetPage
     after(1, arrive)
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
-      PlanKeeper(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
+      PlanKeeper(pin=pin, page=page, record="", step="@budget", edits=edits, note="", unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
       PageHead(title=title, note="", level=1)
       PageGround(tid="budget")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
@@ -357,11 +382,11 @@ component BudgetPage
                     text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
           column id="plan-problem" gap="space.lg" min-width=0 display=(troubled or dropped.length > 0 ? "flex" : "none")
             if unsure
-              ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
+              ActionRefusal(status=told, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : told == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
             else if troubled
-              PlanOffline(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
+              PlanOffline(pin=pin, page=page, record="", step="@budget", edits=edits, note="", unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
                 if refused
-                  ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
+                  ActionRefusal(status=told, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : told == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
             if dropped.length > 0
               LeftOut(title=t("This plan changed. These changes no longer fit, so they were left out:"), items=dropped, tid="budget-left-out")
           if base.state == "missing"
@@ -371,7 +396,7 @@ component BudgetPage
               button class=PillAction press=again
                 text t("Check again")
           else if gone
-            PlanOffline(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=false, lost=true, again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
+            PlanOffline(pin=pin, page=page, record="", step="@budget", edits=edits, note="", unsaved=false, lost=true, again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
               view height=0
           else if !open
             Skeleton(still=false, tid="budget-loading")
@@ -389,7 +414,7 @@ component BudgetPage
                   text t("What do you expect?") font="type.section" role="heading" aria-level=2
                   text (plan.open == 1 ? t("Change from the budget for the 1 month still to come") : t("Change from the budget for the {count} months still to come", count=plan.open)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 for s in plan.sliders key=s.line
-                  BudgetSlide(slider=s, editable=plan.canSet, still=plan.still, change=change)
+                  BudgetSlide(version=plan.version, slider=s, editable=plan.canSet, still=plan.still, change=change)
                 if plan.canSet or plan.still
                   view class=Rule
                 if plan.canSet
@@ -456,7 +481,7 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" or against == plan.version ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
                     Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2
@@ -471,7 +496,7 @@ component BudgetPage
                         input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
-      if outcome == "confirmed"
+      if told == "confirmed"
         ActionToast(message=doneText(step, saved), receipt=receipt, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

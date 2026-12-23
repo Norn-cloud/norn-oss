@@ -25,7 +25,7 @@ const Book = Schema.Struct({
 type Book = typeof Book.Type
 const AskSchema = Schema.Struct({
   version: Schema.String.check(Schema.isMaxLength(200)), against: Schema.String.check(Schema.isMaxLength(200)), line: Schema.String.check(Schema.isMaxLength(200)),
-  changes: Schema.Array(Schema.Struct({ line: Schema.String, text: Schema.String.check(Schema.isMaxLength(12)) })).check(Schema.isMaxLength(40)),
+  changes: Schema.Array(Schema.Struct({ page: Schema.String.check(Schema.isMaxLength(200)), version: Schema.String.check(Schema.isMaxLength(200)), line: Schema.String, text: Schema.String.check(Schema.isMaxLength(12)) })).check(Schema.isMaxLength(144)),
   words: Schema.Struct({ budget: Schema.String.check(Schema.isMaxLength(80)), result: Schema.String.check(Schema.isMaxLength(80)) }),
   why: Schema.Struct({ open: Schema.Boolean, line: Schema.String.check(Schema.isMaxLength(200)), month: Schema.String.check(Schema.isMaxLength(40)) }),
   locale: localeText,
@@ -129,10 +129,10 @@ function percentOf(text: string): number | undefined {
 const percentText = (change: number) => (change < 0 ? "-" : "") + String(Math.abs(change) / 100)
 const percentShown = (change: number) => (change > 0 ? "+" : change < 0 ? "−" : "") + Math.abs(change) / 100 + "%"
 
-function assumed(book: Book, version: string, asked: Ask["changes"]) {
+function assumed(book: Book, version: Book["versions"][number], asked: Ask["changes"]) {
   return book.lines.map(line => {
-    const own = book.assumptions.find(item => item.version === version && item.line === line.line)!
-    const typed = asked.find(item => item.line === line.line), entered = typed ? percentOf(typed.text) : own.change
+    const own = book.assumptions.find(item => item.version === version.name && item.line === line.line)!
+    const typed = asked.find(item => item.version === version.id && item.line === line.line), entered = typed ? percentOf(typed.text) : own.change
     const bad = entered === undefined || entered < own.low || entered > own.high
     return { ...own, typed: typed?.text, bad, next: bad ? own.change : entered }
   })
@@ -158,7 +158,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   if (!text) return blank()
   const book = readBook(text), lines = linesOf(book), { currency } = book
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
-  const chosen = assumed(book, version.name, version.stage === "draft" && !version.locked ? ask.changes : [])
+  const chosen = assumed(book, version, version.stage === "draft" && !version.locked ? ask.changes : [])
   const forecasts = lines.map((line, at) => forecastLine(line, chosen[at]!.next)), result = resultOf(lines, forecasts)
   const unit = 10n ** BigInt(currencyDigits(currency)), size = (value: bigint) => value < 0n ? -value : value, side = (value: bigint) => value > 0n ? 1 : value < 0n ? -1 : 0
   const cash = (value: bigint) => apart(money((size(value) * 2n + unit) / (unit * 2n) * unit * (value < 0n ? -1n : 1n), currency).replace(/\.0+$/, ""), ask.locale)
@@ -176,7 +176,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "violet", hollow: true, joins: "actual" }, { id: "budget", label: "Budget", tone: "neutral" }], totals: false, ...todayAt(book),
     points: item.months.map(month => ({ id: month.month, label: nameMonth(month.month, false), values: [plain(month.actual), plain(month.forecast), plain(month.budget)] })) })
   const other = book.versions.find(item => item.id === ask.against && item.id !== version.id)
-  const before = other ? assumed(book, other.name, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
+  const before = other ? assumed(book, other, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
   const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
     steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
@@ -237,7 +237,7 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
   const ids = { [plan.pins.version]: version.id }
   if (step === "note") return [{ action: plan.actions.note, ids: { ...ids, [plan.pins.note]: noteId }, input: { [plan.notes.text]: text.trim() } }]
   if (step !== "set") return [{ action: plan.actions[step], ids, input: {} }]
-  return assumed(book, version.name, ask.changes).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
+  return assumed(book, version, ask.changes.filter(item => item.page === plan.id)).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
     input: { [plan.assumptions.change]: item.next, [plan.assumptions.forecast]: decimal(changed(BigInt(item.base), item.next), book.currency) } }))
 }
 
