@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -338,6 +338,22 @@ function daysIn({ from, to }: DayWindow, rows: readonly WorkItem[], work: Worksp
       row: { id: row.id, title: row.title, status: row.status, tone: row.tone ?? "" }, start, end, change: !change || !change.available ? change
         : work.incomplete ? { ...change, available: false, reason: "paused" }
         : row.offers.some(offer => offer.id === change.step && permit(work, offer.action, "record")) ? change : { ...change, available: false, reason: "unavailable" } })) }
+}
+
+const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
+
+export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
+  const key = JSON.stringify(args)
+  try {
+    const queue = await loadQueue(send, adapters, ...args)
+    lastRead.delete(key)
+    if (!queue.hideAfter) lastRead.set(key, queue)
+    for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
+    return queue
+  } catch (error) {
+    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
+    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+  }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {

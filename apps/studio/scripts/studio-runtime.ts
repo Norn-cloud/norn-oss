@@ -13,7 +13,7 @@ import { Outdated, Unanswered, type InstalledCatalog, type NativeRequest, type T
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
-import { readRows, record as isRecord, type Send } from "../exact/work-session.ts"
+import { readRows, readText, record as isRecord, type Send } from "../exact/work-session.ts"
 import { scopedPath } from "../exact/installed.ts"
 import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
@@ -181,8 +181,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
             method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
           })
-          if (!response.ok) throw Error("The records could not be read. Try again.")
-          return response.text()
+          return readText(response,Error("The records could not be read. Try again."))
         },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
         if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
         return {rows:page.rows,unreadable}
