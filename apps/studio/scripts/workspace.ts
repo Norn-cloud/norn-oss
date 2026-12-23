@@ -8,6 +8,7 @@ const usage = `Usage:
   bun scripts/workspace.ts serve <company folder> <built Studio> <data folder> <port> [browser address ...]
   bun scripts/workspace.ts check <company folder>
   bun scripts/workspace.ts reset <company folder> <data folder>
+  bun scripts/workspace.ts check <company folder>
   bun scripts/workspace.ts run <company folder> <command> <workspace address> [name=value ...]`
 type Program = { seedRoles?: Record<string, string[]>; seed?: (as: (person: string) => ReturnType<typeof openPerson>, now: Date) => Promise<string>; run?: (as: (person: string) => ReturnType<typeof openPerson>, given: Record<string, string>) => Promise<void> }
 const people = ({ id: workspace }: WorkspaceFolder, url: string) => (person: string) => openPerson(url, person, workspace)
@@ -116,7 +117,14 @@ if (mode === "check" && path && !first) {
     process.exitCode = 1
   }
 } else if (mode === "reset" && path && first && !second) reset(readWorkspace(path), first)
-else if (!path || !first || !second) throw Error(usage)
+else if (mode === "check" && path && !first) {
+  const { named, said } = access(readWorkspace(path))
+  if (named) console.log(said)
+  else {
+    console.error(said)
+    process.exitCode = 1
+  }
+} else if (!path || !first || !second) throw Error(usage)
 else if (mode === "run") await run(readWorkspace(path), first, second, rest).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1

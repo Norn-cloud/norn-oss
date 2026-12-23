@@ -39,6 +39,7 @@ routes nav
     artifact "/artifacts/:id"
     workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
+    chat "/chats/:space/:chat"
   tab studio "/studio"
     studioPage "/studio/:page"
     companyTool "/studio/company/:section"
@@ -358,6 +359,21 @@ component App
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
+  state chatsSeen = "" persist
+  action seeChat(id: string, number: number)
+    chatsSeen = [`${identity.owner}/${id}=${number}`].concat(chatsSeen.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${id}=`))).slice(0, 200).join("|")
+  state unsentWords = ""
+  state unsentChat = ""
+  state unsentOwner = ""
+  action keepWords(chat: string, value: string)
+    unsentWords = value
+    unsentChat = chat
+    unsentOwner = identity.owner
+  action dropWords
+    unsentWords = ""
+    unsentChat = ""
+  task forgetWords when unsentWords != "" and current(identity) and !failed(identity) and (identity.signedOut or identity.owner != unsentOwner)
+    after(1, dropWords)
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -369,7 +385,7 @@ component App
   derive toolSection = toolRoute ? top(nav).params.section : ""
   derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
   derive inStudio = top(nav).name == "studio" or top(nav).name == "studioPage" or toolRoute
-  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail" or top(nav).name == "artifacts" or top(nav).name == "artifact"
+  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail" or top(nav).name == "artifacts" or top(nav).name == "artifact" or top(nav).name == "chat"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
@@ -812,7 +828,8 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = depth(nav) > 1 ? back(nav) : open(nav, "/")
-  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "artifacts" ? "@artifacts" : top(nav).name == "artifact" ? "@artifact:" + top(nav).params.id : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "artifacts" ? "@artifacts" : top(nav).name == "artifact" ? "@artifact:" + top(nav).params.id : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : top(nav).name == "chat" ? (match first(identity.workspaces.filter(g => g.id == top(nav).params.space)) { case some(g) => g.home, case none => identity.workHome }) : identity.workHome
+  derive chatOpen = top(nav).name == "chat" ? top(nav).params.chat : ""
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
@@ -851,6 +868,11 @@ component App
       openPublished(page)
     else
       follow(page == "@inbox" ? appInbox : page == "@artifacts" ? "/artifacts" : page.startsWith("@artifact:") ? path("artifact", page.slice(10)) : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+  action visitChat(space: string, id: string)
+    if chatOpen == "new" and id != "all"
+      nav = replace(nav, path("chat", space, id))
+    else
+      follow(path("chat", space, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
@@ -944,7 +966,7 @@ component App
       if !painted and !failed(identity)
         ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)
-        ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
+        ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, unsent="", tid="workspace-unavailable")
           button class=PrimaryAction press=readAgain align-self="center" testId="workspace-retry"
             text t("Try again")
           button class=PillAction press=restartSession testId="workspace-reload"
@@ -957,7 +979,7 @@ component App
         AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing, canSignOut=(identity.sample and identity.signOutPath != ""), signOut=signOutHosted)
       else if changing
         if failed(changed)
-          ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")
+          ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, unsent="", tid="account-change-unavailable")
             button class=PrimaryAction press=restartSession align-self="center"
               text t("Reload")
         else
@@ -972,14 +994,14 @@ component App
                 column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
                   OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
       else if identity.inactive
-        ShellState(title=t("You have no active access to this company."), detail=t("An owner can restore it."), urgent=true, tid="access-inactive")
+        ShellState(title=t("You have no active access to this company."), detail=t("An owner can restore it."), urgent=true, unsent=(identity.owner == unsentOwner ? unsentWords : ""), tid="access-inactive")
           if orgCanSwitch
             button class=PrimaryAction press=openOrganizations align-self="center" testId="access-switch-organization"
               text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
       else if !usingApps and nav.tab == "studio" and !studioActive and !studioSettling
-        ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
+        ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, unsent="", tid="studio-unavailable")
           if canInspect
             button class=PrimaryAction press=chooseData(workspaceHome) align-self="center" testId="studio-home"
               text t("Open Studio")
@@ -1000,7 +1022,7 @@ component App
           button class=PillAction press=openPreferences
             text t("Settings")
       else if usingApps and (identity.appPin == "" or (inStudio and !identity.designer))
-        ShellState(title=(identity.workApps.length > 0 ? t("Studio is not available to you in this workspace.") : t("This workspace has no available apps for this account.")), detail=(identity.workApps.length > 0 ? t("Open a page your access includes.") : t("Ask a workspace designer for access, or switch organization.")), urgent=false, tid="apps-unavailable")
+        ShellState(title=(identity.workApps.length > 0 ? t("Studio is not available to you in this workspace.") : t("This workspace has no available apps for this account.")), detail=(identity.workApps.length > 0 ? t("Open a page your access includes.") : t("Ask a workspace designer for access, or switch organization.")), urgent=false, unsent="", tid="apps-unavailable")
           if orgCanSwitch
             button class=PrimaryAction press=openOrganizations align-self="center" testId="apps-switch-organization"
               text t("Switch organization")
@@ -1010,10 +1032,10 @@ component App
             text t("Settings")
       else if directWorkRoute and !installedPageAllowed and identity.testing != ""
         TestBar(pin=identity.appPin, person=identity.testing, page=installedPage, leave=leaveTest, manage=manageTest)
-        ShellState(title=(identity.testing + " " + t("can’t open this app.")), detail=t("The draft gives this person no role here. Nothing was changed."), urgent=true, tid="test-refused")
+        ShellState(title=(identity.testing + " " + t("can’t open this app.")), detail=t("The draft gives this person no role here. Nothing was changed."), urgent=true, unsent="", tid="test-refused")
           view height=0
       else if directWorkRoute and !installedPageAllowed
-        ShellState(title=(identity.unread ? t("The pages of this app couldn’t be loaded. Trying again.") : t("This app is not available in your current workspace.")), detail=(identity.unread ? "" : t("Open a page your access includes.")), urgent=true, tid="app-unavailable")
+        ShellState(title=(identity.unread ? t("The pages of this app couldn’t be loaded. Trying again.") : t("This app is not available in your current workspace.")), detail=(identity.unread ? "" : t("Open a page your access includes.")), urgent=true, unsent="", tid="app-unavailable")
           button class=PillAction press=openPublished("@inbox") testId="return-my-work"
             text t("Back to My Work")
           if identity.designer
@@ -1029,7 +1051,7 @@ component App
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           if identity.testing != ""
             TestBar(pin=identity.appPin, person=identity.testing, page=testPage, leave=leaveTest, manage=manageTest)
-          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, noteTyped=noteTyped, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, unread=identity.unread, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, noteTyped=noteTyped, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, unread=identity.unread, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, chatSpaces=identity.chatSpaces, chat=chatOpen, visitChat=visitChat, unsent=(identity.owner == unsentOwner ? unsentWords : ""), unsentChat=unsentChat, keepWords=keepWords, seenChats=chatsSeen, seeChat=seeChat, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), accountId=accountPerson(identity.pin), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()

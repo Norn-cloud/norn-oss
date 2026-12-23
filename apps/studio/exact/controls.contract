@@ -122,6 +122,20 @@ style RangeControl
   @media (max-width: 819px)
     height="size.row"
 
+component WorkMark
+  props
+    initials: string
+    icon: string
+    large: bool
+  view
+    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
+      if icon != ""
+        image glyph(icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+      else if initials == ""
+        image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+      else
+        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
+
 fn idLetter(letter: string, place: number): number = ("a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9".split(" ").indexOf(letter) + 1) * (place % 2 + 1)
 fn idSum(id: string): number = sum([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(place => idLetter(id.slice(place, place + 1), place)))
 fn bareId(id: string): string = id.toLowerCase().startsWith("user:") ? id.toLowerCase().slice(5) : id.toLowerCase()
