@@ -396,21 +396,37 @@ fn execute<E: SqlEngine>(
     let Asked { msg, seen } = msg;
     let (seen, _sight) = match mode {
         Execution::Commit => {
-            let mut shown = crate::seen::ShownNow::new(host, cell.owner(), &subject);
-            let (seen, versions) = match seen {
-                Some(given) => {
-                    let given = named_marks(action, &msg.ids, given);
-                    crate::seen::SeenMarks::new(host, &key, retained.version)
-                        .and_then(|marks| crate::seen::compared(&mut shown, &marks, given))
-                        .unwrap_or_else(|refusal| {
-                            (SeenRecords::Unread(refusal.code), BTreeMap::new())
-                        })
+            let found = subjects(&cell, action, &msg.ids);
+            let given = seen.map(|given| named_marks(action, &msg.ids, given));
+            let shown = crate::seen::ShownNow::new(
+                host,
+                cell.owner(),
+                &subject,
+                (
+                    given.as_deref().unwrap_or_default(),
+                    found.as_deref().unwrap_or_default(),
+                ),
+            );
+            let (seen, records) = match &shown {
+                Ok(shown) => {
+                    let (seen, versions) = match given {
+                        Some(given) => crate::seen::SeenMarks::new(host, &key, retained.version)
+                            .and_then(|marks| crate::seen::compared(shown, &marks, given))
+                            .unwrap_or_else(|refusal| {
+                                (SeenRecords::Unread(refusal.code), BTreeMap::new())
+                            }),
+                        None => (SeenRecords::NotGiven, BTreeMap::new()),
+                    };
+                    let records = found.and_then(|subjects| shown.sights(subjects, &versions));
+                    (seen, records.map_err(|refusal| refusal.code))
                 }
-                None => (SeenRecords::NotGiven, BTreeMap::new()),
+                Err(refusal) => (
+                    given.map_or(SeenRecords::NotGiven, |_given| {
+                        SeenRecords::Unread(refusal.code.clone())
+                    }),
+                    Err(refusal.code.clone()),
+                ),
             };
-            let records = subjects(&cell, action, &msg.ids)
-                .and_then(|subjects| shown.sights(subjects, &versions))
-                .map_err(|refusal| refusal.code);
             let sight = ActionSight {
                 call: format!("{action_id}/{}", msg.idempotency_key),
                 records,
