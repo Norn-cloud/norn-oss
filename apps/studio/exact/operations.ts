@@ -4,7 +4,7 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, record, openedSession, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -91,7 +91,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
-  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
+  const active = await withGenerated(send,openedSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
   const plans = [...active.schedules.map(item => ({...item,view:"schedule"})),...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => {
     const home = active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))
     return {id,title:label,accent:home?.accent ?? "indigo",initialFilter:"",view,space:home?.space ?? label,icon:view === "schedule" ? "calendar" : view === "budget" ? "chart" : "flows"}
