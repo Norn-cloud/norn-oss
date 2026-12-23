@@ -2232,6 +2232,7 @@ export const messages = {
   "Linked records": "السجلات المرتبطة",
   "Names and references": "الأسماء والمراجع",
   "Other details": "تفاصيل أخرى",
+  "Done: {step}": "تم: {step}",
   "Done by another role.": "يقوم به دور آخر.",
   "Paused until every record can be read.": "متوقف حتى تمكن قراءة كل السجلات.",
   "Not available to you.": "غير متاح لك.",

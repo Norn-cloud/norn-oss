@@ -223,6 +223,14 @@ function startFirst<T extends { key: string; type: CoreType }>(list: readonly T[
   }, [...list])
 }
 
+function spans(keys: readonly string[]) {
+  const ends: Record<string, string[]> = { start: ["end"], starts: ["ends"], started: ["ended"], from: ["to", "until"], opens: ["closes"], opened: ["closed"] }
+  return keys.flatMap(first => first.split("_").flatMap((part, at, parts) => (Object.hasOwn(ends, part) ? ends[part]! : []).flatMap(end => {
+    const last = parts.with(at, end).join("_")
+    return keys.includes(last) ? [{ first, last }] : []
+  })))
+}
+
 export const vouches = (action: Pick<GeneratedAction, "mine" | "writes">, binding: string) => !action.writes.includes(binding) && action.mine.some(place => place.binding === binding)
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
@@ -425,7 +433,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       if (!currencies.length && dict(own) && dict(own.type) && own.type.kind === "currency" && Array.isArray(property.type.values))
         currencies = property.type.values.flatMap(item => dict(item) && text(item.value) ? [text(item.value)] : [])
     }
-    const fields = Object.entries(properties).flatMap(([key, value]): GeneratedField[] => {
+    const fields = startFirst(Object.entries(properties).flatMap(([key, value]): GeneratedField[] => {
       if (!dict(value) || !dict(value.type) || typeof value.type.kind !== "string") return []
       const hint = dict(shown[key]) ? shown[key] : {}
       if (hint.hidden === true) return []
@@ -440,7 +448,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       return [{ key, label: word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), entryLabel: word("entry:" + type + "." + key) ?? "", type: value.type as CoreType,
         marking: strings(value.markings)[0] ?? "", revealable: false, tones, values, person: people.fields.has(type + "." + key), money: null,
         technical: hint.technical === true || !!override?.technical?.includes(key) || Object.hasOwn(override?.supplied ?? {}, key) }]
-    })
+    }), spans(Object.keys(properties)))
     const keys = (Array.isArray(object.unique) ? object.unique : []).map(strings).filter(parts => parts.length)
     const key = keys[0] ?? []
     const lifecycle = lifecycleOf(payload, object)
@@ -485,7 +493,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType),
           ...told(id, text(binding.name)) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
-    const input = startFirst(inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word }), evidence.actions.get(id)?.orders ?? [])
+    const input = startFirst(inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word }), [...evidence.actions.get(id)?.orders ?? [], ...spans(Object.keys(schema))])
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
     const known = evidence.actions.get(id)
