@@ -8,7 +8,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput, unavailableQueue } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -285,7 +285,16 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
-const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
+let refusals = 0
+const heeded: Send = async (path, init) => {
+  const response = await fetch(studioOrigin + sampleRoot + path, init)
+  if (await turnedAway(response)) {
+    refusals++
+    store.drop(true)
+  }
+  return response
+}
+const tab = createWorkspaceTab(store.watch(heeded), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
 type Kept = Record<string, unknown> & { held?: boolean }
 
@@ -462,6 +471,7 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
+  if (name === "accountRefusals" && !preview && exactHost() === "web") return { count: refusals }
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     return session(...args as [string?, string?])
