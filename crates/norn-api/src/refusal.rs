@@ -469,12 +469,12 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Conflict);
         }
-        if matches!(error, norn_cell::CellError::TableRuleRefused) {
+        if let norn_cell::CellError::TableRuleRefused { owner, property } = error {
             return Self::new(
                 StatusCode::CONFLICT,
                 "action.write.table_rule",
-                "the stored table still applies a rule that the installed definitions do not have",
-                "nothing was committed; an operator can publish the definitions again and then retry",
+                format!("`{owner}.{property}` was left without a value, and the stored table requires one"),
+                "nothing was committed; give the field a value and save again",
             )
             .with_category(RefusalCategory::Conflict);
         }
@@ -519,7 +519,7 @@ impl Refusal {
         };
         if matches!(
             host_error,
-            norn_cell::CellError::UniqueConflict | norn_cell::CellError::TableRuleRefused
+            norn_cell::CellError::UniqueConflict | norn_cell::CellError::TableRuleRefused { .. }
         ) {
             return Some(Self::from_cell_error(host_error));
         }

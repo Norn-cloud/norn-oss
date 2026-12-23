@@ -1910,15 +1910,17 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     .map_err(CellError::Value)
             },
         )?;
-        self.conn.execute(
-            &format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                quote_identifier(&table.table),
-                column_list(&row.0),
-                placeholders(row.0.len())
-            ),
-            &row.1,
-        )
+        self.conn
+            .execute(
+                &format!(
+                    "INSERT INTO {} ({}) VALUES ({})",
+                    quote_identifier(&table.table),
+                    column_list(&row.0),
+                    placeholders(row.0.len())
+                ),
+                &row.1,
+            )
+            .map_err(CellError::table_rule_refused)
     }
 
     pub(crate) fn append_events(
