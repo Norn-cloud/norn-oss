@@ -771,7 +771,7 @@ component ArtifactRename
     else if k == "Enter" and !e.isComposing
       keep()
   view
-    column gap="space.sm" flex=1 min-width=0 padding="space.md space.lg"
+    column gap="space.sm" min-width=0 padding="space.md space.lg"
       row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
         column flex=1 min-width=0 key=pressed
           WorkField(field=titleField("artifact-name", t("Name")), unit="", entry=DayEntry(today="", yesterday=""), value=title, from="", busy=busy, edit=typed)
