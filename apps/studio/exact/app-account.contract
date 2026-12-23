@@ -12,6 +12,7 @@ shape SamplePerson
 
 shape Profile
   access: string
+  inactive: bool
   workspacePin: string
   browserTools: bool
   operations: bool

@@ -443,7 +443,7 @@ component App
   derive canView = bookKnown and !b.local and b.pages.map(p => p.id).includes("@route.views")
   derive viewsHome = top(nav).name == "operations" and canView and !b.connected
   derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome or viewRoute ? "@route.views" : "@route.summary"
-  derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
+  derive accessReady = identityShown and !identity.signedOut and !identity.inactive and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
   resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
@@ -650,7 +650,7 @@ component App
   task updates when showingSaved and !pending(pages) and !failed(pages)
     every(30000, reloadPage)
   derive compact = viewport.width < 820
-  derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
+  derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !identity.inactive and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
   derive retainedPageLimit = 24
   action follow(url: string)
     peeking = false
@@ -725,7 +725,7 @@ component App
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
-  derive agentReady = identityReady and !identity.signedOut and !accountOnly and !usingApps and !changing and !preferencesOpen and current(c) and (c.work.local or (identity.browserTools and identity.workspacePin != "")) and accessSettled
+  derive agentReady = identityReady and !identity.signedOut and !accountOnly and !identity.inactive and !usingApps and !changing and !preferencesOpen and current(c) and (c.work.local or (identity.browserTools and identity.workspacePin != "")) and accessSettled
   derive agentPreview = agentReady and watchingDashboards and current(previews) and !pending(previews) and !failed(previews)
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
@@ -832,6 +832,13 @@ component App
             column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
               column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
                 OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
+      else if identity.inactive
+        ShellState(title=t("You have no active access to this company."), detail=t("An owner can restore it."), urgent=true, tid="access-inactive")
+          if orgCanSwitch
+            button class=PrimaryAction press=openOrganizations align-self="center" testId="access-switch-organization"
+              text t("Switch organization")
+          button class=PillAction press=openPreferences
+            text t("Settings")
       else if !usingApps and nav.tab == "studio" and !studioActive and !studioSettling
         ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
           if canInspect
