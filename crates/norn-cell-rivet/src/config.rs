@@ -151,10 +151,16 @@ impl RivetAuthConfig {
             None => None,
         };
 
-        if static_token.is_some() && jwks.is_none() {
-            tracing::warn!(
-                "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
-            );
+        if static_token.is_some() {
+            if jwks.is_none() {
+                tracing::warn!(
+                    "NORN_TOKEN_FILE is deprecated legacy service auth (non-approving); migrate to NORN_OIDC_ISSUER or NORN_JWKS_URL"
+                );
+            } else {
+                tracing::warn!(
+                    "this cell accepts signed sign-ins and the shared token. Remove NORN_TOKEN_FILE once no script uses that token"
+                );
+            }
         }
 
         Ok(PrincipalResolver {

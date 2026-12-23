@@ -228,10 +228,12 @@ fn configure_auth(
             _ => None,
         }
     };
-    if token.is_some() && host.is_none() {
-        log(
-            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url",
-        );
+    if token.is_some() {
+        log(if host.is_none() {
+            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url"
+        } else {
+            "warning: this server accepts signed sign-ins and the shared token. Remove --token-file once no script uses that token"
+        });
     }
     (ServeAuth { token, host }).into_resolver()
 }
