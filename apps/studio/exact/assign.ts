@@ -326,8 +326,9 @@ const engineRule = (code: string, week: string) => {
 function sending(book: Book, week: Week, p: AssignProblem, cells: readonly AssignCell[], reason: string) {
   const { before, after } = neighbours(book, week), people = [...book.people].sort((a, b) => a.number - b.number).map(person => p.people.find(item => item.number === person.number)!)
   if (!before || !after) throw new Missing("weeks")
-  return { ids: { site: book.site.id, week: week.id, before: before.id, after: after.id }, input: { revision: week.revision, cells: inOrder(p.places, cells), gaps: p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)),
-    gap_reason: reason, earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
+  const gaps = p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at))
+  return { ids: { site: book.site.id, week: week.id, before: before.id, after: after.id }, input: { revision: week.revision, cells: inOrder(p.places, cells), gaps,
+    gap_reason: gaps.length ? reason : "", earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
 }
 
 async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, target: string): Promise<Answered> {
@@ -356,16 +357,17 @@ const Lost = Schema.Struct({ token: Schema.String, action: Schema.String, ids: S
 const lostKey = (ask: Omit<typeof Lost.Type, "token">) => digest([ask.action, ask.ids, ask.input, ask.at, ask.stage])
 const readLost = (text: string) => text === "" ? null : decodeStrict(Lost, JSON.parse(text))
 
-async function findLost(send: Send, adapters: readonly WorkAdapter[], pin: string, ask: Ask, attempt: string): Promise<Answered> {
+async function findLost(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, ask: Ask, attempt: string): Promise<Answered> {
   try {
     const lost = readLost(attempt)
     if (!lost) return { status: "" }
     const open = await openWork(send, adapters, pin, ask.locale), input = lost.input as Parameters<typeof installedAction>[3]
     const known = await preflightAction(open.request, lost.action, lost.ids, input, lost.token)
     if (known.kind === "unknown") return { status: "unknown", attempt }
-    if (known.kind !== "ready" || !known.replay) return { status: "", attempt }
+    const moved = known.kind === "ready" && (known.replay || (await bookOf(open, page)).book.weeks.some(week => week.id === lost.ids.week && week.stage !== lost.stage))
+    if (!moved) return { status: "", attempt }
     const result = await installedAction(open.request, lost.action, lost.ids, input, lost.token)
-    return result.kind === "committed" ? { status: "replayed", receipt: result.receipt } : { status: "unknown", attempt }
+    return result.kind === "committed" ? { status: "replayed", receipt: result.receipt } : { status: result.kind === "refused" ? "" : "unknown", attempt }
   } catch { return { status: "unknown", attempt } }
 }
 
@@ -398,6 +400,6 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
 
 export async function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string, attempt: string): Promise<ScheduleResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["solve", "pay", "move", "send", "publish", "giveBack"]), step)
-  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : target === "again" ? findLost(send, adapters, pin, ask, attempt) : actSchedule(send, adapters, page, pin, facts, ask, known, attempt))
+  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : target === "again" ? findLost(send, adapters, page, pin, ask, attempt) : actSchedule(send, adapters, page, pin, facts, ask, known, attempt))
   return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), attempt: "", ...answered }
 }
