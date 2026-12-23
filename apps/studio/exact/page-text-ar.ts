@@ -390,4 +390,5 @@ export const messages = {
   "Couldn’t reach the workspace. Check your connection, then try again.": "تعذّر الوصول إلى مساحة العمل. تحقق من الاتصال ثم حاول مرة أخرى.",
   "Your session ended. Sign in again.": "انتهت جلستك. سجّل الدخول مرة أخرى.",
   "Something went wrong before anything was submitted. Refresh and try again.": "حدث خطأ قبل إرسال أي شيء. حدّث ثم حاول مرة أخرى.",
+  "Sent. You can’t see the result of this one. Someone who can see it can confirm.": "أُرسل الطلب. لا يمكنك الاطلاع على نتيجته. يمكن لمن يستطيع رؤيتها أن يؤكدها لك.",
 }

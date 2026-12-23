@@ -29,4 +29,5 @@ export const messages = {
   "Couldn’t read this handoff. Check both app permissions, use complete records and select up to 250 rows and 256 KB.": "تعذّرت قراءة عملية التسليم هذه. تحقّق من صلاحيات التطبيقين، واستخدم سجلات مكتملة، واختر ما لا يزيد على 250 صفًا و256 كيلوبايت.",
   "Import interrupted. Refresh and review the same file to resume safely.": "انقطع الاستيراد. حدّث الصفحة وراجع الملف نفسه للاستئناف بأمان.",
   "Couldn’t read this import. Use a CSV file with the template’s header row, up to 250 rows and 256 KB, then try again.": "تعذّرت قراءة ملف الاستيراد. استخدم ملف CSV يتضمن صف عناوين القالب ولا يزيد على 250 صفًا و256 كيلوبايت، ثم حاول مجددًا.",
+  "Sent. You can’t see the result of this one. Someone who can see it can confirm.": "أُرسل الطلب. لا يمكنك الاطلاع على نتيجته. يمكن لمن يستطيع رؤيتها أن يؤكدها لك.",
 }

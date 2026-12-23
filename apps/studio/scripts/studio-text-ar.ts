@@ -2048,4 +2048,6 @@ export const messages = {
   "Choose who may see “{object}” before its first record is saved. Create a new object instead.": "حدّد من يمكنه رؤية «{object}» قبل حفظ أول سجل. أنشئ كائنًا جديدًا بدلًا من ذلك.",
   "The information label of “{field}” on “{object}” is published and cannot be removed. Put it back, then review the release again.": "تصنيف المعلومات الخاص بـ«{field}» في «{object}» منشور ولا يمكن إزالته. أعِده، ثم راجع الإصدار مرة أخرى.",
   "The information label of “{object}” is published and cannot be removed. Put it back, then review the release again.": "تصنيف المعلومات الخاص بـ«{object}» منشور ولا يمكن إزالته. أعِده، ثم راجع الإصدار مرة أخرى.",
+  "New record": "سجل جديد",
+  "{name} created the {record}": "أنشأ {name} {record}",
 }
