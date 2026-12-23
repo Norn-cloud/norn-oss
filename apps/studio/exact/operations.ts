@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", access: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -86,8 +86,17 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
+const rolesOf = (data: unknown) => record(data) && Array.isArray(data.roles) ? JSON.stringify([data.roles.map(String).sort(), data.studio === true]) : ""
+
+async function mountedAccess(send: Send) {
+  const response = await mountedWork(send)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error", headers: { "x-norn-session-projection": "1" } })
+  if ([401, 403, 404].includes(response.status)) return ""
+  if (!response.ok) throw Error("Work session unavailable")
+  return rolesOf(await response.json())
+}
+
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin, access:rolesOf(data) }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
@@ -140,14 +149,17 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
-  const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
+  const entry = { ...profile, ...ordinary, access: rolesOf(data), owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
-  if (profile.signedOut || !locale) return entry
+  const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
+  if (profile.signedOut || !locale && !mounted) return entry
+  if (!locale) return { ...entry, access: await mountedAccess(send) }
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
   const managed = await readProfile(mountedWork(send)).catch(() => null)
+  entry.access = rolesOf(managed?.data)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
   const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
@@ -155,5 +167,5 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
-  return { ...apps, ...profile, operations:false, workspacePin, browserTools }
+  return { ...apps, ...profile, access: entry.access, operations:false, workspacePin, browserTools }
 }
