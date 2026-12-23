@@ -335,7 +335,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
       const prior=beforeFields.get(field.key), name=text(field.label,48)
       if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
       else {
-        if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
+        if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ".")
         if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
         if (!!prior.nullable !== !!field.nullable) add(field.nullable ? "Allow saved records without " + name + "." : "Require a saved value for " + name + ".")
         if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")

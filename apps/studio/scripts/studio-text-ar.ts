@@ -1285,7 +1285,7 @@ export const messages = {
   "Rename {name} to {title}.": "إعادة تسمية {name} إلى {title}.",
   "Add field {name} ({type}, required).": "إضافة الحقل {name} ({type}، مطلوب).",
   "Add field {name} ({type}, optional).": "إضافة الحقل {name} ({type}، اختياري).",
-  "Change field {name} type from {from} to {to}. Existing values need a compatible migration.": "تغيير نوع الحقل {name} من {from} إلى {to}. تحتاج القيم الحالية إلى ترحيل متوافق.",
+  "Change field {name} type from {from} to {to}.": "تغيير نوع الحقل {name} من {from} إلى {to}.",
   "Change {name} from optional to required. Existing records must satisfy this requirement.": "تغيير {name} من اختياري إلى مطلوب. يجب أن تستوفي السجلات الحالية هذا الشرط.",
   "Allow saved records without {name}.": "السماح بسجلات محفوظة بلا {name}.",
   "Require a saved value for {name}.": "اشتراط قيمة محفوظة في {name}.",
