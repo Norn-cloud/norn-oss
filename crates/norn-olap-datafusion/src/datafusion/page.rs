@@ -129,63 +129,6 @@ impl Input {
             }
         }
     }
-
-    async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
-        let (pop, empty) = self.population(ctx).await?;
-        let InputFiles::Mirror {
-            scope,
-            model,
-            excluded,
-            ..
-        } = &self.source
-        else {
-            return Ok(pop);
-        };
-        if empty {
-            return Ok(pop);
-        }
-        let bad_scope_expr =
-            df(when(col(":scope").not_eq(lit(scope.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?;
-        let bad_model_expr = match model {
-            Some(m) => {
-                df(when(col(":model").not_eq(lit(m.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?
-            }
-            None => lit(0_i64),
-        };
-        let check = df(pop.clone().aggregate(
-            vec![],
-            vec![
-                sum(bad_scope_expr).alias(":bad_scope_cnt"),
-                sum(bad_model_expr).alias(":bad_model_cnt"),
-            ],
-        ))?;
-        let batches = df(check.collect().await)?;
-        if let Some(first) = batches.first()
-            && first.num_rows() > 0
-        {
-            let bad_scope =
-                TypedArray::from_array(storage::named(first, ":bad_scope_cnt")?.as_ref())
-                    .and_then(|a| a.i64_value(0))
-                    .unwrap_or(0);
-            if bad_scope > 0 {
-                return Err(refusal(STALE, "a row of another scope"));
-            }
-            let bad_model =
-                TypedArray::from_array(storage::named(first, ":bad_model_cnt")?.as_ref())
-                    .and_then(|a| a.i64_value(0))
-                    .unwrap_or(0);
-            if bad_model > 0 {
-                return Err(refusal(UNSUPPORTED, "a version of another model"));
-            }
-        }
-        if excluded.is_empty() {
-            Ok(pop)
-        } else {
-            df(pop.filter(
-                col(":id").in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
-            ))
-        }
-    }
 }
 
 fn find_col<'a>(table: &'a TableSchema, name: &str) -> Outcome<&'a Column> {
