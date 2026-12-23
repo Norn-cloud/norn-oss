@@ -286,8 +286,14 @@ impl<'a> EffectiveUnit<'a> {
         if !state.starts_with("flags= ; ") {
             return Err("privileged or altered start command");
         }
+        self.check_program(
+            s,
+            &process(main_pid, s.command.first().ok_or("no program")?)?,
+        )
+    }
+
+    fn check_program(&self, s: &Service, actual: &Process) -> Result<u64, &'static str> {
         let program = s.command.first().ok_or("no program")?;
-        let actual = process(main_pid, program)?;
         for property in [
             "BindReadOnlyPaths",
             "TemporaryFileSystem",
