@@ -479,7 +479,7 @@ component RecordOverview
         if waiting != ""
           row gap="space.md" align-items="center" min-width=0 role="status"
             image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
-            text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+            text waiting font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
         RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
         RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0

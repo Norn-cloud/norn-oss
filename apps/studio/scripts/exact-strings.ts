@@ -1955,6 +1955,7 @@ export const messages = {
   "Open an app to create a record or check previous work.": "افتح تطبيقًا لإنشاء سجل أو مراجعة عمل سابق.",
   "1 new record to review": "سجل جديد واحد للمراجعة",
   "new records to review": "سجلات جديدة للمراجعة",
+  "The next step is possible from {date}.": "يمكن تنفيذ الخطوة التالية بدءًا من {date}.",
   "Nothing is waiting for you.": "لا شيء بانتظارك.",
   "waiting for you": "بانتظارك",
   "Recording rows…": "جارٍ تسجيل الصفوف…",
