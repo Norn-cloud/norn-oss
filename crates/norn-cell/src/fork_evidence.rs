@@ -94,3 +94,22 @@ pub(crate) fn verify_receipt_fork_binding(
     }
     Ok(())
 }
+
+pub(crate) fn verify_receipt_fork_lineage(
+    previous: Option<&crate::fork::ForkPin>,
+    head: (u64, &str),
+    body: &ReceiptBody,
+) -> Result<(), CellError> {
+    let Some(pin) = body.fork_pin.as_ref() else {
+        return Ok(());
+    };
+    let starts_here = pin.base.commits.checked_add(1) == Some(body.commit_seq)
+        && (pin.base.seq, pin.base.hash.as_str()) == head;
+    if previous == Some(pin) || starts_here {
+        return Ok(());
+    }
+    Err(CellError::LedgerCorrupt {
+        seq: body.commit_seq,
+        reason: "fork receipt does not keep its fork's pin".to_owned(),
+    })
+}
