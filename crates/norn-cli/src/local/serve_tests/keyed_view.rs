@@ -479,3 +479,68 @@ fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
         Ok(())
     })
 }
+
+#[test]
+fn a_shelf_does_not_name_the_seller_of_a_sale_the_reader_cannot_open() -> Test {
+    let source = include_str!("../../../tests/fixtures/v2/shelf_sales.ts");
+    serve(source, &json!({"stores": ["harbour"]}), |call| {
+        let act = |role: &str, action: &str, ids: Value, input: Value| {
+            let body = json!({"ids": ids, "input": input, "idempotencyKey": ids.to_string()});
+            let path = format!("/v2/actions/store.{action}");
+            call(role, &path, Q_DEV, &body.to_string(), 200)
+        };
+        for place in ["harbour", "hill"] {
+            act(
+                "sam",
+                "stock",
+                json!({"shelf": place}),
+                json!({"place": place}),
+            )?;
+            act(
+                "kim",
+                "sell",
+                json!({"shelf": place, "sale": format!("sale-{place}")}),
+                json!({}),
+            )?;
+        }
+        call("sam", "/v1/objects/store.Sale/sale-harbour", Q_DEV, "", 200)?;
+        let hidden = call("sam", "/v1/objects/store.Sale/sale-hill", Q_DEV, "", 404)?;
+        let absent = call("sam", "/v1/objects/store.Sale/sale-none", Q_DEV, "", 404)?;
+        assert_eq!(hidden.get("code"), absent.get("code"));
+
+        let shelf = |place: &str, by: &str| {
+            let query = format!("{Q_DEV}&objectType=store.Shelf&id={place}{by}");
+            call("sam", "/v1/activity", &query, "", 200)
+        };
+        let named = json!([{"actionId": "store.sell", "actor": "user:kim"}]);
+        let seen = shelf("harbour", "")?;
+        assert_eq!(seen.pointer("/entries/0/change/actions"), Some(&named));
+        let unseen = shelf("hill", "")?;
+        let change = unseen.pointer("/entries/0/change").ok_or("no change")?;
+        assert_eq!(change.get("attribution"), Some(&json!("unclear")));
+        assert_eq!(change.get("actions"), Some(&json!([])));
+        assert_eq!(
+            change.get("fields"),
+            Some(&json!([{"property": "units", "masked": false, "before": 10, "after": 9}]))
+        );
+        for by in ["&actor=user:kim", "&actionId=store.sell"] {
+            assert_eq!(shelf("hill", by)?, json!({"entries": []}));
+        }
+        let whole = call("sam", "/v1/activity", Q_DEV, "", 200)?;
+        let sales = whole.to_string().matches("user:kim").count();
+        assert_eq!(sales, 2, "the open sale and its shelf: {whole}");
+        let lineage = call(
+            "sam",
+            "/v1/objects/store.Shelf/hill/lineage",
+            Q_DEV,
+            "",
+            200,
+        )?;
+        for text in [unseen.to_string(), lineage.to_string()] {
+            for private in ["kim", "store.sell", "sale-hill"] {
+                assert!(!text.contains(private), "{private}: {text}");
+            }
+        }
+        Ok(())
+    })
+}
