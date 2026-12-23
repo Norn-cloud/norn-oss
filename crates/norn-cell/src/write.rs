@@ -1786,7 +1786,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             quote_identifier(SOURCE_COLUMN),
             quote_identifier(TARGET_COLUMN),
         );
-        for change in &self.batch.links {
+        for index in self.link_order()? {
+            let Some(change) = self.batch.links.get(index) else {
+                continue;
+            };
             let (ty, link, src, tgt, tgt_ty, values) = match change {
                 LinkChange::Add {
                     object_type,
@@ -1861,7 +1864,14 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 params![self.world, src, tgt],
             )?;
             if let Some(vals) = values {
-                self.add_link(ty, link, src, tgt, vals)?;
+                if let Err(error) = self.add_link(ty, link, src, tgt, vals) {
+                    return Err(match error.unique_key_conflict() {
+                        CellError::UniqueConflict => {
+                            self.link_taken(ty, link, src, (&target_type, tgt))?
+                        }
+                        other => other,
+                    });
+                }
             }
             self.conn.execute(&format!("DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"), params![self.world, tname, src, tgt])?;
             self.conn.execute(
@@ -1875,16 +1885,83 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 creation,
                 (values.is_some(), replaces_same),
             )?;
-            linked.push(LinkedRow {
-                object_type: ty.clone(),
-                link: link.clone(),
-                source: src.clone(),
-                target_type,
-                target: tgt.clone(),
-                version: ver,
-            });
+            linked.push((
+                index,
+                LinkedRow {
+                    object_type: ty.clone(),
+                    link: link.clone(),
+                    source: src.clone(),
+                    target_type,
+                    target: tgt.clone(),
+                    version: ver,
+                },
+            ));
         }
-        Ok(linked)
+        linked.sort_by_key(|(index, _)| *index);
+        Ok(linked.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn link_order(&self) -> Result<Vec<usize>, CellError> {
+        let mut edges = BTreeSet::new();
+        let (mut removes, mut adds) = (Vec::new(), Vec::new());
+        for (index, change) in self.batch.links.iter().enumerate() {
+            let (LinkChange::Add {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }
+            | LinkChange::Remove {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }) = change;
+            let (_, table) = self.model.link(object_type, link)?;
+            if !edges.insert((table.table.as_str(), source.as_str(), target.as_str())) {
+                return Ok((0..self.batch.links.len()).collect());
+            }
+            if matches!(change, LinkChange::Remove { .. }) {
+                removes.push(index);
+            } else {
+                adds.push(index);
+            }
+        }
+        removes.append(&mut adds);
+        Ok(removes)
+    }
+
+    fn link_taken(
+        &self,
+        ty: &str,
+        link: &str,
+        src: &str,
+        (target_type, tgt): (&str, &str),
+    ) -> Result<CellError, CellError> {
+        let (decl, table) = self.model.link(ty, link)?;
+        let source_taken = decl.cardinality.to == norn_ir::Multiplicity::One
+            && self
+                .conn
+                .query_optional(
+                    &format!(
+                        "SELECT 1 FROM {} WHERE {}=?1 AND {}=?2 LIMIT 1",
+                        quote_identifier(&table.table),
+                        quote_identifier(WORLD_COLUMN),
+                        quote_identifier(SOURCE_COLUMN)
+                    ),
+                    params![self.world, src],
+                    |r| r.get::<i64>(0),
+                )?
+                .is_some();
+        let source = norn_kernel::FactKey::new(ty, src);
+        let target = norn_kernel::FactKey::new(target_type, tgt);
+        let endpoint = if source_taken { &source } else { &target }.clone();
+        Ok(CellError::LinkTaken {
+            key: Box::new(norn_kernel::LinkKey::new(source, link, target)),
+            endpoint: Box::new(endpoint),
+        })
     }
 
     fn add_link(
