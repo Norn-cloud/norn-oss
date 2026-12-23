@@ -123,9 +123,9 @@ function people(choices: Offer["choices"]) {
 
 const entryKey = "x_entry"
 
-const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
+const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(({ summed = "", ...field }) =>
   ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
-    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed: field.summed ?? "" }) : "", most: field.most ?? 0,
+    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed }) : "", most: field.most ?? 0,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
