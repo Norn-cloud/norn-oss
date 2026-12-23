@@ -469,6 +469,15 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Conflict);
         }
+        if matches!(error, norn_cell::CellError::TableRuleRefused) {
+            return Self::new(
+                StatusCode::CONFLICT,
+                "action.write.table_rule",
+                "the stored table still applies a rule that the installed definitions do not have",
+                "nothing was committed; an operator can publish the definitions again and then retry",
+            )
+            .with_category(RefusalCategory::Conflict);
+        }
         if let Some(refusal) = Self::cell_availability_refusal(error) {
             return refusal;
         }
@@ -508,7 +517,10 @@ impl Refusal {
         else {
             return None;
         };
-        if matches!(host_error, norn_cell::CellError::UniqueConflict) {
+        if matches!(
+            host_error,
+            norn_cell::CellError::UniqueConflict | norn_cell::CellError::TableRuleRefused
+        ) {
             return Some(Self::from_cell_error(host_error));
         }
         if let norn_cell::CellError::Quantity(reason) = host_error {
