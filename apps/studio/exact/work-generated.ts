@@ -195,14 +195,17 @@ function doneBy(object: GeneratedObject, row: CellRow): Pick<WorkItem, "initials
 }
 
 const people = new Set(["employee", "person", "worker", "contact", "candidate", "applicant", "patient", "student", "driver", "technician", "volunteer"])
+const cards = new Set(["profile", "master", "card", "file"])
 const accounts = new Set(["user", "user_id", "account", "account_id", "principal", "principal_id", "subject", "login", "actor_id", "member_id"])
 const companies = new Set(["supplier", "vendor", "company", "organization", "organisation", "customer", "client", "manufacturer", "bank", "carrier"])
 
 function faceOf(object: GeneratedObject, row: CellRow, title: string): { icon: string; initials: string; face: string } | undefined {
   const sort = object.fields.find(field => !field.marking && inner(field.type).kind === "enum" && ["person", "organization"].every(value => Object.hasOwn(field.values, value)))
-  const name = object.type.slice(object.type.lastIndexOf(".") + 1).split(/(?=[A-Z])|_/).at(-1)!.toLowerCase(), called = sort ? String(row.values[sort.key]) : name
+  const words = object.type.slice(object.type.lastIndexOf(".") + 1).split(/(?=[A-Z])|_/).map(word => word.toLowerCase()).filter(Boolean)
+  const name = (words.length > 1 && cards.has(words.at(-1)!) ? words.at(-2) : words.at(-1)) ?? "", called = sort ? String(row.values[sort.key]) : name
   const icon = people.has(called) ? "person" : companies.has(called) ? "company" : "", initials = icon && title !== row.id && !coded(title) ? recordInitials(title) : ""
-  const account = icon === "person" ? object.fields.find(field => field.person && accounts.has(field.key)) : undefined, held = account ? row.values[account.key] : ""
+  const account = icon === "person" ? object.fields.find(field => field.person && accounts.has(field.key)) : undefined
+  const held = account && row.values[account.key] || (icon === "person" ? row.values[called + "_code"] : "")
   return initials ? { icon, initials, face: typeof held === "string" && held ? held : row.id } : undefined
 }
 
