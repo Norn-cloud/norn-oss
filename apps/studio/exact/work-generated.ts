@@ -1,11 +1,11 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
-import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
+import { entryPoints, fieldLabel, stateField, vouches, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel, signedText } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
-import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type StepStamp, type Tone, type WorkAdapter,
+import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
   businessDay, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
@@ -468,7 +468,7 @@ export function approves(object: GeneratedObject, action: GeneratedAction) {
     (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
 }
 
-export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale" | "actor"> }
+export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale" | "actor" | "roles"> }
 
 export function currencyOptions(codes: readonly string[], rows: readonly CellRow[], locale = "en"): WorkFieldOption[] {
   const count = new Map<string, number>()
@@ -520,6 +520,13 @@ const routine = new Set(["id", "code", "label", "reference", "revision", "create
 
 const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)
 
+const startsOf = (model: MemberModel, type: string, from: string, roles: readonly string[]): Omit<FieldStart, "key">[] =>
+  entryPoints(model).filter(point => point.object === type && point.scope === "list" && point.action !== from).flatMap(point => {
+    const start = model.actions.find(action => action.id === point.action)!
+    const own = start.bindings.filter(binding => binding.mode !== "produce")
+    return own.length && own.every(binding => vouches(start, binding.name)) && start.roles.some(role => roles.includes(role)) ? [{ page: point.page, label: model.objects.find(object => object.type === type)!.plural }] : []
+  }).slice(0, 1)
+
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
   const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
@@ -543,7 +550,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const fields: WorkFormField[] = []
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
-  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }) && owned(action, binding.name, option.values, scope.context.actor))
+  const fitting = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }) && owned(action, binding.name, option.values, scope.context.actor))
+  const named = action.bindings.flatMap(binding => {
+    const type = binding.mode === "produce" ? model.objects.find(item => item.type === binding.objectType) : undefined
+    const part = type?.key.length === 1 && action.parts.find(item => item.binding === binding.name && item.property === type.key[0])
+    const follow = part && auto.find(input => input.key === part.input)?.follow
+    return type && follow ? [{ ...follow, held: new Set((scope.rows.get(type.type) ?? []).map(item => item.values[type.key[0]!])) }] : []
+  })
+  const usableFor = (binding: GeneratedBinding) => fitting(binding).filter(option => !named.some(item => item.binding === binding.name && !blank(option.values[item.property]) && item.held.has(option.values[item.property])))
   if (row) for (let round = 0; round < bound.length; round++) for (const binding of bound) {
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
@@ -554,10 +568,15 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const priced = action.input.find(input => input.money?.binding === binding.name)?.money?.property
     const usable = usableFor(binding), refused = usable.length ? "" : action.mine.find(place => place.binding === binding.name)?.refusal
     const why = refused ? action.refusals.find(item => item.code === refused || item.code.endsWith("." + refused) || refused.endsWith("." + item.code))?.message : ""
+    const spent = !usable.length && fitting(binding).length > 0
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
       ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""), ...why ? { hint: why } : {},
-      ...usable.length === 1 && (tied(binding) || action.mine.some(place => place.binding === binding.name)) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
+      ...usable.length === 1 && (tied(binding) || action.mine.some(place => place.binding === binding.name)) ? { code: "own" } : spent ? { code: "none-left" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
+  const adds = fields.filter(field => field.code === "none-left").flatMap(field => {
+    const type = action.bindings.find(binding => refKey(binding.name) === field.key)!.objectType
+    return startsOf(model, type, action.id, scope.context.roles).map(start => ({ key: field.key, ...start }))
+  })
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
     const prior = row && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&
@@ -744,6 +763,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     command: () => { throw Error("Enter the action fields") },
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
     ...landing ? { lands: landing } : {}, told,
+    ...adds.length ? { adds } : {},
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
