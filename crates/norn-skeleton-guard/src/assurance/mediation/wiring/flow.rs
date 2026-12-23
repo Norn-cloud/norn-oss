@@ -256,7 +256,7 @@ mod tests {
         );
         for name in ["kept_total", "disclosed_batch"] {
             let start = source.find(&format!("fn {name}<")).unwrap();
-            let (function, _) = source[start..].split_once("\n}").unwrap();
+            let (function, _) = source.get(start..).unwrap().split_once("\n}").unwrap();
             let mutant =
                 function.replacen("DisclosureRole::Read,", "DisclosureRole::Declassify,", 1);
             rejects(source, name, function, &mutant, clearance);
