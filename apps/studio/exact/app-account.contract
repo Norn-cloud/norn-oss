@@ -143,7 +143,7 @@ component Preferences
             text t("Back to workspace") font="type.strong"
         column gap=12
           row align-items="center" gap="space.md"
-            image glyph("moon") font-size="size.iconAction" color="ink.muted" aria-hidden=true
+            image glyph("moon") class=IconAction color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
           PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
@@ -155,7 +155,7 @@ component Preferences
                 text "@panel.tint.label" font="type.meta"
         column gap=12
           row align-items="center" gap="space.md"
-            image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
+            image glyph("globe") class=IconAction color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
           PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
         if canSignOut
