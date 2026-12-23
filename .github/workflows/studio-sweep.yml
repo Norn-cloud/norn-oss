@@ -145,7 +145,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   sweep:
-    if: ${{ !inputs.cli && !inputs.pages && (inputs.only || inputs.tests || inputs.rebuild || contains(fromJSON('["product/harness","product/integration","ui/product-train"]'), github.ref_name)) }}
+    if: ${{ !inputs.cli && !inputs.pages && (inputs.only || inputs.tests || inputs.rebuild || contains(fromJSON('["product/harness","product/integration","ui/product-train","product/thursday-next-artifacts"]'), github.ref_name)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     env:
