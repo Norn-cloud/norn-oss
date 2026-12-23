@@ -64,8 +64,9 @@ A later refusal or manifest conflict can still prevent the batch from landing.
 with the `norn.live.v2` protocol. The switch is off by default and takes only
 true or false. Any other protocol gets `live.unsupported_protocol`. A cell
 holds 256 connections and 16 per signed-in person; a further one is closed
-with code 1013. An open connection keeps its cell awake. The router closes a
-connection after 90 seconds without a sign of life from either side.
+with code 1013. While the switch is off, the cell itself closes a connection
+with code 1008. An open connection keeps its cell awake. The router closes a
+connection when the browser or the cell has been silent for 90 seconds.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.

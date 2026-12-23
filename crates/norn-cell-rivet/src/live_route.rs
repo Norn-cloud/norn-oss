@@ -66,7 +66,7 @@ pub(crate) fn asked(method: &http::Method, path: &str, headers: &HeaderMap) -> A
 pub(crate) async fn relay(
     mut request: Request,
     opening: Opening,
-    mut cell: RawWebSocket,
+    cell: impl Future<Output = Option<RawWebSocket>>,
     forwarded: &HeaderMap,
     scope: &CellScope,
 ) -> Option<Response> {
@@ -80,6 +80,7 @@ pub(crate) async fn relay(
         return None;
     }
     let hello = serde_json::to_string(&Hello { headers }).ok()?;
+    let mut cell = cell.await?;
     cell.send(Message::text(hello)).await.ok()?;
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {

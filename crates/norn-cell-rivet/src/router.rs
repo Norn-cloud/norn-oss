@@ -9,7 +9,7 @@ use norn_api::scope::CellScope;
 use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 
-use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
+use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, live_updates};
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::live_route::{Asked, Opening, asked, relay};
@@ -86,7 +86,6 @@ pub struct Router {
     tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
     services: StorageServices,
-    live_updates: bool,
 }
 
 impl fmt::Debug for Router {
@@ -114,15 +113,7 @@ impl Router {
             tenant_environments: None,
             allowed_origins,
             services,
-            live_updates: false,
         }
-    }
-
-    #[must_use]
-    #[doc = "`pub const fn with_live_updates(mut self, enabled: bool) -> Self`"]
-    pub const fn with_live_updates(mut self, enabled: bool) -> Self {
-        self.live_updates = enabled;
-        self
     }
 
     #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
@@ -215,7 +206,7 @@ impl Router {
         ) {
             return json_refusal(StatusCode::BAD_REQUEST, &err.code, &err.message);
         }
-        if self.live_updates {
+        if live_updates() {
             match asked(request.method(), &path, request.headers()) {
                 Asked::Answer => {}
                 Asked::Unsupported => {
@@ -311,9 +302,7 @@ impl Router {
         let Ok(handle) = self.client.get_or_create(name, vec![key], options) else {
             return actor_unavailable("the actor is unavailable");
         };
-        let Ok(cell) = handle.web_socket(&path, None).await else {
-            return actor_unavailable("the actor did not answer");
-        };
+        let cell = async { handle.web_socket(&path, None).await.ok() };
         relay(request, opening, cell, &headers, scope)
             .await
             .unwrap_or_else(|| actor_unavailable("the actor did not answer"))

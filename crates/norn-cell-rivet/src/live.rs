@@ -127,6 +127,7 @@ enum Turn {
 
 struct Follower {
     actor: Arc<CellActor>,
+    live: Arc<Live>,
     socket: WebSocket,
     scope: CellScope,
     request: HttpRequest,
@@ -134,15 +135,20 @@ struct Follower {
     session: Option<LiveSession>,
 }
 
-pub(crate) fn follow(actor: Arc<CellActor>, socket: WebSocket, scope: Option<CellScope>) {
+pub(crate) fn follow(
+    actor: Arc<CellActor>,
+    live: Arc<Live>,
+    socket: WebSocket,
+    scope: Option<CellScope>,
+) {
     let inbox = Inbox::listen(&socket);
     tokio::spawn(async move {
-        let (code, reason) = match actor.live.admit() {
+        let (code, reason) = match live.admit() {
             Some(permit) => {
                 let served = socket.clone();
                 let serving = tokio::spawn(async move {
                     let _permit = permit;
-                    serve(actor, served, scope, inbox).await
+                    serve(actor, live, served, scope, inbox).await
                 });
                 serving.await.unwrap_or((1011, "internal error"))
             }
@@ -157,6 +163,7 @@ pub(crate) fn follow(actor: Arc<CellActor>, socket: WebSocket, scope: Option<Cel
 
 async fn serve(
     actor: Arc<CellActor>,
+    live: Arc<Live>,
     socket: WebSocket,
     bound: Option<CellScope>,
     mut inbox: Inbox,
@@ -180,8 +187,8 @@ async fn serve(
     ) {
         return (1008, "access denied");
     }
-    let mut commits = actor.live.commits.subscribe();
-    let mut follower = Follower::new(actor, socket, scope, headers);
+    let mut commits = live.commits.subscribe();
+    let mut follower = Follower::new((actor, live), socket, scope, headers);
     let _seat = match follower.seated().await {
         Ok(seat) => seat,
         Err(closed) => return closed,
@@ -252,13 +259,14 @@ async fn serve(
 
 impl Follower {
     fn new(
-        actor: Arc<CellActor>,
+        (actor, live): (Arc<CellActor>, Arc<Live>),
         socket: WebSocket,
         scope: CellScope,
         headers: BTreeMap<String, Vec<String>>,
     ) -> Self {
         Self {
             actor,
+            live,
             socket,
             scope,
             request: HttpRequest {
@@ -278,7 +286,7 @@ impl Follower {
         self.person = caller.as_ref().map(|actor| actor.user_id.clone());
         let person = self.person.as_deref();
         let seat = person
-            .map(|person| self.actor.live.seat(person).ok_or(TOO_MANY))
+            .map(|person| self.live.seat(person).ok_or(TOO_MANY))
             .transpose()?;
         self.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
         Ok(seat)
@@ -289,7 +297,7 @@ impl Follower {
     }
 
     fn overdue(&self) -> bool {
-        let reads = &self.actor.live.reads;
+        let reads = &self.live.reads;
         self.session
             .as_ref()
             .is_some_and(|session| session.overdue(reads))
@@ -313,7 +321,7 @@ impl Follower {
                 return Err(EXPIRED);
             }
             let mut session = self.session.take().ok_or((1011, "session lost"))?;
-            let live = Arc::clone(&self.actor.live);
+            let live = Arc::clone(&self.live);
             let scope = self.scope.clone();
             let (session, out) = self
                 .actor

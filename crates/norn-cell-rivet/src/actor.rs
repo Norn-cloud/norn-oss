@@ -24,11 +24,21 @@ pub const CELL_ACTOR: &str = "cell";
 pub const CELL_HEADER: &str = "x-norn-cell";
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
+static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
+}
+
+#[doc = "`pub fn install_live_updates(enabled: bool)`"]
+pub fn install_live_updates(enabled: bool) {
+    let _installed = LIVE_UPDATES.set(enabled);
+}
+
+pub(crate) fn live_updates() -> bool {
+    LIVE_UPDATES.get().copied().unwrap_or(false)
 }
 
 #[doc = "`pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>)`"]
@@ -84,7 +94,7 @@ pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Alarm,
     pub(crate) resolver: Arc<PrincipalResolver>,
-    pub(crate) live: Arc<Live>,
+    live: Option<Arc<Live>>,
 }
 
 #[async_trait::async_trait]
@@ -107,7 +117,7 @@ impl Actor for CellActor {
             cell,
             alarm: Alarm::default(),
             resolver: resolver(),
-            live: Arc::default(),
+            live: live_updates().then(Arc::default),
         })
     }
 
@@ -134,7 +144,12 @@ impl Actor for CellActor {
         ws: WebSocket,
         _req: Request,
     ) -> Result<()> {
-        follow(self, ws, scope_from_actor_key(ctx.key()));
+        if let Some(live) = self.live.clone() {
+            follow(self, live, ws, scope_from_actor_key(ctx.key()));
+        } else {
+            let reason = "live updates are off".to_owned();
+            ws.close(Some(1008), Some(reason)).await;
+        }
         Ok(())
     }
 }
@@ -176,15 +191,13 @@ impl CellActor {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
             return Ok(());
         };
-        let live = Arc::clone(&self.live);
+        let live = self.live.clone();
         let next_due = self
             .cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime =
                     runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
-                let before = runtime.position();
-                let work = runtime.run_due_timers();
-                live.wake_since(&before, runtime, None);
+                let work = waking(live.as_deref(), runtime, None, CellRuntime::run_due_timers);
                 Ok(work.map_err(|refusal| refusal.message)?.next)
             })
             .await
@@ -266,11 +279,22 @@ impl CellActor {
         let may_commit = is_mutating
             || norn_api::route_table::effect(&http_req.method, &http_req.path)
                 == Some(norn_api::route_table::RouteEffect::Commits);
-        let live = may_commit.then(|| Arc::clone(&self.live));
+        let live = self.live.clone().filter(|_| may_commit);
         let (response, next_due) = match self
             .cell
             .call(move |slot| {
-                dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, live.as_deref())
+                let runtime = match runtime_on_slot(slot, scope, now) {
+                    Ok(runtime) => runtime,
+                    Err(refusal) => return (HttpResponse::refusal(&refusal), None),
+                };
+                let writer = actor.as_ref().map(|actor| actor.user_id.as_str());
+                let response = waking(live.as_deref(), runtime, writer, |runtime| {
+                    runtime.dispatch(&http_req, actor.as_ref())
+                });
+                let next_due = is_mutating
+                    .then(|| runtime.next_due_timer().ok().flatten())
+                    .flatten();
+                (response, next_due)
             })
             .await
         {
@@ -321,26 +345,19 @@ pub(crate) fn runtime_on_slot(
     Ok(runtime)
 }
 
-fn dispatch_on_slot(
-    slot: &mut crate::thread::Slot,
-    scope: CellScope,
-    http_req: &HttpRequest,
-    actor: Option<&norn_api::LocalActor>,
-    now: u64,
+fn waking<T>(
     live: Option<&Live>,
-) -> (HttpResponse, Option<u64>) {
-    let runtime = match runtime_on_slot(slot, scope, now) {
-        Ok(runtime) => runtime,
-        Err(refusal) => return (HttpResponse::refusal(&refusal), None),
-    };
+    runtime: &CellRuntime<crate::engine::RivetEngine>,
+    writer: Option<&str>,
+    work: impl FnOnce(&CellRuntime<crate::engine::RivetEngine>) -> T,
+) -> T {
     let Some(live) = live else {
-        return (runtime.dispatch(http_req, actor), None);
+        return work(runtime);
     };
     let before = runtime.position();
-    let resp = runtime.dispatch(http_req, actor);
-    let writer = actor.map(|actor| actor.user_id.as_str());
+    let done = work(runtime);
     live.wake_since(&before, runtime, writer);
-    (resp, runtime.next_due_timer().ok().flatten())
+    done
 }
 
 fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {

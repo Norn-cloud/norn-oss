@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
-use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::actor::{install_checkpoint_key, install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
@@ -95,8 +95,8 @@ async fn main() -> Result<()> {
         std::env::var_os("NORN_LIVE_UPDATES_ENABLED"),
     )
     .map_err(anyhow::Error::msg)?;
-    let router = configured_router(client, services)?.with_live_updates(live_updates);
-    let router = Arc::new(router);
+    install_live_updates(live_updates);
+    let router = Arc::new(configured_router(client, services)?);
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
