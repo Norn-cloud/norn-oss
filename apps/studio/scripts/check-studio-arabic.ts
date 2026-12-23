@@ -9,6 +9,7 @@ import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as workMessages } from "../exact/work-ar.ts"
 import { figure } from "../exact/generated-detail.ts"
+import { studioLayout } from "../exact/layout-preview.ts"
 import { displayText } from "../exact/record-surface.ts"
 import { viewSurfaces } from "../exact/view-surfaces.ts"
 import { cellText } from "../exact/work-generated.ts"
@@ -133,6 +134,11 @@ try {
     const sent = typedValues(panel, said.fields.map(field => field.value), words)
     if (kept({ ...said, fields: said.fields.map((field, at) => ({ ...field, value: sent[at]! })) }) !== kept(panel)) moved.add(panel.section + "/" + panel.item)
     visitPanel(said, text => { for (const part of left(text)) english.add(part); return text })
+    for (const layout of said.layouts) for (const row of layout.rows) {
+      const { rows, facts, highlights, progress, actions } = studioLayout(layout, [], row.id)
+      for (const text of [...rows.flatMap(item => [item.title, item.status, item.amountLabel]), ...[...facts, ...highlights].flatMap(item => [item.label, item.value]), ...[...progress, ...actions].map(item => item.label)])
+        for (const part of left(text)) english.add(part)
+    }
   }
   for (const message of refusals) for (const part of left(refusalText(message, words))) english.add(part)
   none("A Studio panel or refusal has no Arabic text.", [...english])
