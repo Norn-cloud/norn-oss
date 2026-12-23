@@ -18,7 +18,7 @@ export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told" | "later"
 export type DetailLayers = {
-  icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
+  icon: string; initials: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
 }
 

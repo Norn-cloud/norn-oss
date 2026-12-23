@@ -1,6 +1,6 @@
 use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField, Writing from "./controls.contract"
 use WorkLink from "./registry.contract"
-use vizColor, TableRow from "./registry.contract"
+use vizColor, softColor, tagInk, personTone, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
@@ -99,6 +99,7 @@ shape DetailSecret
 
 shape DetailLayers
   icon: string
+  initials: string
   kind: string
   turn: string
   step: string
@@ -459,15 +460,17 @@ component FrameFoot
     row align-items="center" flex-wrap="wrap" gap="space.md" min-width=0 padding="space.sm space.lg"
       children
 
+fn named(icon: string): bool = icon == "person" or icon == "company"
+
 component ObjectMark
   props
     initials: string
     icon: string
     size: string
   view
-    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color="surface.well" aria-hidden=true
+    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" and icon != "company" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color=(initials != "" and named(icon) ? softColor(personTone(initials)) : "surface.well") aria-hidden=true
       if initials != ""
-        text initials font=(size == "header" ? "type.strong" : "type.label") color="ink.muted"
+        text initials font=(size == "header" ? "type.strong" : "type.label") color=(named(icon) ? tagInk(personTone(initials)) : "ink.muted")
       else
         image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
 

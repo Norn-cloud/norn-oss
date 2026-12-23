@@ -1327,8 +1327,7 @@ component SpaceRail
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
           if !narrow
             button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=40 gap=8 padding="0 5px" min-width=0
-              row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=tint
-                image glyph("person") class=IconAction color="ink.primary" aria-hidden=true
+              PersonFace(name=accountName, size=28)
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and readOnly and !sample)
@@ -1356,6 +1355,21 @@ style OrgChoice
     background-color="fill.hover"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
+
+fn letterAt(mark: string): number = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z ا ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي أ إ آ".split(" ").indexOf(mark) + 1
+fn personTone(initials: string): string = (letterAt(initials.slice(0, 1)) + letterAt(initials.slice(1, 2)) * 2) % 3 == 0 ? "indigo" : (letterAt(initials.slice(0, 1)) + letterAt(initials.slice(1, 2)) * 2) % 3 == 1 ? "sky" : "violet"
+fn nameMark(word: string): string = (word.startsWith("ال") and word.length > 3 ? word.slice(2) : word).slice(0, 1)
+fn personInitials(name: string): string = name.trim().split(" ").filter(word => word != "").slice(0, 2).map(word => nameMark(word)).join("").toUpperCase()
+
+component PersonFace
+  props
+    name: string
+    size: number
+  view
+    if name.trim() == ""
+      image glyph("person") class=IconControl color="ink.muted" aria-hidden=true
+    else
+      OrgMark(initials=personInitials(name), logo="", tone=personTone(personInitials(name)), size=size)
 
 component OrgMark
   props
@@ -1506,8 +1520,7 @@ component OrganizationPicker
             text t("Choose an organization") role="heading" aria-level=1 font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text (accountEmail != "" ? accountEmail : accountName != "" ? accountName : t("Choose an organization for this tab.")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         else
-          row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.well" aria-hidden=true
-            image glyph("person") class=IconAction color="ink.muted"
+          PersonFace(name=accountName, size=32)
           column flex=1 min-width=0 gap=1
             text (accountName != "" ? accountName : t("Account")) font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if accountEmail != ""

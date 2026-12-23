@@ -195,7 +195,17 @@ const followed = (model: MemberModel, object: GeneratedObject) => object.type !=
 
 function doneBy(object: GeneratedObject, row: CellRow): Pick<WorkItem, "initials" | "icon"> {
   const id = object.fields.some(field => field.key === "actor_id" && field.person) ? row.values.actor_id : "", name = typeof id === "string" && id ? personName(id, row.values) : ""
-  return name && name !== pendingName ? { icon: "", initials: recordInitials(name) } : { icon: "activity" }
+  return name && name !== pendingName ? { icon: "person", initials: recordInitials(name) } : { icon: "activity" }
+}
+
+const people = new Set(["employee", "person", "worker", "contact", "candidate", "applicant", "patient", "student", "driver", "technician", "volunteer"])
+const companies = new Set(["supplier", "vendor", "company", "organization", "organisation", "customer", "client", "manufacturer", "bank", "carrier"])
+
+function faceOf(object: GeneratedObject, row: CellRow, title: string): { icon: string; initials: string } | undefined {
+  const sort = object.fields.find(field => !field.marking && inner(field.type).kind === "enum" && ["person", "organization"].every(value => Object.hasOwn(field.values, value)))
+  const name = object.type.slice(object.type.lastIndexOf(".") + 1).split(/(?=[A-Z])|_/).at(-1)!.toLowerCase(), called = sort ? String(row.values[sort.key]) : name
+  const icon = people.has(called) ? "person" : companies.has(called) ? "company" : "", initials = icon && title !== row.id && !coded(title) ? recordInitials(title) : ""
+  return initials ? { icon, initials } : undefined
 }
 
 const retold = (object: GeneratedObject) => object.type === object.domain + ".StepEvent" &&
@@ -405,10 +415,10 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     if (row.revealable?.includes(field.key)) return field.revealable ? { ...base, text: "", kind: "protected", icon: "lock" } : null
     const link = linkOf(object, field.key), target = link && typed(link.target), page = link ? pageOf(model, link.target) : ""
     if (link && target && page && typeof raw === "string" && raw) {
-      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw
+      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw, face = there && faceOf(target, there, text)
       const copy = object.fields.find(other => other !== field && row.values[other.key] === text)
       if (copy) copies.set(copy.key, field)
-      return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
+      return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: face?.icon ?? iconOf(model, target) }
     }
     const text = placeText(object, model.actions, field, raw, row.values, locale)
     if (!text || coded(text)) return null
@@ -425,11 +435,12 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
-  return { icon: goodsOf(object, row) || iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
+  const face = faceOf(object, row, titleOf(object, row, locale))
+  return { icon: face?.icon ?? (goodsOf(object, row) || iconOf(model, object)), initials: face?.initials ?? "", kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || !settled ? steps : [],
     dates,
     lines: incoming.lines,
-    facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, explained: true, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
+    facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, explained: true, value: text, kind, ...kind === "person" ? { icon: "person" } : {}, initials: kind === "person" || ["person", "company"].includes(fact.icon) && kind === "record" ? recordInitials(text) : "",
       ...changeOf(trend?.field === key ? trend : null), late: key === object.detail.late?.done ? late : 0 }))].sort((a, b) => Number(b.notable || b.late > 0) - Number(a.notable || a.late > 0)).slice(0, detailLimits.facts),
     others: incoming.lines.count ? noLines : othersOf(model, object, row, own, held, today, locale),
     events: detailEvents(object.path && !object.path.starts.includes(state) && !events.some(event => event.to === state) ? [] : events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward }
@@ -1033,7 +1044,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, open: openLines(model, object, row, rowsOf, todayOf(context)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row) || iconOf(model, object), ...followed(model, object) ? doneBy(object, row) : {},
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row) || iconOf(model, object), ...faceOf(object, row, titleOf(object, row, context.locale)), ...followed(model, object) ? doneBy(object, row) : {},
     ...shared.dated ? { when: whenOf(shared.dated, object, row, offers, context) } : {},
     layers: (history = []) => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting, later.length ? localDate(later.sort()[0]!, context.locale) : ""), state, context, rowsOf, history),
     activity: object.type, stamps: stamped(model, object, row, todayOf(context), context.locale), ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,

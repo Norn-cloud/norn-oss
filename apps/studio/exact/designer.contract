@@ -1,9 +1,9 @@
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir, Dot from "./controls.contract"
 use PageHead from "./page-head.contract"
-use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, SpaceArtifacts, SpaceChats, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
+use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, SpaceArtifacts, SpaceChats, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs, PersonFace from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
-use PeoplePicker, PersonFace from "./people-picker.contract"
+use PeoplePicker from "./people-picker.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText, placedField, placeAsked from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
@@ -1290,7 +1290,7 @@ component RoleMembers
         text t("No one has this role yet.") font="type.row" color="ink.muted"
       for member in members key=member.id
         row align-items="center" gap="space.md" min-width=0 min-height="size.row" testId=("role-member-" + member.id)
-          PersonFace(name=member.label)
+          PersonFace(name=member.label, size=26)
           column flex=1 min-width=0
             text member.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
             if member.detail != ""

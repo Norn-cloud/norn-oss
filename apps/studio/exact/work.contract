@@ -1576,6 +1576,7 @@ component WorkOffers
 component RecordHeading
   props
     icon: string
+    initials: string
     says: string
     title: string
     reference: string
@@ -1586,7 +1587,7 @@ component RecordHeading
     explain: action
   view
     row gap="space.lg" align-items="flex-start" flex="1 1 24rem" min-width=0
-      ObjectMark(initials="", icon=icon, size="header")
+      ObjectMark(initials=initials, icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap="space.sm"
@@ -1684,7 +1685,7 @@ component WorkListLabel
     aside: string
   view
     row flex=1 min-width=0 gap=11 align-items="center"
-      ObjectMark(initials=(icon == "" ? initials : ""), icon=(icon == "" ? "document" : icon), size="row")
+      ObjectMark(initials=(icon == "" or icon == "person" or icon == "company" ? initials : ""), icon=(icon == "" ? "document" : icon), size="row")
       column flex=1 min-width=0 gap=2
         row gap="space.md" align-items="baseline" min-width=0
           text title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -2025,7 +2026,7 @@ component WorkRecord
                 row gap="space.lg" align-items="flex-start" min-width=0 flex-wrap="wrap" flex=1
                   match first(record.layers)
                     case some(l)
-                      RecordHeading(icon=l.icon, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
+                      RecordHeading(icon=l.icon, initials=l.initials, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
                     case none
                       WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                   row gap=9 align-items="center" flex-wrap="wrap" min-width=0

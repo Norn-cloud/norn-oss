@@ -1,20 +1,9 @@
 use glyph, IconControl, IconSmall, PillAction from "./controls.contract"
-use OrgMark, RailView from "./registry.contract"
+use PersonFace, RailView from "./registry.contract"
 use StudioChoice, StudioInput, StudioText, FieldProblem from "./intent.contract"
 
-fn nameMark(word: string): string = (word.startsWith("ال") and word.length > 3 ? word.slice(2) : word).slice(0, 1)
-fn personInitials(name: string): string = name.trim().split(" ").filter(word => word != "").slice(0, 2).map(word => nameMark(word)).join("").toUpperCase()
 fn personNote(people: StudioChoice[], person: StudioChoice): string = people.filter(p => p.label == person.label).length > 1 ? person.id : ""
 fn personCalled(people: StudioChoice[], person: StudioChoice): string = `${person.label} ${personNote(people, person)}`.trim()
-
-component PersonFace
-  props
-    name: string
-  view
-    if name.trim() == ""
-      image glyph("person") class=IconControl color="ink.muted" aria-hidden=true
-    else
-      OrgMark(initials=personInitials(name), logo="", tone="neutral", size=26)
 
 component PeoplePicker
   props
@@ -90,7 +79,7 @@ component PeoplePicker
         row gap="space.sm" flex-wrap="wrap" min-width=0 role="group" aria-label=field.label testId=`${tid}-chosen`
           for person in chosen key=person.id
             button class=PillAction press=drop(person.id) disabled=busy max-width="100%" gap="space.sm" aria-label=t("Remove {name}", name=personCalled(field.options, person)) testId=`${tid}-drop-${person.id}`
-              PersonFace(name=person.label)
+              PersonFace(name=person.label, size=26)
               text person.label min-width=0 text-align="start" overflow-wrap="anywhere"
               if personNote(field.options, person) != ""
                 text person.id font="type.meta" color="ink.muted" direction="ltr" min-width=0 overflow-wrap="anywhere"
@@ -106,7 +95,7 @@ component PeoplePicker
                 column id=`${tid}-options` role="listbox" tabindex=-1 aria-label=field.label aria-multiselectable=true
                   for person, place in shown key=person.id
                     button id=`${tid}-option-${place}` class=RailView role="option" tabindex=-1 retainFocus=true press=add(person.id) aria-selected=false background-color=(place == at ? "fill.hover" : "transparent") height="auto" padding="space.sm" box-sizing="border-box" testId=`${tid}-option-${person.id}`
-                      PersonFace(name=person.label)
+                      PersonFace(name=person.label, size=26)
                       text person.label flex=1 min-width=0 font="type.row" text-align="start" overflow-wrap="anywhere"
                       if personNote(field.options, person) != ""
                         text person.id font="type.meta" color="ink.muted" direction="ltr" max-width="45%" overflow-wrap="anywhere"
