@@ -528,7 +528,15 @@ pub fn reveal<E: SqlEngine>(
         if first.object_type != row.object_type {
             return Err(reveal_conflict());
         }
-        if !permitted(&first.markings) || !(ids.is_empty() || permitted(&ids)) {
+        let declared = host
+            .cell()?
+            .owner()
+            .model()
+            .effective_property_markings(&first.object_type)
+            .map_err(Refusal::host)?
+            .remove(&first.property)
+            .unwrap_or_default();
+        if !permitted(&first.markings) || !(declared.is_empty() || permitted(&declared)) {
             return Err(reveal_denied());
         }
         return repeat_reveal(host, &row, &receipt, first);
