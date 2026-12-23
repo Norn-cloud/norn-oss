@@ -26,6 +26,7 @@ use norn_ir::access::{
     AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
+use norn_ir::marking_wire::{EntityMarkings, Unreadable};
 use norn_ir::v2::core::{
     CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3, TallyFilter, TallyMeasure,
 };
@@ -35,6 +36,7 @@ use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
 use serde_json::Value;
 
+use crate::carried_markings::{CarriedMarkings, MarkingContracts};
 use crate::entity_scopes::ScopedViews;
 use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
 use crate::ifc::v2::lattice::LabelCatalog;
@@ -47,11 +49,31 @@ pub mod codes {
     pub const CORE_ADMIT: &str = "v2.core.admit";
     pub const MATCH_NON_EXHAUSTIVE: &str = "v2.match.non_exhaustive";
     pub const MATCH_OVERLAP: &str = "v2.match.overlap";
+    pub const DECISION_MARKED: &str = "v2.decision.marked";
+    pub const DEFINITION_UNREADABLE: &str = "v2.definition.unreadable";
     pub const IFC_FLOW: &str = "v2.ifc.flow";
+    pub const MARKED_PARTS: [&str; 3] = [DECISION_MARKED, DEFINITION_UNREADABLE, IFC_FLOW];
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
     pub const MC_DEADLOCK: &str = "v2.mc.deadlock";
+}
+
+pub(crate) enum Unfit {
+    Invalid(String),
+    Marked(String),
+}
+
+impl From<String> for Unfit {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
+impl From<&str> for Unfit {
+    fn from(reason: &str) -> Self {
+        Self::Invalid(reason.to_owned())
+    }
 }
 
 type Grants = BTreeMap<String, BTreeSet<String>>;
@@ -157,6 +179,7 @@ pub(crate) fn check_scoped(
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        world.unread_parts(&mut site);
         presentation::check(&mut site, ext);
         if ext.pointer("/object/invariants").is_some() {
             site.push(
@@ -245,6 +268,8 @@ struct World {
     catalog: LabelCatalog,
     every: LabelSet,
     objects: BTreeMap<String, Value>,
+    carried: BTreeMap<String, CarriedMarkings>,
+    unread: BTreeMap<String, Vec<Unreadable>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
     policies: BTreeMap<String, Grants>,
@@ -344,10 +369,31 @@ impl World {
         }
         let catalog = LabelCatalog::new(markings.values());
         let every = catalog.label(markings.keys()).unwrap_or_default();
+        let mut entities = Vec::new();
+        let mut unread = BTreeMap::new();
+        for (artifact, payload) in declared {
+            if artifact.kind() == norn_ir::ArtifactKind::Entity
+                && let Ok(entity) = serde_json::from_value::<EntityMarkings>(payload.clone())
+            {
+                if let Some(form) = entity.object_form()
+                    && !form.unreadable.is_empty()
+                {
+                    unread.insert(artifact.artifact_id.clone(), form.unreadable);
+                }
+                entities.push(entity);
+            }
+        }
+        let contracts = MarkingContracts::of_payloads(entities);
+        let carried = objects
+            .keys()
+            .map(|name| (name.clone(), contracts.carried_by(name)))
+            .collect();
         Self {
             catalog,
             every,
             objects,
+            carried,
+            unread,
             actions,
             governed,
             policies,
@@ -502,10 +548,14 @@ impl World {
             );
         }
         if let Some(raw) = action.get("decisionBasis")
-            && let Err(reason) = self.decision_basis(action, raw)
+            && let Err(unfit) = self.decision_basis(action, raw)
         {
+            let (code, reason) = match unfit {
+                Unfit::Invalid(reason) => (codes::CORE_ADMIT, reason),
+                Unfit::Marked(reason) => (codes::DECISION_MARKED, reason),
+            };
             site.push(
-                codes::CORE_ADMIT,
+                code,
                 &format!("{SLOT}/action/decisionBasis"),
                 format!("{action_id}: {reason}"),
             );
@@ -677,7 +727,7 @@ impl World {
         }
     }
 
-    fn decision_basis(&self, action: &Value, raw: &Value) -> Result<(), String> {
+    fn decision_basis(&self, action: &Value, raw: &Value) -> Result<(), Unfit> {
         use norn_ir::v2::decision::DecisionBasis;
         let basis = raw
             .as_str()
@@ -692,7 +742,7 @@ impl World {
             "quantityEffects",
         ]) {
             if action.get(name).is_some() {
-                return Err(format!("decision basis excludes {name}"));
+                return Err(format!("decision basis excludes {name}").into());
             }
         }
         let [write] = array(at(action, "/writes")) else {
@@ -740,30 +790,16 @@ impl World {
                 && name == "branch_id"
                 && kind == Some("option")
                 && at(prop, "/type/inner/kind").as_str() == Some("text");
-            if (kind != Some("text") && !optional_branch)
-                || !array(at(prop, "/markings")).is_empty()
-                || !array(at(obj, "/markings")).is_empty()
-            {
+            if kind != Some("text") && !optional_branch {
                 return Err(format!("authority needs unmarked text {ty}.{name}"));
             }
             Ok(())
         };
-        for ty in [subject.object_type.as_str(), mandate.object_type.as_str()] {
-            field(ty, "company_id")?;
-            if basis == DecisionBasis::BranchMandate {
-                field(ty, "branch_id")?;
-            }
+        let read = basis.deciding_fields(&contract, None);
+        for (ty, name) in &read {
+            field(ty.as_str(), name)?;
         }
-        for key in [
-            "principal_id",
-            "action_id",
-            "valid_from",
-            "valid_until",
-            "grant_state",
-        ] {
-            field(mandate.object_type.as_str(), key)?;
-        }
-        Ok(())
+        self.unmarked("authority", &read)
     }
 
     fn review(&self, action: &Value, raw: &Value) -> Result<(), String> {
@@ -794,25 +830,80 @@ impl World {
 
     fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, String> {
         let row = self.row(object_type)?;
-        let object = at(
-            self.objects.get(object_type).unwrap_or(&NULL),
-            "/properties",
-        );
-        let own = self.marked(at(member(object, property), "/markings"))?;
+        let own = self.marked(&self.property_markings(object_type, property))?;
         Ok(self.catalog.join(&row, &own))
     }
 
-    fn row(&self, object_type: &str) -> Result<LabelSet, String> {
-        let object = self
-            .objects
-            .get(object_type)
-            .ok_or_else(|| format!("whose object type {object_type} no v2 declaration declares"))?;
-        self.marked(at(object, "/markings"))
+    fn property_markings(&self, object_type: &str, property: &str) -> BTreeSet<MarkingId> {
+        let properties = at(
+            self.objects.get(object_type).unwrap_or(&NULL),
+            "/properties",
+        );
+        strings(at(member(properties, property), "/markings"))
+            .into_iter()
+            .map(MarkingId)
+            .chain(
+                self.carried
+                    .get(object_type)
+                    .into_iter()
+                    .flat_map(|carried| carried.property(property))
+                    .cloned(),
+            )
+            .collect()
     }
 
-    fn marked(&self, ids: &Value) -> Result<LabelSet, String> {
-        let ids: Vec<MarkingId> = strings(ids).into_iter().map(MarkingId).collect();
-        self.catalog.label(&ids).map_err(|unknown| {
+    fn row_markings(&self, object_type: &str) -> BTreeSet<MarkingId> {
+        strings(at(
+            self.objects.get(object_type).unwrap_or(&NULL),
+            "/markings",
+        ))
+        .into_iter()
+        .map(MarkingId)
+        .chain(
+            self.carried
+                .get(object_type)
+                .into_iter()
+                .flat_map(|carried| &carried.whole)
+                .cloned(),
+        )
+        .collect()
+    }
+
+    fn unread_parts(&self, site: &mut Site<'_>) {
+        for unread in self.unread.get(site.artifact).into_iter().flatten() {
+            site.push(
+                codes::DEFINITION_UNREADABLE,
+                &format!("{SLOT}/object{}", unread.place),
+                format!(
+                    "{}: the norn.v2 form of {} {}",
+                    unread.place, site.artifact, unread.reason
+                ),
+            );
+        }
+    }
+
+    fn unmarked(&self, reader: &str, read: &[(&ObjectTypeName, &str)]) -> Result<(), Unfit> {
+        for (ty, name) in read {
+            let ty = ty.as_str();
+            if !self.row_markings(ty).is_empty() || !self.property_markings(ty, name).is_empty() {
+                let needs = format!("{reader} needs unmarked values and {ty}.{name} is marked");
+                return Err(Unfit::Marked(needs));
+            }
+        }
+        Ok(())
+    }
+
+    fn row(&self, object_type: &str) -> Result<LabelSet, String> {
+        if !self.objects.contains_key(object_type) {
+            return Err(format!(
+                "whose object type {object_type} no v2 declaration declares"
+            ));
+        }
+        self.marked(&self.row_markings(object_type))
+    }
+
+    fn marked(&self, ids: &BTreeSet<MarkingId>) -> Result<LabelSet, String> {
+        self.catalog.label(ids).map_err(|unknown| {
             format!("whose marking {:?} the catalog does not declare", unknown.0)
         })
     }

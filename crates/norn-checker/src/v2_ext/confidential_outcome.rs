@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::MarkingId;
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use serde_json::Value;
 
 use super::flow_text::{blame, release};
-use super::{Program, SLOT, Sink, Site, World, array, at, codes};
+use super::{Program, SLOT, Sink, Site, World, array, at, codes, strings};
 
 #[derive(Default)]
 pub(super) struct ActionIfc {
@@ -127,7 +128,7 @@ pub(super) fn resolve(
         );
         return Err(());
     }
-    let label = match world.marked(raw) {
+    let label = match world.marked(&strings(raw).into_iter().map(MarkingId).collect()) {
         Ok(label) => label,
         Err(reason) => {
             site.push(

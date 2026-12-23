@@ -1,12 +1,18 @@
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::BUILT_IN_TARGET;
+use norn_checker::v2_ext::codes::MARKED_PARTS;
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
-use crate::cell_definitions::already_installed;
-use crate::refusal::Refusal;
+use crate::cell_definitions::{admit_installed, already_installed};
+use crate::refusal::{Refusal, RefusalDiagnostic};
 
-fn names_only_built_in_types(refusal: &Refusal) -> bool {
+const STILL_STARTS: &str =
+    ". The definitions already installed still work: start with their source, or without a source";
+
+const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what this names is hidden or refused until an admin or owner installs corrected definitions";
+
+fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
         .diagnostics
         .iter()
@@ -15,19 +21,45 @@ fn names_only_built_in_types(refusal: &Refusal) -> bool {
     errors.peek().is_some() && errors.all(|diagnostic| diagnostic.code == BUILT_IN_TARGET)
 }
 
+fn marked_parts(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| MARKED_PARTS.contains(&diagnostic.code.as_str()))
+        .map(|diagnostic| format!("{}{KEEPS_RUNNING}", diagnostic.message))
+        .collect()
+}
+
 impl<E: SqlEngine> CellRuntime<E> {
-    pub(super) fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
+    pub(super) fn apply_startup_pack(
+        mut self,
+        artifacts: &[Box<RawValue>],
+    ) -> Result<Self, Refusal> {
         if !artifacts.is_empty() {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
-            if let Err(refusal) = self.apply_definitions(&scope, Some(&owner), &body)
-                && !(names_only_built_in_types(&refusal) && already_installed(&self.host, &body)?)
-            {
-                return Err(refusal);
-            }
+            self.marked_parts = match self.apply_definitions(&scope, Some(&owner), &body) {
+                Ok(applied) => marked_parts(&applied.plan.diagnostics),
+                Err(mut refusal) => {
+                    if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
+                        marked_parts(&refusal.diagnostics)
+                    } else {
+                        if self.installed_set_starts() {
+                            refusal.explanation.push_str(STILL_STARTS);
+                        }
+                        return Err(refusal);
+                    }
+                }
+            };
         }
         Ok(self)
+    }
+
+    fn installed_set_starts(&self) -> bool {
+        match admit_installed(&self.host) {
+            Ok(installed) => installed,
+            Err(refusal) => may_keep_running(&refusal),
+        }
     }
 
     #[must_use]
@@ -37,19 +69,23 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn access_refusals(&self, unverified_callers: bool) -> Vec<String> {
-        self.policy.refusals(unverified_callers)
+        let mut refusals = self.policy.refusals(unverified_callers);
+        refusals.extend(self.marked_parts.iter().cloned());
+        refusals
     }
 }
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use super::{BUILT_IN_TARGET, CellRuntime};
+    use super::{BUILT_IN_TARGET, CellRuntime, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS};
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
-    use crate::runtime::LocalCellPacks;
+    use crate::principal::AttrValue;
+    use crate::runtime::{HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
+    use norn_checker::v2_ext::codes::DEFINITION_UNREADABLE;
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -126,10 +162,10 @@ mod tests {
         .map_err(|error| error.to_string())?;
         assert!(
             checked.receipt.admitted
-                || checked
-                    .diagnostics
-                    .iter()
-                    .all(|finding| finding.code == BUILT_IN_TARGET)
+                || checked.diagnostics.iter().all(|finding| MARKED_PARTS
+                    .into_iter()
+                    .chain([BUILT_IN_TARGET])
+                    .any(|code| finding.code.as_str() == code))
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;
@@ -340,6 +376,400 @@ mod tests {
             assert_eq!(read(), None);
         }
         Ok(())
+    }
+
+    const FLOWS: [(&str, &str, &str, &str); 4] = [
+        (
+            "depot.Crate.entity",
+            "/views/0/filter/program/body/lets/0/op/path/property",
+            "\"shown\"",
+            "/v1/views/depot.large",
+        ),
+        (
+            "depot.arm.action",
+            "/action/timers/0/at/property",
+            "\"opens\"",
+            "/v2/actions/depot.arm",
+        ),
+        (
+            "depot.copy.action",
+            "/action/writes/0/rule/program/body/lets/0/op/path/property",
+            "\"shown\"",
+            "/v2/actions/depot.copy",
+        ),
+        (
+            "depot.Mandate.entity",
+            "/object/properties/company_id/markings",
+            "[]",
+            "/v2/actions/depot.close",
+        ),
+    ];
+
+    const OPEN: [bool; 4] = [false; 4];
+    const OBJECT_FORM: &str = "/payload/extensions/norn.v2~11.0.0";
+
+    fn found<'a>(pack: &'a mut [Value], id: &str, place: &str) -> Test<&'a mut Value> {
+        pack.iter_mut()
+            .find(|artifact| artifact.get("artifactId") == Some(&json!(id)))
+            .and_then(|artifact| artifact.pointer_mut(place))
+            .ok_or_else(|| format!("{id} has no {place}").into())
+    }
+
+    fn without(place: &mut Value, member: &str) -> Test {
+        let fields = place.as_object_mut().ok_or("not an object")?;
+        fields.remove(member).ok_or("no such member")?;
+        Ok(())
+    }
+
+    fn depot(version: &str, marked: [bool; 4]) -> Test<Vec<Value>> {
+        let mut pack: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/marked_flows.json"))?;
+        for ((id, place, unmarked, _), marked) in FLOWS.into_iter().zip(marked) {
+            *found(&mut pack, id, "/version")? = json!(version);
+            if !marked {
+                *found(&mut pack, id, &format!("{OBJECT_FORM}{place}"))? =
+                    serde_json::from_str(unmarked)?;
+            }
+        }
+        Ok(pack)
+    }
+
+    fn undecided(mut pack: Vec<Value>, marked: [bool; 4]) -> Test<Vec<Value>> {
+        let [.., decision] = marked;
+        if decision {
+            *found(
+                &mut pack,
+                "depot.Mandate.entity",
+                &format!("{OBJECT_FORM}/object/properties/company_id/markings"),
+            )? = json!(["depot.private"]);
+            *found(&mut pack, "depot.close.action", "/version")? = json!("1.0.3");
+            let action = found(
+                &mut pack,
+                "depot.close.action",
+                &format!("{OBJECT_FORM}/action"),
+            )?;
+            without(action, "decisionBasis")?;
+            without(action, "systemParams")?;
+        }
+        Ok(pack)
+    }
+
+    type Opened = Result<CellRuntime<norn_cell::engine::NativeEngine>, super::Refusal>;
+
+    fn opened(directory: &tempfile::TempDir, pack: &[Value]) -> Test<Opened> {
+        let app_artifacts = raw(pack)?;
+        let packs = LocalCellPacks {
+            app_artifacts: &app_artifacts,
+            ..LocalCellPacks::default()
+        };
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        let path = directory.path().join("cell.db");
+        Ok(CellRuntime::open_file(&path, scope, 1_000, &packs))
+    }
+
+    fn installed_by_an_older_engine(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
+        let runtime = said(opened(directory, &[])?)?;
+        let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+        said(runtime.host.install_definitions_with(
+            None,
+            stored_as_admitted(pack)?,
+            Some(version),
+            |_| Ok(()),
+            &[],
+        ))?;
+        Ok(())
+    }
+
+    fn person(role: &str) -> LocalActor {
+        let held = [
+            ("mandate_org", "org_demo"),
+            ("mandate_env", "dev"),
+            ("mandate_type", "depot.Mandate"),
+            ("mandate_id", "held"),
+            ("mandate_version", "1"),
+            ("mandate_action", "depot.close"),
+            ("company_id", "north"),
+        ];
+        let held = held
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), AttrValue::String(value.to_owned())))
+            .collect();
+        LocalActor::new(role, vec![role.to_owned(), "clerk".to_owned()])
+            .with_attributes(held)
+            .with_auth_method("password")
+            .attested()
+    }
+
+    fn asked(
+        runtime: &CellRuntime<norn_cell::engine::NativeEngine>,
+        role: &str,
+        path: &str,
+        body: &Value,
+    ) -> Test<(u16, Value)> {
+        let request = HttpRequest {
+            method: if body.is_null() { "GET" } else { "POST" }.to_owned(),
+            path: path.to_owned(),
+            query: "orgId=org_demo&environmentId=dev".to_owned(),
+            headers: BTreeMap::new(),
+            body: if body.is_null() {
+                String::new()
+            } else {
+                body.to_string()
+            },
+        };
+        let answer = runtime.dispatch(&request, Some(&person(role)));
+        Ok((answer.status, serde_json::from_str(&answer.body)?))
+    }
+
+    fn call(crate_id: &str, action: &str, input: &Value, key: &str) -> (String, Value) {
+        let ids = match action {
+            "close" => json!({"crate": crate_id, "mandate": "held"}),
+            "grant" => json!({"mandate": "held"}),
+            _ => json!({"crate": crate_id}),
+        };
+        (
+            format!("/v2/actions/depot.{action}"),
+            json!({"ids": ids, "input": input, "idempotencyKey": key}),
+        )
+    }
+
+    fn starts_and_refuses(marked: [bool; 4]) -> Test {
+        let any = marked.contains(&true);
+        let directory = tempfile::tempdir()?;
+        let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
+        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        let none = json!({});
+        let accepted = [
+            call("one", "issue", &issued, "issue"),
+            call("two", "issue", &issued, "second"),
+            call("two", "grant", &none, "grant"),
+            call("two", "copy", &none, "early"),
+            call("two", "close", &none, "early"),
+        ];
+        for (path, body) in &accepted {
+            let (status, told) = asked(&runtime, "clerk", path, body)?;
+            assert_eq!(status, 200, "{path} {told}");
+        }
+        drop(runtime);
+        let stored = depot("1.0.1", marked)?;
+        installed_by_an_older_engine(&directory, &stored)?;
+        assert_eq!(
+            said(opened(&directory, &[])?)?.access_refusals(false),
+            [""; 0]
+        );
+        let count = marked.iter().filter(|marked| **marked).count();
+        let mut with_another = stored.clone();
+        with_another.push(artifact(
+            "depot.Note.entity",
+            "entity",
+            "1.0.0",
+            &json!({"entityVersion": "2.0", "objectType": {
+                "name": "depot.Note", "properties": [{"id": "label", "type": {"kind": "text"}}],
+            }}),
+        ));
+        for startup in [&stored, &with_another] {
+            let told = said(opened(&directory, startup)?)?.access_refusals(false);
+            assert!(told.iter().all(|line| line.ends_with(KEEPS_RUNNING)));
+            assert_eq!(told.len(), count, "{told:?}");
+        }
+        let runtime = said(opened(&directory, &with_another)?)?;
+        for (path, body) in &accepted {
+            let (status, told) = asked(&runtime, "clerk", path, body)?;
+            assert_eq!(status, 200, "{path} {told}");
+        }
+        for ((_, _, _, path), marked) in FLOWS.into_iter().zip(marked) {
+            let served = if path.starts_with("/v1/") && !cfg!(feature = "datafusion") {
+                501
+            } else if marked {
+                403
+            } else {
+                200
+            };
+            let body = path
+                .strip_prefix("/v2/actions/depot.")
+                .map_or(Value::Null, |action| call("one", action, &none, "late").1);
+            for role in ["clerk", "auditor"] {
+                let mut body = body.clone();
+                if role == "auditor" && !marked {
+                    continue;
+                }
+                if role == "auditor" && !body.is_null() {
+                    body["idempotencyKey"] = json!("audit");
+                }
+                let (status, told) = asked(&runtime, role, path, &body)?;
+                if role == "auditor" && path.starts_with("/v1/") {
+                    assert_ne!(status, 500, "{path} {told}");
+                } else {
+                    assert_eq!(status, served, "{role} {path} {told}");
+                }
+            }
+        }
+        drop(runtime);
+        let changed = opened(&directory, &depot("1.0.2", marked)?)?;
+        assert_eq!(changed.is_err(), any);
+        if let Err(refusal) = changed {
+            assert!(refusal.explanation.contains(STILL_STARTS), "{refusal:?}");
+        }
+        let corrected = undecided(depot("1.0.3", OPEN)?, marked)?;
+        let corrected = said(opened(&directory, &corrected)?)?;
+        assert_eq!(corrected.access_refusals(false), [""; 0]);
+        Ok(())
+    }
+
+    #[derive(Debug, Clone)]
+    enum Stated {
+        ObjectType,
+        ObjectForm,
+        Unnamed,
+        Interface(Value),
+    }
+
+    fn stating(version: &str, stated: &Stated) -> Test<Vec<Value>> {
+        let mut pack = depot(version, OPEN)?;
+        let id = "depot.Crate.entity";
+        let property = found(&mut pack, id, "/payload/objectType/properties")?
+            .as_array_mut()
+            .and_then(|all| {
+                all.iter_mut()
+                    .find(|property| property.get("id") == Some(&json!("amount")))
+            })
+            .ok_or("no amount")?;
+        if !matches!(stated, Stated::ObjectType) {
+            without(property, "markings")?;
+        }
+        let object = found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?;
+        if matches!(stated, Stated::ObjectType | Stated::Interface(_)) {
+            let amount = object.pointer_mut("/properties/amount");
+            without(amount.ok_or("no amount")?, "markings")?;
+        }
+        if matches!(stated, Stated::Unnamed) {
+            without(object, "name")?;
+        }
+        if let Stated::Interface(named) = stated {
+            object["implements"] = named.clone();
+            without(found(&mut pack, id, "/payload/objectType")?, "implements")?;
+            found(&mut pack, "depot.Boxed.entity", "/payload/interface")?["properties"] = json!([
+                {"id": "amount", "type": {"kind": "integer"}, "markings": ["depot.private"]}
+            ]);
+        }
+        Ok(pack)
+    }
+
+    fn holds(value: &Value, wanted: i64) -> bool {
+        match value {
+            Value::Number(number) => number.as_i64() == Some(wanted),
+            Value::String(text) => *text == wanted.to_string(),
+            Value::Array(items) => items.iter().any(|item| holds(item, wanted)),
+            Value::Object(fields) => fields.values().any(|field| holds(field, wanted)),
+            Value::Null | Value::Bool(_) => false,
+        }
+    }
+
+    fn starts_and_hides(stated: &Stated, amount: i64) -> Test {
+        let unreadable = match stated {
+            Stated::ObjectType | Stated::ObjectForm => false,
+            Stated::Unnamed => true,
+            Stated::Interface(named) => *named != json!(["depot.Boxed"]),
+        };
+        let names_the_type = |refusal: &super::Refusal| {
+            refusal
+                .diagnostics
+                .iter()
+                .filter(|finding| finding.severity == "error")
+                .all(|finding| finding.code == DEFINITION_UNREADABLE)
+        };
+        let first = opened(&tempfile::tempdir()?, &stating("1.0.1", stated)?)?;
+        assert_eq!(first.is_err(), unreadable);
+        if let Err(refusal) = first {
+            assert!(names_the_type(&refusal), "{refusal:?}");
+            assert!(!refusal.explanation.contains(STILL_STARTS));
+        }
+        let directory = tempfile::tempdir()?;
+        drop(said(opened(&directory, &depot("1.0.0", OPEN)?)?)?);
+        let stored = stating("1.0.1", stated)?;
+        installed_by_an_older_engine(&directory, &stored)?;
+        for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
+            let runtime = said(opened(&directory, startup)?)?;
+            let told = runtime.access_refusals(false);
+            let named = usize::from(unreadable && !startup.is_empty());
+            assert_eq!(told.len(), named, "{told:?}");
+            let input = json!({"amount": amount, "due": "2030-01-02"});
+            let (path, body) = call(id, "issue", &input, id);
+            for _ in 0..2 {
+                let (status, told) = asked(&runtime, "clerk", &path, &body)?;
+                assert_eq!(status, 200, "{told}");
+                assert!(!holds(&told, amount), "{told}");
+            }
+            let path = format!("/v1/objects/depot.Crate/{id}");
+            for path in ["/v1/objects/depot.Crate", &path] {
+                let (status, told) = asked(&runtime, "clerk", path, &Value::Null)?;
+                assert_eq!(status, 200, "{told}");
+                assert!(!holds(&told, amount), "{told}");
+            }
+            for (role, revealed) in [("clerk", false), ("auditor", true)] {
+                let body = json!({
+                    "property": "amount", "purpose": "audit", "idempotencyKey": format!("{role}-{id}")
+                });
+                let (status, told) = asked(&runtime, role, &format!("{path}/reveal"), &body)?;
+                assert_eq!(status == 200, revealed, "{told}");
+                assert_eq!(holds(&told, amount), revealed, "{told}");
+            }
+        }
+        let changed = opened(&directory, &stating("1.0.2", stated)?)?;
+        assert_eq!(changed.is_err(), unreadable);
+        if let Err(refusal) = changed {
+            assert!(names_the_type(&refusal), "{refusal:?}");
+            assert!(refusal.explanation.contains(STILL_STARTS));
+        }
+        let mut dropped = stating("1.0.3", &Stated::ObjectForm)?;
+        let amount = format!("{OBJECT_FORM}/object/properties/amount");
+        without(
+            found(&mut dropped, "depot.Crate.entity", &amount)?,
+            "markings",
+        )?;
+        let refused = opened(&directory, &dropped)?
+            .err()
+            .ok_or("the marking was dropped")?;
+        assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
+        let corrected = said(opened(&directory, &depot("1.0.3", OPEN)?)?)?;
+        assert_eq!(corrected.access_refusals(false), [""; 0]);
+        Ok(())
+    }
+
+    #[hegel::test(crate::hegel_cases(16))]
+    fn an_installed_pack_starts_and_refuses_what_would_pass_on_a_marked_value(tc: hegel::TestCase) {
+        let marked = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
+        assert_eq!(
+            starts_and_refuses(marked).map_err(|error| error.to_string()),
+            Ok(())
+        );
+    }
+
+    #[hegel::test(crate::hegel_cases(12))]
+    fn an_installed_pack_starts_and_hides_a_marked_value_wherever_it_is_stated(
+        tc: hegel::TestCase,
+    ) {
+        let stated = tc.draw(hegel::generators::sampled_from(vec![
+            Stated::ObjectType,
+            Stated::ObjectForm,
+            Stated::Unnamed,
+            Stated::Interface(json!(["depot.Boxed"])),
+            Stated::Interface(json!("depot.Boxed")),
+            Stated::Interface(json!({"first": "depot.Boxed"})),
+            Stated::Interface(json!([["depot.Boxed"], 1])),
+        ]));
+        let amount = tc.draw(
+            hegel::generators::integers::<i64>()
+                .min_value(700)
+                .max_value(999),
+        );
+        assert_eq!(
+            starts_and_hides(&stated, amount).map_err(|error| error.to_string()),
+            Ok(())
+        );
     }
 
     #[test]

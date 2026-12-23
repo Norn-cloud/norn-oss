@@ -48,6 +48,8 @@ mod hosted_read;
 #[path = "support/query_support.rs"]
 mod query_support;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod carried_markings;
 mod catalog_counts;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]

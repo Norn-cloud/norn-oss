@@ -14,6 +14,13 @@ use crate::object_routes::{
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
+use norn_checker::carried_markings::CarriedMarkings;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_checker::carried_markings::MarkingContracts;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_ir::marking_wire::EntityMarkings;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use serde::Deserialize as _;
 use serde::Serialize;
 use serde_json::Value;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -135,8 +142,14 @@ fn parse_markings_field(value: Option<&Value>) -> Option<Vec<norn_ir::MarkingId>
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
-    let markings = parse_markings_field(obj.get("markings"));
+fn build_object_descriptor(obj: &Value, carried: &CarriedMarkings) -> ViewObjectDescriptor {
+    let with = |own: Option<&Value>, more: Vec<norn_ir::MarkingId>| {
+        parse_markings_field(own).map(|own| {
+            let all: BTreeSet<norn_ir::MarkingId> = own.into_iter().chain(more).collect();
+            all.into_iter().collect()
+        })
+    };
+    let markings = with(obj.get("markings"), carried.whole.iter().cloned().collect());
     let mut properties = BTreeMap::new();
     if let Some(map) = obj.get("properties").and_then(Value::as_object) {
         for (name, prop) in map {
@@ -147,7 +160,10 @@ fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
                 name.clone(),
                 ViewPropertyDescriptor {
                     ty,
-                    markings: parse_markings_field(prop.get("markings")),
+                    markings: with(
+                        prop.get("markings"),
+                        carried.property(name).cloned().collect(),
+                    ),
                 },
             );
         }
@@ -159,7 +175,7 @@ fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
 }
 
 #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
-const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
+const fn build_object_descriptor(_obj: &Value, _carried: &CarriedMarkings) -> ViewObjectDescriptor {
     ViewObjectDescriptor
 }
 
@@ -248,10 +264,24 @@ impl ViewIndex {
             .collect();
         let referenced: BTreeSet<&str> = views.values().map(|view| view.from.0.as_str()).collect();
         #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        let contracts = {
+            let entities = envelopes
+                .iter()
+                .filter(|envelope| envelope.get("kind").and_then(Value::as_str) == Some("entity"))
+                .filter_map(|envelope| envelope.get("payload"))
+                .map(EntityMarkings::deserialize)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Refusal::host)?;
+            MarkingContracts::of_payloads(entities)
+        };
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
         let objects: BTreeMap<String, ViewObjectDescriptor> = raw_objects
             .into_iter()
             .filter(|(name, _)| referenced.contains(name.as_str()))
-            .map(|(name, obj)| (name, build_object_descriptor(obj)))
+            .map(|(name, obj)| {
+                let carried = contracts.carried_by(&name);
+                (name, build_object_descriptor(obj, &carried))
+            })
             .collect();
         #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
         let objects: BTreeSet<String> = raw_objects

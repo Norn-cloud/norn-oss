@@ -5,6 +5,7 @@ pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
+pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;

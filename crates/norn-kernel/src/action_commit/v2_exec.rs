@@ -573,6 +573,7 @@ where
     {
         return Err(denied(String::new()));
     }
+    mandate::decides_on_unmarked(decl, policy, labels)?;
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl
         .writes

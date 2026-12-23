@@ -938,7 +938,10 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     pub(crate) fn admit_reconstructed_model(&mut self) -> Result<(), CellError> {
-        let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
+        let model = Model::from_snapshot(
+            &self.model.definitions_snapshot(),
+            self.model.stated_markings(),
+        )?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
@@ -978,7 +981,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .local_export_record(active.commit_seq)?
                 .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
-            store.model = Model::from_snapshot(&install.model)?;
+            let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
+            store.model = Model::from_snapshot(&install.model, &stated)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -1525,7 +1529,7 @@ impl<E: SqlEngine> HostStore<E> {
             layout: install.installed.layout.clone(),
         };
         self.install_definitions_inner(
-            Model::from_retained_snapshot(&install.model)?,
+            Model::from_retained_install(install)?,
             &input,
             (Some(install.installed.version.saturating_sub(1)), None),
             &record.batch.scope,

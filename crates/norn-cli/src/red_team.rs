@@ -212,11 +212,29 @@ fn access_warnings(
             "Serve people through --oidc-issuer or --jwks-url. In scenarios, set verified on the actor.",
         )
     });
+    let inherited: Vec<Value> =
+        match norn_api::kernel_set::project_inherited_markings(artifacts, base) {
+            Ok(found) => found
+                .into_iter()
+                .map(|message| {
+                    warning(
+                        "access.inherited_marking",
+                        message,
+                        "If that is right, state the marking on the type itself as well, in objectType and in its norn.v2 form. Otherwise give the role the right to reveal it.",
+                    )
+                })
+                .collect(),
+            Err(error) => vec![warning(
+                "access.not_checked",
+                format!("inherited markings were not checked: {error}"),
+                "Correct the definitions, then check again.",
+            )],
+        };
+    let unverified = unverified.into_iter().chain(inherited);
     let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
         Ok(found) => found,
         Err(error) => {
             return unverified
-                .into_iter()
                 .chain([warning(
                     "access.not_checked",
                     format!("grants, wide reads and linked reads were not checked: {error}"),
@@ -244,7 +262,7 @@ fn access_warnings(
                 "Copy the value onto the record itself, or keep the rule if its result may be known.",
             ),
         });
-    unverified.into_iter().chain(found).collect()
+    unverified.chain(found).collect()
 }
 
 fn run_advisory_analyses(

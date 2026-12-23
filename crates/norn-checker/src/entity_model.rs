@@ -7,6 +7,7 @@ use norn_ir::{
 };
 
 use crate::Diagnostic;
+use crate::carried_markings::{CarriedMarkings, MarkingContracts};
 use crate::entity_instance::{
     ComputedInputs, EffectiveKey, EffectiveLifecycle, EffectiveLink, EffectiveObjectType,
     EffectiveProperty, InvariantPresence, LinkPresence,
@@ -513,13 +514,14 @@ impl<'a, 'r> State<'a, 'r> {
     fn effective_objects(&mut self, check_interfaces: bool) -> EffectiveObjects {
         let mut out = BTreeMap::new();
         let definitions = self.model.object_types;
+        let contracts = self.marking_contracts();
         for (idx, def) in definitions.iter().enumerate() {
             if self
                 .types
                 .get(&def.name)
                 .is_some_and(|e| e.local == Some(idx))
             {
-                let (object, properties) = self.effective(def);
+                let (object, properties) = self.effective(def, &contracts);
                 if check_interfaces && !object.interfaces.is_empty() {
                     self.check_interface_properties(idx, &object, &properties);
                 }
@@ -529,7 +531,26 @@ impl<'a, 'r> State<'a, 'r> {
         out
     }
 
-    fn effective(&self, def: &'a ObjectTypeDef) -> (EffectiveObjectType, Properties<'a>) {
+    fn marking_contracts(&self) -> MarkingContracts {
+        let shared = |ty: &PropertyType| self.property_types.metadata(ty).1;
+        let mut contracts = MarkingContracts::default();
+        for entry in self.types.values() {
+            contracts.object_type(entry.def, shared);
+        }
+        for entry in self.interfaces.values() {
+            contracts.interface(entry.def, shared);
+        }
+        for extension in self.extensions.values().flatten() {
+            contracts.extension(extension, shared);
+        }
+        contracts
+    }
+
+    fn effective(
+        &self,
+        def: &'a ObjectTypeDef,
+        contracts: &MarkingContracts,
+    ) -> (EffectiveObjectType, Properties<'a>) {
         let lineage: Vec<&'a ObjectTypeName> = std::iter::once(&def.name)
             .chain(self.ancestors(&def.name))
             .collect();
@@ -550,22 +571,18 @@ impl<'a, 'r> State<'a, 'r> {
                 }
             }
         }
-        let mut object_markings: BTreeSet<MarkingId> = lineage_defs
-            .iter()
-            .flat_map(|o| o.markings.iter().cloned())
-            .collect();
+        let carried = contracts.carried_by(def.name.as_str());
         let mut iface_names = BTreeSet::new();
         let mut has_iface_invariants = false;
         for owner in &lineage_defs {
             for iface in &owner.implements {
                 iface_names.insert(iface.clone());
                 if let Some(entry) = self.interfaces.get(iface) {
-                    object_markings.extend(entry.def.markings.iter().cloned());
                     has_iface_invariants |= !entry.def.invariants.is_empty();
                 }
             }
         }
-        let (properties, referenced) = self.effective_properties(&props_by_id, &object_markings);
+        let (properties, referenced) = self.effective_properties(&props_by_id, &carried);
         let keys: Vec<EffectiveKey> = lineage_defs
             .iter()
             .flat_map(|o| o.identity.iter().map(|k| EffectiveKey::new(&o.name, k)))
@@ -604,7 +621,7 @@ impl<'a, 'r> State<'a, 'r> {
             name: def.name.clone(),
             lineage: lineage.into_iter().cloned().collect(),
             interfaces: iface_names.into_iter().collect(),
-            markings: object_markings.into_iter().collect(),
+            markings: carried.whole.into_iter().collect(),
             properties,
             owned_collections,
             keys,
@@ -620,7 +637,7 @@ impl<'a, 'r> State<'a, 'r> {
     fn effective_properties(
         &self,
         props_by_id: &Properties<'a>,
-        object_markings: &BTreeSet<MarkingId>,
+        carried: &CarriedMarkings,
     ) -> (Vec<EffectiveProperty>, BTreeSet<PropertyTypeName>) {
         let mut referenced = BTreeSet::new();
         let mut properties = Vec::new();
@@ -628,7 +645,13 @@ impl<'a, 'r> State<'a, 'r> {
             referenced.extend(self.property_types.metadata(&prop.property_type).0);
             let resolved = Resolved::new(prop, self.context.catalog, self.context.registry);
             let mut markings: BTreeSet<MarkingId> = resolved.markings.iter().cloned().collect();
-            markings.extend(object_markings.iter().cloned());
+            markings.extend(
+                carried
+                    .whole
+                    .iter()
+                    .chain(carried.property(prop.id.as_str()))
+                    .cloned(),
+            );
             let mut eff =
                 EffectiveProperty::from_resolved(&resolved, markings.into_iter().collect());
             if let Some(program) = &prop.computed {

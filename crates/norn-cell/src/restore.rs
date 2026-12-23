@@ -108,14 +108,10 @@ impl HostStore<NativeEngine> {
         let staging = tempfile::tempdir_in(parent)?;
         let file = tempfile::NamedTempFile::new_in(staging.path())?;
         let first = records.first().ok_or(RestoreError::EmptyExport)?;
-        let initial = first
-            .initial_model
-            .as_ref()
-            .or_else(|| first.definition_install.as_ref().map(|i| &i.model))
-            .ok_or(RestoreError::ModelDefinitionsMismatch)?;
+        let initial = retained_model(first).ok_or(RestoreError::ModelDefinitionsMismatch)??;
         let mut store = Self::from_retained_engine(
             NativeEngine::open(file.path(), options)?,
-            Model::from_retained_snapshot(initial)?,
+            initial,
             &expected_id,
         )?;
         store.require_cell_id(&expected_id)?;
@@ -368,19 +364,21 @@ fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord
 }
 
 fn latest_model(records: &[ExportRecord]) -> Result<Model, CellError> {
-    let snap = records
+    records
         .iter()
         .rev()
-        .find_map(|r| {
-            r.definition_install
-                .as_ref()
-                .map(|i| &i.model)
-                .or(r.initial_model.as_ref())
-        })
+        .find_map(retained_model)
         .ok_or_else(|| {
             CellError::HistoricalValueUnproven("the journal retains no model".to_owned())
-        })?;
-    Model::from_retained_snapshot(snap)
+        })?
+}
+
+fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
+    let installed = record.definition_install.as_ref();
+    installed.map(Model::from_retained_install).or_else(|| {
+        let initial = record.initial_model.as_ref();
+        initial.map(Model::from_initial_snapshot)
+    })
 }
 
 fn refuse_existing(path: &Path) -> Result<(), RestoreError> {

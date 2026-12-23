@@ -45,6 +45,7 @@ pub mod limit_profile;
 pub mod lineage;
 pub mod mapping;
 pub mod marking;
+pub mod marking_wire;
 pub mod members;
 pub mod metric;
 pub mod osi;

@@ -36,6 +36,14 @@ norn check --artifacts installed.json --org <ORG> --env <ENV>
 
 The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
 
+A type carries the markings of every type it extends, every interface it implements and their parents. A property also carries those of its shared property type. A marking counts wherever it is stated: in `objectType`, in the type's `norn.v2` form or in an extension. Reads, actions, views and the check before an install apply markings the same way.
+
+`access.inherited_marking` names each marking a type carries from elsewhere, the roles that read its records without the value, and the actions and views that use it. State the marking on the type as well, in both forms, if that is right. Give a role the right to reveal it if the role needs the value.
+
+Three findings refuse a new definition. `v2.ifc.flow` names an action or view that would copy a marked value to a place without the marking. `v2.decision.marked` names an action whose mandate or count reads a marked field; use an unmarked field. `v2.definition.unreadable` names a part of a `norn.v2` form that is not written as expected. If a cell already holds such a definition, it starts, names the part in its start log and accepts other changes. The part stays hidden or refused until an admin or owner installs a corrected definition. A change to that definition that keeps the fault is refused.
+
+Repeating an accepted action with the same key records nothing new. It returns the recorded result, with only the values the caller may see today. A caller who has lost the right to the action, or to a field that its `authority` reads, is refused.
+
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
 - An `abac` rule without a `resource` condition. State a condition or use `grants`.

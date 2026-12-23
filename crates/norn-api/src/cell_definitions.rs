@@ -302,6 +302,17 @@ pub(crate) fn already_installed<E: SqlEngine>(
     Ok(added.is_empty() && changed.is_empty())
 }
 
+pub(crate) fn admit_installed<E: SqlEngine>(host: &DevHost<E>) -> Result<bool, Refusal> {
+    let active = active_set(host)?;
+    let base = kernel_set::base_ids(active.admission_receipt.as_deref()).map_err(Refusal::host)?;
+    let mut own = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+    own.retain(|artifact| !base.contains(&artifact.artifact_id));
+    if own.is_empty() {
+        return Ok(false);
+    }
+    admit_submission(&active, &own).map(|_admitted| true)
+}
+
 fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,

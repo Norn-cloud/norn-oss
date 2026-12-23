@@ -2957,6 +2957,14 @@
       "message": "{$rule}: رفض قبول النواة برنامج v2: {$reason}",
       "review": "needs_review"
     },
+    "v2.decision.marked": {
+      "message": "{$action}: يعتمد قرار أو عدّ أو تحقق من الصلاحية على قيمة ذات علامة حماية: {$reason}",
+      "review": "needs_review"
+    },
+    "v2.definition.unreadable": {
+      "message": "{$type}: لا يمكن قراءة صيغة norn.v2 لهذا النوع كاملةً: {$reason}",
+      "review": "needs_review"
+    },
     "v2.ifc.flow": {
       "message": "{$rule}: تتدفق {$source} إلى {$sink} دون Norn.declassify معتمد ومدقق",
       "review": "needs_review"

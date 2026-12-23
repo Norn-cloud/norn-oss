@@ -15,6 +15,8 @@ decls! {
     "v2.bound.refuted", T3, Error, "{rule}: returns {result}, outside {lo}..={hi}, on {inputs}", "0.2.0";
     "v2.bound.unknown", T3, Error, "{rule}: bound {lo}..={hi} is not proved ({reason}); declare a narrower output or simplify the body", "0.2.0";
     "v2.core.admit", T3, Error, "{rule}: core admission refused the v2 program: {reason}", "0.2.0";
+    "v2.decision.marked", T3, Error, "{action}: a decision, count or authority check depends on a marked value: {reason}", "0.2.0";
+    "v2.definition.unreadable", T3, Error, "{type}: the norn.v2 form of this type cannot be read in full: {reason}", "0.2.0";
     "v2.ifc.flow", T3, Error, "{rule}: {source} flows into {sink} without an approved, audited Norn.declassify", "0.2.0";
     "v2.match.non_exhaustive", T3, Error, "{rule}: a Norn.match may find no arm ({uncovered}); add a final P.any() arm or cover every value", "0.2.0";
     "v2.match.overlap", T3, Error, "{rule}: arms {arms} of a unique Norn.match both match some value", "0.2.0";

@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
 use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
     effective_object_types,
 };
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, ObjectTypeDef, Property,
-    PropertyKind, PropertyTypeDef,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, MarkingId, ObjectTypeDef,
+    Property, PropertyKind, PropertyTypeDef,
 };
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, LinkTable, ObjectTable, PropertyColumn, SCOPE_COLUMN, SqliteDdlInput, TYPE_COLUMN,
@@ -342,6 +343,40 @@ pub(crate) struct ColumnRef<'a> {
     pub(crate) column: &'a PropertyColumn,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct StatedMarkings(Arc<BTreeMap<String, CarriedMarkings>>);
+
+impl StatedMarkings {
+    pub fn of_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
+        let contracts = MarkingContracts::of_artifacts(artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)?;
+        Ok(Self(Arc::new(contracts.carried_by_each())))
+    }
+
+    pub(crate) fn of_installed(
+        set: &crate::store::InstalledDefinitionSet,
+    ) -> Result<Self, CellError> {
+        Self::of_artifacts(&serde_json::from_str::<Vec<ArtifactEnvelope>>(
+            &set.canonical_set,
+        )?)
+    }
+
+    fn apply(&self, object: &mut EffectiveObjectType) {
+        fn union<'a>(held: &mut Vec<MarkingId>, more: impl Iterator<Item = &'a MarkingId>) {
+            let all: BTreeSet<MarkingId> = held.drain(..).chain(more.cloned()).collect();
+            held.extend(all);
+        }
+        let Some(carried) = self.0.get(object.name.as_str()) else {
+            return;
+        };
+        for property in &mut object.properties {
+            let own = carried.property(property.id.as_str());
+            union(&mut property.markings, carried.whole.iter().chain(own));
+        }
+        union(&mut object.markings, carried.whole.iter());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Model {
     inner: Arc<ModelInner>,
@@ -362,6 +397,7 @@ struct ModelInner {
     definitions_hash: String,
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
+    stated_markings: StatedMarkings,
     definition_work: Arc<norn_kernel::DefinitionWork>,
     pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
     observations: crate::observation_quality::ObservationCache,
@@ -377,15 +413,22 @@ macro_rules! model_getters {
 
 impl Model {
     pub fn new(input: &SqliteDdlInput<'_>) -> Result<Self, CellError> {
-        Self::build(input, &[], &[], &[], &[], true)
+        Self::build(
+            input,
+            &[],
+            &[],
+            (&[], &[]),
+            &StatedMarkings::default(),
+            true,
+        )
     }
 
     fn build(
         input: &SqliteDdlInput<'_>,
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
-        law_artifacts: &[ArtifactEnvelope],
-        setting_artifacts: &[ArtifactEnvelope],
+        (law_artifacts, setting_artifacts): (&[ArtifactEnvelope], &[ArtifactEnvelope]),
+        stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
@@ -434,7 +477,10 @@ impl Model {
             tenant: None,
         };
         let (mut effective_objects, mut effective_links) = (BTreeMap::new(), BTreeMap::new());
-        for (obj, links) in effective_object_types(&entity_model, &entity_context)?.into_values() {
+        for (mut obj, links) in
+            effective_object_types(&entity_model, &entity_context)?.into_values()
+        {
+            stated_markings.apply(&mut obj);
             let name = obj.name.as_str().to_owned();
             effective_objects.insert(name.clone(), obj);
             effective_links.insert(name, links);
@@ -465,6 +511,7 @@ impl Model {
                 definitions_hash,
                 law_artifacts,
                 setting_artifacts,
+                stated_markings: stated_markings.clone(),
                 definition_work,
                 pack_dict: std::sync::OnceLock::new(),
                 observations: crate::observation_quality::ObservationCache::default(),
@@ -501,8 +548,8 @@ impl Model {
             },
             interfaces,
             binding_indexes,
-            &[],
-            &[],
+            (&[], &[]),
+            &StatedMarkings::default(),
             true,
         )
     }
@@ -546,6 +593,7 @@ impl Model {
         setting_artifacts -> &[ArtifactEnvelope] : setting_artifacts;
         ddl_hash -> &str : ddl_hash;
         model_hash -> &str : definitions_hash;
+        stated_markings -> &StatedMarkings : stated_markings;
         property_types -> &[PropertyTypeDef] : property_types;
     }
 
@@ -593,8 +641,8 @@ impl Model {
             },
             &self.inner.interfaces,
             &self.inner.binding_indexes,
-            artifacts,
-            artifacts,
+            (artifacts, artifacts),
+            &self.inner.stated_markings,
             true,
         )
     }
@@ -691,7 +739,7 @@ impl Model {
             .collect())
     }
 
-    pub(crate) fn definition_markings(
+    pub fn definition_markings(
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
@@ -807,6 +855,7 @@ impl Model {
 
     fn build_snapshot(
         s: &ModelDefinitionSnapshot,
+        stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
         Self::build(
@@ -816,20 +865,30 @@ impl Model {
             },
             &s.interfaces,
             &s.binding_indexes,
-            &s.law_artifacts,
-            &s.setting_artifacts,
+            (&s.law_artifacts, &s.setting_artifacts),
+            stated_markings,
             validate_identity,
         )
     }
 
-    pub fn from_snapshot(snapshot: &ModelDefinitionSnapshot) -> Result<Self, CellError> {
-        Self::build_snapshot(snapshot, true)
+    pub fn from_snapshot(
+        snapshot: &ModelDefinitionSnapshot,
+        stated_markings: &StatedMarkings,
+    ) -> Result<Self, CellError> {
+        Self::build_snapshot(snapshot, stated_markings, true)
     }
 
-    pub(crate) fn from_retained_snapshot(
+    pub(crate) fn from_initial_snapshot(
         snapshot: &ModelDefinitionSnapshot,
     ) -> Result<Self, CellError> {
-        Self::build_snapshot(snapshot, false)
+        Self::build_snapshot(snapshot, &StatedMarkings::default(), false)
+    }
+
+    pub(crate) fn from_retained_install(
+        install: &crate::store::DefinitionInstallRecord,
+    ) -> Result<Self, CellError> {
+        let stated = StatedMarkings::of_installed(&install.installed)?;
+        Self::build_snapshot(&install.model, &stated, false)
     }
 
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {

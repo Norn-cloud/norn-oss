@@ -206,7 +206,7 @@ impl ExportRecord {
                     .initial_model
                     .as_ref()
                     .ok_or_else(|| invalid("version-zero genesis lacks its typed initial model"))?;
-                let model = Model::from_retained_snapshot(snap)?;
+                let model = Model::from_initial_snapshot(snap)?;
                 if self.model_hash != model.model_hash()
                     || self.ddl_hash != model.ddl_hash()
                     || self.ddl_sql != model.ddl_sql()
@@ -222,7 +222,7 @@ impl ExportRecord {
             return Err(invalid("an install may not also supply an initial model"));
         }
         let inst = &install.installed;
-        let model = Model::from_retained_snapshot(&install.model)?;
+        let model = Model::from_retained_install(install)?;
         if inst.version != increment(head.definitions_version)?
             || body.definitions_version != inst.version
             || inst.commit_seq != body.commit_seq
