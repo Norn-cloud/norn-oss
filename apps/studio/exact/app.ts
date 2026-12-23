@@ -9,6 +9,7 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
+import { throughRelease } from "./release-wait.ts"
 import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -448,8 +449,14 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
-  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
-  if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
+  if (name === "workInbox" && typeof args[0] === "string") {
+    const pin = args[0], locale = typeof args[1] === "string" ? args[1] : "en"
+    return throughRelease(workSend, pin, send => loadInbox(send,adapters,pin,locale), groups => groups.some(group => !group.available))
+  }
+  if (name === "workQueue") {
+    const input = queueInput(...args as [string,string,string,unknown])
+    return throughRelease(workSend, input[1], send => shownQueue(send,adapters,...input), queue => !queue.available)
+  }
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
