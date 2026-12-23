@@ -336,6 +336,9 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const cutOff = (error: unknown) => error instanceof TypeError ||
+  error instanceof Error && error.name === "FetchError" && (!("kind" in error) || error.kind !== "Refused")
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
@@ -364,7 +367,7 @@ async function workGate(send: Send, expected: string) {
   } catch { return "changed" }
 }
 
-const draftLife = 12 * 60 * 60 * 1000
+const draftLife = 10 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
