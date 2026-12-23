@@ -476,7 +476,7 @@ component WorkProblem
     fixes: string
     busy: bool
     again: action
-  derive after = told ? "" : status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : fixes != "" ? t("Change {names}, then check again.", names=fixes) : actionNext(status)
+  derive after = told or (status == "offline" and message != "") ? "" : status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : fixes != "" ? t("Change {names}, then check again.", names=fixes) : actionNext(status)
   view
     if status == "expired"
       WorkSessionEnded(gate=status, kept=false, unsaved=false)
@@ -546,7 +546,7 @@ component WorkNotice
               if about != ""
                 text about font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-notice-about"
               if receipt != ""
-                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" testId="work-notice-details"
+                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" margin-inline=-8 testId="work-notice-details"
                   text (detailed ? t("Hide details") : t("Details")) font="type.meta" color="ink.primary"
                 if detailed
                   ReceiptLine(receipt=receipt, receiptTid="work-receipt", tid="work-notice")
@@ -1342,7 +1342,7 @@ component WorkBoard
   task remember when current(board) key=(holder + "|" + app.id)
     change(markSeen)
   action positionRecord
-    if compact and selected != ""
+    if compact and selected != "" and last != ""
       focus("work-back")
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
       focus("work-item-" + last)
@@ -2198,7 +2198,7 @@ component WorkRecord
       column class=WorkCanvas id="work-top"
         if compact
           row align-items="center" gap=10
-            button id="work-back" class=WorkLink press=back aria-label=(t("Back to") + " " + title) testId="back-to-list" min-height="segment.compact"
+            button id="work-back" class=WorkLink border-radius="radius.pill" press=back aria-label=(t("Back to") + " " + title) testId="back-to-list" min-height="segment.compact"
               image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
               text title overflow-wrap="anywhere"
             view flex=1

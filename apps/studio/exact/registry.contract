@@ -1130,7 +1130,7 @@ component SpaceStrip
       row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" flex-shrink=0 gap="space.xs" role=(panels != "" ? "tablist" : "group") aria-label=t("Spaces") testId=`spaces-${scope}`
         for item in spaces key=item.id
           button class=Favorite press=pick(item.id) role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${item.id}` : "") aria-selected=(panels != "" ? some(space == item.id) : none) aria-current=(panels != "" ? "" : space == item.id ? "true" : "false") testId=`space-${scope}-${item.id}` aria-label=item.label title=(narrow ? item.label : "")
-            flex=(narrow ? "0 0 auto" : "1 1 0") width=(narrow ? "100%" : "auto") min-height="segment.compact" padding="space.xs" gap="space.hair" background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
+            flex=(narrow ? "0 0 auto" : "1 1 auto") width=(narrow ? "100%" : "auto") min-height="segment.compact" padding="space.xs" gap="space.hair" background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
             SpaceFace(item=item, current=(space == item.id), named=!narrow)
 
 fn tileSlots(apps: Applet[], open: string, room: number): Applet[] = open == "" or apps.slice(0, room).filter(app => app.id == open).length > 0 ? apps.slice(0, room) : apps.slice(0, room - 1).concat(apps.filter(app => app.id == open))
