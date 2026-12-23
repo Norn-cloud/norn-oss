@@ -2,11 +2,12 @@ import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, vouches, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel, signedText } from "./record-model.ts"
-import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
+import { fieldError, formField, formInput, majorUnits, readValue, referenceField, workedOut, type IrType, type JsonValue } from "./work-form.ts"
+import { amountIn, readRows, rowLines, rowsTotal, rowType, shownColumns, shownLines, structured, type ItemView } from "./item-rows.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
-import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
-  businessDay, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
+import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
+  businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import { doneText } from "./work-done.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
@@ -488,7 +489,7 @@ export function currencyOptions(codes: readonly string[], rows: readonly CellRow
 
 const scalarText = (value: unknown) => typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : ""
 
-function choiceOptions(model: MemberModel, action: GeneratedAction, input: GeneratedInput, scope: OfferScope): WorkFieldOption[] | undefined {
+function choiceOptions(model: MemberModel, action: Pick<GeneratedAction, "input">, input: GeneratedInput, scope: OfferScope): WorkFieldOption[] | undefined {
   const { choice } = input
   if (inputKind(input) === "currency") return scope.currencies.length ? [...scope.currencies] : undefined
   const rows = choice && scope.rows.get(choice.type)
@@ -510,6 +511,81 @@ function usedBefore(object: GeneratedObject, input: GeneratedInput, scope: Offer
   const distinct = [...new Set(values)]
   return distinct.length > 1 && distinct.length * 2 <= values.length && distinct.length <= optionLimit
     ? distinct.sort((a, b) => a.localeCompare(b)).map(id => ({ id, label: id })) : undefined
+}
+
+const numbered = (model: MemberModel, binding: GeneratedBinding) => binding.mode === "produce" && !!model.objects.find(item => item.type === binding.objectType)?.numbered
+const sentIds = (model: MemberModel, action: GeneratedAction) => action.bindings.filter(binding => !numbered(model, binding)).map(binding => binding.name)
+
+const columnRank = (column: WorkColumn, chosen: boolean) => column.left ? 5 : chosen || /^(sku|item|product)/.test(column.key) ? 0 : { text: 1, enum: 1, bool: 1, date: 2, int: 3 }[column.kind as "text"] ?? 4
+
+function rowColumns(model: MemberModel, input: GeneratedInput, scope: OfferScope): WorkColumn[] {
+  const shape = rowType(input.type), object = model.objects.find(item => item.type === input.rows?.type)
+  return Object.entries(shape?.members ?? {}).filter(([key]) => !input.rows || !Object.hasOwn(input.rows.same, key)).map(([key, type]): WorkColumn => {
+    const field = object?.fields.find(item => item.key === key), worked = input.rows?.worked[key], choice = input.rows?.choices[key], kind = inner(type).kind
+    const base = { key, label: shape!.single ? input.label : field?.label ?? humanize(key), type, person: "" as const, values: field?.values ?? {}, from: null, supply: "" as const, entry: "", follow: null, money: null, choice: choice ? { ...choice, unique: true } : null }
+    const known = object && !choice ? usedBefore(object, base, scope) : undefined
+    const picked = kind === "enum" ? enumOf(type).map(id => ({ id, label: base.values[id] ?? humanize(id) }))
+      : choice ? choiceOptions(model, { input: [base] }, base, scope) : kind === "currency" ? [...scope.currencies] : known
+    return { key, label: base.label, kind: kind as WorkColumn["kind"], required: true, code: known ? "known" : "", type: JSON.stringify(type), money: !!field?.money, left: worked?.left ?? "", right: worked?.right ?? "",
+      options: (picked ?? []).map(({ id, label }) => ({ id, label })) }
+  }).sort((a, b) => columnRank(a, !!input.rows?.choices[a.key]) - columnRank(b, !!input.rows?.choices[b.key]))
+}
+
+const enumOf = (type: CoreType) => { const own = inner(type); return own.kind === "enum" ? own.values : [] }
+
+const tracedRows = 2000
+
+function priorCell(column: WorkColumn, value: unknown) {
+  const text = scalarText(value).replace(/[\t\n]+/g, " ")
+  return text && column.kind === "decimal" ? String(readValue(JSON.parse(column.type) as IrType, text, column.label)) : text
+}
+
+async function ownLines(object: GeneratedObject, row: CellRow, scope: OfferScope, commits: Commits, held: readonly CellRow[]): Promise<CellRow[] | undefined> {
+  const { input, total } = object.lines!, rows = input.rows!
+  let lines = held.filter(item => linkedIds(item, rows.link).includes(row.id))
+  if (!lines.length) {
+    if (!total || held.length > tracedRows) return undefined
+    const touching = async (type: string, items: readonly CellRow[], among: ReadonlySet<number>) => {
+      const at = await inLanes(items, async item => (await commits(type, item)).some(commit => among.has(commit)))
+      return items.filter((_, index) => at[index])
+    }
+    lines = await touching(rows.type, held, new Set(await commits(object.type, row)))
+    const stated = row.values[total.property]
+    if (stated === null) return undefined
+    if (stated === undefined || lines.some(item => !Object.hasOwn(item.values, rows.summed))) {
+      const others = (scope.rows.get(object.type) ?? []).filter(item => item.id !== row.id)
+      if (!lines.length || others.length > tracedRows) return undefined
+      if ((await touching(object.type, others, new Set((await inLanes(lines, item => commits(rows.type, item))).flat()))).length) return undefined
+    } else if (rowsTotal(lines.map(item => item.values) as JsonValue, rows.summed, total.type) !== rowsTotal([{ [rows.summed]: String(stated) }], rows.summed, total.type)) return undefined
+  }
+  return [...lines].sort((a, b) => Number(a.values.position ?? 0) - Number(b.values.position ?? 0))
+}
+
+async function itemView(model: MemberModel, object: GeneratedObject, row: CellRow, scope: OfferScope, commits: Commits, held: readonly CellRow[]): Promise<ItemView> {
+  const { input, total, shared } = object.lines!, columns = shared ? rowColumns(model, input, scope) : []
+  const field = total ? object.fields.find(item => item.key === total.property) : undefined, currency = field?.money && !field.money.via ? row.values[field.money.currency] : undefined
+  const empty = { label: model.objects.find(item => item.type === input.rows!.type)?.plural ?? input.label, columns: shownColumns(columns, input.rows!.summed), lines: [], total: "", totalLabel: field?.label ?? "", changed: false }
+  if (!shared) return { ...empty, state: "unshared" }
+  const lines = await ownLines(object, row, scope, commits, held)
+  if (!lines) return { ...empty, state: "failed" }
+  const unit = isCurrency(currency) ? currency : "", stated = field && row.values[field.key]
+  const open = !!stated && lines.every(item => Object.hasOwn(item.values, input.rows!.summed))
+  return { ...empty, state: "ready", lines: shownLines(columns, lines, unit), total: open ? amountIn(String(stated), unit) : "" }
+}
+
+async function rowsBefore(columns: readonly WorkColumn[], object: GeneratedObject, row: CellRow, scope: OfferScope, commits: Commits) {
+  const lines = await ownLines(object, row, scope, commits, scope.rows.get(object.lines!.input.rows!.type) ?? [])
+  if (!lines) return undefined
+  const entered = columns.filter(column => !column.left)
+  if (lines.some(item => entered.some(column => !Object.hasOwn(item.values, column.key)))) return undefined
+  return lines.map(item => entered.map(column => priorCell(column, item.values[column.key])).join("\t")).join("\n")
+}
+
+async function inLanes<T, R>(items: readonly T[], run: (item: T) => Promise<R>) {
+  const done: R[] = []
+  let next = 0
+  await Promise.all(Array.from({ length: 8 }, async () => { for (let at = next++; at < items.length; at = next++) done[at] = await run(items[at]!) }))
+  return done
 }
 
 function inputRank(action: GeneratedAction, input: GeneratedInput) {
@@ -555,7 +631,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const code = input.money.input ? answers[input.money.input]?.trim().toUpperCase() : held(input.money.binding, answers)?.[input.money.property]
     return isCurrency(code) && (!scope.currencies.length || scope.currencies.some(option => option.id === code)) ? code : undefined
   }
-  const fields: WorkFormField[] = []
+  const fields: WorkFormField[] = [], listed = action.input.filter(input => input.rows)
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
   const fitting = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }) && owned(action, binding.name, option.values, scope.context.actor))
@@ -585,6 +661,12 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     startsOf(model, binding.objectType, action.id, scope.context.roles).map(start => ({ key: refKey(binding.name), ...start })))
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
+    if (rowType(input.type)) {
+      const columns = rowColumns(model, input, scope), total = action.input.find(other => other.supply === "total" && other.key === input.rows?.total), fixed = total && fixedCurrency(total)
+      fields.push({ key: input.key, label: input.label, kind: "rows", required: input.type.kind !== "option", value: "", columns, ...row ? { code: "replaces" } : {}, most: rowType(input.type)!.most,
+        ...total ? { summed: input.rows!.summed, detail: total.label } : {}, ...isCurrency(fixed) ? { unit: fixed } : total?.money ? { unitFrom: total.money.input || refKey(total.money.binding) } : {} })
+      continue
+    }
     const prior = row && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&
       JSON.stringify(inner(f.type)) === JSON.stringify(inner(input.type))) ? row.values[input.key] : undefined
     const required = input.type.kind !== "option", kept = scalarText(prior)
@@ -634,6 +716,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       const binding = action.bindings.find(item => item.name === input.money!.binding)
       if (from || (binding && binding !== own)) throw fieldError("choose", from?.label ?? labelOf(binding!))
     }
+    if (rowType(input.type)) return { key: input.key, type: input.type, label: input.label, read: (raw: string, label: string) => {
+      const fixed = Object.fromEntries(Object.entries(input.rows?.same ?? {}).map(([key, tie]) => {
+        const value = scalarText("input" in tie ? answers[tie.input] : held(tie.binding, answers)?.[tie.property]).trim()
+        if (!value) throw fieldError("choose", "input" in tie ? action.input.find(other => other.key === tie.input)?.label ?? humanize(tie.input) : labelOf(action.bindings.find(item => item.name === tie.binding)!))
+        return [key, value]
+      }))
+      return readRows(rowColumns(model, input, scope), raw, label, rowType(input.type)!.most, fixed, rowType(input.type)!.single)
+    } }
     return { key: input.key, type: input.type, label: input.label, ...members ? { options: members } : {}, ...currency && inputKind(input) === "int" ? { currency } : {} }
   }), answers)
   const entered = action.input.filter(input => !auto.includes(input))
@@ -658,6 +748,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (item.supply === "exact") {
         if (blank(base) || typeof base === "object") throw fieldError("choose", labelOf(action.bindings.find(b => b.name === item.follow!.binding)!))
         put(item.key, base)
+      } else if (item.supply === "total") {
+        const from = action.input.find(other => other.rows?.total === item.key)!
+        put(item.key, workedOut(() => readValue(type, String(rowsTotal(input[from.key] as JsonValue, from.rows!.summed, item.type)), item.label)))
       } else if (item.supply === "entry") put(item.key, item.entry)
       else if (item.supply === "now") put(item.key, scope.context.clock?.asOf ?? new Date().toISOString())
       else if (item.supply === "version") put(item.key, Math.max(typeof base === "number" ? base + (item.follow!.above ? 1 : 0) : 0, type.kind === "int" ? Number(type.lo ?? 1) : 1))
@@ -679,6 +772,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const shownValue = (input: GeneratedInput, answers: Readonly<Record<string, string>>, value: unknown) => {
     const kind = inputKind(input)
     if (blank(value)) return ""
+    if (rowType(input.type)) {
+      const total = action.input.find(other => other.key === input.rows?.total)
+      return rowLines(rowColumns(model, input, scope), answers[input.key] ?? "", total && currencyFor(total, answers) || "")
+    }
     if (input.money && auto.includes(input) && typeof value === "number" && currencyFor(input, answers)) return money(value, currencyFor(input, answers)!)
     if (input.money) return shownMoney(input, answers)
     return kind === "date" ? localDate(String(value), scope.context.locale) : kind === "instant" ? localInstant(String(value), scope.context.locale) : kind === "int" || kind === "decimal" ? formatNumber(String(value)) : input.supply === "entry" ? input.values[String(value)] ?? humanize(String(value)) : ""
@@ -745,6 +842,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     return { changes: found, calculated }
   }
+  const lines = row && !listed.length ? object.lines : undefined
+  const itemised = !!lines && auto.some(input => input.supply === "exact" && input.follow?.binding === own?.name && lines.markers.includes(input.follow!.property))
+  const machine = (input: GeneratedInput) => ["version", "digest"].includes(input.supply) || input.supply === "exact" &&
+    !!model.objects.find(item => item.type === declared.bindings.find(binding => binding.name === input.follow!.binding)?.objectType)?.counters.includes(input.follow!.property)
   const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
   const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
   const writes = (made ?? own)?.name
@@ -767,21 +868,26 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
+    ...!row && action.bindings.some(binding => numbered(model, binding)) ? { numbered: true } : {},
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
     ...landing ? { lands: landing } : {}, told,
     ...adds.length ? { adds } : {},
-    ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
+    ...itemised ? { items: { type: lines!.input.rows!.type, view: (commits, rows) => itemView(model, object, row!, scope, commits, rows ?? scope.rows.get(lines!.input.rows!.type) ?? []) } } : {},
+    ...row && listed.length ? { recall: async (commits: Commits) => Object.fromEntries(await Promise.all(listed.map(async input =>
+      [input.key, object.lines?.input.rows!.type === input.rows!.type ? await rowsBefore(rowColumns(model, input, scope), object, row, scope, commits) : undefined]))) } : {},
+    ...auto.length ? { supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
       const show = (item: GeneratedInput) => signedText(shownValue(item, answers, input[item.key]), scope.context.locale ?? "en")
       return { checked: entered.flatMap(item => show(item) ? [{ key: item.key, value: show(item) }] : []),
-        filled: auto.map(item => ({ key: item.key, label: item.label, shown: show(item) || answers[item.key]!, value: answers[item.key]!, stated: item.supply === "entry" })) }
+        filled: auto.map(item => ({ key: item.key, label: item.label, shown: show(item) || answers[item.key]!, value: answers[item.key]!, stated: item.supply === "entry", silent: machine(item) })) }
     },
     commandFields: async (answers, attempt) => {
       checkRefs(answers)
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
       const ids: Record<string, string> = {}
       for (const binding of action.bindings) {
+        if (numbered(model, binding)) continue
         if (binding === own) { ids[binding.name] = row!.id; continue }
         if (binding.mode !== "produce") { ids[binding.name] = answers[refKey(binding.name)]!; continue }
         const target = model.objects.find(item => item.type === binding.objectType)
@@ -938,7 +1044,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   }
 }
 
-const typedRows = (action: GeneratedAction) => action.input.some(({ type }) => type.kind === "list" && inner(type.elem).kind === "record")
+const untypable = (action: GeneratedAction) => action.input.some(({ type, rows }) => structured(type) && !(rows ? rowType(type) : rowType(type)?.single))
 
 export function generatedAdapter(model: MemberModel, object: GeneratedObject): WorkAdapter & { bind: (command: Command, scope: WorkScope) => WorkBinding } {
   const points = entryPoints(model).filter(point => point.object === object.type)
@@ -947,13 +1053,14 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const used = [...recordActions, ...listActions]
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
     .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
-  const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => input.choice ? [input.choice.type] : [])),
+  const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => [...input.choice ? [input.choice.type] : [], ...input.rows ? [input.rows.type, ...Object.values(input.rows.choices).map(({ type }) => type)] : []])),
+    ...object.lines?.shared && recordActions.length ? [object.lines.input.rows!.type, ...Object.values(object.lines.input.rows!.choices).map(({ type }) => type)] : [],
     ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : [])])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
     const generated = used.find(item => item.id === action)
     if (!generated) throw Error("Unknown action or target")
     return { action, scope, after: scope === "record" ? "record" : "queue", roles: generated.roles,
-      ids: generated.bindings.map(binding => binding.name), inputs: [] }
+      ids: sentIds(model, generated), inputs: [] }
   }
   return {
     id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
@@ -996,7 +1103,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const people: People = {}
       for (const [id, found] of await members) if (found) people[id] = found
       const veiled = rows.some(row => unnamed(object, row.id))
-      const items = rows.map(row => item(model, object, row, recordActions.filter(action => !typedRows(action)), lookup, context, people, { ...shared, own: rows, veiled }))
+      const items = rows.map(row => item(model, object, row, recordActions.filter(action => !untypable(action)), lookup, context, people, { ...shared, own: rows, veiled }))
       const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
@@ -1004,7 +1111,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
-      const offers = listActions.filter(action => !typedRows(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
+      const offers = listActions.filter(action => !untypable(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
       const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
       const shown = new Map(items.map(entry => [entry.id, entry]))
       const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
@@ -1106,7 +1213,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
 function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAdapter>, type: string): WorkBinding[] {
   const points = entryPoints(model)
   return adapter.actions.map(action => adapter.bind({ action, input: {},
-    ids: Object.fromEntries(model.actions.find(item => item.id === action)!.bindings.map(binding => [binding.name, "x"])) },
+    ids: Object.fromEntries(sentIds(model, model.actions.find(item => item.id === action)!).map(name => [name, "x"])) },
     points.find(point => point.action === action && point.object === type)!.scope === "record" ? "record" : "setup"))
 }
 
