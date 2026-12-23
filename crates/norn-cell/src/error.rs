@@ -116,35 +116,23 @@ impl CellError {
         ) {
             return Self::UniqueConflict;
         }
-        let keyed = self
-            .refused_columns("UNIQUE")
-            .is_some_and(|columns| columns.starts_with("o:") && columns.contains(".p:"));
-        if keyed {
-            Self::UniqueConflict
-        } else {
-            self.table_rule_refused()
-        }
-    }
-
-    pub(crate) fn repeats_unique_rule(&self) -> bool {
-        #[cfg(feature = "native")]
-        if matches!(
-            self,
-            Self::Sqlite(rusqlite::Error::SqliteFailure(error, _))
-                if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-        ) {
-            return true;
-        }
-        self.refused_columns("UNIQUE")
-            .is_some_and(|columns| columns.starts_with("o:") || columns.starts_with("l:"))
+        self.table_rule_refused()
     }
 
     pub(crate) fn table_rule_refused(self) -> Self {
-        let field = self.refused_columns("NOT NULL").and_then(|column| {
-            let stored = column
+        let stored = matches!(&self, Self::Engine(_));
+        #[cfg(feature = "native")]
+        let stored = stored || matches!(&self, Self::Sqlite(_));
+        if !stored {
+            return self;
+        }
+        let said = self.to_string();
+        let refused = said.split_once("NOT NULL constraint failed: ");
+        let field = refused.and_then(|(_, column)| {
+            let field = column
                 .strip_prefix("o:")
                 .or_else(|| column.strip_prefix("l:"))?;
-            let (table, rest) = stored.split_once(".p:")?;
+            let (table, rest) = field.split_once(".p:")?;
             let end = rest
                 .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .unwrap_or(rest.len());
@@ -155,18 +143,6 @@ impl CellError {
             Some((owner, property)) => Self::TableRuleRefused { owner, property },
             None => self,
         }
-    }
-
-    fn refused_columns(&self, rule: &str) -> Option<String> {
-        let stored = matches!(self, Self::Engine(_));
-        #[cfg(feature = "native")]
-        let stored = stored || matches!(self, Self::Sqlite(_));
-        if !stored {
-            return None;
-        }
-        let said = self.to_string();
-        let (_, columns) = said.split_once(&format!("{rule} constraint failed: "))?;
-        Some(columns.to_owned())
     }
 
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {
