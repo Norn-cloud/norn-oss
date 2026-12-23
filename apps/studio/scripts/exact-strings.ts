@@ -2066,6 +2066,7 @@ export const messages = {
   "Choose": "اختر",
   "Shorten": "اختصر",
   "Enter": "أدخل",
+  "Keep": "اجعل",
   "as a number": "كرقم",
   "as a whole number": "كعدد صحيح",
   "with at most 1 decimal place": "بمنزلة عشرية واحدة على الأكثر",

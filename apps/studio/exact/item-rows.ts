@@ -1,5 +1,5 @@
 import { programOf, type Program } from "./generated-people.ts"
-import { FieldError, fieldError, mantissa, readValue, scaled, shortest, type FieldProblem, type IrType, type JsonValue } from "./work-form.ts"
+import { FieldError, fieldError, mantissa, readValue, scaled, shortest, workedOut, type FieldProblem, type IrType, type JsonValue } from "./work-form.ts"
 import { currencyDigits, isCurrency, money, type WorkColumn } from "./work-items.ts"
 
 type Dict = Record<string, unknown>
@@ -116,7 +116,7 @@ function readLines(columns: readonly WorkColumn[], value: string): ReadRow[] {
     for (const column of columns) if (column.left) {
       const left = row.values[column.left], right = row.values[column.right], type = types.get(column.key)!
       if (left === undefined || right === undefined || left === null || right === null) continue
-      attempt(column, () => readValue(type, product(String(left), scaleOf(types.get(column.left)!), String(right), scaleOf(types.get(column.right)!), scaleOf(type)), column.label))
+      attempt(column, () => workedOut(() => readValue(type, product(String(left), scaleOf(types.get(column.left)!), String(right), scaleOf(types.get(column.right)!), scaleOf(type)), column.label)))
     }
     return row
   })

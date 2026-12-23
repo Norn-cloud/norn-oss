@@ -2,7 +2,7 @@ import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel, signedText } from "./record-model.ts"
-import { fieldError, formField, formInput, majorUnits, readValue, referenceField, type IrType, type JsonValue } from "./work-form.ts"
+import { fieldError, formField, formInput, majorUnits, readValue, referenceField, workedOut, type IrType, type JsonValue } from "./work-form.ts"
 import { readRows, rowLines, rowsTotal, rowType, structured } from "./item-rows.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -684,7 +684,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
         put(item.key, base)
       } else if (item.supply === "total") {
         const from = action.input.find(other => other.rows?.total === item.key)!
-        put(item.key, rowsTotal(input[from.key] as JsonValue, from.rows!.summed, item.type))
+        put(item.key, workedOut(() => readValue(type, String(rowsTotal(input[from.key] as JsonValue, from.rows!.summed, item.type)), item.label)))
       } else if (item.supply === "entry") put(item.key, item.entry)
       else if (item.supply === "now") put(item.key, scope.context.clock?.asOf ?? new Date().toISOString())
       else if (item.supply === "version") put(item.key, Math.max(typeof base === "number" ? base + (item.follow!.above ? 1 : 0) : 0, type.kind === "int" ? Number(type.lo ?? 1) : 1))

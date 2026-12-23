@@ -24,9 +24,9 @@ export type FormSpec = { key: string; type: IrType; label?: string; options?: re
 
 export type FieldOptions = { label: string; value?: string; hint?: string; code?: string; unit?: string; choices?: WorkFieldOption[] }
 
-export type FieldProblem = { code: "enter" | "choose" | "shorten"; field: string; rule: string; low: string; high: string; row: string; cell: string }
+export type FieldProblem = { code: "enter" | "choose" | "shorten" | "keep"; field: string; rule: string; low: string; high: string; row: string; cell: string }
 
-const verbs = { enter: "Enter", choose: "Choose", shorten: "Shorten" } as const
+const verbs = { enter: "Enter", choose: "Choose", shorten: "Shorten", keep: "Keep" } as const
 const rules: Record<string, (low: string, high: string) => string> = {
   "": () => "",
   number: () => " as a number",
@@ -60,6 +60,11 @@ export class FieldError extends Error {
 
 export const fieldError = (code: FieldProblem["code"], field: string, rule = "", low = "", high = "") =>
   new FieldError({ code, field, rule, low, high, row: "", cell: "" })
+
+export function workedOut<T>(read: () => T): T {
+  try { return read() }
+  catch (error) { throw error instanceof FieldError ? new FieldError({ ...error.problem, code: "keep" }) : error }
+}
 
 const maxScale = 28
 const maxMantissa = 79228162514264337593543950335n
