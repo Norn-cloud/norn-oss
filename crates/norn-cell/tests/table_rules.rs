@@ -445,3 +445,104 @@ fn after_any_accepted_changes_the_tables_equal_ones_built_from_the_final_definit
         assert!(ended.is_ok(), "{ended:?}");
     });
 }
+
+fn key_tables(path: &Path) -> Outcome<BTreeMap<String, Vec<String>>> {
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    let mut tables = BTreeMap::<String, Vec<String>>::new();
+    for row in engine.query(
+        "SELECT tbl_name, sql FROM sqlite_schema WHERE tbl_name GLOB 'o:yard.*' AND sql IS NOT NULL ORDER BY type DESC",
+        &[],
+    )? {
+        if let [table, sql] = row.as_slice() {
+            tables.entry(text(table)).or_default().push(text(sql));
+        }
+    }
+    Ok(tables)
+}
+
+#[test]
+fn a_key_table_left_from_earlier_definitions_never_stands_for_a_rule_that_is_turned_on() {
+    assert_hegel(96, |tc| {
+        let run = || -> Outcome<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("yard.db");
+            let mut ruled = yard(&tc);
+            for at in [0, INHERITED] {
+                if let Some(field) = ruled.fields.get_mut(at) {
+                    *field = Some(Field {
+                        number: flag(&tc),
+                        required: true,
+                        default: false,
+                    });
+                }
+            }
+            ruled.child_key |= !ruled.parent_key;
+            let free = Yard {
+                parent_key: false,
+                child_key: false,
+                ..ruled.clone()
+            };
+            let mut life = Life::begin(&path, ruled.clone())?;
+            life.save(&tc)?;
+            let mut left = key_tables(&path)?;
+            life.publish(free.clone())?;
+            assert_eq!(life.yard, free);
+            for _ in 0..draw(&tc, 0_usize..4) {
+                life.save(&tc)?;
+            }
+            let Life {
+                store,
+                at,
+                version,
+                live,
+                ..
+            } = life;
+            drop(store);
+            let kept = key_tables(&path)?;
+            left.retain(|table, _| !kept.contains_key(table));
+            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            for sql in left.values().flatten() {
+                engine.execute_batch(sql)?;
+            }
+            drop(engine);
+            let store = HostStore::open(&path, free.definitions(at)?.0, StoreOptions::default())?;
+            let records = store.read().list_after(MAIN_WORLD, CHILD, None, 100)?;
+            let distinct = |over: &[&str]| {
+                records
+                    .iter()
+                    .map(|record| {
+                        over.iter()
+                            .map(|id| format!("{:?}", record.values.get(*id)))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == records.len()
+            };
+            let fits = (!ruled.parent_key || distinct(&["p0"]))
+                && (!ruled.child_key || distinct(&["p0", "c0"]));
+            let mut life = Life {
+                store,
+                yard: free,
+                at,
+                version,
+                live,
+            };
+            life.publish(ruled.clone())?;
+            assert_eq!(life.yard == ruled, fits, "{ruled:?}");
+            drop(life);
+            if fits {
+                let engine = NativeEngine::open(&path, StoreOptions::default())?;
+                for table in left.keys() {
+                    let held = engine.query(&format!("SELECT 1 FROM \"{table}\""), &[])?;
+                    assert_eq!(held.len(), records.len(), "{table}");
+                }
+                drop(engine);
+                assert_follows(&path, &ruled, true)?;
+            }
+            Ok(())
+        };
+        let ended = run();
+        assert!(ended.is_ok(), "{ended:?}");
+    });
+}

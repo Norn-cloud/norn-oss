@@ -475,6 +475,13 @@ pub(crate) fn follow_definitions<E: SqlEngine>(
     }
     let unknown = BTreeSet::new();
     for table in &declared {
+        if table.derived
+            && !known.contains_key(table.table)
+            && follower.stored.tables.remove(table.table).is_some()
+        {
+            let filled = table_has_rows(engine, table.table)?;
+            follower.drop_table(table.table, table.derived, filled)?;
+        }
         follower.follow(table, known.get(table.table).unwrap_or(&unknown))?;
     }
     Ok(())
@@ -486,12 +493,18 @@ pub(crate) fn refuse_repeats<E: SqlEngine>(
     candidate: &Model,
 ) -> Result<(), CellError> {
     let stored = stored_schema(engine)?;
+    let known: BTreeSet<_> = declared_tables(previous)
+        .into_iter()
+        .map(|table| table.table)
+        .collect();
     for table in declared_tables(candidate) {
+        let carried = !table.derived || known.contains(table.table);
         for unique in table.indexes.iter().filter(|index| is_unique(index)) {
-            let kept = stored
-                .indexes
-                .values()
-                .any(|index| index.table == table.table && index.sql == stored_form(unique));
+            let kept = carried
+                && stored
+                    .indexes
+                    .values()
+                    .any(|index| index.table == table.table && index.sql == stored_form(unique));
             if kept {
                 continue;
             }
