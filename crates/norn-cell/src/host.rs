@@ -1,5 +1,6 @@
 mod claim;
 mod helpers;
+mod read_memo;
 mod v2_commit;
 
 pub(crate) use helpers::{CommitAttachments, CommitOptions, CommitProofs};
@@ -63,6 +64,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     published: Vec<CommitReceipt>,
     attached: Vec<Value>,
     pub(crate) receipts: crate::function_receipt::ReceiptHost,
+    memo: read_memo::ReadMemo,
     events: PhantomData<fn() -> E>,
 }
 
@@ -94,6 +96,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             published: Vec::new(),
             attached: Vec::new(),
             receipts: crate::function_receipt::ReceiptHost::default(),
+            memo: read_memo::ReadMemo::default(),
             events: PhantomData,
         })
     }
@@ -134,6 +137,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             published: self.published,
             attached: self.attached,
             receipts: self.receipts,
+            memo: self.memo,
             events: PhantomData,
         }
     }
@@ -1080,12 +1084,14 @@ where
     type Error = CellError;
 
     fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
-        let r = self.store.read();
-        Ok(FactState {
-            version: version_of(&r, key)?,
-            values: r
-                .object(MAIN_WORLD, key.object_type.as_str(), &key.key)?
-                .map(|rec| rec.values),
+        self.memo.fact(&self.store.conn, key, || {
+            let r = self.store.read();
+            Ok(FactState {
+                version: version_of(&r, key)?,
+                values: r
+                    .object(MAIN_WORLD, key.object_type.as_str(), &key.key)?
+                    .map(|rec| rec.values),
+            })
         })
     }
     fn supports_reference_reads(&self) -> bool {
@@ -1248,7 +1254,11 @@ where
         version: FactVersion,
         properties: Option<&[&str]>,
     ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
-        crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
+        self.memo
+            .markings(&self.store.conn, key, version, properties, || {
+                crate::link_lineage::RecordedMarkings::load(&self.store.read(), key, version)
+            })
+            .map(Some)
     }
     fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)

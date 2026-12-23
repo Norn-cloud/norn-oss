@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::CellError;
 use crate::engine::{SqlEngine, params};
@@ -123,46 +123,47 @@ pub(crate) fn endpoint_markings<E: SqlEngine>(
     Ok(labels)
 }
 
-pub(crate) fn fact_property_markings<E: SqlEngine>(
-    reader: &HostReader<'_, E>,
-    key: &norn_kernel::FactKey,
-    version: norn_kernel::FactVersion,
-    properties: Option<&[&str]>,
-) -> Result<Option<BTreeSet<String>>, CellError> {
-    let unknown = || "norn.unknown-lineage".to_owned();
-    let Some(mut labels) = reader.fact_occurrence_markings(
-        crate::MAIN_WORLD,
-        key.object_type.as_str(),
-        &key.key,
-        Some(version.0),
-    )?
-    else {
-        return Ok(Some(BTreeSet::from([unknown()])));
-    };
-    let Some(snap) = reader.effective_markings(
-        crate::MAIN_WORLD,
-        key.object_type.as_str(),
-        &key.key,
-        Some(version.0),
-    )?
-    else {
-        labels.insert(unknown());
-        return Ok(Some(labels));
-    };
-    match properties {
-        Some(props) => {
-            for &prop in props.iter().filter(|p| !p.is_empty()) {
-                match snap.get(prop) {
-                    Some(m) => labels.extend(m.iter().cloned()),
-                    None => {
-                        labels.insert(unknown());
+type PropertyMarkings = BTreeMap<String, Vec<String>>;
+
+pub(crate) struct RecordedMarkings(Option<(PropertyMarkings, BTreeSet<String>)>);
+
+impl RecordedMarkings {
+    pub(crate) fn load<E: SqlEngine>(
+        reader: &HostReader<'_, E>,
+        key: &norn_kernel::FactKey,
+        version: norn_kernel::FactVersion,
+    ) -> Result<Self, CellError> {
+        reader
+            .effective_and_occurrence_markings(
+                crate::MAIN_WORLD,
+                key.object_type.as_str(),
+                &key.key,
+                Some(version.0),
+            )
+            .map(Self)
+    }
+
+    pub(crate) fn of(&self, properties: Option<&[&str]>) -> BTreeSet<String> {
+        let unknown = || "norn.unknown-lineage".to_owned();
+        let Some((snap, occurrence)) = &self.0 else {
+            return BTreeSet::from([unknown()]);
+        };
+        let mut labels = occurrence.clone();
+        match properties {
+            Some(props) => {
+                for &prop in props.iter().filter(|p| !p.is_empty()) {
+                    match snap.get(prop) {
+                        Some(m) => labels.extend(m.iter().cloned()),
+                        None => {
+                            labels.insert(unknown());
+                        }
                     }
                 }
             }
+            None => labels.extend(snap.values().flatten().cloned()),
         }
-        None => labels.extend(snap.values().flatten().cloned()),
+        labels
     }
-    Ok(Some(labels))
 }
 
 pub(crate) fn apply_created_occurrence_lineage<E: SqlEngine>(
