@@ -50,6 +50,10 @@ shape ScheduleAsk
 shape RosterAsk
   week: string
   source: string
+  day: string
+  shift: string
+  skill: string
+  count: string
   locale: string
 
 shape PlanningAsk
@@ -266,6 +270,7 @@ shape SchedulePlan
   paid: bool
   planable: bool
   canOpen: bool
+  canAdd: bool
   besideOpen: string
   besideWeek: string
 
@@ -294,6 +299,23 @@ shape RosterView
   total: number
   noRide: bool
   until: string
+  more: MorePlaces
+
+shape MorePlaces
+  days: RosterChoice[]
+  day: string
+  shifts: RosterChoice[]
+  shift: string
+  skills: RosterChoice[]
+  skill: string
+  counts: RosterChoice[]
+  count: string
+  now: number
+  after: number
+  all: number
+  most: number
+  noRide: bool
+  sent: bool
 
 shape PlanningView
   budget: BudgetView

@@ -6,7 +6,7 @@ const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)
 const Text = Schema.Union([Label, Schema.Record(Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/)), Label)])
 
 const steps = ["send", "publish", "giveBack"] as const
-const setups = ["openWeek"] as const
+const setups = ["openWeek", "addPlaces"] as const
 export type SetupStep = typeof setups[number]
 export type AssignStep = typeof steps[number] | SetupStep
 
@@ -30,6 +30,7 @@ const pins = { send: ["after", "before", "site", "week"], publish: ["after", "be
 const inputs = { send: ["cells", "earliest", "gap_reason", "gaps", "latest", "revision"], publish: ["revision"], giveBack: ["reason"] } as const
 const setupShapes = {
   openWeek: { bindings: { site: "pin", week: "produce" }, inputs: ["code", "ends", "monday", "number", "places", "rides", "starts"] },
+  addPlaces: { bindings: { week: "pin" }, inputs: ["ends", "places", "revision", "starts"] },
 } as const satisfies Record<SetupStep, { bindings: Partial<Record<"site" | "week", "pin" | "produce">>; inputs: readonly string[] }>
 
 function setupActions(spec: AssignSpec, actions: readonly GeneratedAction[]) {

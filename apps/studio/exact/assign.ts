@@ -26,7 +26,7 @@ const Book = Schema.Struct({
   people: Schema.Array(Schema.Struct({ id: Text, number: Whole, name: Text, nameAr: Text, contract: Whole, most: Whole, nights: Whole })),
   wishes: Schema.Array(Schema.Struct({ person: Whole, want: Schema.Boolean, weekday: Schema.NullOr(Whole), shift: Schema.NullOr(Whole), strength: Whole })),
   pay: Schema.Array(Schema.Struct({ id: Text, version: Whole, number: Whole })), currency: Text, seesPay: Schema.Boolean,
-  can: Schema.Array(Schema.Literals(["send", "publish", "giveBack", "openWeek"])), actor: Text, names: Schema.Record(Text, Text),
+  can: Schema.Array(Schema.Literals(["send", "publish", "giveBack", "openWeek", "addPlaces"])), actor: Text, names: Schema.Record(Text, Text),
 })
 type Book = typeof Book.Type
 export type Week = Book["weeks"][number]
@@ -56,7 +56,7 @@ export type SchedulePlan = {
   outcome: string; proved: boolean; phases: SchedulePhase[]; variables: number; integers: number; rows: number; entries: number; families: { rule: string; rows: number }[]; seconds: string; solves: number; engine: string; method: string; model: string
   conflict: ScheduleRule[]; irreducible: boolean; fixes: ScheduleFix[]; tradeoff: ChartData; problems: ScheduleRule[]
   crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; nowBroken: number; timedOut: boolean; nightMore: number; overMore: number; weekend: string
-  canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean; canOpen: boolean; besideOpen: string; besideWeek: string
+  canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean; canOpen: boolean; canAdd: boolean; besideOpen: string; besideWeek: string
 }
 export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule; attempt: string }
 export type Answered = Partial<ScheduleResult> & { status: string }
@@ -246,7 +246,7 @@ export const blankSchedule = (): SchedulePlan => ({ state: "missing", week: "", 
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
   tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, nowBroken: 0, timedOut: false, nightMore: 0, overMore: 0, weekend: "",
-  canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, sentByYou: false, seesPay: false, paid: false, planable: false, canOpen: false, besideOpen: "", besideWeek: "" })
+  canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, sentByYou: false, seesPay: false, paid: false, planable: false, canOpen: false, canAdd: false, besideOpen: "", besideWeek: "" })
 
 const percent = (gap: number) => gap === 0 ? "0%" : gap < 0.0001 ? "<0.01%" : (gap * 100).toFixed(2) + "%"
 const shiftTones = ["sky", "violet", "slate", "plum"] as const
@@ -315,7 +315,7 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
     problems: found.filter(item => item.rule !== "every_place_counted").map(item => sayBreak(item, p, say)), crew: book.people.map(person => ({ id: String(person.number), name: say.person(person.number), out: ask.out.includes(String(person.number)) })),
     most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest), noRide: late ? say.day(late.day) + ", " + say.shift(late.shift) : "", nightMore: book.site.nightMore, overMore: book.site.overtimeMore, weekend: new Intl.ListFormat(ask.locale).format([...book.site.weekend].sort().map(say.day)), noBase, nowBroken: breaks(problemOf(book, week, [], -1, null), p.base, open).filter(item => item.rule !== "every_place_counted").length, timedOut: result?.timedOut ?? false,
     canMake: edit && !late && !noBase, canEdit: edit, canSend: edit && !late && cells.length > 0 && (named !== undefined || at !== undefined || edited) && ask.out.length === 0, canPublish: can("publish") && waiting && !mine, canReturn: can("giveBack") && waiting,
-    sentByYou: waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable, canOpen: can("openWeek"), besideOpen: planable || week.stage === "published" ? "" : localShortDate(dateAfter(week.monday, before ? 7 : -7), ask.locale),
+    sentByYou: waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable, canOpen: can("openWeek"), canAdd: can("addPlaces") && week.stage === "open", besideOpen: planable || week.stage === "published" ? "" : localShortDate(dateAfter(week.monday, before ? 7 : -7), ask.locale),
     besideWeek: planable || week.stage === "published" || !can("openWeek") || book.site.calendar[beside] === undefined || beside > lastWeek * 7 ? "" : String(beside / 7),
   }
 }

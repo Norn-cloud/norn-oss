@@ -16,6 +16,9 @@ fn placeItems(sources: RosterChoice[]): PickItem[] = sources.map(s => PickItem(i
 fn weekRefusal(message: string): string = message == "taken" ? t("Somebody opened this week in the meantime. Choose another week.") : message == "calendar" ? t("This week isn’t in the site’s calendar. Choose another week.") : message == "none" ? t("Every week in the site’s calendar is already open.") : message
 fn lineLabel(l: RosterLine): string = t("{shift}, {skill}", shift=l.shift, skill=l.skill)
 
+fn weekAsk(week: string, source: string, lang: string): RosterAsk = RosterAsk(week=week, source=source, day="", shift="", skill="", count="", locale=lang)
+fn pickItems(items: RosterChoice[]): PickItem[] = items.map(c => PickItem(id=c.id, label=c.label, note=""))
+
 component RosterField
   props
     label: string
@@ -49,7 +52,7 @@ component OpenWeekPanel
   state message = ""
   state attempt = ""
   state held = ""
-  derive ask = RosterAsk(week=week, source=source, locale=writing.lang)
+  derive ask = weekAsk(week, source, writing.lang)
   resource answered = previewPlanning(facts, PlanningAsk(budget=[], schedule=[], roster=[ask])) as shape PlanningView else empty()
   derive form = answered.roster
   mutation opened as shape PlanningResult then settle
@@ -75,12 +78,12 @@ component OpenWeekPanel
   action confirm
     if ready and !busy and block != "week"
       clear()
-      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "", attempt)
+      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[weekAsk(form.week, form.source, writing.lang)]), "openWeek", "", attempt)
   action showHeld
     reveal(held)
   action again
     if outcome == "unknown" and attempt != ""
-      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "again", attempt)
+      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[weekAsk(form.week, form.source, writing.lang)]), "openWeek", "again", attempt)
     else
       clear()
       renew()
@@ -135,4 +138,105 @@ component OpenWeekPanel
           button class=PrimaryAction press=confirm disabled=(busy or block == "week") testId="roster-confirm"
             text (busy ? t("Opening the week…") : t("Open the week")) aria-live="polite"
         button class=PillAction press=close disabled=busy testId="roster-cancel"
+          text t("Cancel")
+
+component AddPlacesPanel
+  props
+    page: string
+    pin: string
+    facts: string
+    week: string
+    title: string
+    close: action
+    done: action
+    renew: action
+  resource writing = exactPage() as shape Writing
+  state day = ""
+  state shift = ""
+  state skill = ""
+  state count = "1"
+  state tried = false
+  state outcome = ""
+  state message = ""
+  state attempt = ""
+  derive ask = RosterAsk(week=week, source="", day=day, shift=shift, skill=skill, count=count, locale=writing.lang)
+  resource answered = previewPlanning(facts, PlanningAsk(budget=[], schedule=[], roster=[ask])) as shape PlanningView else empty()
+  derive form = answered.roster.more
+  mutation added as shape PlanningResult then settle
+  derive busy = pending(added)
+  derive ready = form.days.length > 0
+  derive whole = form.day != "" and form.shift != "" and form.skill != "" and form.count != ""
+  derive full = ready and form.counts.length == 0
+  action clear
+    outcome = ""
+    message = ""
+  action pickDay(id: string)
+    day = id
+    clear()
+  action pickShift(id: string)
+    shift = id
+    clear()
+  action pickSkill(id: string)
+    skill = id
+    clear()
+  action pickCount(id: string)
+    count = id
+    clear()
+  action confirm
+    if ready and !busy and !whole
+      tried = true
+      focus(form.day == "" ? "places-day-trigger" : form.shift == "" ? "places-shift-trigger" : form.skill == "" ? "places-skill-trigger" : "places-count-trigger")
+    else if ready and !busy
+      clear()
+      send added = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[ask]), "addPlaces", "", attempt)
+  action again
+    if outcome == "unknown" and attempt != ""
+      send added = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[ask]), "addPlaces", "again", attempt)
+    else
+      clear()
+      renew()
+  action settle
+    match added
+      case some(r)
+        if r.status == "confirmed" or r.status == "replayed"
+          done(r)
+        else
+          outcome = r.status
+          message = r.message
+          attempt = r.attempt
+      case none
+        outcome = "unknown"
+  view
+    column class=Panel gap="space.lg" role="group" aria-label=t("Add places") aria-busy=busy testId="roster-add-places"
+      column gap="space.xs" min-width=0
+        text t("Add places") font="type.stat" role="heading" aria-level=2
+        text t("Each place needs one person. They are added to the week of {week}.", week=title) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if failed(answered)
+        ActionRefusal(status="failed", reason=t("The schedule couldn’t be loaded."), code="", busy=false, again=again, tid="places-failed")
+      else if !ready
+        Skeleton(still=false, tid="places-loading")
+          SkeletonBlock(kind="field", width="100%")
+      else if full
+        text t("This week already has {count} places, the most a week can hold.", count=form.most) font="type.row" role="status" overflow-wrap="anywhere" testId="places-full"
+      else
+        row gap="space.lg" align-items="flex-start" flex-wrap="wrap" min-width=0
+          RosterField(label=t("Day"), problem=(tried and form.day == "" ? t("Choose a day.") : ""), tid="places-day")
+            OptionPicker(items=pickItems(form.days), selected=form.day, label=t("Day"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=(tried and form.day == "" ? "places-day-problem" : ""), pick=pickDay, tid="places-day")
+          RosterField(label=t("Shift"), problem=(tried and form.shift == "" ? t("Choose a shift.") : ""), tid="places-shift")
+            OptionPicker(items=pickItems(form.shifts), selected=form.shift, label=t("Shift"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=(tried and form.shift == "" ? "places-shift-problem" : ""), pick=pickShift, tid="places-shift")
+          RosterField(label=t("Skill"), problem=(tried and form.skill == "" ? t("Choose a skill.") : ""), tid="places-skill")
+            OptionPicker(items=pickItems(form.skills), selected=form.skill, label=t("Skill"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=(tried and form.skill == "" ? "places-skill-problem" : ""), pick=pickSkill, tid="places-skill")
+          RosterField(label=t("How many"), problem="", tid="places-count")
+            OptionPicker(items=pickItems(form.counts), selected=form.count, label=t("How many"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=pickCount, tid="places-count")
+        if whole
+          text t("Places for this shift and skill on this day: {now} now, {after} after.", now=form.now, after=form.after) font="type.row" role="status" overflow-wrap="anywhere" testId="places-change"
+        if whole and form.noRide
+          text t("This shift ends late and has no transport home yet. Arrange it before you send the week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="places-no-ride"
+      if outcome != ""
+        ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("This week changed while you had it open. Nothing was saved. Load it again to go on.") : message == "sent" ? t("This week was already sent for approval, so no places can be added.") : message), code="", busy=busy, again=again, tid="places-refused")
+      row gap="space.md" align-items="center" flex-wrap="wrap"
+        if ready and !full
+          button class=PrimaryAction press=confirm disabled=busy testId="places-confirm"
+            text (busy ? t("Adding places…") : form.count == "1" or form.count == "" ? t("Add 1 place") : t("Add {count} places", count=form.count)) aria-live="polite"
+        button class=PillAction press=close disabled=busy testId="places-cancel"
           text t("Cancel")

@@ -7,7 +7,7 @@ use PageGround, PageHead from "./page-head.contract"
 use Chart from "./chart.contract"
 use PlanCount, PlanBase from "./decide.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
-use OpenWeekPanel, planHead, planCell, planGrid, tableHeight from "./roster.contract"
+use AddPlacesPanel, OpenWeekPanel, planHead, planCell, planGrid, tableHeight from "./roster.contract"
 use Schedule, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
 
 fn scheduleMissing(reason: string): string = reason == "site" ? t("Add one site with its shifts first.") : reason == "people" ? t("Add the people who work here first.") : reason == "weeks" ? t("Open a week first.") : t("Some records are hidden from you, so a complete schedule can’t be shown.")
@@ -26,7 +26,7 @@ fn clashText(r: ScheduleRule): string = r.rule == "cover" ? t("{day}, {shift}, {
 fn fixTitle(f: ScheduleFix): string = f.kind == "changes" ? (f.amount == 1 ? t("Change 1 shift") : t("Change {count} shifts", count=f.amount)) : f.kind == "open" ? (f.amount == 1 ? t("Leave 1 place open") : t("Leave {count} places open", count=f.amount)) : f.kind == "hours" ? (f.amount == 1 ? t("Allow 1 hour over the weekly limit") : t("Allow {count} hours over the weekly limit", count=f.amount)) : f.kind == "nights" ? (f.amount == 1 ? t("Allow 1 more night") : t("Allow {count} more nights", count=f.amount)) : f.kind == "ask" ? (f.amount == 1 ? t("Ask 1 person to work when not available") : t("Fill {count} shifts with people who are not available", count=f.amount)) : f.amount == 1 ? t("Allow 1 shorter rest") : t("Allow {count} shorter rests", count=f.amount)
 fn fixWhere(f: ScheduleFix): string = f.where.slice(0, 12).map(r => f.kind == "open" ? `${r.day} ${r.shift}, ${r.skill}` : `${r.name}, ${r.day} ${r.shift}`).concat(f.where.length > 12 ? [t("{count} more", count=f.where.length - 12)] : []).join(" · ")
 fn solveProblem(status: string): string = status == "stale" ? t("The people, leave or week changed. Load the new facts and make the schedule again.") : status == "busy" ? t("Another schedule is being made. Try again in a moment.") : status == "unknown" ? t("No schedule was found in the time allowed, and none was ruled out. Nothing changed.") : status == "denied" ? t("You can view this schedule but not make one.") : t("The schedule couldn’t be made. Nothing changed.")
-fn stepDone(step: string): string = step == "openWeek" ? t("The week is open.") : step == "send" ? t("The week was sent for approval. Someone else must publish it.") : step == "publish" ? t("The week is published.") : t("The week was returned to the planner.")
+fn stepDone(step: string): string = step == "openWeek" ? t("The week is open.") : step == "addPlaces" ? t("The places were added.") : step == "send" ? t("The week was sent for approval. Someone else must publish it.") : step == "publish" ? t("The week is published.") : t("The week was returned to the planner.")
 
 component ScheduleFact
   props
@@ -374,6 +374,9 @@ component SchedulePage
                 if past.length > 0
                   button class=PillAction press=undo disabled=!steady testId="schedule-undo"
                     text t("Undo the move")
+                if plan.canAdd
+                  button class=PillAction press=openSetup("addPlaces") disabled=!steady testId="schedule-add-places"
+                    text t("Add places")
                 if plan.canOpen
                   button class=PillAction press=openSetup("openWeek") disabled=!steady testId="schedule-open-week"
                     text t("Open a week")
@@ -394,6 +397,8 @@ component SchedulePage
                     text (pending(acted) and step == "publish" ? t("Publishing…") : t("Publish the week"))
           if setup == "openWeek"
             OpenWeekPanel(page=page, pin=pin, facts=base.facts, narrow=compact, asked=beside, reveal=showOpened, close=closeSetup, done=finishSetup, renew=reloadSetup)
+          else if setup == "addPlaces"
+            AddPlacesPanel(page=page, pin=pin, facts=base.facts, week=plan.week, title=plan.title, close=closeSetup, done=finishSetup, renew=reloadSetup)
           else if base.state == "missing"
             column gap="space.md" padding="size.row 0" align-items="center"
               text t("A schedule needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
