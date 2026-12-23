@@ -1,7 +1,7 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
-use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult, ScheduleUnplaced from "./planning.contract"
+use ScheduleWords, ScheduleAsk, ScheduleDraft, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult, ScheduleUnplaced from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use PageGround, PageHead from "./page-head.contract"
 use Chart from "./chart.contract"
@@ -9,6 +9,7 @@ use PlanCount, PlanBase from "./decide.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
 use Schedule, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
 
+fn draftOf(drafts: ScheduleDraft[], week: string): ScheduleDraft = match first(drafts.filter(d => d.week == week)) { case some(d) => d, case none => ScheduleDraft(week=week, cells="", past=[], out=[], most=-1, reason="") }
 fn scheduleMissing(reason: string): string = reason == "site" ? t("Add one site with its shifts first.") : reason == "people" ? t("Add the people who work here first.") : reason == "weeks" ? t("Open a week first.") : t("Some records are hidden from you, so a complete schedule can’t be shown.")
 fn methodName(method: string): string = method == "Mixed-integer linear program, branch and bound, one aim after another" ? t("Mixed-integer linear program, branch and bound, one aim after another") : method
 fn weekStage(stage: string): string = stage == "published" ? t("Published") : stage == "sent" ? t("Waiting for approval") : t("Being planned")
@@ -162,18 +163,16 @@ component SchedulePage
     manageTest: action
   resource writing = exactPage() as shape Writing
   state week = ""
+  state under = ""
+  state asked = ""
+  state drafts: ScheduleDraft[] = []
   state from = ""
   state days = 7
   state chosen = ""
-  state cells = ""
-  state past: string[] = []
-  state out: string[] = []
   state counted = false
-  state most = -1
   state answer = ""
   state made = ""
   state trouble = ""
-  state reason = ""
   state checking = ""
   state stopped = ""
   state said = ""
@@ -184,10 +183,17 @@ component SchedulePage
   state receipt = ""
   state message = ""
   derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"), purpose=t("Cost a week of shifts"))
-  derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, from=from, days=days, words=words, locale=writing.lang)
+  derive ask = ScheduleAsk(week=(week != "" and under == record ? week : record), chosen=chosen, drafts=drafts, answer=answer, from=from, days=days, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[ask])) as shape PlanningView else empty()
   derive plan = answered.schedule
+  derive draft = draftOf(drafts, plan.week)
+  derive cells = draft.cells
+  derive past = draft.past
+  derive out = draft.out
+  derive most = draft.most
+  derive reason = draft.reason
+  derive here = asked == plan.week
   derive settings = `${most} ${out.join(" ")}`
   mutation solved as shape PlanningResult then settleSolve
   mutation moved as shape PlanningResult then settleMove
@@ -206,44 +212,49 @@ component SchedulePage
     stopped = ""
     said = ""
     live = false
+  action keep(next: ScheduleDraft)
+    drafts = drafts.filter(d => d.week != next.week).concat([next]).slice(-40)
+  action begin
+    if !here
+      hush()
+      clearOutcome()
+    asked = plan.week
   action forget
-    cells = ""
-    past = []
+    keep(ScheduleDraft(week=plan.week, cells="", past=[], out=out, most=most, reason=reason))
     hush()
     clearOutcome()
   action show(id: string)
     week = id
+    under = record
     chosen = ""
     answer = ""
-    forget()
+    hush()
+    clearOutcome()
   action choose(id: string)
     if id != "own"
       chosen = id
       forget()
   action take(next: string)
-    out = []
-    past = []
-    cells = next
+    keep(ScheduleDraft(week=plan.week, cells=next, past=[], out=[], most=most, reason=reason))
     hush()
   action undo
     match past.at(-1)
       case some(last)
-        cells = last
-        past = past.slice(0, past.length - 1)
+        keep(ScheduleDraft(week=plan.week, cells=last, past=past.slice(0, past.length - 1), out=out, most=most, reason=reason))
       case none
-        cells = ""
+        keep(ScheduleDraft(week=plan.week, cells="", past=[], out=out, most=most, reason=reason))
     hush()
   action slideMost(value: number)
-    most = value >= plan.reach ? -1 : value
+    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=out, most=(value >= plan.reach ? -1 : value), reason=reason))
   action settled
     trouble = ""
   action toggleCounted
     counted = !counted
   action leaveOut(id: string)
-    out = out.includes(id) ? out.filter(x => x != id) : out.concat([id])
+    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=(out.includes(id) ? out.filter(x => x != id) : out.concat([id])), most=most, reason=reason))
     trouble = ""
   action write(value: string)
-    reason = value
+    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=out, most=most, reason=value))
   action again
     if outcome == "unknown" and attempt != ""
       send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), step, "again", attempt)
@@ -254,6 +265,7 @@ component SchedulePage
       refresh base
   action make
     if steady and plan.canMake
+      begin()
       send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "solve", "", "")
       made = settings
       forget()
@@ -264,6 +276,7 @@ component SchedulePage
       make()
   action openCost
     if steady
+      begin()
       clearOutcome()
       send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "pay", "", "")
   action settleSolve
@@ -271,9 +284,9 @@ component SchedulePage
       case some(r)
         if r.status == "solved" or r.status == "impossible" or r.status == "opened"
           answer = r.answer
-          if r.status == "solved"
+          if here and r.status == "solved"
             chosen = "calmest"
-          else if r.status == "impossible"
+          else if here and r.status == "impossible"
             chosen = ""
         else
           trouble = r.status
@@ -291,6 +304,7 @@ component SchedulePage
         case none
           days = event.days
     if event.kind == "move" and steady
+      begin()
       checking = event.id
       send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "move", `${event.id} ${event.row} ${event.start}`, "")
   action settleMove
@@ -298,8 +312,8 @@ component SchedulePage
     match moved
       case some(r)
         if r.status == "allowed"
-          past = past.concat([cells])
-          cells = r.cells
+          let was = draftOf(drafts, asked)
+          keep(ScheduleDraft(week=asked, cells=r.cells, past=was.past.concat([was.cells]).slice(-400), out=was.out, most=was.most, reason=was.reason))
           stopped = ""
           said = ""
         else
@@ -312,6 +326,7 @@ component SchedulePage
         outcome = "failed"
   action perform(id: string)
     if steady
+      begin()
       let same = step == id ? attempt : ""
       step = id
       send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), id, "", same)
@@ -325,11 +340,11 @@ component SchedulePage
         if r.status == ""
           refresh base
         if r.status == "confirmed" or r.status == "replayed"
-          week = plan.week
-          chosen = ""
-          cells = ""
-          past = []
-          reason = ""
+          drafts = drafts.filter(d => d.week != asked)
+          if here
+            week = plan.week
+            under = record
+            chosen = ""
           hush()
           refresh base
       case none
@@ -385,7 +400,7 @@ component SchedulePage
           else
             if plan.returned != ""
               text t("Returned: {reason}", reason=plan.returned) font="type.row" overflow-wrap="anywhere" role="status" testId="schedule-returned"
-            if trouble != ""
+            if trouble != "" and here
               ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=retry, tid="schedule-trouble")
             if plan.noRide != ""
               text t("{shift} ends late and has no transport home. Arrange it first, or the week can’t be sent.", shift=plan.noRide) font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-ride"
@@ -455,8 +470,8 @@ component SchedulePage
                 for r in plan.problems.slice(0, 4) key=r.key
                   text ruleText(r) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             column min-width=0 min-height=0 flex-shrink=0 max-height=(compact ? "none" : "max(26rem, calc(100dvh - 8rem))") testId="schedule-frame"
-              Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
-            if live
+              Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(!here ? "" : checking != "" ? checking : stopped), state=(!here ? "" : checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=(here ? said : "")), act=act, tid="schedule-grid")
+            if live and here
               text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-      if outcome != ""
+      if outcome != "" and here
         ActionToast(status=outcome, title=(outcome == "stale" ? t("The schedule changed") : ""), message=(outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")

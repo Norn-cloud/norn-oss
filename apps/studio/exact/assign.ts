@@ -31,14 +31,19 @@ const Book = Schema.Struct({
 type Book = typeof Book.Type
 type Week = Book["weeks"][number]
 
+const Draft = Schema.Struct({
+  week: Text.check(Schema.isMaxLength(200)), cells: Text.check(Schema.isMaxLength(4000)), past: Schema.Array(Text.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(400)),
+  out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })), reason: Text.check(Schema.isMaxLength(300)),
+})
 const AskSchema = Schema.Struct({
-  week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), cells: Text.check(Schema.isMaxLength(4000)),
-  out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })),
-  answer: Text.check(Schema.isMaxLength(900000)), reason: Text.check(Schema.isMaxLength(300)),
+  week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), drafts: Schema.Array(Draft).check(Schema.isMaxLength(40)),
+  answer: Text.check(Schema.isMaxLength(900000)),
   from: Text.check(Schema.isMaxLength(10)), days: Schema.Literals([1, 7, 14]),
   words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text, purpose: Text }), locale: localeText,
 })
-type Ask = typeof AskSchema.Type
+type Asked = typeof AskSchema.Type
+type Ask = Asked & typeof Draft.Type
+const inWeek = (asked: Asked, week: string): Ask => ({ ...asked, ...(asked.drafts.find(item => item.week === week) ?? { week, cells: "", past: [], out: [], most: -1, reason: "" }) })
 
 export type ScheduleOption = { id: string; standing: string; gap: string; cost: string; costMore: string; costLess: string; changes: number; refused: number; wishes: number; burden: number; overtime: string; open: number; chosen: boolean; edited: boolean }
 export type SchedulePhase = { option: string; aim: string; status: string; figures: { id: string; text: string }[] }
@@ -251,9 +256,9 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
 }
 
 export function previewSchedule(text: string, raw: unknown): SchedulePlan {
-  const ask = decodeStrict(AskSchema, raw)
+  const asked = decodeStrict(AskSchema, raw)
   if (!text) return blankSchedule()
-  const book = readBook(text), week = pick(book, ask.week), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
+  const book = readBook(text), week = pick(book, asked.week), ask = inWeek(asked, week.id), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
   const { before, after } = neighbours(book, week), planable = !!before && !!after
   const cash = (minor: number) => apart(money(minor, book.currency || "USD"), ask.locale), cells = shownCells(ask, week, p, result), base = score(p, p.base), found = breaks(p, cells, week.stage === "sent" ? week.gaps : p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)))
   const own = (id: string, standing: string, gap: number | null, made: AssignScore, chosen: boolean, edited = false): ScheduleOption => {
@@ -295,11 +300,11 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
 const standingOf = (item: AssignResult["options"][number]) => item.standing === "found" && item.phases[0]!.status === "Optimal" ? "first" : item.standing
 const sameFacts = (book: Book, text: string) => JSON.stringify({ ...book, names: {} }) === JSON.stringify({ ...readBook(text), names: {} })
 
-async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, payOnly: boolean): Promise<Answered> {
+async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, payOnly: boolean): Promise<Answered> {
   try {
-    const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
+    const open = await openWork(send, adapters, pin, asked.locale), { plan, book } = await bookOf(open, page)
     if (!sameFacts(book, facts)) return { status: "stale", answer: "" }
-    const week = pick(book, ask.week), token = book.seesPay ? await openPay(open, plan, book, ask.words.purpose) : ""
+    const week = pick(book, asked.week), ask = inWeek(asked, week.id), token = book.seesPay ? await openPay(open, plan, book, ask.words.purpose) : ""
     const answer = (result: string) => JSON.stringify({ week: week.id, revision: week.revision, places: week.places.length, token, result } satisfies typeof Answer.Type)
     if (payOnly) return { status: "opened", answer: answer("") }
     if (!book.can.includes("send")) return { status: "denied", answer: "" }
@@ -331,10 +336,10 @@ function sending(book: Book, week: Week, p: AssignProblem, cells: readonly Assig
     gap_reason: gaps.length ? reason : "", earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
 }
 
-async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, target: string): Promise<Answered> {
+async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, target: string): Promise<Answered> {
   const [block = "", to = "", start = ""] = target.split(" "), placeAt = Number(/^p(\d{1,2})$/.exec(block)?.[1] ?? NaN), answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, block, ...more })
   try {
-    const book = readBook(facts), week = pick(book, ask.week), { result } = readAnswer(ask.answer, week), p = problemOf(book, week, [], -1, null), say = speaker(book, week, ask.locale), cells = shownCells(ask, week, p, result)
+    const book = readBook(facts), week = pick(book, asked.week), ask = inWeek(asked, week.id), { result } = readAnswer(ask.answer, week), p = problemOf(book, week, [], -1, null), say = speaker(book, week, ask.locale), cells = shownCells(ask, week, p, result)
     const person = to === openRow ? null : Number(to)
     if (!p.places[placeAt] || (person !== null && !p.people.some(item => item.number === person))) throw Error("Invalid move")
     if (start.slice(0, 10) !== say.iso(p.places[placeAt]!.day)) return answered("elsewhere", { rule: { ...noRule(), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
@@ -357,7 +362,7 @@ const Lost = Schema.Struct({ token: Schema.String, action: Schema.String, ids: S
 const lostKey = (ask: Omit<typeof Lost.Type, "token">) => digest([ask.action, ask.ids, ask.input, ask.at, ask.stage])
 const readLost = (text: string) => text === "" ? null : decodeStrict(Lost, JSON.parse(text))
 
-async function findLost(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, ask: Ask, attempt: string): Promise<Answered> {
+async function findLost(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, ask: Asked, attempt: string): Promise<Answered> {
   try {
     const lost = readLost(attempt)
     if (!lost) return { status: "" }
@@ -371,14 +376,13 @@ async function findLost(send: Send, adapters: readonly WorkAdapter[], page: stri
   } catch { return { status: "unknown", attempt } }
 }
 
-async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: AssignStep, earlier: string): Promise<Answered> {
-  const reason = ask.reason.trim()
+async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, known: AssignStep, earlier: string): Promise<Answered> {
   const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => earlier && (status === "stale" || status === "failed") ? { status: "unknown", ...more, attempt: earlier } : { status, ...more }
   let started = false, attempt = earlier
   try {
-    const open = await openWork(send, adapters, pin, ask.locale), { plan, book: live } = await bookOf(open, page)
+    const open = await openWork(send, adapters, pin, asked.locale), { plan, book: live } = await bookOf(open, page)
     if (!live.can.includes(known)) return answered("denied")
-    const book = readBook(facts), week = pick(book, ask.week), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
+    const book = readBook(facts), week = pick(book, asked.week), ask = inWeek(asked, week.id), reason = ask.reason.trim(), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
     const task: { ids: Record<string, string>; input: Parameters<typeof installedAction>[3] } = known === "send" ? { ids, input } : known === "publish" ? { ids, input: { revision: week.revision } } : { ids: { week: week.id }, input: { reason } }
     const about = { action: plan.actions[known], ...task, at: week.at, stage: week.stage }, lost = readLost(earlier), same = lost && await lostKey(lost) === await lostKey(about)
     if (!same && !sameFacts(live, facts)) return answered("stale")
