@@ -94,6 +94,8 @@ export async function turnedAway(response: Response) {
   return record(body) && body.status === "inactive"
 }
 
+const releasePin = (data: unknown) => { try { return workSession(data,adapters).pin } catch { return "" } }
+
 const stopped = rolesOf({ roles: [], standing: "inactive" })
 let worked = ""
 
@@ -115,10 +117,10 @@ async function mountedAccount(send: Send) {
 async function mountedAccess(send: Send, expected: string) {
   try {
     const managed = await mountedAccount(send)
-    return managed === "stopped" ? stopped : rolesOf(managed.data)
+    return managed === "stopped" ? { access: stopped } : { access: rolesOf(managed.data), workPin: releasePin(managed.data) }
   } catch (error) {
     if (worked === expected) throw error
-    return ""
+    return { access: "" }
   }
 }
 
@@ -185,8 +187,9 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const entry = { ...profile, ...ordinary, access: rolesOf(data), owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
   const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
+  if (!locale && !profile.signedOut && record(data) && data.operations === true) return { ...entry, workPin: releasePin(data) }
   if (profile.signedOut || !locale && !mounted) return entry
-  if (!locale) return { ...entry, access: await mountedAccess(send, scope(data)) }
+  if (!locale) return { ...entry, ...await mountedAccess(send, scope(data)) }
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale,known)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
