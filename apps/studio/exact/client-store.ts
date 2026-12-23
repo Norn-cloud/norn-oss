@@ -107,10 +107,12 @@ export function createClientStore(options: StoreOptions = {}) {
   const entries = new Map<string, Entry>()
   const running = new Map<string, Run>()
   const owed = new Map<string, Run>()
-  let generation = 0, epoch = 0, order = 0, newest = "", vouched = -Infinity, confirmed = 0, parted = 0, doubted = 0, proven = 0
+  let generation = 0, epoch = 0, order = 0, newest = "", vouched = -Infinity, confirmed = 0, parted = 0, doubted = 0, proven = 0, paused = 0
+  const unproven = new Set<string>()
   let loading: Pulse | undefined
 
   function clear() {
+    unproven.clear()
     accounts.clear()
     asking.clear()
     flying.clear()
@@ -147,9 +149,12 @@ export function createClientStore(options: StoreOptions = {}) {
     for (const [key, { at, order, versions, behind }] of entries) if (!behind) entries.set(key, { value: undefined, at, order, versions, closed: true })
   }
   function pause() {
-    doubted = confirmed = ++order
+    if (!accounts.size && !unproven.size) return outdate()
+    for (const key of accounts.keys()) unproven.add(key)
+    paused = doubted = confirmed = ++order
     vouched = -Infinity
   }
+  const barred = (entry: Entry) => unproven.size > 0 && entry.order <= paused
   function returned() {
     parted = ++order
   }
@@ -201,6 +206,7 @@ export function createClientStore(options: StoreOptions = {}) {
     heard(tag)
     const prior = accounts.get(key), same = comparable(answer.body), late = at !== mark() || (!!prior && prior.order > started)
     if (prior && prior.same !== same) drop(true)
+    else if (prior && started > paused) unproven.delete(key)
     proven = Math.max(proven, started)
     if (late) return answer
     accounts.set(key, { answer, at: now(), order: started, done: ++order, same, tag })
@@ -257,9 +263,9 @@ export function createClientStore(options: StoreOptions = {}) {
         tags.add(answer.tag)
         return answer.response()
       }
-      const lead = leads.get(key), held = accounts.get(key)
-      if (lead && !fresh && !doubtful() && lead.at === generation && lead.tag && answers && tags.size === 1 && tags.has(lead.tag)) return lead.answer.response()
-      if (!lead && !fresh && !doubtful() && held && now() - held.at < accountLifetime) {
+      const lead = leads.get(key), held = accounts.get(key), asks = fresh || doubtful() || unproven.has(key)
+      if (lead && !asks && lead.at === generation && lead.tag && answers && tags.size === 1 && tags.has(lead.tag)) return lead.answer.response()
+      if (!lead && !asks && held && now() - held.at < accountLifetime) {
         leads.set(key, { answer: held.answer, tag: held.tag, at: generation })
         since = held.done
         return held.answer.response()
@@ -369,7 +375,7 @@ export function createClientStore(options: StoreOptions = {}) {
     if (!ask.owner) return ask.load().then(value => ask.mark(value, false, false, 0))
     const key = JSON.stringify([ask.owner, ask.key]), held = alive(key), due = pendingRun(key)
     const old = held?.behind ? now() - held.behind.since - bearable : -1
-    const kept = vouches() && confirmed > parted && !held?.overdue && old < 0 ? held : undefined
+    const kept = vouches() && confirmed > parted && held && !held.overdue && !barred(held) && old < 0 ? held : undefined
     const landed = async (run: Run) => {
       const { shown, painted } = run, at = mark()
       try {
@@ -377,7 +383,7 @@ export function createClientStore(options: StoreOptions = {}) {
         return ask.mark(await answered(key, run) as T, false, false, 0)
       } catch (error) {
         const known = entries.get(key), latest = known && !known.closed ? known : painted
-        if (!latest || latest.overdue || (!painted && confirmed < parted) || (known && known.order > latest.order) || !ask.unsettled?.(error) || at !== mark() || doubtful() || !vouches() || now() - latest.at >= lifetime) throw error
+        if (!latest || latest.overdue || barred(latest) || (!painted && confirmed < parted) || (known && known.order > latest.order) || !ask.unsettled?.(error) || at !== mark() || doubtful() || !vouches() || now() - latest.at >= lifetime) throw error
         const since = latest.behind?.since ?? (shown || now()), left = since + bearable - now()
         if (left <= 0) throw error
         const wait = Math.min(pauses.find(pause => pause > (latest.behind?.wait ?? 0)) ?? pauses.at(-1)!, left)

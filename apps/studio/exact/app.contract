@@ -207,16 +207,20 @@ component App
   state stuck = false
   state patience = 1000
   derive accessChange = identity.access + ">" + presence.access
+  action coverPage
+    showModal("account-cover")
+    away = true
+    posed = true
+    slow = false
+    stuck = false
+    patience = 1000
   action renewAccount
     judgedAccess = accessChange
     if !away
-      showModal("account-cover")
-      away = true
-      posed = true
-      slow = false
-      stuck = false
-      patience = 1000
+      coverPage()
     refresh identity
+  task coverLongRead when painted and standing == "in" and !changing and pending(identity) and !away
+    after(60000, coverPage)
   task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
     after(1, renewAccount)
   action renewRelease

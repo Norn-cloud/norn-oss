@@ -103,7 +103,7 @@ function random(seed: number) {
 async function run(seed: number, steps: number) {
   const pick = random(seed), waiting: (() => void)[] = []
   const tagged = pick(4) !== 0, guarded = pick(3) === 0
-  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, moving = 0, target = "", calm = 0, usable = true, stale = false, pausedAt = 0
+  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, moving = 0, target = "", calm = 0, usable = true, stale = false, pausedAt = 0, pausedTick = 0, comparedAt = 0
   let cleared = 0, sends = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
   const versions = [1, 1, 1], seen = new Map<string, { version: number; era: number; since: number; landed: number }>()
   const pin = () => `${person}:${release}:${session}`
@@ -167,7 +167,8 @@ async function run(seed: number, steps: number) {
     if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading && !soft)) required = tick
     peerLast.set(path, status)
   }
-  const send: Send = async (path, init) => {
+  const send: Send = (path, init) => sent(path, init, true)
+  const sent = async (path: string, init: RequestInit, compared: boolean) => {
     const began = clock
     const reading = (init.method ?? "GET") === "GET", me = path === "/api/me"
     if (me) asked++
@@ -175,16 +176,20 @@ async function run(seed: number, steps: number) {
     const order = ++sends, response = await watched(path, init)
     if (!reading) wrote = tick
     const refusal = reading && response.status === 409 ? await response.clone().json() as { code?: string; status?: string; pin: string } : {}, moved = "code" in refusal, paused = "status" in refusal
-    if (paused) pausedAt = ++sends
+    if (paused) {
+      pausedAt = ++sends
+      pausedTick = tick
+    }
     if (moved) {
       movedAt = ++sends
       movedAge = Math.max(movedAge, ageOf(refusal.pin!))
     }
+    if (me && response.ok && compared) comparedAt = Math.max(comparedAt, order)
     if (me && response.ok) provenAt = Math.max(provenAt, order)
     if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading && !moved && !paused))) required = tick
     last.set(path, response.status)
     replied = clock
-    learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
+    if (compared) learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
     if (me && response.ok) {
       confirmed = clock
       vouched = Math.max(vouched, began)
@@ -237,7 +242,7 @@ async function run(seed: number, steps: number) {
     if (value.held) {
       held++
       if (ageOf(value.pin) < movedAge) say(`an answer for ${value.pin} was kept after the rights or definitions changed`)
-      if (pausedAt > vouchedBy) say("a kept answer was shown while a release was published")
+      if (pausedAt > vouchedBy || (value.sent < pausedTick && pausedAt > comparedAt)) say("a kept answer from before a release was shown before the account was compared")
       if (value.behind && movedAt > provenAt) say("an old answer stayed before the account answered again")
       const place = JSON.stringify([owner, record]), first = value.behind ? marked.get(place) ?? clock : undefined
       if (first === undefined) marked.delete(place)
@@ -320,6 +325,7 @@ async function run(seed: number, steps: number) {
     else if (event === 57 || event === 53) all.push(other("/data/" + record, {}).catch(() => {}))
     else if (event === 99) store.drop()
     else if (event === 54) { back = ++sends; store.returned() }
+    else if (event === 55) all.push(sent("/api/me", {}, false).catch(() => {}))
     else if (event < 60) all.push(store.reader(send, true)("/api/me", { headers: { "x-norn-session-projection": "1" } }).catch(() => {}))
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
@@ -487,25 +493,55 @@ async function checkMoved() {
 }
 
 async function checkPublishing() {
-  for (const outcome of ["same", "changed"]) for (const tagged of [true, false]) {
-    let publishing = false, release = 1, reads = 0
-    const told: unknown[] = [], say = (text: string) => fault(`publishing, ${outcome}${tagged ? ", tagged" : ""}: ${text}`)
+  for (const outcome of ["same", "changed"]) for (const step of ["unread", "uncompared", "partly", "compared"]) for (const tagged of [true, false]) {
+    let publishing = false, release = 1
+    const told: unknown[] = [], say = (text: string) => fault(`publishing, ${outcome}, ${step}${tagged ? ", tagged" : ""}: ${text}`)
     const store = createClientStore({ now: () => 1, wait: () => new Promise(() => {}), channel: { postMessage: message => { told.push(message) }, onmessage: null } })
-    const send = store.watch(async () => publishing ? Response.json({ status: "stale" }, { status: 409 }) : Response.json({ release, ...tagged ? { accountTag: String(release) } : {} }))
-    const account = () => store.reader(send, true)("/api/me", {})
-    const ask = { key: ["page"], owner: "a", load: async () => { reads++; await account(); return { held: false } }, mark: (_: { held: boolean }, held: boolean) => ({ held }) }
+    const send = store.watch(async path => path === "/api/me" ? Response.json({ person: "a" })
+      : publishing ? Response.json({ status: "stale" }, { status: 409 }) : Response.json({ release, ...tagged ? { accountTag: String(release) } : {} }))
+    const ask = { key: ["page"], owner: "a", load: async () => {
+      const read = store.reader(send)
+      await read("/api/me", {})
+      await read("/work/api/me", {})
+      return { held: false }
+    }, mark: (_: { held: boolean }, held: boolean) => ({ held }) }
     await store.show(ask)
     const kept = store.size
     publishing = true
-    for (let turn = 0; turn < 3; turn++) await account()
+    for (let turn = 0; turn < 3; turn++) for (const path of ["/api/me", "/work/api/me"]) await send(path, {})
     if (store.size !== kept || told.length) say("the kept answers were cleared")
     publishing = false
     if (outcome === "changed") release++
-    await account()
-    const next = store.show(ask)
-    if (next instanceof Promise === (outcome === "same")) say(outcome === "same" ? "the kept answer did not come back" : "an answer from the release before was shown")
+    if (step !== "unread") for (const path of ["/api/me", "/work/api/me"]) await send(path, {})
+    if (step === "partly" || step === "compared") await store.reader(send, true)("/api/me", {})
+    if (step === "compared") await store.reader(send, true)("/work/api/me", {})
+    const next = store.show(ask), shown = !(next instanceof Promise)
+    if (shown !== (outcome === "same" && step === "compared")) say(shown ? "a kept answer was shown before the account was compared" : "the kept answer did not come back")
     await next
-    if (!reads) say("nothing was read")
+    const last = store.show(ask)
+    if (!shown && last instanceof Promise) say("the answer read after publishing was not kept")
+    await last
+  }
+}
+
+async function checkPausedPage() {
+  for (const compared of [false, true]) {
+    let publishing = false, settled = () => {}
+    const store = createClientStore({ now: () => 1, wait: () => new Promise(() => {}) })
+    const send = store.watch(async () => publishing ? Response.json({ status: "stale" }, { status: 409 }) : Response.json({}))
+    const account = (path: string) => store.reader(send, true)(path, {}), paths = ["/api/me", "/work/api/me"]
+    const ask = { key: ["page"], owner: "a", load: async () => ({ held: false }), mark: (_: { held: boolean }, held: boolean) => ({ held }), unsettled: () => true }
+    for (const path of paths) await account(path)
+    await store.show(ask)
+    const failing = { ...ask, load: () => new Promise<{ held: boolean }>((_, refuse) => { settled = () => refuse(new Moved()) }) }
+    store.show(failing)
+    publishing = true
+    await send("/work/api/me", {})
+    publishing = false
+    for (const path of compared ? paths : ["/api/me"]) await account(path)
+    settled()
+    const stayed = await Promise.resolve(store.show(failing)).then(page => page.held, () => false)
+    if (stayed !== compared) fault(stayed ? "a page stayed before the account was compared" : "a page went although the account is the same")
   }
 }
 
@@ -594,6 +630,7 @@ checkReach()
 await checkLooks()
 await checkMoved()
 await checkPublishing()
+await checkPausedPage()
 await checkPauses()
 await checkReset()
 for (const reply of [800, 2_000, 4_000]) await checkSlow({ reply, stops: 99, stage: 2, account: true, away: 0, fresh: reply * 3 })
