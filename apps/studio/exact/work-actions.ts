@@ -592,7 +592,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const { current, proof, offer, command, token, review, answers, retried, items } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
-    const used = (result.kind === "ready" ? !result.replay : result.kind === "refused" && taken(result.code)) ? await usedNumber(work, offer, answers, command) : undefined
+    const used = (result.kind === "ready" ? !result.replay && !retried : result.kind === "refused" && taken(result.code)) ? await usedNumber(work, offer, answers, command) : undefined
     await work.check()
     if (result.kind === "unknown") return { ...unchecked(retried), items }
     if (result.kind === "refused") return { ...retried && clashed(result.code) ? recordedBefore() : used ?? await stopped(result, work.adapter, offer, answers, command, locale), items }
