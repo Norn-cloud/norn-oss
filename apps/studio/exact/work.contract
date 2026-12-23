@@ -665,6 +665,7 @@ component WorkSpace
   state noted = ""
   derive changed = noted == "" and misses == 0 ? "" : noted + "/" + `${misses}`
   resource news = workNames(pin, "changes:" + heard) when counting and apps.length > 0 and sight.visibilityState != "hidden" as shape NamesReady else empty()
+  derive answered = current(news) and !pending(news) and !failed(news)
   action hear
     if news.ready and news.mark != heard
       heard = news.mark
@@ -672,14 +673,14 @@ component WorkSpace
       refresh news
   action note
     noted = news.mark
-  task noteChange when current(news) and !failed(news) and news.ready and news.mark != noted
+  task noteChange when answered and news.ready and news.mark != noted
     after(1, note)
-  task listen when current(news) and !failed(news) and news.wait == 0
+  task listen when answered and news.wait == 0
     after(news.ready ? 1000 : 15000, hear)
   action hearLater
     misses = misses + 1
     refresh news
-  task listenLater when current(news) and !failed(news) and news.wait > 0
+  task listenLater when answered and news.wait > 0
     after(news.wait, hearLater)
   state looks = 0
   action lookCloser
@@ -689,11 +690,11 @@ component WorkSpace
     every(2000, lookCloser)
   action checkAccess
     recheck()
-  task loseTouch when current(news) and !failed(news) and !news.ready
+  task loseTouch when answered and !news.ready
     after(1, checkAccess)
   action askAgain
     refresh news
-  task reconnect when failed(news)
+  task reconnect when failed(news) and !pending(news)
     after(15000, askAgain)
   action lookAnyway
     misses = misses + 1
@@ -867,7 +868,7 @@ component WorkInbox
   action followChange
     known = changed
     refresh inboxes
-  task followChanges when changed != known and current(inboxes) and !behind
+  task followChanges when changed != known and current(inboxes) and !pending(inboxes) and !behind
     after(150, followChange)
   action takeFirst
     moving = false
@@ -1211,13 +1212,13 @@ component WorkBoard
   action followChange
     known = changed
     refresh board
-  task followChanges when changed != known and current(board) and !board.behind
+  task followChanges when changed != known and current(board) and !pending(board) and !board.behind
     after(150, followChange)
   state looked = looks
   action lookAgain
     looked = looks
     refresh board
-  task lookOn when looks != looked and current(board) and !board.behind
+  task lookOn when looks != looked and current(board) and !pending(board) and !board.behind
     after(1, lookAgain)
   action afterImport(outcome: string)
     mode = "import"
@@ -1947,13 +1948,13 @@ component WorkRecord
     known = changed
     refresh info
     refresh past
-  task followChanges when changed != known and current(info) and !info.behind and info.hideAfter == 0
+  task followChanges when changed != known and current(info) and !pending(info) and !info.behind and info.hideAfter == 0
     after(150, followChange)
   state looked = looks
   action lookAgain
     looked = looks
     refresh info
-  task lookOn when looks != looked and current(info) and !info.behind and info.hideAfter == 0
+  task lookOn when looks != looked and current(info) and !pending(info) and !info.behind and info.hideAfter == 0
     after(1, lookAgain)
   action askPast
     refresh past
