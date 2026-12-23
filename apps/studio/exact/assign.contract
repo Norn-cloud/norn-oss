@@ -165,6 +165,7 @@ component SchedulePage
   state cells = ""
   state past: string[] = []
   state out: string[] = []
+  state counted = false
   state most = -1
   state answer = ""
   state made = ""
@@ -234,6 +235,8 @@ component SchedulePage
     most = value >= plan.reach ? -1 : value
   action settled
     trouble = ""
+  action toggleCounted
+    counted = !counted
   action leaveOut(id: string)
     out = out.includes(id) ? out.filter(x => x != id) : out.concat([id])
     trouble = ""
@@ -384,7 +387,7 @@ component SchedulePage
                   PlanCount(label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), low=0, high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
                   if plan.outcome != "" and !making and made != settings
                     text t("Changed since this was made. Make it again to use it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" role="status" testId="schedule-old-settings"
-                column gap="space.sm" flex="1 1 18rem" min-width=0
+                column gap="space.sm" flex="1 1 13rem" min-width=0
                   text t("What if someone can’t work this week?") font="type.meta" color="ink.muted"
                   OptionControl(options=Options(items=plan.crew.map(c => Choice(owner="", short="", tone="", id=c.id, label=c.name, icon="")), pills=false), selected="", label=t("Choose a person to leave out"), pick=leaveOut, tabs=false, tid="schedule-out")
                   if out.length > 0
@@ -395,11 +398,17 @@ component SchedulePage
                             text c.name
                             image glyph("close") class=IconMicro aria-hidden=true
                     text t("Only a trial: a schedule made this way can’t be sent.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                column gap="space.xs" flex="1 1 18rem" min-width=0
-                  text t("Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.", rest=plan.rest) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                  text t("People, skills and limits come from the schedule’s own list of employees. Other staff records are not linked to it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-people-note"
-                  text (plan.seesPay ? t("Making a schedule opens {count} pay rates to work out the cost. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
-                  text (plan.seesPay ? t("Counted here: night hours cost {night}% more and overtime {over}% more. Weekend: {days}.", night=plan.nightMore, over=plan.overMore, days=plan.weekend) : t("Counted as the weekend: {days}.", days=plan.weekend)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-premium-note"
+                row gap="space.lg" align-items="flex-start" flex="2 1 22rem" min-width=0
+                  column gap="space.xs" flex=1 min-width=0
+                    text t("Always kept: rest, limits, skills and leave.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-kept-note"
+                    text (plan.seesPay ? t("Making a schedule opens {count} pay rates. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
+                  button class=PillAction press=toggleCounted aria-expanded=counted flex-shrink=0 testId="schedule-counted-toggle"
+                    text t("What is counted")
+                if counted
+                  column gap="space.xs" flex="1 1 100%" min-width=0 testId="schedule-counted"
+                    text t("Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.", rest=plan.rest) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    text t("People, skills and limits come from the schedule’s own list of employees. Other staff records are not linked to it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-people-note"
+                    text (plan.seesPay ? t("The pay rates are used to work out the cost. Counted here: night hours cost {night}% more and overtime {over}% more. Weekend: {days}.", night=plan.nightMore, over=plan.overMore, days=plan.weekend) : t("Counted as the weekend: {days}.", days=plan.weekend)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-premium-note"
             if plan.stage == "published" and plan.when != ""
               text (plan.by == "" ? t("Published {when}", when=plan.when) : t("Published by {name}, {when}", name=plan.by, when=plan.when)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-published-by"
             if plan.stage == "sent"
