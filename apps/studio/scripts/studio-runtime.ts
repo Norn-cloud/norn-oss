@@ -334,7 +334,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
-  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces) {
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces, names?: (roles:readonly string[]) => string[]) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
@@ -374,7 +374,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company})},
+    if (!names && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company}),...(names && {seen:(user:string,roles:readonly string[]) => names([...roles,...seedRoles[user] ?? []])})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")

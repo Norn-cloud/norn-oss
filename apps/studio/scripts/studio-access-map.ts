@@ -211,7 +211,7 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
   return people.map(({id,name})=>({id,name,roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
 }
 
-export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
+export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader,seen: (user: string,roles: readonly string[]) => string[] = () => []): PersonAccess {
   const duties = assignedRoles(project,person.id)
   const permits = allowedEndpoints(project,duties,readPolicy)
   const labels = roleLabels(project)
@@ -227,7 +227,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
   ]
   return {
     id:person.id,name:person.name,
-    apps:assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title),
+    apps:[...new Set([...seen(person.id,duties),...assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title)])],
     roles:[...roles.filter(holds),...roles.filter(role=>!holds(role))],
     objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
       const giving = [...action.holders.keys()].filter(duty=>duties.includes(duty))

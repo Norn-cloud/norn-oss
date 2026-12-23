@@ -64,6 +64,7 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  seen?: Context["seen"]
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -259,7 +260,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company})}
+  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company}),...(host.seen && {seen:host.seen})}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
