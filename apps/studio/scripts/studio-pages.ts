@@ -147,13 +147,14 @@ export function page(f: Form, {app,dir}: Active) {
     f.action("save","Save page",v => {
       app.title = safeName(fieldValue(v,"title"),"title")
       app.space = safeName(fieldValue(v,"space"),"space name",32)
-      app.icon = fieldValue(v,"icon")
+      const icon = fieldValue(v,"icon"), titleField = fieldValue(v,"titleField"), summaryField = fieldValue(v,"summaryField")
+      if (icon !== appIcon(app)) app.icon = icon
       app.accent = fieldValue(v,"accent") as AppDesign["accent"]
       if (!/^[1-9][0-9]?$/.test(fieldValue(v,"size"))) throw Error("Choose a whole number between 1 and 24.")
       app.size = Number(fieldValue(v,"size"))
       if (app.kind === "records") {
-        app.titleField = fieldValue(v,"titleField")
-        app.summaryField = fieldValue(v,"summaryField")
+        if (titleField !== (app.titleField ?? "")) app.titleField = titleField
+        if (summaryField !== (app.summaryField ?? "")) app.summaryField = summaryField
       }
       return {}
     })

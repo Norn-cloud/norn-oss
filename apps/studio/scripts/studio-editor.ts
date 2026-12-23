@@ -150,10 +150,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     return
   }
   if (stale) {
-    const {changes,conflicts} = store.compareDraft(editor,stamp)
-    f.heading("A newer release is live","Your private draft is based on an earlier version. Compare your changes with release " + live.revision + ".")
-    f.note(...changes.slice(0,20))
-    if (changes.length > 20) f.note((changes.length-20) + " more changes.")
+    const {conflicts} = store.compareDraft(editor,stamp)
+    f.heading("A newer release is live","Your draft started from an earlier release. Below is what your draft changes.")
+    f.panel.story = store.storyBefore(editor.id)
     if (conflicts.length) {
       f.note("Your edits overlap published changes. Your original draft is still available.",...conflicts.slice(0,20))
     } else {
@@ -273,7 +272,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
+  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {},...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))

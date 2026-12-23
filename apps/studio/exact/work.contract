@@ -174,6 +174,7 @@ shape LimitText
   bound: string
   field: string
   pass: string
+  said: string
 
 shape ChangeText
   key: string
@@ -325,7 +326,7 @@ fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most")
 fn heldText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held" ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + heldText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
-fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
+fn resultText(r: WorkResult): string = r.limit.kind != "" ? (r.limit.said == "" ? "" : r.limit.said + " ") + limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, receipt=""))

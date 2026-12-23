@@ -4,6 +4,7 @@ import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio
 import type { AccessGain, AccessPage } from "../exact/access-matrix.ts"
 import type { LayoutPreview } from "../exact/layout-preview.ts"
 import type { GraphInput } from "../exact/graph.ts"
+import type { ReleaseStory } from "../exact/release-review.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
@@ -88,6 +89,12 @@ const access = (page: AccessPage, visit: Visit): AccessPage => {
 }
 
 const named = (panel: StudioPanel, field: { key: string }) => panel.section === "roles" && field.key === "label"
+const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
+  const all = (texts: string[]) => texts.map(text => visit(text, "named"))
+  return { ...told, access: told.access.map(line => ({ ...line, values: Object.fromEntries(Object.entries(line.values).map(([key, text]) => [key, visit(text, "named")])) })),
+    unknown: all(told.unknown), changes: all(told.changes), gains: all(told.gains), losses: all(told.losses), concerns: all(told.concerns),
+    findings: told.findings.map(item => ({ ...item, action: visit(item.action, "named"), object: visit(item.object, "named") })) }
+}
 
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
@@ -101,6 +108,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
     ...(panel.leftOut ? { leftOut: panel.leftOut.map(line => visit(line, "named")) } : {}),
+    ...(panel.story ? { story: story(panel.story, visit) } : {}),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     layouts: panel.layouts.map(layout => preview(layout, visit)),
     ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),
@@ -111,7 +119,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.access ? { access: panel.access.map(page => access(page, visit)) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
-      rows: panel.sheet.rows.map(row => ({ ...row, label: spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
+      rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),

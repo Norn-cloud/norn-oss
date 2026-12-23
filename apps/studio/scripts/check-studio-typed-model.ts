@@ -95,7 +95,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await makeObject("transport","Temporary")
     const missing=await link(parcel,"missing","transport.Temporary","one")
     await run("transport/object/Temporary","delete")
-    await assert.rejects(run("inventory","check"),/dangling link.*transport\.Temporary/i)
+    await assert.rejects(run("inventory","check"),/links to “Temporary”, which is not in this draft/)
     await run(missing.item,"remove")
     const packs=await author.get("ontology","+packs","")
     const leave=packs.starters?.find(pack=>pack.id==="+packs/app-leave")

@@ -43,7 +43,7 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool,nullable:Schema.optionalKey(Schema.Literal(true))})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
@@ -57,7 +57,7 @@ export const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
-  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
+  key:Key,label:Label,arabic:Schema.optional(Label),on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
 export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
@@ -218,7 +218,7 @@ export const SourceConditionSchema = Schema.Struct({field:Text,operator:Schema.L
 const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),conditions:Schema.Array(SourceConditionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(14)),either:Schema.optional(Bool),off:Schema.optional(Bool)}
 export const SourceTestSchema = Schema.Struct(sourceTest)
 export type SourceTest = Mutable<typeof SourceTestSchema.Type>
-export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,...sourceTest,
+export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,arabic:Schema.optional(Label),...sourceTest,
   source:Schema.optional(SourceTestSchema),next:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
 export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
 

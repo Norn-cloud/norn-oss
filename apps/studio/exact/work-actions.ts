@@ -1,3 +1,4 @@
+import { isolate } from "./area-text.ts"
 import { boardView } from "./board.ts"
 import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
@@ -23,7 +24,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: "", ...review }
@@ -33,7 +34,8 @@ type FilterChoice = { id: string; label: string; owner: string; short: string; t
 
 type Refused = { code: string; message: string; explanation: string }
 
-const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
+const ended = (text: string) => { const trimmed = text.trim(); return trimmed + (/[.!?؟…:][)\]"'’”»]*$/.test(trimmed) ? "" : ".") }
+const sentence = (text: string) => { const whole = ended(text); return whole.charAt(0).toUpperCase() + whole.slice(1) }
 
 const generic: [RegExp, string, string][] = [
   [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one.", "withheld"],
@@ -64,8 +66,11 @@ const either = (names: readonly string[], locale = "en") => new Intl.ListFormat(
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
   if (answer.status !== "refused") return answer
-  const limit = offer.limit?.(result.code, answers, command.input)
-  return { ...answer, ...limit ? { limit } : {}, fixes: either(offer.fixes?.(result.code, answers, command.input) ?? [], locale) }
+  const fixes = either(offer.fixes?.(result.code, answers, command.input) ?? [], locale)
+  const found = offer.limit?.(result.code, answers, command.input)
+  if (!found) return { ...answer, fixes }
+  const { written, ...limit } = found
+  return { ...answer, limit: { ...limit, said: written ? isolate(ended(answer.message)) : "" }, fixes }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
