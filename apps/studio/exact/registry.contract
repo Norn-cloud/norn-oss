@@ -720,7 +720,7 @@ component FrameOverview
     brand: string
   slot
   view
-    column display=(open ? "flex" : "none") flex=1 min-height=0 padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
+    column display=(open ? "flex" : "none") flex=1 min-width=0 min-height=0 padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
       if open
         row align-items="center" gap=10
           if brand != ""
