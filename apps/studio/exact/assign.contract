@@ -297,8 +297,10 @@ component SchedulePage
             chosen = ""
         else
           trouble = r.status
+          scrollIntoView("schedule-problem", block="nearest")
       case none
         trouble = "failed"
+        scrollIntoView("schedule-problem", block="nearest")
   action act(event: ScheduleEvent)
     hush()
     if event.kind == "range"
@@ -331,6 +333,7 @@ component SchedulePage
         stopped = ""
         said = ""
         outcome = "failed"
+        scrollIntoView("schedule-problem", block="nearest")
   action perform(id: string)
     if steady
       begin()
@@ -346,6 +349,8 @@ component SchedulePage
         message = r.status == "refused" ? refusedText(r) : r.status == "replayed" ? [t("Already recorded"), stepDone(r.step)].join(" · ") : r.status == "confirmed" ? stepDone(r.step) : ""
         if r.status == ""
           refresh base
+        if r.status != "confirmed" and r.status != "replayed"
+          scrollIntoView("schedule-problem", block="nearest")
         if r.status == "confirmed" or r.status == "replayed"
           drafts = drafts.filter(d => d.week != asked)
           if here
@@ -356,6 +361,7 @@ component SchedulePage
           refresh base
       case none
         outcome = "unknown"
+        scrollIntoView("schedule-problem", block="nearest")
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PageHead(title=title, note="", level=1)
@@ -407,10 +413,11 @@ component SchedulePage
           else
             if plan.returned != ""
               text t("Returned: {reason}", reason=plan.returned) font="type.row" overflow-wrap="anywhere" role="status" testId="schedule-returned"
-            if outcome != "" and outcome != "confirmed" and here
-              ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved.") : message), code="", busy=busy, again=again, tid="schedule-done")
-            if trouble != "" and here
-              ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=retry, tid="schedule-trouble")
+            column id="schedule-problem" gap="space.lg" min-width=0 display=(here and (trouble != "" or outcome != "" and outcome != "confirmed") ? "flex" : "none")
+              if outcome != "" and outcome != "confirmed" and here
+                ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved.") : message), code="", busy=busy, again=again, tid="schedule-done")
+              if trouble != "" and here
+                ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=retry, tid="schedule-trouble")
             if plan.noRide != ""
               text t("{shift} ends late and has no transport home. Arrange it first, or the week can’t be sent.", shift=plan.noRide) font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-ride"
             if plan.noBase
