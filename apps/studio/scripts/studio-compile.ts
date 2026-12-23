@@ -183,16 +183,20 @@ export function compileProject(...given: Compiling) {
   return step.value
 }
 
-export async function compileBeside(signal: AbortSignal | undefined, ...given: Compiling) {
+export async function compileBeside(signal: AbortSignal | undefined, turn: (work: () => Promise<Ran>) => Promise<Ran>, ...given: Compiling) {
   const work = compiling(...given)
   try {
     let step = work.next()
     while (!step.done) {
+      const { command, cwd } = step.value
+      const ran = await turn(async () => {
+        signal?.throwIfAborted()
+        const run = Bun.spawn(command,{timeout:20_000,cwd,env:cliEnv(),stdout:"pipe",stderr:"pipe",...(signal ? {signal} : {})})
+        const [stdout,stderr,exitCode] = await Promise.all([new Response(run.stdout).text(),new Response(run.stderr).text(),run.exited])
+        return { exitCode,stdout,stderr }
+      })
       signal?.throwIfAborted()
-      const { command, cwd } = step.value, run = Bun.spawn(command,{timeout:20_000,cwd,env:cliEnv(),stdout:"pipe",stderr:"pipe",...(signal ? {signal} : {})})
-      const [stdout,stderr,exitCode] = await Promise.all([new Response(run.stdout).text(),new Response(run.stderr).text(),run.exited])
-      signal?.throwIfAborted()
-      step = work.next({ exitCode,stdout,stderr })
+      step = work.next(ran)
     }
     return step.value
   } finally { work.return(undefined as never) }

@@ -179,7 +179,7 @@ function startWaiting() {
   }
 }
 
-function inTurn(benches: Bench[], work: () => Promise<Ran>): Promise<Ran> {
+export function inTurn<Answer>(benches: Bench[], work: () => Promise<Answer>): Promise<Answer> {
   return new Promise((done, failed) => {
     waiting.push({ benches, begin: () => {
       const background = Number(!urgent({ benches }))

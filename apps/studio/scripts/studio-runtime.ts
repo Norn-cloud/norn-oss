@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
-import { hurry, openBench, testsWaiting, type Bench } from "./studio-trace.ts"
+import { hurry, inTurn, openBench, testsWaiting, type Bench } from "./studio-trace.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -417,12 +417,13 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
+      if (isRecord(input) && input.command==="past") store.soon(editor.id,stamp)
       const outcome = await view.submit(stamp,input), next = store.draft(editor.id)
       if (!next.saved || test.person || closing) store.halt(editor.id)
       else if (next.stamp!==stamp) {
         const later:Bench = {dir:bench,background:true}
         store.ahead(editor,next.stamp,admitted,test.impact,{
-          past:async source=>({...await test.past(source),bench:later}),pastOf:async type=>({...await test.pastOf(type),bench:later}),hurry:() => hurry(later),
+          past:async source=>({...await test.past(source),bench:later}),pastOf:async type=>({...await test.pastOf(type),bench:later}),hurry:() => hurry(later),turn:work => inTurn([later],work),
         },current)
       }
       return speak ? outcomeText(outcome,words()) : outcome
