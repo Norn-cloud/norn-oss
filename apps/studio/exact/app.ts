@@ -13,7 +13,8 @@ import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInp
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workNames, workReturn } from "./work-session.ts"
+import { chatRead, chatStep, isChats } from "./chats.ts"
+import { workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -410,6 +411,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "chats") return chatRead(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
@@ -420,8 +422,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "submitStep" && isChats(args[0])) return chatStep(workSend,adapters,...args as [string,string,string,string,unknown])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))

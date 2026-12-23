@@ -1,0 +1,47 @@
+use WorkFormAnswer from "./action.contract"
+
+shape FilledValue
+  key: string
+  label: string
+  shown: string
+  value: string
+  stated: bool
+
+shape FieldProblem
+  code: string
+  field: string
+  rule: string
+  low: string
+  high: string
+
+shape LimitText
+  kind: string
+  name: string
+  value: string
+  bound: string
+  field: string
+  pass: string
+  said: string
+
+shape ChangeText
+  key: string
+  label: string
+  before: string
+  after: string
+
+shape WorkResult
+  limit: LimitText
+  changes: ChangeText[]
+  calculated: string[]
+  status: string
+  message: string
+  proof: string
+  after: string
+  page: string
+  record: string
+  about: string
+  receipt: string
+  problem: FieldProblem
+  checked: WorkFormAnswer[]
+  filled: FilledValue[]
+  trace: string

@@ -121,3 +121,17 @@ style RangeControl
   height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="rail.focus" border-radius="radius.pill"
   @media (max-width: 819px)
     height="size.row"
+
+component WorkMark
+  props
+    initials: string
+    icon: string
+    large: bool
+  view
+    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
+      if icon != ""
+        image glyph(icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+      else if initials == ""
+        image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+      else
+        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")

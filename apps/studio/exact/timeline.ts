@@ -26,7 +26,7 @@ const localDay = (at: number) => {
   const date = new Date(at)
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
 }
-const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
+export const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
 const dayNumber = (day: string) => Date.parse(day) / dayMs
 
 type Placed = { event: TimelineInput; day: string; at: number | null; hour: number }

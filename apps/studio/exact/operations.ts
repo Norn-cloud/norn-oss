@@ -18,7 +18,7 @@ export function sessionOwner(pin: string) {
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
 export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
+  designer:false,testing:"",workHome: "", chatSpaces: [] as { space: string; source: string; canStart: boolean }[], workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
@@ -122,7 +122,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   })]
   const navigation = workNavigation([...listed.filter(page => !joined.has(page.id)),...listed.filter(page => joined.has(page.id))],{spaces:active.spaces.length ? active.spaces : [firstSpace],apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk}))]},designer)
   const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
-  return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
+  const chatSpaces = active.chats.map(({chat,space,canStart}) => ({space:active.spaces.some(item => item.id === space) ? space : (active.spaces[0] ?? firstSpace).id,source:chat,canStart}))
+  return { ...entry, ...navigation, chatSpaces, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 

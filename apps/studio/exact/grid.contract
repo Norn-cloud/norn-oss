@@ -1,4 +1,4 @@
-use IconControl, IconSmall, PillAction, counted, glyph, glyphDir from "./controls.contract"
+use IconControl, IconSmall, PillAction, TextField, counted, glyph, glyphDir from "./controls.contract"
 use chartInk from "./chart.contract"
 
 shape GridOption
@@ -94,6 +94,8 @@ fn joined(parts: string[]): string = parts.filter(p => p != "").join(t(", "))
 fn cellLabel(c: GridCell): string = joined([c.editor == "switch" ? c.label : c.kind == "action" or c.editor != "" ? `${c.label}: ${c.full == "" ? c.text : c.full}` : c.full == "" ? c.text : c.full, c.note, markWord(c.mark), c.reason])
 fn rowAt(rows: GridRow[], at: number): GridRow[] = at < 0 ? [] : rows.slice(at, at + 1)
 
+fn writingCell(editor: string): GridCell = GridCell(id="", label="", kind="text", text="", full="", note="", tone="", icon="", ref="", width=0, numeric=false, value="", editor=editor, options=[], mark="", disabled=false, reason="")
+
 component GridField
   props
     cell: GridCell
@@ -101,11 +103,23 @@ component GridField
     place: string
     commit: action
     cancel: action
+    live: action
+    words: string
+    dir: string
+    busy: bool
     tid: string
   state draft = cell.value
   state left = false
   action edit(value: string)
     draft = value
+    live(value)
+  action write(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing and !e.shiftKey and cell.editor != "note" and cell.editor != "message-touch"
+      preventDefault()
+      commit(words, true)
+    else if k == "Escape" and !cell.editor.startsWith("message")
+      preventDefault()
+      cancel(true)
   action finish
     if !left
       left = true
@@ -127,7 +141,15 @@ component GridField
       left = true
       cancel(true)
   view
-    if cell.editor == "date"
+    if cell.editor == "title"
+      input id=place class=TextField value=words input=edit key=write disabled=busy aria-label=label placeholder=label flex="1 1 auto" min-width=0 testId=tid
+    else if cell.editor == "note"
+      textarea id=place class=TextField rows=3 height="auto" padding="space.md" value=words input=edit key=write disabled=busy direction=dir aria-label=label testId=tid
+    else if cell.editor.startsWith("message")
+      textarea id=place value=words input=edit key=write rows=2 direction=dir disabled=busy aria-label=label placeholder=label font="type.row" color="ink.primary" background-color="transparent" border-width=0 outline="none" padding="space.sm space.md" min-width=0 resize="none" testId=tid
+        @media (max-width: 819px)
+          font-size="1rem"
+    else if cell.editor == "date"
       input type="date" value=draft input=edit key=typed blur=finish aria-label=label id=place width="100%" min-width=0 min-height="segment.desktop" box-sizing="border-box" padding="0 space.md" border-radius="radius.row" border-width="space.hair" border-style="solid" border-color="rail.focus" background-color="surface.island" color="ink.primary" font="type.row" testId=`${tid}-input`
         @media (max-width: 819px)
           min-height="segment.compact" font-size=16
@@ -151,6 +173,9 @@ component GridValue
     commit: action
     cancel: action
     tid: string
+  state typed = ""
+  action note(value: string)
+    typed = value
   action pressed
     if !cell.disabled
       if cell.editor != "" and cell.editor != "custom"
@@ -165,7 +190,7 @@ component GridValue
     view flex-grow=1 flex-shrink=(first ? 1 : 0) flex-basis=(first ? 0 : cell.width) min-width=0 box-sizing="border-box" display="flex" align-items="stretch" role="gridcell" id=id aria-selected=selected title=(cell.disabled and cell.reason != "" ? cell.reason : cell.full)
       if editing
         view flex=1 min-width=0 display="flex" align-items="center" padding="0 space.sm"
-          GridField(cell=cell, label=cell.label, place=`${id}-field`, commit=commit, cancel=cancel, tid=`${tid}-${row}-${cell.id}`)
+          GridField(cell=cell, label=cell.label, place=`${id}-field`, commit=commit, cancel=cancel, live=note, words="", dir="", busy=false, tid=`${tid}-${row}-${cell.id}`)
       else if cell.editor == "switch"
         view flex=1 display="flex" align-items="center" padding="0 space.lg" border-radius="radius.row" box-shadow=(active ? "shadow.focus" : "none")
           input type="checkbox" role="switch" accent-color="viz.remainder" checked=(cell.value == "true") change=flip disabled=cell.disabled tabindex=-1 retainFocus=true aria-label=cellLabel(cell) testId=`${tid}-cell-${row}-${cell.id}`
