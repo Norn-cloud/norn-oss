@@ -141,7 +141,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.field("edit.arabic", "Refusal message in Arabic")
   const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
   const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
-  const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]!.id
+  const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]?.id ?? ""
   f.select("try.action", "Action", actions, chosen)
   for (const field of inputsOf) {
     if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))

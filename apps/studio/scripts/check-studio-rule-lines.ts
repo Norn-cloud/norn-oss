@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import ts from "typescript"
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
-import { formulaKeys, numeric, parseFormula, type Measure } from "../exact/formula.ts"
+import { formulaKeys, parseFormula, type Measure } from "../exact/formula.ts"
 import { nativeCli } from "./native-cli.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { applySourceRules, readSourceRules, rowTest, sameTest, type SourceObject } from "./source-rules.ts"
@@ -71,7 +71,19 @@ export const take_payment = Norn.action(till, {
     }
   },
 })
-export const permissions = Norn.access(till, { id: "permissions", grants: { seller: [open_basket, give_discount, take_payment] } })
+
+export const correct_payment = Norn.action(till, {
+  id: "correct_payment",
+  access: "till.permissions",
+  pins: { basket: Basket },
+  input: { received: Money },
+  refusal: [NotEnough],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.input.received < ctx.basket.due, NotEnough)],
+    write: { basket: { received: ctx.input.received, price: ctx.basket.price + E.dec("0.00") } },
+  }),
+})
+export const permissions = Norn.access(till, { id: "permissions", grants: { seller: [open_basket, give_discount, take_payment, correct_payment] } })
 ` }
 
 function shapes(module: SourceModule) {
@@ -94,7 +106,7 @@ function shapes(module: SourceModule) {
   return found
 }
 
-const sampleOf = (field: Measure) => field.kind === "bool" ? "true" : field.kind === "date" ? "2026-06-01" : field.kind === "text" ? field.values?.[0]?.id ?? "x" : numeric(field.kind) && field.scale ? "7.00" : "7"
+const sampleOf = (field: Measure) => field.kind === "bool" ? "true" : field.kind === "date" ? "2026-06-01" : field.kind === "text" ? field.values?.[0]?.id ?? "x" : field.formula || !field.lo ? "7" : (Number(field.lo) + Math.min(7, Math.floor((Number(field.hi) - Number(field.lo)) / 2))).toFixed(field.scale)
 const ruleOf = (object: SourceObject, action: string, test: Omit<SourceTest, "on">, key = "new_rule"): SourceRule => ({ object: object.id, key, label: "New rule", on: [action], ...test, by: "sam", at: "2026-01-01T00:00:00.000Z" })
 
 let edits = 0, declined = 0, actions = 0
@@ -109,7 +121,7 @@ function lawful(module: SourceModule) {
         let changed: SourceModule
         try { changed = applySourceRules([module], [edit])[0]! }
         catch (error) {
-          assert.match(String(error), /does not ask for|itself, so a rule cannot check it there|has no list of refusals/, action.id + " " + field.key)
+          assert.match(String(error), /” does not ask for | itself, so a rule cannot check it there\.$|” has no list of refusals in its source/, action.id + " " + field.key)
           declined++
           continue
         }
@@ -135,12 +147,34 @@ lawful(basket)
 for (const folder of folders) for (const module of sources(folder)) lawful(module)
 
 const object = readSourceRules([basket])[0]!
-assert.deepEqual(object.actions.map(action => action.id), ["open_basket", "give_discount", "take_payment"], "an action with lines in front of its decision is listed")
-assert.deepEqual(object.locked.map(item => [item.key, item.actions]), [["not_open", ["Give discount", "Take payment"]], ["not_enough", ["Take payment"]]], "what cannot be edited is named with its action")
-assert.throws(() => applySourceRules([basket], [ruleOf(object, "take_payment", { conditions: [{ field: "off", operator: "gt", value: "7" }, { field: "due", operator: "gt", value: "x" }] })]))
+assert.deepEqual(object.actions.map(action => action.id), ["open_basket", "give_discount", "take_payment", "correct_payment"], "an action with lines in front of its decision is listed")
+assert.deepEqual(object.locked.map(item => [item.key, item.actions]), [["not_open", ["Give discount", "Take payment"]], ["not_enough", ["Take payment", "Correct payment"]]], "what cannot be edited is named with its action")
+const write = (action: string, field: string, value: string, module = basket) => applySourceRules([module], [ruleOf(object, action, { conditions: [{ field, operator: "gt", value }] })])[0]!.source
+assert.match(write("correct_payment", "received", "7.00"), /E\.gt\(ctx\.input\.received, E\.dec\("7\.00"\)\)/)
+const itself = (action: string, field: string) => ({ message: "“" + action + "” works out " + field + " itself, so a rule cannot check it there." })
+assert.throws(() => write("take_payment", "received", "7.00"), itself("Take payment", "received"))
+assert.throws(() => write("correct_payment", "price", "7.00"), itself("Correct payment", "price"), "a value worked out in place counts too")
+assert.throws(() => write("give_discount", "off", "7), E.int(0"), { message: /^Enter a whole number for Off/ })
+const swapped = (from: string, to: string) => { assert.equal(basket.source.split(from).length, 2, from); return { ...basket, source: basket.source.replace(from, to) } }
+const unread = [
+  swapped("write: { basket: { off: ctx.input.off, due: due } }", "write: { basket: next }"), swapped("{ off: ctx.input.off, due: due }", "{ ...next, due: due }"), swapped("write: { basket: { off: ctx.input.off, due: due } }", "write: { ...next }"),
+  swapped("      write: { basket: { off: ctx.input.off, due: due } },", "      ...next,"), swapped("      refuse: [Norn.refuseIf(ctx.basket.stage !== \"open\", NotOpen), Norn.refuseIf(ctx.input.off > 50, TooMuch)],", "      refuse: checks,"),
+]
+for (const module of unread) {
+  const [seen] = readSourceRules([module])
+  assert.ok(!seen!.actions.some(action => action.id === "give_discount"), "an action written another way is not offered")
+  assert.throws(() => write("give_discount", "off", "7", module), /no longer has the action/)
+}
+const kept = swapped("write: { basket: { off: ctx.input.off, due: due } }", "write: { basket: next }"), named = readSourceRules([kept])[0]!.locked.find(item => item.key === "too_much_off")!
+assert.deepEqual(named.actions, ["Give discount"])
+const silent = readSourceRules([{ ...kept, source: kept.source.replace("refusal: [NotOpen, TooMuch]", "refusal: []") }])[0]!
+assert.deepEqual(silent.locked.find(item => item.label === "No rule can be added here yet")?.actions, ["Give discount"], "an action without checks is named too")
+const only = { ...kept, source: kept.source.replaceAll(/  decide: ctx => \(\{([^]*?)\n  \}\),/g, "  decide: elsewhere,").replace("const byCard", "let byCard") }, alone = readSourceRules([only])[0]!
+assert.deepEqual([alone.actions, alone.rows, [...new Set(alone.locked.flatMap(item => item.actions))].sort()], [[], [], ["Correct payment", "Give discount", "Open basket", "Take payment"]], "an object whose actions cannot be read still appears")
+assert.throws(() => applySourceRules([swapped("const byCard = ctx.input.method === \"card\"\n    const received = E.if(byCard,", "const Rule_till_new_rule = ctx.input.method === \"card\"\n    const received = E.if(Rule_till_new_rule,")], [ruleOf(object, "take_payment", { conditions: [{ field: "method", operator: "eq", value: "card" }] })]), /a different message/)
 const closed = { ...basket, source: basket.source.replace("    const byCard", "    let byCard") }, hidden = readSourceRules([closed])[0]!
-assert.deepEqual(hidden.actions.map(action => action.id), ["open_basket", "give_discount"])
-assert.deepEqual(hidden.locked.map(item => [item.key, item.actions]).sort(), [["not_enough", ["Take payment"]], ["not_open", ["Give discount", "Take payment"]]], "an action Studio cannot read is still named")
+assert.deepEqual(hidden.actions.map(action => action.id), ["open_basket", "give_discount", "correct_payment"])
+assert.deepEqual(hidden.locked.map(item => [item.key, item.actions]).sort(), [["not_enough", ["Correct payment", "Take payment"]], ["not_open", ["Give discount", "Take payment"]]], "an action Studio cannot read is still named")
 
 const tooMuch = object.rows.find(row => row.key === "too_much_off")!
 type Trial = { off: number; method: string; received: string; expect: [string, string]; due: string; got: string }

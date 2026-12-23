@@ -347,10 +347,10 @@ component RuleEditor
         row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
+          button class=StudioPress press=tryPast display=(sheet.actions.length == 0 ? "none" : "flex") disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
             text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
-          button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
+          button class=StudioPress press=addRule display=(sheet.actions.length == 0 ? "none" : "flex") disabled=busy border-radius="radius.pill" testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
         if problem != "" and !(open == "+" and sent == "add") and (open == "" or sent != "cell")
@@ -369,7 +369,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=(drawn.locked.length > 0 ? t("No rules that can be edited here.") : t("No rules yet. Everything is allowed.")), act=act, tid="rule")
             if drawn.locked.length > 0
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
                 button class=StudioLink press=toggleFixed aria-expanded=fixed align-self="flex-start" padding="space.xs 0px" testId="rule-locked-toggle"
@@ -416,7 +416,7 @@ component RuleEditor
             case none
               if open == "@past" and current(drawn) and !looking
                 RulePastList(past=drawn.past, left=[], busy=busy, fill=fill)
-        column gap="space.md" min-width=0 testId="rule-test"
+        column gap="space.md" min-width=0 display=(sheet.actions.length == 0 ? "none" : "flex") testId="rule-test"
           text t("Test a record") font="type.strong" role="heading" aria-level=2
           column gap="space.xs" min-width=0
             for field in inputs.filter(f => f.key == "try.action") key=field.key
