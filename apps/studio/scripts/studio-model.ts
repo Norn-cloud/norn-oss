@@ -34,7 +34,7 @@ export function modelFields(f: Form, {app,project,live}: Active) {
   f.heading(target ? target.label : "New field",target ? "Field key · " + target.key : "New fields also appear on the form and in the data mapping.")
   identify(f,"Field label",target)
   f.select("kind","Type",kinds,target?.kind)
-  f.select("required","Required",yesNo,bool(target?.required ?? !live?.objects.some(object => object.source === app.source)),"Dates are always required. Blank optional numbers become zero and switches default to no.")
+  f.select("required","Required",yesNo,bool(target?.required ?? !live?.objects.some(object => object.source === app.source)),"Blank optional numbers become zero and switches default to no.")
   const sync = () => {
     const defaults=defaultPipeline(app).fields
     for (const page of project.apps) if (page.source===app.source && page.pipeline) {
@@ -44,7 +44,7 @@ export function modelFields(f: Form, {app,project,live}: Active) {
   }
   const published = live?.objects.find(object => object.source === app.source)?.model.fields ?? []
   f.action("save",target ? "Save field" : "Add field",v => {
-    const next: AppField = {key:id(v,target),label:fieldValue(v,"label"),kind:fieldValue(v,"kind") as AppField["kind"],required:v.required === "yes"}
+    const next: AppField = {key:id(v,target),label:fieldValue(v,"label"),kind:fieldValue(v,"kind") as AppField["kind"],required:v.required === "yes" || v.kind === "date"}
     const kept = published.find(field => field.key === next.key)
     if (next.kind !== "date" && (kept ? kept.nullable : !next.required)) next.nullable = true
     const saved = put(fields,target,next)
