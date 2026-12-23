@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, MAIN_WORLD, Model, ReportedMarkings, SqliteCell};
+use norn_cell::{HostStore, MAIN_WORLD, Model, ReportedMarkings, SqliteCell, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord, FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
@@ -208,16 +209,24 @@ fn call_on(case: &Case, item: &str, turn: &str) -> ActionCallRecord {
 }
 
 fn commit(store: &mut HostStore, case: &Case) {
+    commit_on(store, case, ("i1", "t1"), 10);
+}
+
+fn commit_on(store: &mut HostStore, case: &Case, (id, turn): (&str, &str), time: u64) {
     let mut item = json!({"label": "Box"});
     if !matches!(case.body, Body::Absent) {
         item[case.field] = case.sent.clone();
     }
     let writes = vec![
-        put_row(ACTION_CALL_TYPE, CALL, call(case).to_values()),
-        put_row(ITEM, "i1", row(item)),
+        put_row(
+            ACTION_CALL_TYPE,
+            &format!("shop.add/{turn}"),
+            call_on(case, id, turn).to_values(),
+        ),
+        put_row(ITEM, id, row(item)),
     ];
     store
-        .commit(&writes_batch(SCOPE, 10, writes))
+        .commit(&writes_batch(SCOPE, time, writes))
         .expect("commit");
 }
 
@@ -254,17 +263,21 @@ fn reported(store: &HostStore, fields: &[&str]) -> ReportedMarkings {
 }
 
 fn marks(store: &HostStore) -> Marks {
+    marks_of(store, CALL)
+}
+
+fn marks_of(store: &HostStore, call: &str) -> Marks {
     let reader = store.read();
     let record = reader
-        .object(MAIN_WORLD, ACTION_CALL_TYPE, CALL)
+        .object(MAIN_WORLD, ACTION_CALL_TYPE, call)
         .expect("read")
         .expect("record");
     let current = reader
-        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, CALL, None)
+        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, call, None)
         .expect("current")
         .expect("marks");
     let exact = reader
-        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, CALL, Some(1))
+        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, call, Some(1))
         .expect("exact")
         .expect("marks");
     let batch = reader
@@ -491,6 +504,54 @@ fn a_call_has_the_same_protection_on_main_and_in_every_fork(tc: TestCase) {
     });
     assert_eq!(in_fork, on_main, "{case:?}");
     assert_eq!(in_nested, on_main, "{case:?}");
+}
+
+#[hegel::test(cases(12))]
+fn a_fork_of_a_store_with_older_rows_protects_calls_like_main(tc: TestCase) {
+    let case = draw_case(&tc);
+    let later: &[&str] = if draw(&tc, 0u16..2) == 0 {
+        &[]
+    } else {
+        &[LATER]
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let open = |types: &[Value]| {
+        HostStore::open(&path, model(types), StoreOptions::default()).expect("store")
+    };
+    let first = types(&case, &[], &[]);
+    let mut old = open(&first);
+    old.bind("scope", SCOPE).expect("scope");
+    install(&mut old, &first, Some(action(&case)), 1);
+    commit(&mut old, &case);
+    drop(old);
+    NativeEngine::open(&path, StoreOptions::default())
+        .expect("engine")
+        .execute_batch(
+            "UPDATE _norn_meta SET value = 'norn.cell.store/8' WHERE key = 'format'; DELETE FROM _norn_meta WHERE key = 'marking_snapshot_adopted_through'; DELETE FROM _norn_marking_snapshot;",
+        )
+        .expect("older rows");
+    let mut main = open(&first);
+    install(&mut main, &types(&case, later, &[]), Some(action(&case)), 2);
+    let head = main.verified_head().expect("head");
+    let mut fork = main.fork("simulation", &head).expect("fork");
+    let [on_main, in_fork] = [&mut main, &mut fork].map(|store| {
+        let before = marks(store);
+        commit_on(store, &case, ("i2", "t2"), 13);
+        commit_on(store, &case, ("i1", "t3"), 14);
+        [
+            before,
+            marks(store),
+            marks_of(store, "shop.add/t2"),
+            marks_of(store, "shop.add/t3"),
+        ]
+    });
+    assert_eq!(in_fork, on_main, "{case:?}");
+    if !matches!(case.body, Body::Absent) {
+        for found in &on_main {
+            assert_eq!(found["input"], later, "{case:?}");
+        }
+    }
 }
 
 #[hegel::test(cases(12))]

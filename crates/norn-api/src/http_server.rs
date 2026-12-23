@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use norn_cell::engine::SqlEngine;
+use norn_kernel::authz::ActorKind;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
@@ -614,18 +615,23 @@ impl PrincipalResolver {
             && let Some(token) = presented
             && shared.verify_for_scope(token, scope)
         {
-            let actor = extract_header_actor(req)?;
+            let mut actor = extract_header_actor(req)?
+                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
             if self.jwks.is_some()
-                && let Some(actor) = &actor
-                && !names_its_kind(&actor.user_id)
+                && let Some(actor) = &mut actor
             {
-                return Err(Refusal::invalid(
-                    "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
-                ));
+                actor.actor_kind = named_kind(&actor.user_id).ok_or_else(|| {
+                    Refusal::invalid(
+                        "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
+                    )
+                })?;
+                if !actor.is_valid() {
+                    return Err(Refusal::invalid(
+                        "a service cannot act for a record, so leave out the x-norn-represents headers",
+                    ));
+                }
             }
-            return Ok(Presented::Asserted(actor.map(|actor| {
-                actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD)
-            })));
+            return Ok(Presented::Asserted(actor));
         }
         let (Some(jwks), Some(token)) = (&self.jwks, bearer) else {
             return Err(unauthenticated());
@@ -652,12 +658,14 @@ enum Presented<'a> {
     Signed(&'a JwksVerifier, &'a str),
 }
 
-fn names_its_kind(actor: &str) -> bool {
-    ["user:", "service:"].iter().any(|kind| {
-        actor
-            .strip_prefix(kind)
-            .is_some_and(|id| !id.trim().is_empty())
-    })
+fn named_kind(actor: &str) -> Option<ActorKind> {
+    let (kind, id) = actor.split_once(':')?;
+    let kind = match kind {
+        "user" => ActorKind::User,
+        "service" => ActorKind::Service,
+        _ => return None,
+    };
+    (!id.is_empty() && id == id.trim()).then_some(kind)
 }
 
 fn unauthenticated() -> Refusal {
@@ -1123,19 +1131,23 @@ mod tests {
                     .resolve(&request, &scope, 0)
                     .ok()
                     .flatten()
-                    .map(|actor| actor.user_id)
+                    .map(|actor| (actor.user_id, actor.actor_kind))
             };
             let trimmed = name.trim();
             assert_eq!(
                 resolved(&alone),
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                (!trimmed.is_empty()).then(|| (trimmed.to_owned(), ActorKind::User))
             );
             assert_eq!(
                 resolved(&both),
-                resolved(&alone).filter(|id| {
-                    id.split_once(':').is_some_and(|(kind, rest)| {
-                        matches!(kind, "user" | "service") && !rest.trim().is_empty()
-                    })
+                resolved(&alone).and_then(|(id, _)| {
+                    let (kind, rest) = id.split_once(':')?;
+                    let kind = match kind {
+                        "user" => ActorKind::User,
+                        "service" => ActorKind::Service,
+                        _ => return None,
+                    };
+                    (!rest.is_empty() && !rest.starts_with(' ')).then_some((id, kind))
                 })
             );
         }

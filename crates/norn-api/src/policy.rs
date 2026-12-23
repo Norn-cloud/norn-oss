@@ -125,8 +125,10 @@ impl LocalActor {
             && match self.actor_kind {
                 ActorKind::User => true,
                 ActorKind::Service => {
-                    self.auth_method.as_deref() == Some("api_key")
-                        && self.attributes.is_empty()
+                    matches!(
+                        self.auth_method.as_deref(),
+                        Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD)
+                    ) && self.attributes.is_empty()
                         && self.represents.is_none()
                 }
                 ActorKind::Agent | ActorKind::System => false,

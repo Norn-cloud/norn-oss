@@ -47,7 +47,7 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
-An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` after a create should look for that code.
+An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` or `claim.already_consumed` after a create should look for that code.
 
 The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
 

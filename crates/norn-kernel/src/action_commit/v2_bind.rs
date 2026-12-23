@@ -64,6 +64,10 @@ pub(super) fn unused_ids<X>(bound: &[Bound], reads: &[ClaimRead]) -> Result<(), 
     Ok(())
 }
 
+pub(super) fn is_unavailable<X>(refused: &Refused<X>) -> bool {
+    matches!(refused, ActionRefusal::V2Domain { refusal, .. } if refusal.code == ID_UNAVAILABLE)
+}
+
 pub(super) struct Gate<'a> {
     call: &'a ActionCall<'a>,
     authorizer: &'a dyn ActionAuthorizer,

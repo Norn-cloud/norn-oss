@@ -196,17 +196,33 @@ fn never_commits(file: &syn::File) -> bool {
     impl Commits {
         fn name(&mut self, name: &syn::Ident) {
             let name = name.to_string();
+            let name = name.strip_prefix("r#").unwrap_or(&name);
             self.0 |= name.starts_with("commit") || name.starts_with("decide");
+        }
+
+        fn tokens(&mut self, stream: proc_macro2::TokenStream) {
+            for tree in stream {
+                match tree {
+                    proc_macro2::TokenTree::Ident(name) => self.name(&name),
+                    proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
+                    proc_macro2::TokenTree::Literal(_) | proc_macro2::TokenTree::Punct(_) => {}
+                }
+            }
         }
     }
     impl<'ast> Visit<'ast> for Commits {
-        fn visit_path_segment(&mut self, node: &'ast syn::PathSegment) {
-            self.name(&node.ident);
-            visit::visit_path_segment(self, node);
+        fn visit_ident(&mut self, node: &'ast syn::Ident) {
+            self.name(node);
         }
-        fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-            self.name(&node.method);
-            visit::visit_expr_method_call(self, node);
+        fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+            self.0 = true;
+        }
+        fn visit_macro(&mut self, node: &'ast syn::Macro) {
+            self.0 |= !["format", "json", "matches"]
+                .iter()
+                .any(|known| node.path.is_ident(known));
+            self.tokens(node.tokens.clone());
+            visit::visit_macro(self, node);
         }
     }
     let mut commits = Commits(false);
@@ -463,6 +479,18 @@ mod tests {
         ] {
             let mutant = format!("{hosted_source}\nfn second_path() {{ let _done = {call}; }}");
             assert!(!never_commits(&parsed(&mutant)), "{call}");
+        }
+        for item in [
+            "use norn_kernel::commit_action as run;",
+            "use norn_kernel::{FactKey as Key, action_commit::{commit_action as run}};",
+            "use norn_kernel::action_commit::*;",
+            "fn second_path() { let _done = json!({ \"done\": cell.commit(writes) }); }",
+            "fn second_path() { let _done = cell.r#commit(writes); }",
+            "macro_rules! run { ($cell:expr) => { $cell.commit(writes) }; }",
+            "fn second_path() { run!(cell); }",
+        ] {
+            let mutant = format!("{hosted_source}\n{item}");
+            assert!(!never_commits(&parsed(&mutant)), "{item}");
         }
 
         let path = root.join("crates/norn-cell/src/host.rs");
