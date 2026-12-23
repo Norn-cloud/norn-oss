@@ -307,15 +307,16 @@ export function accounts(pin: string) {
   return tab.accounts(pin)
 }
 
-export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
-  return tab.directory(pin)
+export async function organizationDirectory(pin: string): Promise<OrganizationDirectory & { staff: boolean }> {
+  const found = await tab.directory(pin)
+  return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
 }
 
-export async function staffPages() {
+async function staffPages() {
   const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
-  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return { open: false }
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return false
   const told: unknown = await response.json()
-  return { open: !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1 }
+  return !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1
 }
 
 export function selectOrganization(pin: string, key: string) {
@@ -416,8 +417,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
-  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -434,8 +435,6 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return accounts(args[0])
   if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return organizationDirectory(args[0])
-  if (!preview && name === "staffPages" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return staffPages()
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
