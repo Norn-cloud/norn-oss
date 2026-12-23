@@ -213,6 +213,10 @@ shape PlanHeld
   chosen: string
   spent: number
 
+fn noPlans(): PlanHeld[] = []
+fn heldPlan(sets: PlanHeld[], page: string): PlanHeld = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+fn withPlan(sets: PlanHeld[], next: PlanHeld): PlanHeld[] = sets.filter(s => s.page != next.page).concat([next])
+
 component DecidePage
   props
     page: string
@@ -224,8 +228,8 @@ component DecidePage
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
-  state sets: PlanHeld[] = []
-  derive own = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+  state sets = noPlans()
+  derive own = heldPlan(sets, page)
   derive goal = own.goal
   derive budget = own.budget
   derive typed = own.typed
@@ -262,7 +266,7 @@ component DecidePage
   derive now = match first(plan.options.filter(o => o.current)) { case some(o) => o, case none => best }
   derive today = match first(plan.days) { case some(d) => d, case none => PlanDay(id="", day="", date="", current=0, units=0, most=0, low=0, mid=0, high=0, serves=0, locked=false) }
   action hold(next: PlanHeld)
-    sets = sets.filter(s => s.page != next.page).concat([next])
+    sets = withPlan(sets, next)
   action clearOutcome
     outcome = ""
     receipt = ""
