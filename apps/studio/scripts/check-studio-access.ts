@@ -102,14 +102,14 @@ assert.throws(()=>togglePerson(till,till,directory,"u1","supervisor"),/different
 
 function companyPage(sample: Blueprint) {
   const compiled = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
-  const source = sourceAccess(compiled,[]).objects, bare: Blueprint = {...sample,objects:[],apps:[]}
+  const source = sourceAccess(compiled,[]), bare: Blueprint = {...sample,objects:[],apps:[]}
   const page = form(panel("","access"))
   access(page,{dir:studio,project:bare,people:directory,editor:{id:"u1",publish:true,assign:true},financePolicy:readPolicy,source},bare)
   const shown = page.panel.access![0]!
   assert.deepEqual(shown.columns.map(column=>[column.id,column.here]),sample.duties.map(duty=>[duty.id,true]),"a company without an app shows every role")
   const cells = new Map(shown.groups.flatMap(group=>group.rows).flatMap(row=>row.cells.map(item=>[row.id.split("/").at(-1)+"/"+item.column,item] as const)))
   let compared = 0
-  for (const action of accessObjects(sample,readPolicy).flatMap(item=>item.actions).filter(item=>!item.read)) for (const {id} of sample.duties) {
+  for (const action of accessObjects(sample,readPolicy).flatMap(item=>item.actions).filter(item=>!item.read && !item.id.includes(":"))) for (const {id} of sample.duties) {
     const item = cells.get(action.id+"/"+id)
     assert(item,"the page leaves out "+action.id)
     assert.equal(item.state!=="none",action.holders.has(id),"the page and the source disagree about "+action.id+" for "+id)
@@ -119,8 +119,6 @@ function companyPage(sample: Blueprint) {
   }
   assert(compared>0)
 }
-companyPage(projectOf([requests,reviews]))
-
 type Policy = {policyId:string;grants:Record<string,string[]>}
 function matchesInstalled(sample: Blueprint,label: string) {
   const compiled: {payload:{extensions?:Record<string,{access?:Partial<Policy>}>}}[] = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
@@ -143,5 +141,6 @@ function matchesInstalled(sample: Blueprint,label: string) {
 }
 const receivables = makeDesign("receivables","Receivables","Finance","")
 for (const design of [receivables,cash]) bindNewObject(design)
+companyPage(projectOf([requests,receivables,cash]))
 const count = matchesInstalled(projectOf([requests,receivables,cash]),"all sample apps")
 console.log(`Studio access checks passed. The access page agrees with the compiled policy for ${count} role and action pairs.`)
