@@ -246,7 +246,7 @@ component GraphBox
             outline="2px solid rail.focus" outline-offset=2
           @media (max-width: 819px)
             min-height=44
-          row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) min-height=42 padding-inline="space.lg" box-sizing="border-box" min-width=0
+          row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) flex=(stacked ? "1 0 auto" : "none") padding-inline="space.lg" box-sizing="border-box" min-width=0
             if markIcon(marks, node.id) == ""
               view width=8 height=8 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(node.tone) aria-hidden=true
             else
