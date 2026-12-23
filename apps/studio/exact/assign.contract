@@ -63,7 +63,7 @@ component ScheduleOptions
     if e.kind == "open"
       choose(e.value)
   view
-    Grid(grid=planGrid(heads, [nowLine(plan.current, plan.nowBroken, plan.paid, narrow)].concat(shown.map(o => planLine(o, plan.paid, narrow))), (plan.paid ? (narrow ? 611 : 940) : (narrow ? 507 : 755))), label=t("Schedules to choose from"), height=tableHeight(132, 68, shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
+    Grid(grid=planGrid(heads, [nowLine(plan.current, plan.nowBroken, plan.paid, narrow)].concat(shown.map(o => planLine(o, plan.paid, narrow))), (plan.paid ? (narrow ? 611 : 940) : (narrow ? 507 : 755))), label=t("Schedules to choose from"), height=tableHeight(132, 68, shown.length), selectable=false, flush=false, emptyLabel="", act=act, tid="schedule-options")
 
 component ScheduleClash
   props
@@ -137,7 +137,7 @@ component ScheduleProof
           button class=PillAction press=copy testId="schedule-model-copy"
             text (copied ? t("Copied") : t("Copy the model")) aria-live="polite"
       if steps and plan.phases.length > 0
-        Grid(grid=planGrid(heads, lines, 930), label=t("Each aim the solver finished"), height=tableHeight(48, 42, lines.length), selectable=false, emptyLabel="", act=ignore, tid="schedule-phases")
+        Grid(grid=planGrid(heads, lines, 930), label=t("Each aim the solver finished"), height=tableHeight(48, 42, lines.length), selectable=false, flush=false, emptyLabel="", act=ignore, tid="schedule-phases")
       if steps and plan.families.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(14rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rows by rule")
           for f in plan.families key=f.rule
@@ -154,6 +154,7 @@ component ScheduleProof
 
 component SchedulePage
   props
+    noteTyped: action
     page: string
     title: string
     pin: string
@@ -194,6 +195,11 @@ component SchedulePage
   derive most = draft.most
   derive reason = draft.reason
   derive here = asked == plan.week
+  derive typed = drafts.filter(d => d.cells != "" or d.reason != "" or d.out.length > 0 or d.most != -1).length > 0
+  action tellTyped
+    noteTyped(typed ? page : "")
+  task followTyped when true key=(page + ":" + (typed ? "typed" : ""))
+    change(tellTyped)
   derive settings = `${most} ${out.join(" ")}`
   mutation solved as shape PlanningResult then settleSolve
   mutation moved as shape PlanningResult then settleMove

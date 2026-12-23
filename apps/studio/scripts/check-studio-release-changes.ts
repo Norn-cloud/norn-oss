@@ -2,7 +2,10 @@ import { join } from "node:path"
 import type * as AST from "effect/SchemaAST"
 import { readFileSync } from "node:fs"
 import { BlueprintSchema, type Blueprint } from "../exact/studio-schema.ts"
-import { reviewStory, type ReleaseStory } from "../exact/release-review.ts"
+import { isDeepStrictEqual } from "node:util"
+import { fill } from "../exact/area-text.ts"
+import { appIcon } from "../exact/blueprint.ts"
+import { reviewStory, type ReleaseStory, type RightChange } from "../exact/release-review.ts"
 import { messages } from "./exact-strings.ts"
 import { sampleStudio } from "../test/studio-walk.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
@@ -135,12 +138,21 @@ try {
     const says = (list: string[], start: string) => list.some(line => line.startsWith(start) && line.includes(named(duty)))
     return says(given, "You are giving yourself ") && says(given, "Kim is given ") && says(swapped, "You are giving yourself ") && swapped.some(line => /^(?:You are taking |.* is taken from )/.test(line)) ? [] : [duty]
   }))
-  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], concerns: [], differs: [] }
+  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], pages: [], unsure: [], concerns: [], differs: [] }
   const page = (story: Partial<ReleaseStory>) => { const { others, parts } = reviewStory("en", { ...base, ...story }); return [...others, ...parts.flatMap(part => part.lines)].map(line => line.text) }
   none("The review page hides an access change, an unknown change or a failed comparison.", [
     ...(page({}).includes(quiet) ? [] : ["nothing changed"]),
-    ...([{ access: compare({ live, project: { ...live, assignments: [] } }).access }, { unknown: Array.from({ length: 40 }, (_, at) => "Part " + at) }, { failed: true }] as Partial<ReleaseStory>[])
+    ...([{ access: compare({ live, project: { ...live, assignments: [] } }).access }, { unknown: Array.from({ length: 40 }, (_, at) => "Part " + at) }, { failed: true }, { pages: [{ id: "kim", person: "Kim", self: false, gains: [], losses: ["Orders"], arabic: {}, rights: { gains: [], losses: [] } }] }, { unsure: [{ kind: "role", role: "Clerk" }] }] as Partial<ReleaseStory>[])
       .flatMap((story, at) => page(story).includes(quiet) || page(story).length < (story.access ?? story.unknown ?? [1]).length ? ["case " + at] : []),
   ])
+  const saved = { ...live, apps: live.apps.map(app => app.icon || app.titleField || app.summaryField ? app : { ...app, titleField: "", summaryField: "", icon: appIcon({ kind: live.objects.find(object => object.source === app.source)?.kind ?? "records" }) }) }
+  none("Saving a page without a change is listed as a change.", isDeepStrictEqual(saved, live) ? ["no app to try"] : [...compare({ live, project: saved }).unknown, ...compare({ live: saved, project: live }).unknown])
+  const right = (name: string, object = "Orders"): RightChange => ({ kind: "act", type: "", limit: "", name, object, arabic: { name: "", object: "" } }), many = Array.from({ length: 9 }, (_, at) => right("Step " + at))
+  const swapped = compare({ live, project: { ...live, assignments: [...live.assignments.slice(1), { user: "kim", duty: "stock_clerk" }] } }).access
+  none("The review page drops a role or a right.", ([[], [right("Approve")], many] as const).flatMap(gains => ([[], [right("Reject", "Payouts")], many] as const).flatMap(losses => {
+    const change = (id: string) => ({ id, person: id, self: false, gains: [], losses: [], arabic: {}, rights: { gains: [...gains], losses: [...losses] } })
+    const shown = reviewStory("en", { ...base, access: swapped, pages: people.map(person => change(person.id)) }).parts.flatMap(part => part.lines).map(line => line.text + " " + line.names).join("\n").replace(/[\u2066-\u2069\u200f]/g, "")
+    return [...swapped.filter(item => item.who).map(item => fill(item.text, item.values)), ...[...gains, ...losses].map(item => item.name)].filter(text => !shown.includes(text))
+  })))
   console.log("The review page names every change: " + found.size + " kinds of change, " + sentences.length + " sentences about access.")
 } finally { studio.close() }

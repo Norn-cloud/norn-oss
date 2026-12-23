@@ -2,6 +2,7 @@ import { compareCapabilities, compareImpact, type ImpactEvidence, type ImpactObs
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import { preflightAction } from "../exact/installed.ts"
 import { MAX_TEST_INPUT_BYTES, MAX_TEST_ROWS, planFeed, planPipeline, validKey } from "../exact/pipeline.ts"
+import { storedValue } from "../exact/record-model.ts"
 import { sourceSelection } from "../exact/record-views.ts"
 import { recordAccess, recordsAdapter } from "../exact/records.ts"
 import type { CellRow, ImportRow, WorkContext } from "../exact/work-items.ts"
@@ -91,7 +92,8 @@ function visibleValues(row:CellRow | undefined,app:AppDesign) {
   if (!row || row.id!==row.values.reference || row.revealable?.length) throw Error("Incomplete record")
   const values:Record<string,string|number|boolean>={reference:row.id}
   for (const field of app.model.fields) {
-    const value=row.values[field.key]
+    const value=storedValue(field,row.values[field.key])
+    if (value===null && field.kind==="date" && field.nullable) continue
     if (typeof value!=="string" && typeof value!=="boolean" && typeof value!=="number") throw Error("Missing field")
     values[field.key]=value
   }

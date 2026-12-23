@@ -5,6 +5,7 @@ import { compileProject } from "./studio-compile.ts"
 import { accessChanges, accessGroups, accessObjects, accessRisks, cellKey, countChanges, personAccess, toggleAccess, togglePerson } from "./studio-access-map.ts"
 import { access } from "./studio-access-page.ts"
 import { modelRoles } from "./studio-access.ts"
+import { rightChanges, rightsOf, rightsTable, type RightsTable } from "./studio-rights.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { form, type Active } from "./studio-form.ts"
 import { bindNewObject, dutyOf, projectOf } from "./studio-ontology.ts"
@@ -99,16 +100,44 @@ const cash = makeDesign("cash-count","Cash count","Finance","")
 const till = projectOf([cash],[{user:"u1",duty:dutyOf(cash,"cashier")}])
 assert.throws(()=>togglePerson(till,till,directory,"u1","supervisor"),/different people/)
 
+const plainName = (right: {type: string;name: string}) => ({name:right.name,object:right.type,arabic:{name:"",object:""}})
+function mirrored(table: RightsTable,roles: readonly string[]) {
+  const sets = [[],...roles.map(role=>[role]),...roles.flatMap((role,index)=>roles.slice(index+1).map(other=>[role,other]))]
+  const told = (from: string[],to: string[]) => rightChanges(rightsOf(table,from),rightsOf(table,to),plainName)
+  const keys = (items: ReturnType<typeof told>["gains"]) => [...new Set(items.map(({kind,type,name})=>[kind,type,name].join(" ")))].sort()
+  for (const from of sets) for (const to of sets) {
+    const there = told(from,to), back = told(to,from)
+    assert.deepEqual([keys(there.gains),keys(there.losses)],[keys(back.losses),keys(back.gains)],"Giving "+to.join()+" for "+from.join()+" isn’t the reverse of taking it back.")
+  }
+}
+const role = (...anyOf: string[]) => ({role:{anyOf}}), notOwn = {resource:{name:"requested_by",op:"ne",value:{principalAttribute:"subject_id"}}}, open = {resource:{name:"status",op:"eq",value:"open"}}
+const rule = (actions: string[],...allOf: object[]) => ({ruleId:"r",resourceType:"desk.Note",scope:{},actions,allOf})
+const desk = (...rules: object[]) => rightsTable([{artifact:{kind:"policy",payload:{policyId:"desk.access",accessVersion:"0.1",rules}}}])
+const mixed = desk(rule(["norn.read"],role("reader","lead")),rule(["desk.close"],role("lead"),notOwn),rule(["desk.close"],role("clerk"),open),rule(["desk.close"],role("chief")),rule(["norn.reveal"],role("chief"),{marking:{anyOf:["desk.pay"]}}),
+  rule(["desk.sign"],role("lead"),role("chief")),rule(["desk.move"],role("odd"),{expression:"true"}))
+mirrored(mixed,["reader","lead","clerk","chief","odd","absent"])
+const limits = (from: string[],to: string[]) => { const {gains,losses} = rightChanges(rightsOf(mixed,from),rightsOf(mixed,to),plainName); return [gains,losses].map(items=>items.map(({kind,name,limit})=>[kind,name,limit].filter(Boolean).join(" ")).sort()) }
+for (const [from,to,gains,losses] of [
+  [[],["lead"],["act desk.close own","read"],[]],[[],["clerk"],["act desk.close some"],[]],[["lead"],["reader"],[],["act desk.close"]],[["lead"],["reader","chief"],["act desk.close every","show desk.pay"],[]],
+  [["chief"],["clerk"],[],["act desk.close notAll","show desk.pay"]],[["chief"],["lead"],["read"],["act desk.close notOwn","show desk.pay"]],[["lead"],["lead","chief"],["act desk.close every","act desk.sign","show desk.pay"],[]],[["reader"],["reader","absent"],[],[]],
+] as const) assert.deepEqual(limits([...from],[...to]),[gains,losses],"From "+from.join()+" to "+to.join())
+assert.deepEqual([[...mixed.unclear],mixed.open,mixed.named.has("absent"),desk({actions:["desk.move"],allOf:[{expression:"true"}]}).open],[["odd"],false,false,true])
+
 type Policy = {policyId:string;grants:Record<string,string[]>}
 function matchesInstalled(sample: Blueprint,label: string) {
   const compiled: {payload:{extensions?:Record<string,{access?:Partial<Policy>}>}}[] = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
   const policies = compiled.flatMap(item=>item.payload.extensions?.["norn.v2/1.0.0"]?.access ?? []).flatMap(policy=>policy.grants ? [policy.grants] : [])
   const known = new Set(policies.flatMap(grants=>Object.values(grants).flat()))
+  const table = rightsTable(compiled)
+  assert(!table.open && !table.unclear.size,"An installed access rule can’t be worked out for the release review.")
+  mirrored(table,sample.duties.map(duty=>duty.id))
   let compared = 0
   for (const {id:duty} of sample.duties) {
     const person = {id:"u1",name:"Rae Kim"}
     const only = {...sample,groups:[],assignments:[{user:"u1",duty}]}
     const granted = new Set(policies.flatMap(grants=>grants[duty] ?? []))
+    const listed = new Set([...rightsOf(table,[duty]).values()].filter(right=>right.kind==="act").map(right=>right.name))
+    assert.deepEqual([...granted].filter(id=>!listed.has(id)),[],label+": the release review leaves out what "+duty+" may do.")
     for (const action of personAccess(only,only,person,readPolicy).objects.flatMap(item=>item.actions)) if (known.has(action.id)) {
       assert.equal(action.allowed,granted.has(action.id),label+" · "+duty+" · "+action.id)
       compared++

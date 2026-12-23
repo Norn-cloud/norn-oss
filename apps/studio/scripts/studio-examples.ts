@@ -29,7 +29,7 @@ function domain(field: AppField, checks: Comparison[]): SampleValue[] {
   if (field.kind === "date") {
     let day = Date.UTC(2026,0,15)
     while (values.has(new Date(day).toISOString().slice(0,10))) day += 86_400_000
-    return [...values,new Date(day).toISOString().slice(0,10)]
+    return [...values,new Date(day).toISOString().slice(0,10),...(field.required ? [] : [""])]
   }
   let sample = "Sample"
   let suffix = 1
@@ -46,19 +46,19 @@ export function sampleValues(app: AppDesign, actions: string[], selected?: AppRu
   const required = app.model.steps.filter(s => actions.includes(s.key)).flatMap(s => s.when ?? [])
   const comparisons = [...required,...rules.flatMap(rule => [...against(rule),...rule.when ?? []])]
   const values: Values = Object.create(null)
-  const accepts = (test: Comparison) => compared(test).every(key => Object.hasOwn(values,key)) ? matchesRecord(fields,values,test) : undefined
+  const accepts = (test: Comparison, undated = false) => compared(test).every(key => Object.hasOwn(values,key)) ? matchesRecord(fields,values,test,undated) : undefined
   function possible() {
     if (required.some(test => accepts(test) === false)) return false
-    const applicability = selected?.when?.map(accepts) ?? []
+    const applicability = selected?.when?.map(test => accepts(test)) ?? []
     const applies = all(applicability)
     if (goal.selectedWhen === "match" && applies === false) return false
     if (goal.selectedWhen === "miss" && applies === true) return false
     for (const rule of rules) {
       const tests = against(rule)
       if (!tests.length) continue
-      const enabled = all((rule.when ?? []).map(accepts))
+      const enabled = all((rule.when ?? []).map(test => accepts(test)))
       if (enabled !== true) continue
-      const ok = (rule.combine === "any" ? any : all)(tests.map(accepts))
+      const ok = (rule.combine === "any" ? any : all)(tests.map(test => accepts(test,true)))
       if (ok !== undefined && ok === (refuse && selected?.key === rule.key)) return false
     }
     return true
