@@ -140,7 +140,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const columns: GridColumnInput[] = [
     { id: "order", label: say("Rule and result"), kind: "text", width: narrow ? 164 : 188, editor: "custom" },
     ...((tried || looking) && !narrow ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
-    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: field.formula ? Math.min(228, Math.max(144, 32 + 7 * field.label.length)) : field.kind === "money" ? 132 : 108, editor: "custom" })),
+    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: Math.min(228, Math.max(field.formula ? 144 : field.kind === "money" ? 132 : 108, 36 + 7 * field.label.length)), editor: "custom" })),
     ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
     acting,
     { id: "add", label: say("More"), kind: "text", width: 92, editor: "custom" },
