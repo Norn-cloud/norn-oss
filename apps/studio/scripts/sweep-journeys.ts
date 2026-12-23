@@ -153,6 +153,9 @@ export async function checkReturn(context:BrowserContext) {
   let seen = false
   for (const end = Date.now()+6000; Date.now() < end && !seen;) seen = await readable()
   assert(!seen,"A person whose role was taken away saw the old page again")
+  await page.getByTestId("access-inactive").filter({visible:true}).waitFor()
+  roles = "same"
+  await queue.waitFor({timeout:20000})
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
