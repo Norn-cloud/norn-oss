@@ -1405,7 +1405,7 @@ component StarterPreview
             text t("Reference") font="type.row" flex=1
             text t("Unique ID") font="type.meta" color="ink.muted"
           row align-items="center" gap=9 padding="10px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-            text (label == "" ? t("First field") : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+            text (label == "" ? t("First field") : label == "Name" ? t("Name") : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             text t("Required text") font="type.meta" color="ink.muted"
       column gap=3
         text t("Workflow") font="type.strong" padding-bottom=6 role="heading" aria-level=2
