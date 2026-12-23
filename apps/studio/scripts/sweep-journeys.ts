@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import type { BrowserContext, Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 import { currentSpace, pageTarget, spaceTarget } from "./sweep-shell.ts"
+import { openStudioSection } from "./sweep-builder.ts"
 
 const sample = "http://127.0.0.1:8791"
 
@@ -101,6 +102,29 @@ export async function checkOpenTabs(context:BrowserContext) {
   await open()
   await leaveSample(first)
   await Promise.all([cleared(first,20000),cleared(second,20000)])
+}
+
+export async function checkStudioReturn(page:Page) {
+  const editor = page.getByTestId("studio-editor").filter({visible:true})
+  const inbox = page.getByTestId("inbox-refresh").filter({visible:true})
+  const swap = async (space:string,place:Locator,foreign:Locator) => {
+    await (await spaceTarget(page,space)).click()
+    await place.waitFor()
+    await foreign.waitFor({state:"hidden"})
+  }
+  await enterBuilder(page)
+  await openStudioSection(page,"releases")
+  await swap("inbox",inbox,editor)
+  await swap("studio",editor,inbox)
+  await openStudioSection(page,"releases")
+  await swap("inbox",inbox,editor)
+  await page.reload()
+  await inbox.waitFor()
+  assert.equal(await editor.count(),0)
+  await swap("studio",editor,inbox)
+  await page.reload()
+  await editor.waitFor()
+  assert.equal(await inbox.count(),0)
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
