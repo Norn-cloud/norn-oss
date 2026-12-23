@@ -37,6 +37,14 @@ impl AccessRule {
             .filter(|(_, op)| *op != ResourceCompareOp::Ne)
     }
 
+    #[must_use]
+    pub fn names_subject(&self) -> bool {
+        self.all_of
+            .iter()
+            .filter_map(principal_match)
+            .any(|(name, _)| name == SUBJECT_OPERAND)
+    }
+
     fn reads(&self) -> bool {
         self.actions.iter().any(|action| is_read(action))
     }
@@ -146,7 +154,8 @@ impl AccessIr {
 }
 
 #[must_use]
-pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
+pub fn scope_conflicts(policies: &[AccessIr]) -> Vec<String> {
+    let mut found = Vec::new();
     let mut matched: BTreeMap<&str, (bool, &str)> = BTreeMap::new();
     for policy in policies {
         for (name, op) in policy.confining_rules().flat_map(AccessRule::scope_matches) {
@@ -155,7 +164,7 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
                 .entry(name)
                 .or_insert((set, policy.policy_id.as_str()));
             if first != set {
-                return Some(format!(
+                found.push(format!(
                     "principal attribute {name:?} is matched as a single value and as a set, in {owner} and {}",
                     policy.policy_id
                 ));
@@ -168,7 +177,7 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
     for (at, policy) in policies.iter().enumerate() {
         for rule in policy.confining_rules() {
             if let Some(other) = templated {
-                return Some(format!(
+                found.push(format!(
                     "rule {} of {} scopes {}, and {} holds generic rules that no scope narrows",
                     rule.rule_id,
                     policy.policy_id,
@@ -189,7 +198,7 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
                             continue;
                         }
                         if let Some(role) = rule.shared_role(wide) {
-                            return Some(format!(
+                            found.push(format!(
                                 "rule {} of {} scopes {action} on {} for {role}, and rule {} of {} permits it on every record",
                                 rule.rule_id,
                                 policy.policy_id,
@@ -203,12 +212,12 @@ pub fn scope_conflict(policies: &[AccessIr]) -> Option<String> {
             }
         }
     }
-    None
+    found
 }
 
 #[cfg(test)]
 mod tests {
-    use super::scope_conflict;
+    use super::scope_conflicts;
     use crate::access::AccessIr;
     use serde_json::{Value, json};
 
@@ -247,15 +256,19 @@ mod tests {
                 policy("floor.wide", false, action, &wide),
             ];
             assert_eq!(
-                scope_conflict(&policies).is_some(),
-                conflicts,
+                scope_conflicts(&policies).len(),
+                usize::from(conflicts),
                 "{policies:?}"
             );
         }
         let mut open = policy("floor.desk", false, "norn.read", std::slice::from_ref(&own));
         open.rules[0].all_of.remove(0);
         let wide = policy("floor.wide", false, "norn.read", &[]);
-        assert!(scope_conflict(&[open, wide]).is_some_and(|reason| reason.contains("every role")));
+        let names = |policies: &[AccessIr], part: &str| {
+            let found = scope_conflicts(policies);
+            matches!(&found[..], [only] if only.contains(part))
+        };
+        assert!(names(&[open, wide], "every role"));
         let mut templated = policy("floor.wide", false, "norn.read", std::slice::from_ref(&own));
         templated.generic_rules = serde_json::from_value(json!([{
             "ruleId": "any", "target": {"kind": "allAdmittedObjectTypes"},
@@ -263,12 +276,20 @@ mod tests {
             "allOf": [{"entitlement": {"kind": "none"}}]
         }]))
         .unwrap();
-        assert!(scope_conflict(&[templated]).is_some_and(|reason| reason.contains("generic")));
+        assert!(names(&[templated], "generic"));
         let mixed = [
-            policy("floor.desk", true, "norn.read", &[own]),
+            policy("floor.desk", true, "norn.read", std::slice::from_ref(&own)),
             policy("depot.yard", true, "norn.read", &[set]),
         ];
-        assert!(scope_conflict(&mixed).is_some_and(|reason| reason.contains("as a set")));
+        assert!(names(&mixed, "as a set"));
+        let [desk, yard] = mixed;
+        let all = scope_conflicts(&[
+            desk,
+            yard,
+            policy("floor.wide", false, "norn.read", &[]),
+            policy("floor.open", false, "norn.read", &[]),
+        ]);
+        assert_eq!(all.len(), 5, "{all:?}");
     }
 
     #[test]

@@ -34,6 +34,11 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn ignored_read_rules(&self) -> Vec<String> {
         self.policy.ignored_reads()
     }
+
+    #[must_use]
+    pub fn access_refusals(&self, unverified_callers: bool) -> Vec<String> {
+        self.policy.refusals(unverified_callers)
+    }
 }
 
 #[cfg(all(test, feature = "native"))]
@@ -99,6 +104,10 @@ mod tests {
             .collect()
     }
 
+    fn said<T>(outcome: Result<T, super::Refusal>) -> Test<T> {
+        outcome.map_err(|refusal| refusal.explanation.into())
+    }
+
     fn stored_as_admitted(artifacts: &[Value]) -> Test<InstalledDefinitionInput> {
         let values = artifacts
             .iter()
@@ -115,12 +124,12 @@ mod tests {
             &ResourceLimitProfile::norn_limits_v1(),
         )
         .map_err(|error| error.to_string())?;
-        assert!(!checked.receipt.admitted);
         assert!(
-            checked
-                .diagnostics
-                .iter()
-                .all(|finding| finding.code == BUILT_IN_TARGET)
+            checked.receipt.admitted
+                || checked
+                    .diagnostics
+                    .iter()
+                    .all(|finding| finding.code == BUILT_IN_TARGET)
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;
@@ -243,6 +252,97 @@ mod tests {
     }
 
     #[test]
+    fn corrected_definitions_install_while_conflicting_rules_refuse_everything() -> Test {
+        let mut own = rule("own", "demo.Item");
+        own.pointer_mut("/allOf")
+            .and_then(Value::as_array_mut)
+            .ok_or("no conditions")?
+            .push(json!({"resource": {"name": "label", "op": "eq",
+                "value": {"principalAttribute": norn_ir::access_scope::SUBJECT_OPERAND}}}));
+        let good = pack("1.0.0", &[rule("item", "demo.Item")]);
+        let bad = pack("1.0.0", &[rule("item", "demo.Item"), own.clone()]);
+        let corrected = pack("1.0.0", &[own]);
+        for reviewed in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("cell.db");
+            let open = |pack: &[Value]| -> Test<Result<CellRuntime<_>, super::Refusal>> {
+                let app_artifacts = raw(pack)?;
+                let packs = LocalCellPacks {
+                    app_artifacts: &app_artifacts,
+                    ..LocalCellPacks::default()
+                };
+                let scope = CellScope {
+                    org_id: "org_demo".into(),
+                    environment_id: "dev".into(),
+                };
+                Ok(CellRuntime::open_file(&path, scope, 1_000, &packs))
+            };
+            let runtime = said(open(&good)?)?;
+            assert_eq!(runtime.access_refusals(true), [""; 0]);
+            let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+            runtime
+                .host
+                .install_definitions_with(
+                    None,
+                    stored_as_admitted(&bad)?,
+                    Some(version),
+                    |_| Ok(()),
+                    &[],
+                )
+                .map_err(|refusal| refusal.explanation)?;
+            drop(runtime);
+            let refused = open(&bad)?.err().ok_or("conflicting rules started")?;
+            assert!(
+                refused
+                    .diagnostics
+                    .iter()
+                    .any(|finding| finding.message.contains("permits it on every record"))
+            );
+
+            let runtime = said(open(&[])?)?;
+            assert!(
+                matches!(&runtime.access_refusals(false)[..], [only] if only.contains("rule own of demo.desk"))
+            );
+            let (_, scope) = runtime.startup_owner();
+            let owner = LocalActor::owner("casey").attested();
+            let read = || {
+                runtime
+                    .query_objects(
+                        &scope,
+                        Some(&owner),
+                        "demo.Item",
+                        &ObjectQueryParams::default(),
+                    )
+                    .err()
+                    .map(|refusal| refusal.status)
+            };
+            assert_eq!(read(), Some(403));
+
+            let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+            let mut body = json!({"artifacts": corrected, "expectedVersion": version});
+            if reviewed {
+                body["impactContext"] = json!("a".repeat(64));
+                let plan = said(runtime.plan_definitions(&scope, Some(&owner), &body.to_string()))?;
+                body["expectedSnapshot"] = json!(plan.impact_snapshot.ok_or("no snapshot")?);
+            }
+            let member = LocalActor::new("dana", vec!["member".to_owned()]).attested();
+            let body = body.to_string();
+            assert_eq!(
+                runtime
+                    .apply_definitions(&scope, Some(&member), &body)
+                    .err()
+                    .map(|refusal| refusal.status),
+                Some(403)
+            );
+            said(runtime.apply_definitions(&scope, Some(&owner), &body))?;
+            assert_eq!(runtime.access_refusals(false), [""; 0]);
+            assert_eq!(runtime.access_refusals(true).len(), 1);
+            assert_eq!(read(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_a_declared_role_audits_and_admin_alone_does_not() -> Test {
         let mut audit = rule("audit", "norn.Activity");
         *audit.pointer_mut("/actions").ok_or("no actions")? = json!(["norn.audit"]);
@@ -272,7 +372,7 @@ mod tests {
             assert_eq!(allowed, audits, "{role}");
             assert!(!with_actor(Some(&caller), || runtime
                 .policy
-                .audits("robin")));
+                .audits("someone-else")));
         }
         Ok(())
     }

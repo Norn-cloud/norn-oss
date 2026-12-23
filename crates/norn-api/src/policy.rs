@@ -18,7 +18,7 @@ mod actions;
 #[path = "policy_report.rs"]
 mod report;
 
-pub(crate) use report::{access_report, scopes_reads, unapplied_read};
+pub(crate) use report::{access_report, scopes_reads, subject_rules, unapplied_reads};
 
 use crate::actions::timers::TIMER_PRINCIPAL;
 use crate::authz::{
@@ -400,6 +400,7 @@ pub struct PolicySnapshot {
     declassify_rules: Vec<AccessRule>,
     audit_rules: Vec<AccessRule>,
     ignored_reads: Vec<String>,
+    subject_rules: Vec<String>,
     pub fail_closed: bool,
     failure: Option<String>,
 }
@@ -413,6 +414,7 @@ impl Default for PolicySnapshot {
             declassify_rules: Vec::new(),
             audit_rules: Vec::new(),
             ignored_reads: Vec::new(),
+            subject_rules: Vec::new(),
             fail_closed: false,
             failure: None,
         }
@@ -467,6 +469,7 @@ impl PolicySnapshot {
             declassify_rules,
             audit_rules,
             ignored_reads: ignored_reads(artifacts),
+            subject_rules: subject_rules(artifacts),
             fail_closed: false,
             failure: None,
         }
@@ -582,6 +585,22 @@ impl PolicyEngine {
 
     pub(crate) fn ignored_reads(&self) -> Vec<String> {
         self.snapshot().ignored_reads.clone()
+    }
+
+    pub(crate) fn refusals(&self, unverified_callers: bool) -> Vec<String> {
+        let snapshot = self.snapshot();
+        let failed = snapshot.failure.iter().map(|reason| {
+            format!(
+                "every read and action is refused, because the installed access rules cannot be applied: {reason}. Correct the definitions and install them as an admin or owner"
+            )
+        });
+        let unmatched = (unverified_callers && !snapshot.subject_rules.is_empty()).then(|| {
+            format!(
+                "callers who use a shared token are not verified, so a rule on the caller's own id permits none of them: {}. Use --oidc-issuer or --jwks-url for people",
+                snapshot.subject_rules.join(", ")
+            )
+        });
+        failed.chain(unmatched).collect()
     }
 
     fn evaluate_read(&self, request: &ReadRequest<'_>, unconditional: bool) -> bool {
