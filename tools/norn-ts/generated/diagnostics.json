@@ -625,6 +625,14 @@
       "tier": "T3"
     },
     {
+      "code": "artifact_set.policy.built_in_target",
+      "fix": "Remove the rule. Built-in records are read only through the routes made for them; grant access to the object types your app declares.",
+      "message": "read rule {rule} names {resource}, a built-in record type; no rule can open built-in records",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "artifact_set.policy.principal_catalog_conflict",
       "fix": "Keep one definition of each principal catalog name across the access policies of the set and the installed base, at the type the set's access rules use that principal attribute at.",
       "message": "{detail}",

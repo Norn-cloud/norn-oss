@@ -23,6 +23,7 @@ use norn_ir::{
     ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::cell_host::{
     CellHost, FactKey, FactVersion, JsonObject, LinkKey, LinkReadTarget, LinkWrite,
@@ -472,7 +473,7 @@ fn unique_refusals<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ActionDecl {
     pub(super) contract: ActionContractV2,
     #[serde(default)]
@@ -495,6 +496,28 @@ pub(super) struct ActionDecl {
     pub(super) decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default)]
     pub(super) count_binding: Option<norn_ir::v2::decision::CountBinding>,
+    #[serde(default)]
+    pub(super) authority: Option<String>,
+    #[serde(default, rename = "refusals")]
+    _refusals: IgnoredAny,
+    #[serde(default, rename = "timezone")]
+    _timezone: IgnoredAny,
+    #[serde(default, rename = "systemParams")]
+    _system_params: IgnoredAny,
+    #[serde(default, rename = "linkWrites")]
+    _link_writes: IgnoredAny,
+    #[serde(default, rename = "transfers")]
+    _transfers: IgnoredAny,
+    #[serde(default, rename = "commands")]
+    _commands: IgnoredAny,
+    #[serde(default, rename = "timers")]
+    _timers: IgnoredAny,
+    #[serde(default, rename = "acceptReceipt")]
+    _accept_receipt: IgnoredAny,
+    #[serde(default, rename = "ownedRows")]
+    _owned_rows: IgnoredAny,
+    #[serde(default, rename = "distinctFrom")]
+    _distinct_from: IgnoredAny,
 }
 
 #[derive(Deserialize)]

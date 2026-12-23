@@ -31,7 +31,7 @@ pub struct DevHost<E: SqlEngine> {
     pack_seal: Option<PackSeal>,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
-    readers: Option<ReadPool<E>>,
+    readers: Option<Arc<ReadPool<E>>>,
     waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
@@ -158,7 +158,9 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let scenario = store.fork_pin().is_some();
-        let readers = store.snapshots().map(ReadPool::new);
+        let readers = store
+            .snapshots()
+            .map(|source| Arc::new(ReadPool::new(source)));
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
         bind_result_authz(&mut cell, &scope, &authorizer);
@@ -274,6 +276,9 @@ impl<E: SqlEngine> DevHost<E> {
     }
     pub(crate) const fn pseudonym_key(&self) -> Option<&crate::privacy::PseudonymKey> {
         self.pseudonyms.as_ref()
+    }
+    pub(crate) fn audits(&self, actor: &str) -> bool {
+        self.authorizer.audits(actor)
     }
     pub(crate) fn reveals(&self, actor: &str, marking_id: &str) -> bool {
         self.authorizer.reveal(actor, marking_id)

@@ -1,4 +1,4 @@
-use glyph, iconSource, IconSmall, IconAction from "./controls.contract"
+use glyph, iconSource, IconSmall, IconAction, Writing, glyphDir from "./controls.contract"
 use tagInk, softColor, StatusPill from "./registry.contract"
 use ReviewSearch, ReviewRow, ReviewMinor from "./review.contract"
 
@@ -127,15 +127,16 @@ component ReviewPager
     busy: bool
     move: action
     tid: string
+  resource writing = exactPage() as shape Writing
   derive end = start + step > total ? total : start + step
   view
     if step > 0 and total > step
       row align-items="center" padding="0 6px" gap=6
         text `${start + 1}–${end} / ${total}` flex=1 color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
         button class=ReviewMinor press=move(start - step) disabled=(busy or start == 0) aria-label=t("Previous page") testId=`${tid}-previous`
-          image glyph("back") class=IconSmall
+          image glyphDir("back", writing.dir) class=IconSmall
         button class=ReviewMinor press=move(start + step) disabled=(busy or end >= total) aria-label=t("Next page") testId=`${tid}-next`
-          image glyph("chevron") class=IconSmall
+          image glyphDir("forward", writing.dir) class=IconSmall
 
 component ReviewDetailHead
   props

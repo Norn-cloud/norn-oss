@@ -1,0 +1,1222 @@
+use glyph, IconAction, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well from "./registry.contract"
+use ReviewAlert from "./review.contract"
+use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode from "./app-frame.contract"
+use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
+use LocalComposer, DashboardDraft from "./app-dashboards.contract"
+use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
+
+shape Attribute
+  id: string
+  value: string
+
+shape TimelineEvent
+  id: string
+  version: number
+  commit: number
+  recordedAt: string
+  writer: string
+  source: string
+  document: string
+  mapping: string
+
+shape ObjectTimeline
+  events: TimelineEvent[]
+  truncated: bool
+
+shape FieldLineage
+  status: string
+  field: string
+  source: string
+  mapping: string
+  transform: string
+  observedAt: string
+  recordedAt: string
+  sourceFields: string[]
+  upstream: string[]
+
+shape Section
+  id: string
+  values: Attribute[]
+
+shape Entity
+  key: string
+  index: number
+  search: string
+  id: string
+  objectType: string
+  name: string
+  initials: string
+  state: string
+  stateLabel: string
+  version: number
+  tint: number
+  detailIndex: number
+
+shape RecordDetail
+  tabs: Section[]
+  note: string
+
+shape Stage
+  id: string
+  label: string
+  count: number
+  share: number
+
+shape Kind
+  id: string
+
+shape LinkResult
+  more: bool
+  items: ObjectLink[]
+
+shape ObjectLink
+  tone: string
+  direction: string
+  type: string
+  relation: string
+  id: string
+  version: number
+
+shape RecordSupport
+  changes: bool
+  assistant: bool
+  dashboardDrafts: bool
+  links: bool
+  history: bool
+  lineage: bool
+  fieldSources: bool
+
+shape Collection
+  denied: bool
+  incomplete: bool
+  reads: RecordSupport
+  tone: string
+  eager: bool
+  id: string
+  pin: string
+  sample: bool
+  next: string
+  after: string
+  last: string
+  offset: number
+  previous: string
+  total: number
+  states: Stage[]
+  types: Kind[]
+  rows: Entity[]
+  details: RecordDetail[]
+
+shape Card
+  id: string
+  kind: string
+  target: string
+
+component ObjectBrowser
+  props
+    recordOwner: string
+    retainedRecord: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+    inspect: action
+    browse: action
+    retryAccess: action
+    expected: string
+    definitions: ObjectType[]
+    width: number
+    initial: string
+  resource viewport = exactViewport() as shape Viewport
+  state kind = ""
+  state pin = ""
+  state after = ""
+  state focus = ""
+  state fromType = ""
+  state cursors: string[] = []
+  derive scopeChanged = pin != "" and pin != expected
+  resource pages = objects(kind == "" or scopeChanged ? initial : kind, expected, scopeChanged ? "" : after, scopeChanged ? "" : focus) as shape Collection[] else empty()
+  action resetScope
+    choose(initial, expected)
+  task resetSelection when true key=(expected + ":" + initial)
+    change(resetScope)
+  action chooseRecordType(id: string, scope: string)
+    if definitions.filter(d => d.id == id).length > 0
+      inspect(id)
+    choose(id, scope)
+  action choose(id: string, scope: string)
+    kind = id
+    pin = scope
+    after = ""
+    focus = ""
+    fromType = ""
+    cursors = []
+  action openLinked(id: string, scope: string, record: string)
+    fromType = kind == "" ? initial : kind
+    kind = id
+    pin = scope
+    after = ""
+    focus = record
+    cursors = []
+  action navigate(id: string, scope: string, cursor: string)
+    if cursor == ""
+      cursors = []
+    else if scope != ""
+      cursors = cursors.concat([after])
+    kind = id
+    pin = scope
+    after = cursor
+    focus = ""
+    fromType = ""
+  action previous(sampleCursor: string)
+    if pin == ""
+      after = sampleCursor
+    else if cursors.length > 0
+      after = match cursors.at(-1) { case some(cursor) => cursor, case none => "" }
+      cursors = cursors.slice(0, cursors.length - 1)
+  action retry
+    if scopeChanged or focus != "" or after != ""
+      choose(initial, expected)
+    else
+      refresh pages
+    if expected != ""
+      retryAccess()
+  view
+    BrowserFrame(width=width)
+      if !current(pages)
+        RecordsSkeleton(width=width, still=viewport.prefersReducedMotion)
+      else if failed(pages)
+        column class=Island flex=1 align-items="center" justify-content="center" gap=14
+          PageNotice(title=t("Objects unavailable in this workspace"), detail="", urgent=true, tid="objects-error")
+            if kind != "" and kind != initial
+              button class=PillAction press=choose(initial, expected)
+                text t("Back to records")
+            button class=PillAction press=retry
+              text t("Try again")
+      else
+        match first(pages)
+          case none
+            text "No objects"
+          case some(p)
+            if !p.sample and p.pin != expected
+              column class=Island flex=1 align-items="center" justify-content="center" gap=14
+                PageNotice(title=t("Objects unavailable in this workspace"), detail="", urgent=true, tid="records-error")
+                  button class=PillAction press=retry testId="records-retry"
+                    text t("Try again")
+            else if p.denied
+              column class=Island flex=1 align-items="center" justify-content="center" padding=24 gap=14 testId="records-denied"
+                text t("Access required") font="type.stat"
+                text t("Your workspace access lets you see this type, but its records are restricted.") font="type.row" color="ink.muted" text-align="center" max-width=420
+                button class=PillAction press=browse
+                  text t("Browse object types")
+            else if p.types.length == 0
+              column class=Island flex=1 align-items="center" justify-content="center"
+                text "No object types in this workspace" font="type.strong"
+            else
+              RecordExplorer(page=p, definitions=definitions, width=width, choose=chooseRecordType, navigate=navigate, previous=previous, openLinked=openLinked, backType=fromType, selected=(recordOwner == p.id ? retainedRecord : ""), retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord)
+
+component BrowserFrame
+  props
+    width: number
+  slot
+  view
+    row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px") gap=8
+      children
+
+component RecordPanes
+  slot
+  view
+    row flex=1 gap=8 min-height=0 min-width=0
+      children
+
+component RecordListPane
+  props
+    small: bool
+    graph: bool
+  slot
+  view
+    column class=Island width=(small ? "100%" : graph ? "50%" : "296px")
+      children
+
+component RecordListHead
+  slot
+  view
+    row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6
+      children
+
+component RecordSearch
+  slot
+  view
+    row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+      children
+
+component RowText
+  slot
+  view
+    column flex=1 min-width=0 gap=4
+      children
+
+component DetailHead
+  props
+    small: bool
+  slot
+  view
+    row align-items="center" padding=(small ? "16px" : "24px 24px 20px") gap=10 flex-wrap="wrap"
+      children
+
+component DetailTabs
+  props
+    small: bool
+  slot
+  view
+    row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
+      children
+
+component DetailBody
+  props
+    small: bool
+  slot
+  view
+    scroll flex=1 min-height=0
+      column gap=26 padding=(small ? "22px 16px" : "26px")
+        children
+
+component RecordsSkeleton
+  props
+    width: number
+    still: bool
+  view
+    RecordPanes()
+      RecordListPane(small=(width < 1000), graph=false)
+        Skeleton(still=still, tid="records-loading")
+          RecordListHead()
+            column flex=1 min-width=0 gap=3
+              SkeletonLine(size="strong", width="44%")
+              SkeletonLine(size="meta", width="58%")
+          RecordSearch()
+            AvatarDisc(size=30, tint="viz.track")
+            column flex=1 min-width=0
+              SkeletonBlock(kind="field", width="100%")
+          for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=line
+            row class=RecordButton cursor="default"
+              view width="segment.inset" flex-shrink=0
+              AvatarDisc(size=36, tint="viz.track")
+              RowText()
+                SkeletonLine(size="strong", width=(line % 3 == 0 ? "38%" : line % 3 == 1 ? "56%" : "46%"))
+                SkeletonLine(size="meta", width=(line % 2 == 0 ? "28%" : "34%"))
+      if width >= 1000
+        column class=Island flex=1
+          Skeleton(still=still, tid="record-loading")
+            DetailHead(small=false)
+              AvatarDisc(size=46, tint="viz.track")
+              column flex=1 min-width=100 gap=3
+                SkeletonLine(size="stat", width="34%")
+                SkeletonLine(size="row", width="20%")
+            DetailTabs(small=false)
+              for tab in [1, 2, 3] key=tab
+                row min-height="segment.compact" align-items="center"
+                  SkeletonLine(size="strong", width="4.5rem")
+            DetailBody(small=false)
+              column gap=5
+                column padding-bottom=7
+                  SkeletonLine(size="strong", width="16%")
+                for line in [1, 2, 3, 4, 5, 6] key=line
+                  row class=Line
+                    SkeletonLine(size="row", width="30%")
+                    SkeletonLine(size="row", width=(line % 2 == 0 ? "36%" : "44%"))
+
+component AvatarDisc
+  props
+    size: number
+    tint: string
+  slot
+  view
+    row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius=30 background-color=tint
+      children
+
+component Avatar
+  props
+    item: Entity
+    size: number
+  view
+    AvatarDisc(size=size, tint=(item.tint == 0 ? "viz.violet.soft" : item.tint == 1 ? "viz.sky.soft" : item.tint == 2 ? "viz.emerald.soft" : "viz.amber.soft"))
+      text item.initials font="type.strong" color=(item.tint == 0 ? "ink.violet" : item.tint == 1 ? "ink.sky" : item.tint == 2 ? "ink.emerald" : "ink.amber")
+
+component RecordRow
+  props
+    tone: string
+    item: Entity
+    active: bool
+    select: action
+  view
+    button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? softColor(tone) : "surface.island")
+      view width=3 height=38 border-radius=3 background-color=(active ? vizColor(tone) : "transparent")
+      Avatar(item=item, size=36)
+      RowText()
+        text item.name class=RecordLabel font="type.strong"
+        row gap=6 align-items="center" width="100%"
+          if item.state != "Unknown"
+            view width=6 height=6 flex-shrink=0 border-radius=3 background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
+            text item.stateLabel class=RecordLabel font="type.meta" color="ink.muted"
+          if item.id != item.name
+            text item.id class=RecordLabel font="type.meta" color="ink.muted" margin-inline-start=(item.state == "Unknown" ? "0" : "auto") max-width=(item.state == "Unknown" ? "100%" : "48%") direction="ltr"
+
+component RecordExplorer
+  props
+    definitions: ObjectType[]
+    page: Collection
+    width: number
+    choose: action
+    navigate: action
+    previous: action
+    openLinked: action
+    backType: string
+    selected: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+  resource writing = exactPage() as shape Writing
+  state linkedClosed = false
+  state query = ""
+  state chat = ""
+  state wantWide = false
+  state menu = false
+  state filters = false
+  state stageTerm = ""
+  state stage = ""
+  state reverse = false
+  state wantGraph = false
+  derive small = width < 1000
+  derive chatting = chat != "" and chat == activeId and page.reads.assistant
+  derive solo = chatting and width < 1190
+  derive needle = query.toLowerCase()
+  derive filtered = stage == "" and needle == "" ? page.rows : page.rows.filter(item => (stage == "" or item.state == stage) and (needle == "" or item.search.includes(needle)))
+  derive found = reverse ? sortBy(filtered, item => item.index, "desc") : filtered
+  derive activeId = selected != "" and found.filter(r => r.key == selected).length > 0 ? selected : small and (backType == "" or linkedClosed) ? "" : match first(found) { case some(first) => first.key, case none => "" }
+  derive heading = match first(definitions.filter(d => d.id == page.id)) { case some(d) => d.label, case none => page.id }
+  derive focused = activeId == "" ? [] : page.rows.filter(r => r.key == activeId)
+  derive section = activeId != "" and activeId == selected ? retainedSection : "Overview"
+  derive focusField = section == "Lineage" ? retainedField : ""
+  derive actual = match first(focused) { case some(r) => r.objectType, case none => page.id }
+  derive current = definitions.filter(d => d.id == actual)
+  derive title = match first(current) { case some(d) => d.label, case none => actual }
+  derive members = match first(current) { case some(d) => d.fields, case none => [] }
+  derive wide = wantWide and !small and activeId != ""
+  derive graph = wantGraph and !small and activeId != "" and !wide
+  derive showList = activeId == "" or (!wide and !small and (!chatting or width >= 1430))
+  action search(value: string)
+    query = value
+  action select(id: string)
+    keepRecord(page.id, id, "Overview", "")
+    linkedClosed = id == ""
+    wantWide = false
+    wantGraph = false
+    chat = ""
+  action openSection(value: string)
+    keepRecord(page.id, activeId, value, "")
+    if solo
+      chat = ""
+  action openFieldLineage(fieldId: string)
+    keepRecord(page.id, activeId, "Lineage", fieldId)
+    if solo
+      chat = ""
+  action changeType
+    menu = !menu
+  action openType(type: string)
+    chat = ""
+    keepRecord(page.id, "", "Overview", "")
+    menu = false
+    wantGraph = false
+    wantWide = false
+    stage = ""
+    query = ""
+    choose(type, page.pin)
+  action browseLinked(type: string, scope: string, record: string)
+    chat = ""
+    keepRecord(page.id, "", "Overview", "")
+    linkedClosed = false
+    stage = ""
+    query = ""
+    openLinked(type, scope, record)
+  action findStage(value: string)
+    stageTerm = value
+  action toggleFilter
+    stageTerm = ""
+    filters = !filters
+  action setStage(value: string)
+    stage = value
+    filters = false
+  action flipOrder
+    reverse = !reverse
+  action toggleGraph
+    wantGraph = !graph
+    wantWide = false
+    chat = ""
+  action resize
+    wantWide = !wide
+  action toggleChat
+    chat = chatting ? "" : activeId
+  view
+    RecordPanes()
+      if showList
+        RecordListPane(small=small, graph=graph)
+          RecordListHead()
+            column flex=1 min-width=0 gap=3
+              if backType != ""
+                button class=PillAction press=openType(backType) testId="back-to-linked-type" gap=6
+                  image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
+                  text backType font="type.meta"
+              if page.types.length > 1
+                button press=changeType min-height="segment.desktop" title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start" display="flex" flex-direction="row" align-items="center" gap=6
+                  :focus-visible
+                    outline="2px solid rail.focus" outline-offset=-2
+                  @media (max-width: 819px)
+                    min-height="segment.compact"
+                  text heading text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
+                  image glyph("dropdown") class=IconAction color=tagInk(page.tone) aria-hidden=true
+              else
+                text (page.sample and page.id == "Order" ? "Orders" : heading) font="type.strong" color=tagInk(page.tone)
+              text (page.sample ? (page.total > 0 ? `Sample · ${formatNumber(page.total, "decimal")}` : "Sample objects") : (page.total > 0 ? `Workspace objects · ${formatNumber(page.total, "decimal")}` : "Workspace objects")) font="type.meta" color="ink.muted"
+            if !small and activeId != "" and (!page.sample or page.id == "Order")
+              button class=PillAction press=toggleGraph aria-pressed=graph testId="toggle-object-graph"
+                text (graph ? "List" : page.sample or page.reads.links ? "Links" : t("Model")) font="type.meta"
+          if menu
+            scroll max-height=220
+              for t in page.types key=t.id
+                button class=RailView press=openType(t.id) aria-current=(page.id == t.id ? "true" : "false") padding="8px 12px"
+                  column flex=1 min-width=0 gap=2
+                    text (match first(definitions.filter(d => d.id == t.id)) { case some(d) => d.label, case none => t.id }) font="type.row" text-align="start" overflow-wrap="anywhere"
+                    text t.id font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+          if filters
+            column padding="0 14px 12px" gap=6
+              input class=TextField value=stageTerm input=findStage aria-label="Search statuses" placeholder="Find status" background-color="surface.well"
+              scroll max-height=188
+                column gap=2
+                  button class=RailView press=setStage("") height=34
+                    text "All statuses" font="type.row"
+                  for s in page.states.filter(s => s.label.toLowerCase().includes(stageTerm.toLowerCase())) key=s.id
+                    button class=RailView press=setStage(s.id) height=34
+                      text s.label flex=1 text-align="start" font="type.row"
+                      text `${s.count}` font="type.meta" color="ink.muted"
+          RecordSearch()
+            AvatarDisc(size=30, tint="surface.well")
+              image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
+            input class=TextField value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0
+            text `${found.length}` color="ink.muted" font="type.mono" testId="record-count" direction="ltr"
+            if found.length > 1
+              button class=Tool press=flipOrder aria-label="Reverse order" aria-pressed=reverse
+                image glyph(reverse ? "up" : "down") class=IconAction aria-hidden=true
+            if page.states.length > 1 or stage != ""
+              button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
+                image glyph("adjust") font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
+          if stage != ""
+            button class=PillAction press=setStage("") gap=6
+              text (match first(page.states.filter(s => s.id == stage)) { case some(s) => s.label, case none => stage })
+              image glyph("close") class=IconSmall aria-hidden=true
+          if page.incomplete
+            column padding="4px 18px 10px"
+              text t("Some records are unavailable. Only visible records are shown.") font="type.meta" color="ink.muted" role="status" testId="partial-records"
+          if found.length == 0
+            column flex=1 padding=18
+              text (page.incomplete and page.rows.length == 0 ? t("No visible records on this page.") : "No matching records") font="type.row" color="ink.muted"
+          else if page.eager and !graph
+            scroll flex=1 min-height=0
+              column
+                for item in found key=item.key
+                  RecordRow(item=item, tone=page.tone, active=(activeId == item.key), select=select)
+          else if !graph
+            list appearance="none" virtualized=true estimated-item-height=74 initial-item-count=16 flex=1 min-height=0
+              for item in found key=item.key
+                RecordRow(item=item, tone=page.tone, active=(activeId == item.key), select=select)
+          else
+            match first(focused)
+              case none
+                text "Select an object to explore its connections." font="type.row" color="ink.muted"
+              case some(item)
+                match page.details.at(item.detailIndex)
+                  case none
+                    text "Object details unavailable." font="type.row" color="ink.muted"
+                  case some(detail)
+                    if page.sample and page.id != "Order"
+                      text "The recorded sample contains no instance links." font="type.row" color="ink.muted"
+                    else if page.sample
+                      SampleObjectGraph(page=page, item=item, detail=detail, follow=openSection)
+                    else if page.reads.links
+                      LiveObjectGraph(page=page, item=item, openLinked=browseLinked)
+                    else
+                      scroll flex=1 min-height=0 padding=18
+                        ModelRelationships(definitions=current, openType=openType)
+          if page.after != "" or page.next != ""
+            row align-items="center" padding="7px 0" padding-inline-start=18 padding-inline-end=12 gap=2 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="record-pager"
+              if page.total > 0
+                text `${formatNumber(page.offset + 1, "decimal")}–${formatNumber(page.offset + page.rows.length, "decimal")} / ${formatNumber(page.total, "decimal")}` font="type.meta" color="ink.muted" flex=1 testId="record-range" direction="ltr"
+              else
+                text `${page.rows.length} ${page.rows.length == 1 ? "record" : "records"}` font="type.meta" color="ink.muted" flex=1
+              if page.after != ""
+                button class=PageStep press=navigate(page.id, page.pin, "") aria-label=t("First page") title=t("First page") testId="first-records"
+                  image glyphDir("first", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
+              button class=PageStep press=previous(page.previous) disabled=(page.after == "") aria-label=t("Previous page") title=t("Previous page") testId="previous-records"
+                image glyphDir("back", writing.dir) font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+              button class=PageStep press=navigate(page.id, page.pin, page.next) disabled=(page.next == "") aria-label=t("Next page") title=t("Next page") testId="next-records"
+                image glyphDir("forward", writing.dir) font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+              if page.last != "" and page.last != page.after
+                button class=PageStep press=navigate(page.id, page.pin, page.last) aria-label=t("Last page") title=t("Last page") testId="last-records"
+                  image glyphDir("last", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
+      if !small and activeId == ""
+        column class=Island flex=1 padding=30 gap=12
+          text (page.sample and page.id == "Order" ? "Orders" : page.id) role="heading" aria-level=1 font="type.stat"
+          text (page.incomplete and page.rows.length == 0 ? t("No visible records on this page.") : page.rows.length == 0 ? "No records available for this type." : "No records match these filters.") font="type.row" color="ink.muted"
+      match first(focused)
+        case none
+          view display="none"
+        case some(item)
+          match page.details.at(item.detailIndex)
+            case none
+              text "Details unavailable" font="type.row"
+              button class=PillAction press=select("")
+                text t("Back to records")
+            case some(detail)
+              if !solo
+                column class=Island flex=1
+                  DetailHead(small=small)
+                    Avatar(item=item, size=46)
+                    column flex=1 min-width=100 gap=3
+                      text item.name font="type.stat" role="heading" aria-level=1
+                      text title font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                    if page.reads.assistant and !chatting
+                      button class=PillAction press=toggleChat gap=7 testId="ask-record"
+                        image "assets/norn.png" width=17 height=17 aria-hidden=true
+                        text "Ask Norn" font="type.strong"
+                    if !small and (!chatting or width >= 1430)
+                      button class=Tool press=resize aria-label="Toggle full width"
+                        image glyph(wide ? "collapse" : "expand") class=IconAction aria-hidden=true
+                    if small
+                      button class=Tool press=select("") aria-label="Close record"
+                        image glyph("close") class=IconAction aria-hidden=true
+                  DetailTabs(small=small)
+                    for tab in detail.tabs key=tab.id
+                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
+                        :focus-visible
+                          outline="2px solid rail.focus" outline-offset=-2
+                        text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id) font="type.strong"
+                  DetailBody(small=small)
+                    if section == "Overview" and item.state != "Unknown"
+                      row align-items="center" gap=8
+                        view width=8 height=8 border-radius=4 background-color="viz.violet"
+                        text item.stateLabel font="type.row"
+                    if !page.sample and section == "History"
+                      if page.reads.history
+                        HistoryTimeline(page=page, item=item)
+                      else
+                        column gap=8
+                          row align-items="center" gap=12
+                            text t("Current version") font="type.strong"
+                            text `${item.version}` font="type.mono" color=tagInk(page.tone) direction="ltr"
+                          text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
+                    else if section == "Lineage"
+                      if focusField != ""
+                        FieldTrace(page=page, item=item, detail=detail, field=focusField, definitions=current, history=openSection)
+                      else
+                        if !page.sample and page.reads.lineage
+                          Evidence(page=page, item=item, section=section, selectedField=focusField)
+                        for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
+                          column gap=6
+                            text t("Where did these values come from?") font="type.stat"
+                            if !page.sample and !page.reads.fieldSources
+                              text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
+                              text t("Select a field to inspect its value and any mapping rules.") font="type.row" color="ink.muted"
+                            else
+                              text t("Select a field to see its source and mapping rules.") font="type.row" color="ink.muted"
+                            if overview.values.length == 0
+                              text t("Record value unavailable") font="type.row" color="ink.muted"
+                            for v in overview.values key=v.id
+                              button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
+                                image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
+                                text v.value class=RecordLabel max-width="48%" font="type.strong"
+                                image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+                    for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
+                      column gap=5
+                        text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
+                        if section == "Overview"
+                          row class=Line
+                            text "Record ID" width="35%" color="ink.muted" font="type.row"
+                            text item.id testId="detail-id" font="type.mono" padding="4px 8px" background-color="surface.well" border-radius=7 overflow-wrap="anywhere" direction="ltr"
+                        if tab.values.length == 0
+                          text "No additional information available." font="type.row" color="ink.muted"
+                        for field in tab.values key=field.id
+                          row class=Line
+                            if page.sample and (section == "History" or section == "Lineage")
+                              view width=9 height=9 border-radius=5 background-color=(section == "History" ? "viz.violet" : "viz.indigo")
+                            text (match first(members.filter(f => f.id == field.id)) { case some(f) => f.label, case none => field.id }) width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
+                            text field.value testId=`detail-field-${field.id}` flex=1 font="type.row" overflow-wrap="anywhere"
+                            if section == "Overview"
+                              button class=RailView press=openFieldLineage(field.id) min-height="segment.desktop" height="auto" padding="0 8px" color="ink.muted" testId=`trace-field-${field.id}` aria-label=`Trace ${field.id}`
+                                @media (max-width: 819px)
+                                  min-height="segment.compact"
+                                text "Trace" font="type.meta"
+                    if section == "Overview" and page.sample and page.id == "Order"
+                      row align-items="center" gap=12
+                        text "Related evidence" font="type.strong" flex=1
+                        button class=PillAction press=openSection("History")
+                          text "Order history"
+                        if detail.note != ""
+                          button class=PillAction press=openSection("Lineage")
+                            text "Compare deposit"
+                    if section == "History" and page.sample and page.id == "Order"
+                      text "The sample includes the order date only. No commit time was recorded." font="type.meta" color="ink.muted"
+                    if section == "Overview" and !page.sample and !graph
+                      if page.reads.links
+                        RecordLinks(page=page, item=item, openLinked=browseLinked)
+                      else if small
+                        ModelRelationships(definitions=current, openType=openType)
+                    if page.sample and page.id == "Order" and detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
+                      text detail.note font="type.row"
+              if chatting
+                RecordAssistant(item=item, detail=detail, page=page, solo=solo, close=toggleChat, follow=openSection)
+
+component SampleObjectGraph
+  props
+    page: Collection
+    item: Entity
+    detail: RecordDetail
+    follow: action
+  view
+    scroll flex=1 min-height=0 background-color="surface.ground"
+      column gap=16 padding=18 align-items="stretch"
+        row gap=8 align-items="center"
+          text "Relationships" font="type.strong" flex=1
+          text "Sample references" font="type.meta" color="ink.muted"
+        column gap=0 align-items="center" padding="14px 0" direction="ltr"
+          button class=GraphNode press=follow("Overview") background-color="surface.island" box-shadow="shadow.control" color="ink.primary" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer"
+            Avatar(item=item, size=34)
+            column gap=3 align-items="flex-start"
+              text "Customer" font="type.meta" color="ink.violet"
+              text item.name font="type.strong"
+          view width=2 height=16 background-color="ink.violet"
+          text "Placed" font="type.meta" color="ink.violet" padding="3px 8px"
+          image glyph("down") class=IconAction color="ink.violet" aria-hidden=true
+          button class=GraphNode press=follow("History") border-color=tagInk(page.tone) background-color="surface.island" box-shadow="shadow.control" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer" color="ink.primary"
+            image glyph("purchasing") class=IconLarge color=tagInk(page.tone) aria-hidden=true
+            column gap=3 align-items="flex-start"
+              text page.id font="type.meta" color=tagInk(page.tone)
+              text item.id font="type.strong" direction="ltr"
+          for tab in detail.tabs.filter(t => t.id == "Lineage" and t.values.length > 0) key=tab.id
+            view width=2 height=16 background-color="line.border"
+            text "Deposit evidence" font="type.meta" color="ink.muted" padding="3px 8px"
+            view width=2 height=16 background-color="line.border"
+            row width="100%" align-items="flex-start"
+              for field in tab.values key=field.id
+                column flex=1 min-width=0 align-items="center"
+                  row width="100%" height=2
+                    view flex=1 height=2 background-color=(field.id == "Email" ? "transparent" : "line.border")
+                    view flex=1 height=2 background-color=(field.id == "ERP" ? "transparent" : "line.border")
+                  image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
+                  button class=GraphNode press=follow("Lineage") testId=`source-node-${field.id}` display="flex" flex-direction="column" gap=7 align-items="center" padding="14px 5px" width="93%" border-radius=14 background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
+                    row height=30 width=30 align-items="center" justify-content="center" border-radius=10 background-color=softColor(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo")
+                      image (field.id == "Email" ? glyph("mail") : field.id == "PDF" ? glyph("document") : glyph("layers")) font-size=16 color=tagInk(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo") aria-hidden=true
+                    text field.id font="type.meta" color="ink.muted"
+                    text field.value font="type.strong" overflow-wrap="anywhere"
+        if detail.note != ""
+          row align-items="center" gap=9 padding="6px 12px"
+            view width=7 height=7 border-radius=5 background-color="viz.amber"
+            text "Reported deposit differs from the ledger" font="type.row" color="ink.muted" flex=1
+
+component ModelRelationships
+  props
+    definitions: ObjectType[]
+    openType: action
+  view
+    column gap=12
+      text t("Model relationships") font="type.section" role="heading" aria-level=2
+      text t("Record links aren’t available on this host.") font="type.row" color="ink.muted"
+      for model in definitions key=model.id
+        if model.incoming.length + model.outgoing.length == 0
+          text t("No relationships are defined for this type.") font="type.row" color="ink.muted"
+        else
+          text t("These relationships describe object types. Select a type to see its accessible records.") font="type.row"
+        for edge in model.incoming key=edge.id
+          LinkProperty(edge=edge, inspect=openType, incoming=true)
+        for edge in model.outgoing key=edge.id
+          LinkProperty(edge=edge, inspect=openType, incoming=false)
+
+component LiveObjectGraph
+  props
+    page: Collection
+    item: Entity
+    openLinked: action
+  resource viewport = exactViewport() as shape Viewport
+  resource related = objectLinks(item.objectType, item.id, page.pin) as shape LinkResult[] else empty()
+  view
+    scroll flex=1 min-height=0 padding=20
+      column gap=16
+        row align-items="center" gap=8
+          text "Object connections" font="type.strong" flex=1
+          text "Authorized cell links" font="type.meta" color="ink.muted"
+        text "One hop from the selected object. Open a linked record to continue." font="type.meta" color="ink.muted"
+        column gap=10 align-items="stretch" max-width=720 align-self="center" width="100%"
+          GraphCard()
+            text item.name font="type.strong"
+            text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
+          if !current(related)
+            Skeleton(still=viewport.prefersReducedMotion, tid="graph-loading")
+              column gap=10
+                for lane in [1, 2, 3] key=lane
+                  GraphLane()
+                    GraphCard()
+                      SkeletonLine(size="meta", width="5rem")
+                      SkeletonLine(size="strong", width="7rem")
+                    column flex=1 align-items="center"
+                      SkeletonLine(size="meta", width="50%")
+                    GraphCard()
+                      SkeletonLine(size="strong", width="7rem")
+                      SkeletonLine(size="meta", width="9rem")
+          else if failed(related)
+            text "Connections unavailable in this workspace." font="type.row" color="ink.muted"
+          else
+            match first(related)
+              case none
+                text "No linked records are available." font="type.row" color="ink.muted"
+              case some(result)
+                if result.items.length == 0
+                  text "No linked records are available." font="type.row" color="ink.muted"
+                for link in result.items.slice(0, 20) key=`graph-${link.direction}-${link.relation}-${link.type}-${link.id}`
+                  GraphLane()
+                    button class=GraphNode press=openLinked(link.type, page.pin, link.id) testId=`graph-node-${link.id}` aria-label=`Open ${link.type} ${link.id}`
+                      column gap=4 align-items="flex-start"
+                        text link.type font="type.meta" color=tagInk(link.tone)
+                        text link.id font="type.strong" overflow-wrap="anywhere" direction="ltr"
+                    column flex=1 min-width=40 align-items="center" gap=6
+                      text `${link.direction} · ${link.relation}` font="type.meta" color=tagInk(link.tone) text-align="center" overflow-wrap="anywhere"
+                      row width="100%" align-items="center" gap=0 direction="ltr"
+                        if link.direction != "Incoming"
+                          image glyphDir("back", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
+                        view flex=1 height=2 background-color=tagInk(link.tone)
+                        if link.direction != "Outgoing"
+                          image glyphDir("forward", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
+                    GraphCard()
+                      text item.name font="type.strong"
+                      text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
+                if result.items.length > 20 or result.more
+                  text t("Only some connections are shown.") font="type.meta" color="ink.muted"
+
+component GraphLane
+  slot
+  view
+    row gap=0 align-items="center" padding="4px 0" direction="ltr"
+      children
+
+component GraphCard
+  slot
+  view
+    column class=GraphNode gap=4
+      children
+
+component LinkLine
+  slot
+  view
+    row align-items="center" gap=10 padding="12px 0" padding-inline-start=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+      children
+
+component RecordLinks
+  props
+    page: Collection
+    item: Entity
+    openLinked: action
+  resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape Viewport
+  state collapsed: string[] = []
+  resource related = objectLinks(item.objectType, item.id, page.pin) as shape LinkResult[] else empty()
+  action toggleGroup(group: string)
+    collapsed = collapsed.includes(group) ? collapsed.filter(id => id != group) : collapsed.concat([group])
+  view
+    column gap=8
+      text "Relationships" font="type.strong"
+      text "Links admitted for this object in the active workspace." font="type.meta" color="ink.muted"
+      if !current(related)
+        Skeleton(still=viewport.prefersReducedMotion, tid="links-loading")
+          column padding="8px 0" box-sizing="border-box" justify-content="center"
+            @media (max-width: 819px)
+              min-height="segment.compact"
+            SkeletonLine(size="strong", width="28%")
+          for line in [1, 2, 3] key=line
+            LinkLine()
+              RowText()
+                SkeletonLine(size="strong", width=(line == 2 ? "26%" : "34%"))
+                SkeletonLine(size="row", width="48%")
+                SkeletonLine(size="meta", width="18%")
+              SkeletonBlock(kind="button", width="3.75rem")
+      else if failed(related)
+        text "Links unavailable for this record." font="type.row" color="ink.muted"
+      else
+        match first(related)
+          case none
+            text "No linked records are available." font="type.row" color="ink.muted"
+          case some(result)
+            if result.items.length == 0
+              text "No linked records are available." font="type.row" color="ink.muted"
+            for group in ["Incoming", "Outgoing", "Related"] key=group
+              if result.items.filter(link => link.direction == group).length > 0
+                column
+                  button press=toggleGroup(group) aria-expanded=(!collapsed.includes(group)) align-items="center" min-height="segment.desktop" padding="8px 0" border-width=0 background-color="surface.island" color="ink.primary" cursor="pointer"
+                    :focus-visible
+                      outline="2px solid rail.focus" outline-offset=-2
+                    @media (max-width: 819px)
+                      min-height="segment.compact"
+                    row gap=8 align-items="center"
+                      image (collapsed.includes(group) ? glyphDir("forward", writing.dir) : glyph("dropdown")) font-size=13 color="ink.muted" aria-hidden=true
+                      text (group == "Incoming" ? t("Incoming") : group == "Outgoing" ? t("Outgoing") : t("Related")) font="type.strong"
+                      text `${result.items.filter(link => link.direction == group).length}` direction="ltr" font="type.meta" color="ink.muted"
+                  if !collapsed.includes(group)
+                    for link in result.items.filter(link => link.direction == group) key=`${group}-${link.relation}-${link.type}-${link.id}`
+                      LinkLine()
+                        RowText()
+                          text link.relation font="type.strong" color=tagInk(link.tone)
+                          text `${link.type} · ${link.id}` font="type.row" overflow-wrap="anywhere" direction="ltr"
+                          text `Version ${link.version}` font="type.mono" color="ink.muted" direction="ltr"
+                        button class=PillAction press=openLinked(link.type, page.pin, link.id) testId=`open-linked-${link.id}`
+                          text t("Open") font="type.meta"
+            if result.more
+              text "More links are available from the cell." font="type.meta" color="ink.muted"
+
+component Evidence
+  props
+    page: Collection
+    item: Entity
+    section: string
+    selectedField: string
+  resource viewport = exactViewport() as shape Viewport
+  resource facts = evidence(item.objectType, item.id, page.pin, section, item.version) when selectedField == "" as shape Attribute[] else empty()
+  resource fieldFacts = fieldLineage(item.objectType, item.id, page.pin, selectedField, item.version) when selectedField != "" as shape FieldLineage[] else empty()
+  view
+    column gap=8
+      text section font="type.strong"
+      if selectedField != ""
+        if !current(fieldFacts)
+          LineSkeleton(count=6, still=viewport.prefersReducedMotion, tid="lineage-loading")
+        else if failed(fieldFacts)
+          text "Field lineage unavailable in this workspace." font="type.row" color="ink.muted"
+        else
+          match first(fieldFacts)
+            case none
+              text t("No source was recorded for this value.") font="type.row" color="ink.muted"
+            case some(trace)
+              if trace.status == "earlier"
+                text "Origin unknown. This field did not change in the latest 32 versions." font="type.row" color="ink.muted"
+              else if trace.status == "absent"
+                text "No change to this field appears in the record history." font="type.row" color="ink.muted"
+              else if trace.status == "undeclared"
+                text "No readable source declaration accompanies the latest change to this field." font="type.row" color="ink.muted"
+                if trace.recordedAt != ""
+                  text trace.recordedAt font="type.meta" color="ink.muted"
+              else
+                if trace.status == "reported"
+                  text "The writer reported this source when the field changed. Norn has not independently checked the source." font="type.row" color="ink.muted"
+                row class=Line
+                  text (trace.status == "reported" ? "Reported source" : "Source") width="32%" font="type.meta" color="ink.muted"
+                  text trace.source font="type.row" flex=1 overflow-wrap="anywhere"
+                row class=Line
+                  text "Mapping" width="32%" font="type.meta" color="ink.muted"
+                  text trace.mapping font="type.row" flex=1 overflow-wrap="anywhere"
+                row class=Line
+                  text "Transform" width="32%" font="type.meta" color="ink.muted"
+                  text (trace.transform == "" ? "Unavailable" : trace.transform) font="type.row" flex=1 overflow-wrap="anywhere"
+                row class=Line
+                  text "Source fields" width="32%" font="type.meta" color="ink.muted"
+                  text (trace.sourceFields.length > 0 ? trace.sourceFields.join(", ") : "Unavailable") font="type.row" flex=1 overflow-wrap="anywhere"
+                row class=Line
+                  text "Observed at source" width="32%" font="type.meta" color="ink.muted"
+                  text (trace.observedAt == "" ? "Unavailable" : trace.observedAt) font="type.mono" flex=1 overflow-wrap="anywhere" direction="ltr"
+                row class=Line
+                  text "Recorded by Norn" width="32%" font="type.meta" color="ink.muted"
+                  text trace.recordedAt font="type.mono" flex=1 overflow-wrap="anywhere" direction="ltr"
+                if trace.upstream.length > 0
+                  text `Upstream · ${trace.upstream.join(" → ")}` font="type.meta" color="ink.muted"
+      else if !current(facts)
+        LineSkeleton(count=4, still=viewport.prefersReducedMotion, tid="evidence-loading")
+      else if failed(facts) or facts.length == 0
+        text "No information available for this section." font="type.row" color="ink.muted"
+      else
+        if page.reads.changes and section == "Lineage"
+          text "These sources come from the writer’s declaration at each field’s latest change. Norn has not independently checked them." font="type.meta" color="ink.muted"
+        for fact in facts key=fact.id
+          row class=Line
+            text fact.id font="type.meta" color="ink.muted" width="32%"
+            text fact.value font="type.row" flex=1 overflow-wrap="anywhere"
+
+component LineSkeleton
+  props
+    count: number
+    still: bool
+    tid: string
+  view
+    Skeleton(still=still, tid=tid)
+      column gap=8
+        for line in [1, 2, 3, 4, 5, 6].slice(0, count) key=line
+          row class=Line
+            SkeletonLine(size="meta", width="30%")
+            SkeletonLine(size="row", width=(line % 2 == 0 ? "38%" : "50%"))
+
+component FieldTrace
+  props
+    definitions: ObjectType[]
+    page: Collection
+    item: Entity
+    detail: RecordDetail
+    field: string
+    history: action
+  resource writing = exactPage() as shape Writing
+  derive label = match first(definitions) { case some(d) => match first(d.fields.filter(f => f.id == field)) { case some(f) => f.label, case none => field }, case none => field }
+  view
+    column gap=16
+      row align-items="center" gap=10 flex-wrap="wrap"
+        text t("Where did this value come from?") font="type.stat" flex=1
+        button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
+          image glyph("list") font-size=14 aria-hidden=true
+          text t("Other fields") font="type.meta"
+      column gap=10 padding=18 border-radius=16 background-color=softColor(page.tone)
+        row align-items="center" flex-wrap="wrap" gap=12
+          column flex=1 gap=6 min-width=120
+            text label font="type.strong" color=tagInk(page.tone)
+            match first(detail.tabs.filter(t => t.id == "Overview"))
+              case none
+                text t("Record value unavailable") font="type.row" color="ink.muted"
+              case some(overview)
+                match first(overview.values.filter(v => v.id == field))
+                  case none
+                    text t("Record value unavailable") font="type.row" color="ink.muted"
+                  case some(value)
+                    text value.value font="type.hero" overflow-wrap="anywhere" testId="trace-record-value"
+          if page.sample and page.id != "Order"
+            StatusPill(label=t("Source unknown"), tone="amber", tid="trace-source-unknown")
+        if page.sample and page.id == "Order" and field == "Outstanding"
+          text "Order value less receipts recorded in the ledger." font="type.row" color="ink.muted"
+        else if page.sample and page.id != "Order"
+          text t("This sample doesn’t say which source supplied this value.") font="type.row"
+      if !page.sample
+        if page.reads.fieldSources
+          Evidence(page=page, item=item, section="Lineage", selectedField=field)
+        else
+          text t("This host doesn’t provide recorded field sources.") color="ink.muted" font="type.row"
+      for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
+        FieldRules(item=definition, field=field)
+      button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
+        image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
+        text t("Back to record") font="type.meta"
+      if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
+        button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
+          image glyph("timer") font-size=14 aria-hidden=true
+          text (!page.sample and !page.reads.history ? t("Current version") : t("View record history")) font="type.meta"
+
+component FieldRules
+  props
+    item: ObjectType
+    field: string
+  resource writing = exactPage() as shape Writing
+  state expanded = ""
+  derive rules = item.mappings.filter(m => !m.gap and m.to == item.id + "." + field)
+  action toggle(id: string)
+    expanded = expanded == id ? "" : id
+  view
+    column gap=8
+      row gap=8 align-items="center"
+        text t("Mapping rules") font="type.strong"
+        text `${rules.length}` color="ink.muted" font="type.meta" background-color="surface.well" padding="2px 6px" border-radius=8
+      text t("These rules show how the field can be filled. They don’t identify which rule ran.") font="type.row" color="ink.muted"
+      scroll max-height=262
+        column gap=8 padding="4px 2px"
+          for rule in rules key=rule.id
+            column class=Well
+              button class=SourceTile press=toggle(rule.id) aria-expanded=(expanded == rule.id) testId=`mapping-path-${rule.position}` min-width=0
+                row width=42 height=42 border-radius=12 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                  SystemMark(system=rule.system, size=26)
+                column gap=4 flex=1 min-width=0
+                  text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
+                  text rule.source class=RecordLabel font="type.row" color="ink.muted"
+                text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
+                image (expanded == rule.id ? glyph("dropdown") : glyphDir("forward", writing.dir)) font-size=14 color="ink.muted" aria-hidden=true
+              if expanded == rule.id
+                text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
+
+component HistoryTimeline
+  props
+    page: Collection
+    item: Entity
+  resource viewport = exactViewport() as shape Viewport
+  resource result = objectTimeline(item.objectType, item.id, page.pin, item.version) as shape ObjectTimeline[] else empty()
+  view
+    column gap=16
+      row gap=12 align-items="center" flex-wrap="wrap"
+        text "Recorded history" font="type.strong" flex=1
+        text "Effective time unavailable" font="type.meta" color="ink.muted"
+      if page.reads.changes
+        text "Logical time orders commits. It does not tell you when the source event occurred. Reported sources are the writer’s declarations." font="type.meta" color="ink.muted"
+      else
+        text "This cell records when each version was committed. It does not expose a separate effective-time history." font="type.meta" color="ink.muted"
+      if !current(result)
+        Skeleton(still=viewport.prefersReducedMotion, tid="history-loading")
+          for step in [1, 2, 3] key=step
+            TimelineStep(tone="viz.track")
+              SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
+              SkeletonLine(size="meta", width="58%")
+              SkeletonLine(size="meta", width="36%")
+      else if failed(result)
+        text "History unavailable in this workspace." font="type.row" color="ink.muted"
+      else
+        match first(result)
+          case none
+            text "History unavailable in this workspace." font="type.row" color="ink.muted"
+          case some(timeline)
+            if timeline.events.length == 0
+              text "No readable version history." font="type.row" color="ink.muted"
+            else
+              column gap=0
+                for event in timeline.events key=event.id
+                  TimelineStep(tone="viz.violet")
+                    row gap=8 align-items="center" flex-wrap="wrap"
+                      text event.writer font="type.strong" flex=1
+                      text `Version ${event.version}` font="type.mono" color="ink.muted" direction="ltr"
+                    text `${event.recordedAt} · Commit ${event.commit}` font="type.meta" color="ink.muted"
+                    if event.source != "Source details unavailable"
+                      text `Source · ${event.source}` font="type.row"
+                      if event.document != ""
+                        text `Document · ${event.document}` font="type.meta" color="ink.muted"
+                      text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
+              if timeline.truncated
+                text "Earlier versions were omitted by the history limit." font="type.meta" color="ink.muted"
+
+component TimelineStep
+  props
+    tone: string
+  slot
+  view
+    row gap=12 min-height=92
+      column width=18 align-items="center"
+        view width=9 height=9 border-radius=5 background-color=tone margin-top=6
+        view flex=1 width=1 background-color="line.hairline"
+      column flex=1 gap=7 padding-bottom=18
+        children
+
+component RecordAssistant
+  props
+    item: Entity
+    detail: RecordDetail
+    page: Collection
+    solo: bool
+    close: action
+    follow: action
+  resource viewport = exactViewport() as shape Viewport
+  state draft = ""
+  state drafting = false
+  derive canDraft = page.reads.dashboardDrafts and page.total == 0
+  action toggleDraft
+    drafting = !drafting
+  state asked = ""
+  action write(value: string)
+    draft = value
+  action ask(value: string)
+    if value != ""
+      asked = value
+      draft = ""
+  action submit
+    ask(draft)
+  action clear
+    asked = ""
+    draft = ""
+  resource blocks = cards(asked, page.pin) when page.reads.assistant and asked != "" as shape Card[] else empty()
+  action retryAnswer
+    refresh blocks
+  view
+    column class=Island width=(solo ? "100%" : "348px") padding=17 gap=16 box-sizing="border-box"
+      row align-items="center" gap=9
+        image "assets/norn.png" width=26 height=26 aria-hidden=true
+        text "Ask Norn" flex=1 font="type.strong"
+        if asked != ""
+          button class=Tool press=clear aria-label="New question"
+            image glyph("plus") class=IconAction aria-hidden=true
+        button class=Tool press=close aria-label="Close assistant"
+          image glyph("close") class=IconAction aria-hidden=true
+      if canDraft
+        button class=PillAction press=toggleDraft
+          text (drafting ? "Return to record" : page.sample ? "Build a dashboard" : "Draft dashboard with AI")
+      if drafting and canDraft and page.sample
+        LocalComposer()
+      else if drafting and canDraft
+        DashboardDraft(pin=page.pin)
+      else
+        scroll flex=1 min-height=0
+          column gap=18 padding="10px 2px"
+            if asked == ""
+              column gap=10 padding="30px 6px"
+                text "What would you like to know?" font="type.stat"
+                text `Ask about ${item.name} or compare the records on this page.` color="ink.muted" font="type.row"
+            else
+              text asked align-self="flex-end" max-width="90%" font="type.row" background-color="space.studio" border-radius=17 padding="11px 15px" overflow-wrap="anywhere"
+              if !current(blocks)
+                Skeleton(still=viewport.prefersReducedMotion, tid="answer-loading")
+                  SkeletonLine(size="strong", width="52%")
+                  SkeletonLine(size="row", width="88%")
+                  SkeletonLine(size="row", width="64%")
+              else if failed(blocks)
+                ReviewAlert(title=t("Couldn’t load the answer."), message="", code="", actionLabel=t("Try again"), act=retryAnswer, tid="answer-error", actionTid="answer-retry")
+              else if blocks.length == 0
+                text t("Try asking about this record’s fields, status counts or rules.") font="type.row"
+              else
+                if !page.sample and blocks.filter(b => b.kind == "Sources").length > 0
+                  if page.reads.lineage
+                    Evidence(page=page, item=item, section="Lineage", selectedField="")
+                  else
+                    text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
+                else if !page.sample and blocks.filter(b => b.kind == "Fields" and b.target == "History").length > 0
+                  if page.reads.history
+                    HistoryTimeline(page=page, item=item)
+                  else
+                    text t("Current version") font="type.strong"
+                    text `${item.version}` font="type.mono" direction="ltr"
+                    text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
+                for block in blocks key=block.id
+                  if block.kind == "Summary"
+                    text `${item.name} · ${item.state}` font="type.strong"
+                  if block.kind == "Distribution"
+                    column gap=14
+                      text `Status across ${page.rows.length} ${page.rows.length == 1 ? "record" : "records"}` font="type.strong"
+                      for s in page.states key=s.id
+                        column gap=6
+                          row
+                            text s.id flex=1 font="type.row"
+                            text `${s.count}` font="type.strong"
+                          row height=6 border-radius=6 background-color="viz.track"
+                            view width=`${s.share}%` border-radius=6 background-color="viz.violet"
+                  if (page.sample and block.kind == "Sources") or (block.kind == "Fields" and (page.sample or block.target != "History"))
+                    if block.kind == "Sources" and detail.note != ""
+                      text detail.note font="type.row"
+                    for tab in detail.tabs.filter(t => t.id == block.target or (block.kind == "Sources" and t.id == "Lineage")) key=tab.id
+                      if tab.values.length == 0
+                        text "No information available for this section." font="type.row" color="ink.muted"
+                      else
+                        column gap=12 padding=15 background-color="surface.well" border-radius=16
+                          text (detail.note != "" and tab.id == "Lineage" ? "Deposit by source" : tab.id) font="type.strong"
+                          for field in tab.values key=field.id
+                            row gap=8 align-items="center"
+                              text field.id font="type.meta" color="ink.muted" flex=1 overflow-wrap="anywhere"
+                              text field.value font="type.strong" max-width="60%" overflow-wrap="anywhere"
+                  if block.kind == "Link" and (page.sample or ((block.target != "Lineage" or page.reads.lineage) and (block.target != "History" or page.reads.history)))
+                    button class=PillAction press=follow(block.target) align-self="flex-start" gap=6
+                      text `Open ${block.target}`
+                      image glyph("external") class=IconAction aria-hidden=true
+        row flex-wrap="wrap" gap=6
+          button class=PillAction press=ask("Summarize this record")
+            text "Summarize" font="type.meta"
+          button class=PillAction press=ask("Compare status counts")
+            text "Status chart" font="type.meta"
+          if page.sample or page.reads.lineage
+            button class=PillAction press=ask(detail.note == "" ? "Show sources" : "Why is the deposit still outstanding?") testId="ask-sources"
+              text (detail.note == "" ? "Sources" : "Check deposit") font="type.meta"
+        column background-color="surface.island" border-radius=22 box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
+          input class=TextField value=draft input=write submit=submit placeholder="Ask about this record" aria-label="Ask about this record" min-width=0
+          row align-items="center" gap=8
+            row align-items="center" gap=6 background-color="space.studio" border-radius=14 padding="5px 10px" min-width=0
+              image glyph("layers") font-size=14 color="ink.violet" aria-hidden=true
+              text item.id font="type.meta" color="ink.violet" overflow-wrap="anywhere" direction="ltr"
+            button class=PrimaryAction width=36 height=36 padding=0 margin-inline-start="auto" press=submit aria-label="Send question" disabled=(draft == "")
+              image glyph("send") class=IconAction aria-hidden=true
+        text (page.sample ? "Sample data · Read-only answers" : "Workspace data · Read-only answers") align-self="center" font="type.meta" color="ink.muted"

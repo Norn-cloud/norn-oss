@@ -683,6 +683,7 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
     matches!(
         lower.as_str(),
         "id" | "subject_id"
+            | norn_ir::access_scope::SUBJECT_OPERAND
             | "subjectid"
             | "actor_id"
             | "actorid"

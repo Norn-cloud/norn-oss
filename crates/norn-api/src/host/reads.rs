@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Deref;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use norn_cell::engine::SqlEngine;
@@ -31,8 +31,8 @@ pub(crate) struct ReadPool<E: SqlEngine> {
     freed: Condvar,
 }
 
-struct Lease<'a, E: SqlEngine> {
-    pool: &'a ReadPool<E>,
+struct Lease<E: SqlEngine> {
+    pool: Arc<ReadPool<E>>,
     store: Option<HostStore<E>>,
 }
 
@@ -125,9 +125,9 @@ impl<E: SqlEngine> ReadPool<E> {
         }
     }
 
-    fn lease(&self, rules: Option<&(u64, String)>) -> Result<Lease<'_, E>, Refusal> {
+    fn lease(self: &Arc<Self>, rules: Option<&(u64, String)>) -> Result<Lease<E>, Refusal> {
         let mut lease = Lease {
-            pool: self,
+            pool: Arc::clone(self),
             store: self.claim()?,
         };
         let store = match lease.store.take() {
@@ -155,7 +155,7 @@ impl<E: SqlEngine> ReadPool<E> {
     }
 }
 
-impl<E: SqlEngine> Drop for Lease<'_, E> {
+impl<E: SqlEngine> Drop for Lease<E> {
     fn drop(&mut self) {
         let store = self.store.take();
         if let Some(store) = &store {
@@ -173,8 +173,8 @@ impl<E: SqlEngine> Drop for Lease<'_, E> {
 
 pub struct Reads<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
-    pool: Option<&'a ReadPool<E>>,
-    lease: RefCell<Option<Lease<'a, E>>>,
+    pool: Option<&'a Arc<ReadPool<E>>>,
+    lease: RefCell<Option<Lease<E>>>,
 }
 
 impl<E: SqlEngine> Deref for Reads<'_, E> {
