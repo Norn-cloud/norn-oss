@@ -1274,7 +1274,7 @@ export const messages = {
   "Studio": "الاستوديو",
   "Change person": "تغيير الشخص",
   "The rules changed. Check again.": "تغيّرت القواعد. افحص مرة أخرى.",
-  "No history to show for this record.": "لا يوجد سجل نشاط لعرضه لهذا السجل.",
+  "This record’s activity can’t be shown here.": "لا يمكن عرض نشاط هذا السجل هنا.",
   "The records changed. Check again.": "تغيّرت السجلات. افحص مرة أخرى.",
   "This record changed. Check again.": "تغيّر هذا السجل. افحص مرة أخرى.",
   "We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.": "تعذّر التأكد من تسجيل هذا. افحص مرة أخرى: إذا كان قد سُجّل فلن يُسجّل مرتين.",

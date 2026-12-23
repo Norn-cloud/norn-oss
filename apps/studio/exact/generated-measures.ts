@@ -106,7 +106,7 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const names = saved.filter(item => item.binding === binding.name && typeof item.value === "string" && item.value && !rewritten(binding.objectType, item.property))
     return by || at ? [{ action, binding, by, at, names }] : []
   }))
-  const loose = (target: string, by: string, at: string) => !!by && !!at && actions.some(({ evidence }) => evidence.writes.some(write => write.type === target && write.property === at && write.slot &&
+  const loose = (target: string, by: string, at: string) => !!by && !!at && actions.some(({ evidence }) => evidence.writes.some(write => write.type === target && write.property === at &&
     !evidence.writes.some(other => other.binding === write.binding && other.property === by)))
   const traces = marks.flatMap((mark): Trace[] => {
     const { action, binding, by, at, names } = mark, own = binding.objectType === type
