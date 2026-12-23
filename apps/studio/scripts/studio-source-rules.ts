@@ -12,7 +12,7 @@ import { casesOf, inBackground, observeRules, onceEach, type Bench, type RulePro
 import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; bench?: Bench }
-export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
+export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast>; bench?: Bench }
 
 const listed = 50
 const workload = 3000
@@ -119,7 +119,7 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
 const typedText = (field: Measure, value: string) => numeric(field.kind) ? amountText({ kind: field.kind, scale: field.scale, currency: "" }, value) : value
 const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", bool: "false", date: "2026-01-15", money: "1", decimal: "1" }
 
-export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
+export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast, bench: place }: SourceTable) {
   const own = project.sourceRules ?? []
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
   if (!object || !published) throw Error(told("The source of this object is not installed in this workspace.",{}))
@@ -253,7 +253,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
       return [field.key, typed]
     }))
     const { probe, groups, keyOf } = probeOf(object, rows), group = groups.find(entry => entry.actions.includes(action))
-    const [code] = group ? await observeRules(probe, [{ action: group.id, values }]) : [""]
+    const [code] = group ? await observeRules(probe, [{ action: group.id, values }], place) : [""]
     if (code === undefined) throw Error("The engine gave no answer for this record.")
     return { readOnly: true, message: "", outcome: code ? "refused" : "allowed", stopped: code ? keyOf(code) : "", observed: action }
   }, "quiet")

@@ -24,6 +24,7 @@ import { declarations } from "./studio-behavior.ts"
 import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 import { sourceObject, sourceRuleTable, type SourceTable } from "./studio-source-rules.ts"
+import type { Bench } from "./studio-trace.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
@@ -51,6 +52,7 @@ export type TestSession = {
   stop: () => Promise<void>
   past: ReadPast
   pastOf: SourceTable["readPast"]
+  bench: Bench
 }
 
 export type StudioHost = {
@@ -266,7 +268,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
-  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf,bench:test.bench})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]

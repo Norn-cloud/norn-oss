@@ -267,6 +267,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           })
         },
       },
+      bench:{dir:bench,background:false},
       pastOf:async type=>{
         const {person,read}=await reader()
         const {rows,unreadable}=await read(type)
