@@ -139,7 +139,7 @@ export type WorkFormField = {
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
-export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change" | "return"; value: string; detail: string }
 
 export type FieldStart = { key: string; page: string; step: string; label: string }
 export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean; silent: boolean }
@@ -178,6 +178,7 @@ export type Offer = {
   supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
   limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
+  fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
@@ -208,6 +209,7 @@ export type WorkItem = {
   reason: string
   waiting?: string
   waitingWhy?: string
+  later?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>

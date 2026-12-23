@@ -189,6 +189,7 @@ component BudgetPage
     compact: bool
     record: string
     visit: action
+    noteTyped: action
     resume: HeldDraft
     resumed: action
     shelf: string
@@ -212,6 +213,11 @@ component BudgetPage
   state message = ""
   state code = ""
   state attempt = ""
+  derive altered = changes.concat(notes).filter(c => c.page == page).length > 0
+  action tellTyped
+    noteTyped(altered ? page : "")
+  task followTyped when true key=(page + ":" + (altered ? "typed" : ""))
+    change(tellTyped)
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=record, against=against, line=line, changes=changes.filter(c => c.page == page), words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()

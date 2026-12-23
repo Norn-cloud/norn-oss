@@ -292,7 +292,8 @@ component RuleEditor
   action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string, arabic: string, other: string)
     forget()
     sent = id
-    landing = id == "remove" ? "rule-port" : id == "set" and field == "live" ? "rule-more" : id == "set" and field == "label" ? "rule-name" : open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
+    sentAt = stamp
+    landing = id == "remove" ? "rule-port" : id == "add" ? "rule-card" : id == "set" and field == "live" ? "rule-more" : id == "set" and field == "label" ? "rule-name" : open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
     if id == "remove"
       open = ""
     send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.key == "edit.arabic" ? arabic : f.key == "edit.other" ? other : f.value))
@@ -308,7 +309,8 @@ component RuleEditor
     show("+", "")
   state sent = ""
   state landing = ""
-  task land when landing != "" and !busy key=`${stamp}/${landing}/${problem}`
+  state sentAt = ""
+  task land when landing != "" and !busy and (landing != "rule-name" or problem != "" or stamp != sentAt) key=`${stamp}/${landing}/${problem}`
     after(50, arrive)
   action arrive
     focus(landing)
@@ -765,6 +767,8 @@ component RuleLine
           RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId=(fault == "" ? "" : faultId), pick=typing, tid=("rule-line-other-" + part.id))
         if !wordless(sign) and kind != "bool"
           RuleTurn(other=other, busy=busy, turn=turn, tid=("rule-line-turn-" + part.id))
+        if dateless(sheet.measures, field) or (other and dateless(sheet.measures, value))
+          RuleUndated(either=(rule.either and part.need))
         if fault != ""
           text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
         row gap="space.md" align-items="center"
@@ -773,6 +777,14 @@ component RuleLine
           if part.id != "" and (rule.parts.length > 1 or rule.person != "")
             button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
               text t("Remove") font="type.row" color="ink.muted"
+
+fn dateless(fields: RuleColumn[], key: string): bool = fields.filter(f => f.key == key and f.kind == "date" and !f.required).length > 0
+
+component RuleUndated
+  props
+    either: bool
+  view
+    text (either ? t("Without this date, only the other conditions are checked.") : t("Records without this date are not checked.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="rule-undated"
 
 component RuleTurn
   props
@@ -854,6 +866,8 @@ component RuleStart
             RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId="", pick=typing, tid="rule-start-other")
           if !wordless(sign) and kind != "bool"
             RuleTurn(other=other, busy=busy, turn=turn, tid="rule-start-turn")
+          if dateless(sheet.measures, field) or (other and dateless(sheet.measures, value))
+            RuleUndated(either=false)
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")
       column gap="space.xs" min-width=0

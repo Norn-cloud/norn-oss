@@ -70,7 +70,7 @@ test("signing out or losing access in one tab clears every other tab", () => {
   expect(body("switchAccount")).toContain('leaving = target == ""')
   expect(body("loseAccess")).toContain("announce(presence.signedOut)")
   expect(body("hearNotice")).toContain("refresh identity")
-  expect(app).toContain("task watchAccount when awake and guarded\n    every(15000, askAccount)")
+  expect(app).toContain("task watchAccount when awake and guarded and !pending(presence)\n    every(5000, askAccount)")
   expect(app).toContain("task wake when awake and slept")
 })
 
@@ -89,7 +89,8 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   const work = read("work.contract")
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
   expect(work).toContain('derive ready = !turning and (current(board) or (seen == holder + "|" + app.id and !failed(board)))')
-  expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
+  expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !shown\n                WorkLoadingRows(')
+  expect(work).toContain("derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))")
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })

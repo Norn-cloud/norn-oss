@@ -1,8 +1,9 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
+import { followsTableRules } from "./native-cli.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
-import { FormRefusal, Unpublished } from "./studio-form-errors.ts"
+import { FormRefusal, Stopped, Unpublished } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
@@ -11,11 +12,12 @@ import { shownApps } from "../exact/work-generated.ts"
 import { sourceView } from "./source-access.ts"
 import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { companyPlaces, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
+import { companyPlaces, eligiblePeople, localizeModel, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { membershipReader, type Membership, type Standing } from "./workspace-membership.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -67,6 +69,7 @@ export type OperationsWorkspace = {
   studio?: StudioAccess
   firstRoles?: FirstRoles
   seedRoles?: FirstRoles
+  membership?: Membership
 }
 
 export type OperationsHostOptions = {
@@ -88,6 +91,11 @@ export type OperationsHostOptions = {
   tokenLifetimeSeconds?: number
   publishWaitSeconds?: number
 }
+
+type Admission = Standing | "changing"
+type Enter = (workspace: OperationsWorkspace | null, session: StudioSession, ahead: boolean) => Admission | Promise<Admission>
+const turnedAway = (standing: Exclude<Admission, "active">) => standing === "inactive" ? json({ status: "inactive" }, 403)
+  : standing === "changing" ? json({ status: "stale" }, 409) : json({ status: "unavailable" }, 503)
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
@@ -229,6 +237,7 @@ export function warnIcons(file:string,applet:unknown) {
 
 export async function runOperationsHost(options: OperationsHostOptions) {
   const host = options.host ?? "127.0.0.1"
+  if (options.workspaces.some(workspace => workspace.membership && !workspace.studio)) throw Error("Only a managed company can follow its own role records")
   if (options.workspaces.some(workspace => workspace.seedRoles && (!workspace.studio || !workspace.practice || options.identity.kind !== "sample"))) throw Error("Only a sample company can hold roles for its seed")
   const port = options.port ?? 8791
   if (host !== "127.0.0.1") throw Error("Work host is loopback only")
@@ -286,10 +295,32 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const reserve = cellWrites()
   const cells = new Map<string, Cell>()
   const runtimes = new Map<string, StudioRuntime>()
+  const standings = new Map<string, (user: string) => Promise<Standing>>()
+  const standingOf = async (workspace: OperationsWorkspace, user: string): Promise<Admission> => {
+    if (!workspace.membership) return "active"
+    const standing = await standings.get(workspace.id)?.(user) ?? "unknown"
+    return standing !== "active" && runtimes.get(workspace.id)?.blocked() ? "changing" : standing
+  }
+  const admitted = async (answer: (enter: Enter) => Promise<Response>) => {
+    let check: { ask: () => Promise<Admission>; since: number; standing: Promise<Admission>; ahead: boolean } | undefined
+    const response = await answer((workspace, session, ahead) => {
+      if (!workspace?.membership) return "active"
+      const ask = () => standingOf(workspace, session.user.id)
+      check = { ask, since: performance.now(), standing: ask(), ahead }
+      return ahead ? "active" : check.standing
+    })
+    if (!check) return response
+    const first = await check.standing
+    if (first !== "active" && !check.ahead) return response
+    const standing = first === "active" && performance.now() - check.since > 250 ? await check.ask() : first
+    if (standing === "active") return response
+    await response.body?.cancel()
+    return turnedAway(standing)
+  }
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
-  const versionedReveal = canRevealVersion(binary)
+  const versionedReveal = canRevealVersion(binary), tableRules = followsTableRules(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
@@ -319,7 +350,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     port,
     idleTimeout: 60,
     maxRequestBodySize: 1_048_576,
-    async fetch(request) {
+    fetch: request => admitted(async enter => {
       const url = new URL(request.url)
       const requestHost = request.headers.get("host")
       const browserOrigin = studio?.origin ?? (origins ? origins.find(origin => new URL(origin).host === requestHost) : issuer)
@@ -364,7 +395,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const activeUser = session && userById.get(session.user.id)
       const assigned = session?.organization && workspaceById.get(session.organization.id)
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
+      const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
+      const organization = session?.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }
+      if (standing === "inactive" && profile && session) return json({ user: session.user, organization, environmentId: session.environmentId,
+        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
+      if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
+      if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
       const managed = runtime && session ? runtime.context(session) : null
       const userRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
         ? activeUser.workspaceRoles[workspace.id] ?? [] : [])
@@ -375,7 +412,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!activeUser || !workspace) return false
         const latest = await readSession(request, readPin).catch(() => null)
         return latest?.pin === currentPin && latest?.user.id === activeUser.id &&
-          latest.organization?.id === workspace.id && latest.environmentId === workspace.environmentId
+          latest.organization?.id === workspace.id && latest.environmentId === workspace.environmentId &&
+          (request.method === "GET" || await standingOf(workspace, activeUser.id) === "active")
       }
       if (authoring) {
         if (!runtime || !managed?.editor || !session) return denied(403)
@@ -383,15 +421,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (request.headers.get("x-norn-session") !== currentPin) return json({status:"stale"},409)
         if (request.method === "POST" && request.headers.get("content-type") !== "application/json") return denied(415)
         try {
-          const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
-          const result = await runtime.handle(session,url,bodyBytes,sameAccount,installed ? companyPlaces(installed.artifacts,installed.applets,managed.modules) : undefined,
-            installed ? roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules)) : undefined,
-            installed ? () => sourceView(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en") : undefined)
+          const result = await runtime.handle(session,url,bodyBytes,sameAccount,async () => {
+            const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
+            const locale = url.searchParams.get("locale") ?? "en"
+            return installed && {company:companyPlaces(installed.artifacts,installed.applets,managed.modules),source:sourceView(installed.artifacts,installed.applets,locale),
+              seen:roles => shownApps(ownedModel(localizeModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),
+                memberLabels(installed.artifacts,roles,currentRevision,"",locale,installed.applets).labels),managed.modules))}
+          })
           if (!await sameAccount()) return json({status:"stale"},409)
           return json(result)
         } catch (error) {
           const message = error instanceof Error ? error.message : "The change could not be completed."
-          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : ""},422)
+          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : "",checks:error instanceof Stopped && error.open ? [error.open] : []},422)
         }
       }
       const cashiers = async () => {
@@ -445,11 +486,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         }
         return json({
           user: session.user,
-          organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} },
+          organization,
           environmentId: session.environmentId,
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
+          accessRecord: workspace?.membership?.record ?? "",
           versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
@@ -634,7 +676,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
       return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
-    },
+    }),
   })
 
   issuer = `http://${host}:${server.port}`
@@ -655,8 +697,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
-          openPages:(artifacts,person,roles) => openPages(files,artifacts,[...roles,...workspace.seedRoles?.[person] ?? []]),
-          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
+          openPages:(artifacts,roles) => openPages(files,artifacts,roles),
+          applets:artifacts => applets(workspace,artifacts),
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,tableRules,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
@@ -666,6 +709,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           },
         })
         runtimes.set(workspace.id,runtime)
+        if (workspace.membership) standings.set(workspace.id, await membershipReader({
+          membership:workspace.membership,origin:cell.origin,release:runtime.release,
+          scope:new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString(),
+          definitions:async () => (await readCatalog(cell.origin,workspace,signJwt(privateKey,issuer,workspace,recovery,[],30,true))).artifacts,
+          token:(roles,seconds) => signJwt(privateKey,issuer,workspace,recovery,roles,seconds),
+        }))
       }
     }
   } catch (error) {

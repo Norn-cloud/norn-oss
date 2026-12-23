@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, newRecordLabel, stageLabel } from "./record-model.ts"
+import { checkModel, datesIn, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, plainComparison, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, newRecordLabel, stageLabel, storedValue } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { emptyList, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -12,7 +12,7 @@ function blankValue(field: AppField) {
   return field.kind === "bool" ? "false" : field.kind === "int" ? "0" : ""
 }
 
-function typedValue(field: AppField, value: unknown): string | number | boolean {
+function typedValue(field: AppField, value: unknown): string | number | boolean | undefined {
   if (typeof value !== "string") throw Error("Enter a value for " + field.label)
   if (field.kind === "bool") {
     if (value !== "true" && value !== "false") throw Error("Choose a value for " + field.label)
@@ -23,6 +23,7 @@ function typedValue(field: AppField, value: unknown): string | number | boolean 
     return Number(value)
   }
   if (!value.trim() && field.required) throw Error("Enter a value for " + field.label)
+  if (field.kind === "date" && !value.trim()) return undefined
   if (field.kind === "date" && !isRecordDate(value)) throw Error("Choose a valid date for " + field.label)
   if (!recordTextFits(value)) throw Error("Shorten " + field.label)
   return value
@@ -39,14 +40,14 @@ function modelFields(app: AppDesign) {
 
 function fieldInputs(fields: AppField[], values: Record<string, unknown> = {}) {
   return fields.map(field => ({ key: field.key, label: field.label, kind: field.kind, required: field.required,
-    value: Object.hasOwn(values, field.key) ? fieldValue(field, values[field.key]) : blankValue(field) }))
+    value: Object.hasOwn(values, field.key) ? fieldValue(field, storedValue(field, values[field.key])) : blankValue(field) }))
 }
 
 function inputRecord(fields: AppField[], answers: Record<string, string>) {
   const known = new Set(fields.map(field => field.key))
   if (Object.keys(answers).some(key => !known.has(key))) throw Error("Unknown record field")
   return Object.fromEntries(fields.map(field => [field.key, typedValue(field,
-    Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field))])) as Record<string, string | number | boolean>
+    Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field))]).filter(([, value]) => value !== undefined)) as Record<string, string | number | boolean>
 }
 
 function command(app: AppDesign, action: string, record: string, input: Record<string, string | number | boolean> = {}): Command {
@@ -91,6 +92,13 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Foun
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", own: false, written: true }
 }
 
+function ruleFields(app: AppDesign, code: string): string[] {
+  const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
+  if (!rule || (rule.kind && rule.kind !== "condition")) return []
+  const keys = new Set([rule, ...rule.conditions ?? []].flatMap(test => test.other ? [test.field, test.value] : [test.field]))
+  return [...new Set(app.model.fields.filter(field => keys.has(field.key)).map(field => field.label))]
+}
+
 function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
@@ -101,6 +109,7 @@ function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Off
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")
@@ -119,14 +128,15 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
     optional:true,
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
       before: displayValue(field, row.values[field.key]), after: displayValue(field, input[field.key]) })).filter(item => item.before !== item.after) }),
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
   }
 }
 
-export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  return comparisonHolds(values,fields,test)
+export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison, undated = false) {
+  return comparisonHolds(values,fields,test,undated)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {
@@ -141,11 +151,32 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
   return ""
 }
 
+const unseen = "Not available right now."
+
+function barrier(app: AppDesign, step: AppStep, values: Record<string, unknown>): string {
+  const test = step.when?.find(test => !matchesRecord(app.model.fields,values,test,true))
+  if (!test) return ""
+  const field = plainComparison(test,app.model.fields)
+  if (!field || values[field.key] === undefined) return unseen
+  const value = displayValue(field, storedValue(field,values[field.key]))
+  if (!value.trim()) return "Not possible while “" + field.label + "” is empty."
+  if (field.kind !== "text") return "Not possible while “" + field.label + "” is " + value + "."
+  return value.length > 60 || /[“”\n]/.test(value) ? "Not possible with the current “" + field.label + "”." : "Not possible while “" + field.label + "” is “" + value + "”."
+}
+
+const emptyDate = (app: AppDesign, step: AppStep, values: Record<string, unknown>) =>
+  step.when?.flatMap(test => datesIn(test,app.model.fields)).find(field => storedValue(field,values[field.key]) === null)
+
+const dateNeeded = (app: AppDesign, step: AppStep, field: AppField, values: Record<string, unknown>) => values.stage === app.model.initial
+  ? "Enter “" + field.label + "” first." : "“" + step.label + "” needs “" + field.label + "”, and this record can no longer be edited."
+
 function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | string | undefined {
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
       row.values.stage !== step.from || !context.roles.includes(modelRole(app, step.role))) return undefined
-  if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test))) return undefined
+  if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test,true))) return undefined
+  const undated = emptyDate(app,step,row.values)
+  if (undated) return dateNeeded(app,step,undated,row.values)
   const separation = separationReason(app,step.key,row.values,context,step.independent)
   if (separation) return separation
   const action = modelNamespace(app) + "." + step.key
@@ -169,7 +200,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
-  const waiting: string[] = []
+  const waiting: string[] = [], closed: string[] = [], undated = app.model.steps.filter(step => emptyDate(app,step,row.values))
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
     if (!reason) offers.push(edit)
@@ -177,7 +208,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   for (const step of app.model.steps) {
     const offer = stepOffer(app, step, row, context)
     if (typeof offer === "string") {
-      if (step.task !== false) waiting.push(offer)
+      if (step.task !== false || undated.includes(step)) waiting.push(offer)
+      if (undated.includes(step)) closed.push(offer)
     } else if (offer) offers.push(offer)
   }
   const title = recordTitle(app, row.values, row.id, position, fields)
@@ -189,12 +221,15 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const taskSteps = stageSteps.filter(step => step.task !== false)
   const taskOffers = offers.filter(offer => !offer.optional)
   const optionalOffers = offers.filter(offer => offer.optional)
+  const barriers = stageSteps.map(step => barrier(app,step,row.values)), own = stageSteps.findIndex(step => context.roles.includes(modelRole(app, step.role)))
+  const barred = own >= 0 && barriers.every(Boolean) ? stageSteps[own] : undefined
+  const undatedToo = barred && barriers[own] !== unseen ? emptyDate(app,barred,row.values) : undefined
   const taskLabels = taskOffers.map(offer => offer.label)
   const taskAvailable = taskOffers.length > 0
   const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app, role.key)) &&
     taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key))).map(role => role.label).join(" / ") : ""
-  const reason = !app.model.steps.length ? "" : taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
-    (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
+  const reason = !app.model.steps.length ? "" : taskAvailable ? [...taskLabels, ...new Set(closed)].join(" · ") : waiting[0] ??
+    (barred ? [barriers[own], ...(undatedToo ? [dateNeeded(app,barred,undatedToo,row.values)] : [])].join(" ") : optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
     id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", ...amount && summaryField ? { amountField: summaryField.key } : {}, stateField: "stage", status: stageLabel(stage),
@@ -253,7 +288,7 @@ export function recordPage(app: AppDesign, definition: string): WorkPage {
   const namespace = modelNamespace(app)
   const createRoles = app.model.roles.filter(role => role.create).map(role => modelRole(app, role.key))
   const editRoles = app.model.roles.filter(role => role.edit).map(role => modelRole(app, role.key))
-  const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind })
+  const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind, ...(field.kind === "date" && field.nullable ? { optional: true as const } : {}) })
   const form = [{ name: "reference", kind: "text" as const }, ...fields.map(args)]
   const ids = Object.keys(recordTargets(app,"record"))
   const bindings: WorkBinding[] = []

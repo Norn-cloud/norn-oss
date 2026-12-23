@@ -294,7 +294,7 @@ component RecordFields
   derive shown = groups.filter(g => g.code != "unset")
   view
     if groups.length > 0
-      column gap=22 min-width=0 testId="record-fields"
+      column gap="space.xl" min-width=0 testId="record-fields"
         for group in shown key=group.id
           column gap="space.sm" min-width=0 testId=`record-group-${group.id}`
             if groupHeading(group) != ""

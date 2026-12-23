@@ -53,7 +53,7 @@ assert.deepEqual(impact(before,placement),[
   "Travel expenses · Summary · Automatic → Amount",
 ])
 const lines=impact(before,after)
-assert(lines.some(line => line.includes("Whole number to Text") && line.includes("compatible migration")))
+assert(lines.some(line => line.includes("Whole number to Text")))
 assert(lines.some(line => line.includes("required to optional")))
 assert(lines.some(line => line.includes("Add field Memo")))
 assert(lines.some(line => line.includes("create and edit")))

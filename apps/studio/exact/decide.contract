@@ -335,6 +335,7 @@ component DecidePage
     pin: string
     compact: bool
     visit: action
+    noteTyped: action
     resume: HeldDraft
     resumed: action
     shelf: string
@@ -359,6 +360,12 @@ component DecidePage
   state message = ""
   state code = ""
   state attempt = ""
+  derive told = sentPage == page ? outcome : ""
+  derive planned = told != "confirmed" and (goal != "@cost" or typed != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != "")
+  action tellTyped
+    noteTyped(planned ? page : "")
+  task followTyped when true key=(page + ":" + (planned ? "typed" : ""))
+    change(tellTyped)
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -366,7 +373,6 @@ component DecidePage
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
   derive ready = plan.state == "ready"
-  derive told = sentPage == page ? outcome : ""
   derive unsaved = goal != "@cost" or typed != "" or budget != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != ""
   state dropped: WorkFormAnswer[] = []
   state wantedId = ""

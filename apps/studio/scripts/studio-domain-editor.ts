@@ -6,6 +6,7 @@ import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.t
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
+import { isModelHome, modelHome, type ModelReader } from "./studio-models.ts"
 
 const list=(text:string)=>text.split(",").map(value=>value.trim()).filter(Boolean)
 const go=(item:string)=>({item,readOnly:true,message:""})
@@ -167,20 +168,24 @@ function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
   return rows
 }
 
-export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Compilation) {
+export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Compilation,reader?:ModelReader) {
   const {project}=ctx
   const domains=project.domains ?? []
-  const selected=f.panel.item || domains[0]?.namespace || "+"
+  const selected=f.panel.item, home=isModelHome(selected)
   const [ns,kind,name,...parts]=selected.split("/")
   const domain=domains.find(d=>d.namespace===ns)
   const owner=kind==="object"?domain?.objects.find(o=>o.name===name):kind==="interface"?domain?.interfaces.find(o=>o.name===name):undefined
-  const outline=[entry("+","New domain"),entry("+packs","Install a pack"),
+  const outline=[entry("@","All models"),entry("+","New domain"),entry("+packs","Install a pack"),
     ...domains.flatMap(d=>[entry(d.namespace,domainTitle(d),d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
       ...d.objects.map(o=>entry(d.namespace+"/object/"+o.name,objectTitle(o),domainTitle(d),"Object")),
       ...d.interfaces.map(o=>entry(d.namespace+"/interface/"+o.name,plainName(o.name),domainTitle(d),"Interface"))]),
     ...project.objects.map(o=>entry("+app/"+o.source,o.name,"","App object"))]
   f.list("Model","Select a domain, object or interface to inspect its declarations.","Outline",outline)
   f.panel.item=selected
+  if (home) {
+    f.panel.home=[modelHome(project,reader,selected.slice(1))]
+    return
+  }
   const drawn=modelGraph(project)
   if (drawn.cards.length) f.panel.path=drawn
   if (ns==="+packs") {
@@ -227,7 +232,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
     const [member,index,sub]=parts
     if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+(index.startsWith("+") ? "+" : index)) ||
         (sub!==undefined && (member!=="field" || index.startsWith("+") || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
-    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project,()=>missing(ns+"."+owner.name))
+    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project,()=>missing(ns+"."+owner.name),!!ctx.live?.domains?.some(d=>d.namespace===ns && d.objects.some(item=>item.name===owner.name)))
     else memberEditor(f,project,owner,base,parts,()=>missing(ns+"."+owner.name))
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
     ownerForm(f,project,domain,kind,missing,owner)

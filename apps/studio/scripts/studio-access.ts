@@ -4,7 +4,6 @@ import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
 import { roleChoice, roleLabels, togglePerson } from "./studio-access-map.ts"
-import { fill } from "../exact/area-text.ts"
 import { bool, choice, entry, fieldValue, quantity, stableKey, yesNo, type Active, type Context, type Form, type Values } from "./studio-form.ts"
 import { told } from "./studio-told.ts"
 
@@ -37,7 +36,7 @@ function assignmentLabels(ctx: Active, role: string) {
 function holder({project,people}: Context, duty: string, user: string) {
   const groups=(project.groups ?? []).filter(group=>group.members.includes(user)&&group.duties.includes(duty)).map(group=>group.label).join(", ")
   const direct=project.assignments.some(grant=>grant.user===user&&grant.duty===duty)
-  return {direct,row:entry(user,people.find(person=>person.id===user)?.name ?? "Former member",groups ? fill("Through the group {group}",{group:groups}) : "")}
+  return {direct,row:entry(user,people.find(person=>person.id===user)?.name ?? "Former member",groups ? told("Through the group {group}",{group:groups}) : "")}
 }
 
 function newCompanyRole(f: Form, ctx: Context) {
@@ -116,7 +115,7 @@ function companyRole(f: Form, ctx: Context, id: string) {
 const rolesHelp = "Give people a role in the whole company. Then choose for each app what people with that role can do."
 
 function roleList(f: Form, ctx: Active, own: Entry[], add: boolean) {
-  const whole="Roles in the whole company", here=fill("What people can do in {app}",{app:ctx.app.title})
+  const whole="Roles in the whole company", here=told("What people can do in {app}",{app:ctx.app.title})
   return f.list("Roles",rolesHelp,"Roles",[
     ...companyRoles(ctx).map(row=>({...row,tag:whole})),
     ...(ctx.editor.assign ? [entry("+company","+ Add company role","",whole)] : []),
@@ -156,18 +155,18 @@ export function modelRoles(f: Form, ctx: Active) {
       assertCanAssign(ctx);const duty=project.duties.find(item=>item.id===fieldValue(values,"binding"))
       if(!duty||!available.some(item=>item.id===duty.id))throw Error("This company role is already used in this app. Choose another one.")
       object.bindings[selected.key]=duty.id;checkBlueprint(project,people)
-      return {item:"role:"+selected.key,message:fill("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
+      return {item:"role:"+selected.key,message:told("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
     })
     return
   }
   const {roles,steps} = app.model
   const actions = (role: AppRole) => ["Read records",...(role.create ? ["Create records"] : []),...(role.edit ? ["Edit initial records"] : []),
-    ...steps.filter(step => step.role === role.key).map(step => step.independent ? fill("{action} (someone else must do this)",{action:step.label}) : step.label)]
+    ...steps.filter(step => step.role === role.key).map(step => step.independent ? told("{action} (someone else must do this)",{action:step.label}) : step.label)]
   const key=roleList(f,ctx,roles.map(role=>entry("role:"+role.key,role.label,actions(role).join(" · "))),true)
   if (key.startsWith("company:")) return companyRole(f,ctx,key.slice("company:".length))
   if (key === "+company") return newCompanyRole(f,ctx)
   if (key === "+") {
-    f.heading(fill("New role in {app}",{app:app.title}),"Choose what people with this role can do here. Studio also creates a company role with the same name.")
+    f.heading(told("New role in {app}",{app:app.title}),"Choose what people with this role can do here. Studio also creates a company role with the same name.")
     identify(f,"Role name");f.select("create","Create records and import",yesNo,bool(false));f.select("edit","Edit initial records",yesNo,bool(false))
     f.action("save","Add role",values=>{
       assertCanAssign(ctx);const id=roleKey(values),updated:AppRole={key:id,label:fieldValue(values,"label"),create:values.create==="yes",edit:values.edit==="yes"}
@@ -200,11 +199,11 @@ export function modelRoles(f: Form, ctx: Active) {
     const object=project.objects.find(item=>item.source===app.source)!,oldRoles=object.model.roles.slice(),oldBindings={...object.bindings}
     object.model.roles[object.model.roles.indexOf(role)]=updated;object.bindings[role.key]=duty.id
     try {checkBlueprint(project,people)} catch(error) {object.model.roles.splice(0,object.model.roles.length,...oldRoles);for(const key of Object.keys(object.bindings))delete object.bindings[key];Object.assign(object.bindings,oldBindings);throw error}
-    return {item:"role:"+role.key,message:fill("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
+    return {item:"role:"+role.key,message:told("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
   })
   {
     const gated = steps.filter(step => step.role === role.key && step.independent)
-    for (const step of gated) f.note(fill("{action}: not by the person who created or last changed the record.",{action:step.label}))
+    for (const step of gated) f.note(told("{action}: not by the person who created or last changed the record.",{action:step.label}))
     f.action("remove","Delete role in this app",() => {
       assertCanAssign(ctx)
       const remaining = roles.filter(item => item !== role)

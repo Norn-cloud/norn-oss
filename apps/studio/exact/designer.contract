@@ -16,7 +16,8 @@ use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessPage, AccessView from "./access.contract"
-use ReleaseGroup, ReleaseDetails, ReleaseReview, ReleaseStop, ReviewStory from "./release-review.contract"
+use ReleaseGroup, ReleaseDetails, ReleaseProblem, ReleaseReview, ReleaseStop, ReviewPlace, ReviewStory from "./release-review.contract"
+use ModelHome, ModelLibrary, kindName from "./model-home.contract"
 
 fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : raw == "Add interface" ? t("Add interface") : raw == "Add key field" ? t("Add key field") : raw == "Add member" ? t("Add member") : raw == "Add numbering series" ? t("Add numbering series") : raw == "Add object" ? t("Add object") : raw == "Add owned collection" ? t("Add owned collection") : raw == "Add relationship" ? t("Add relationship") : raw == "Add setting" ? t("Add setting") : raw == "Add unique key" ? t("Add unique key") : raw == "Check model" ? t("Check model") : raw == "Create domain" ? t("Create domain") : raw == "Create interface" ? t("Create interface") : raw == "Create object" ? t("Create object") : raw == "Delete domain" ? t("Delete domain") : raw == "Delete field" ? t("Delete field") : raw == "Delete interface" ? t("Delete interface") : raw == "Delete object" ? t("Delete object") : raw == "Delete setting" ? t("Delete setting") : raw == "Edit nested type" ? t("Edit nested type") : raw == "Edit type" ? t("Edit type") : raw == "Implement interface" ? t("Implement interface") : raw == "Install a pack" ? t("Install a pack") : raw == "Remove collection" ? t("Remove collection") : raw == "Remove interface" ? t("Remove interface") : raw == "Remove key" ? t("Remove key") : raw == "Remove last field" ? t("Remove last field") : raw == "Remove numbering series" ? t("Remove numbering series") : raw == "Remove relationship" ? t("Remove relationship") : raw == "Save collection" ? t("Save collection") : raw == "Save domain" ? t("Save domain") : raw == "Save field" ? t("Save field") : raw == "Save interface" ? t("Save interface") : raw == "Save key" ? t("Save key") : raw == "Save properties" ? t("Save properties") : raw == "Save relationship" ? t("Save relationship") : raw == "Save series" ? t("Save series") : raw == "Save setting" ? t("Save setting") : raw == "Save type" ? t("Save type") : raw
 
@@ -24,7 +25,7 @@ fn modelCommand(raw: string): string = raw == "Save rule" ? t("Save rule") : raw
 
 fn modelHint(raw: string): string = raw == "The order published with the page. Checks still run in their own order." ? t("The order published with the page. Checks still run in their own order.") : raw == "One field=reference per line, for example ticket=ids.ticket" ? t("One field=reference per line, for example ticket=ids.ticket") : raw == "Required except when creating a document." ? t("Required except when creating a document.") : raw == "Separate field names with commas." ? t("Separate field names with commas.") : raw == "Reference this object as item in the expression." ? t("Reference this object as item in the expression.") : raw == "Leave blank to expect success." ? t("Leave blank to expect success.") : raw == "Leave blank to skip." ? t("Leave blank to skip.") : raw == "Test the saved draft in a separate workspace. Use invented sample data." ? t("Test the saved draft in a separate workspace. Use invented sample data.") : raw == "Add a declaration" ? t("Add a declaration") : raw == "Choose a declaration or add one to a domain." ? t("Choose a declaration or add one to a domain.") : raw == "Separate states with commas." ? t("Separate states with commas.") : raw == "The runtime returns the refusal code and payload." ? t("The runtime returns the refusal code and payload.") : raw == "A new name creates a text field automatically." ? t("A new name creates a text field automatically.") : raw == "Add a typed field to this declaration." ? t("Add a typed field to this declaration.") : raw == "Add an effective dated domain setting." ? t("Add an effective dated domain setting.") : raw == "All available packs are in this draft." ? t("All available packs are in this draft.") : raw == "An interface name is published through the objects that implement it." ? t("An interface name is published through the objects that implement it.") : raw == "Child rows share the owner’s transactional write boundary." ? t("Child rows share the owner’s transactional write boundary.") : raw == "Choose a permanent namespace for this group of definitions." ? t("Choose a permanent namespace for this group of definitions.") : raw == "Comma-separated roles. Defaults to the namespace followed by _reader." ? t("Comma-separated roles. Defaults to the namespace followed by _reader.") : raw == "Domain properties" ? t("Domain properties") : raw == "For example, inventory" ? t("For example, inventory") : raw == "Leave blank when the collection has no declared limit." ? t("Leave blank when the collection has no declared limit.") : raw == "Links point to a qualified object type and set the permitted number of targets." ? t("Links point to a qualified object type and set the permitted number of targets.") : raw == "Norn assigns a stable sequence using this prefix and reset period." ? t("Norn assigns a stable sequence using this prefix and reset period.") : raw == "Objects inherit the required properties and links declared by each interface." ? t("Objects inherit the required properties and links declared by each interface.") : raw == "One value per line" ? t("One value per line") : raw == "Optional IANA time zone" ? t("Optional IANA time zone") : raw == "Optional qualified name" ? t("Optional qualified name") : raw == "Select a domain, object or interface to inspect its declarations." ? t("Select a domain, object or interface to inspect its declarations.") : raw == "Select an installed source pack to add its definitions and screens to this draft." ? t("Select an installed source pack to add its definitions and screens to this draft.") : raw == "Select one or more fields. Every selected field must identify a record within its scope." ? t("Select one or more fields. Every selected field must identify a record within its scope.") : raw == "Separate marking names with commas." ? t("Separate marking names with commas.") : raw == "Separate pack names with commas." ? t("Separate pack names with commas.") : raw == "Start with a capital letter, for example Parcel." ? t("Start with a capital letter, for example Parcel.") : raw == "Use a qualified name for a foundation interface such as core.Process." ? t("Use a qualified name for a foundation interface such as core.Process.") : raw == "Use a qualified name for types outside this draft." ? t("Use a qualified name for types outside this draft.") : raw
 
-fn publishNotice(result: StudioResult): string = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "recheck" ? t("Not published. Check the release again.") : result.outcome == "changed" ? t("Not published. The rules, this draft or your access changed after your check.") : result.outcome == "moving" ? t("Not published. Records kept changing. Publish again.") : result.outcome == "differs" ? "" : result.message
+fn publishNotice(result: StudioResult): string = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "recheck" ? t("Not published. Check the release again.") : result.outcome == "changed" ? t("Not published. The rules, this draft or your access changed after your check.") : result.outcome == "overtaken" ? t("Not published. Another release went live first. Your changes are still in your draft.") : result.outcome == "moving" ? t("Not published. Records kept changing. Publish again.") : result.outcome == "differs" ? "" : result.message
 
 fn ruleTerm(raw: string): string = raw == "Rules" ? t("Rules") : raw == "Edit rule" ? t("Edit rule") : raw == "New rule" ? t("New rule") : raw == "Add rule" ? t("Add rule") : raw == "+ Add rule" ? t("+ Add rule") : raw == "Every change" ? t("Every change") : raw == "Save rule" ? t("Save rule") : raw == "Remove rule" ? t("Remove rule") : raw == "Choose the words in the sentence. Each rule also applies to imports and direct actions." ? t("Choose the words in the sentence. Each rule also applies to imports and direct actions.") : raw
 
@@ -83,6 +84,7 @@ shape StudioPanel
   members: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   stories: ReviewStory[]
+  update: string
   decisions: DecisionRow[]
   samples: MappingSample[]
   rail: WorkspaceViews
@@ -109,6 +111,7 @@ shape StudioPanel
   graphs: FlowGraph[]
   layouts: LayoutPreview[]
   access: AccessPage[]
+  home: ModelHome[]
   controls: StudioButton[]
   notes: string[]
   leftOut: string[]
@@ -237,6 +240,7 @@ component Designer
     person: string
     shelf: string
     shelve: action
+    recordPages: string[]
   resource writing = exactPage() as shape Writing
   state edited: StudioInput[] = []
   state heldApp = ""
@@ -501,14 +505,15 @@ component Designer
     packsOpen = !packsOpen
   action showModelPane(id: string)
     modelPane = id
-  derive directory = !canvas and !sheeted and panel.section != "access"
+  derive surveyed = panel.home.length > 0
+  derive directory = !canvas and !sheeted and !surveyed and panel.section != "access"
   derive withDirectory = directory and !compact
   derive listTitle = ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.section == "views" or panel.section == "surfaces" ? navTerm(panel.title, "") : panel.title
   derive listGroup = ontology ? modelTerm(panel.group) : panel.group
   derive named = listTitle != pageName
   derive silent = !named and panel.group == panel.title
-  derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
-  derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
+  derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.section == "views" or panel.section == "surfaces" ? navTerm(panel.title, "") : panel.title
+  derive fullHeight = (surveyed and !compact) or withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.key != "anyway" and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
   derive ruling = board != "" and panel.item.startsWith(board + "/guards/")
@@ -597,6 +602,8 @@ component Designer
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive counting = releasing and panel.section == "releases" and !discarding and panel.controls.length > 0
+  derive places = checks.map(c => ReviewPlace(id=c.id, label=c.label, tag=c.tag, detail=c.detail))
+  derive updating = panel.update != "" and command == "install"
   derive nearby = panel.section == "releases" and error and notice != "" and !busy and !releasing and !discarding and panel.controls.length > 0
   derive actions = panel.controls.filter(c => c.id != "try" and !c.id.startsWith("take:") and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
@@ -945,11 +952,11 @@ component Designer
                       text t("Keep editing")
                     button class=StudioPress press=discardAndGo disabled=busy testId="studio-discard-edits"
                       text (reloading ? t("Discard edits and reload") : t("Discard and continue")) color="ink.rose"
-                if elsewhere or panel.stale or (notice != "" and !counting and !sheeted and !onField and !nearby and panel.section != "access" and (!ontology or !error)) or (busy and !counting and !sheeted and panel.section != "access")
+                if elsewhere or (panel.stale and panel.section != "releases") or (notice != "" and !counting and !sheeted and !onField and !nearby and panel.section != "access" and (!ontology or !error)) or (busy and !counting and !sheeted and panel.section != "access")
                   column padding=(compact ? "10px 14px" : "10px 22px") gap=5 background-color=(!busy and warning and notice != "" ? "viz.rose.soft" : warning or panel.stale or elsewhere ? "space.gold" : "space.credit")
                     if elsewhere
                       text t("This link opens a page that is not available. {name} is shown instead.", name=title) font="type.row" role="status" color="ink.amber" overflow-wrap="anywhere" testId="studio-elsewhere"
-                    if panel.stale
+                    if panel.stale and panel.section != "releases"
                       text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
                     if releasing and !counting
                       ReleaseClock(pin=pin, app=panel.app, locale=locale, publishing=(command == "publish"), seconds=seconds)
@@ -969,7 +976,7 @@ component Designer
                 if modelling and listing and compact
                   row padding="8px 14px 0" flex-shrink=0
                     ModelSwitch(listing=true, pick=pickModelView)
-                if ontology and compact and !canvas
+                if ontology and compact and !canvas and !surveyed
                   row padding="5px 12px" gap=4 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
                     PillSwitch(items=[pillAs("model-outline", "outline", t("Outline"))].concat(panel.starters.length > 0 ? [pillAs("model-members", "members", (board != "" ? t("Checks") : t("Declarations")))] : []).concat([pillAs("model-inspector", "inspector", (trying ? t("Try it") : t("Properties")))]), selected=modelPane, label=t("Model view"), tabs=true, panel="", fill=true, rail=false, busy=false, hintId="", pick=showModelPane, tid="model-pane")
                 if mobileCanvas
@@ -991,7 +998,12 @@ component Designer
                         AccessView(page=page, busy=(busy or pending(panel)), notice=notice, error=error, pick=openAccess, change=changeAccess, openRole=openRole, openGroup=openGroup, undo=undoAccess, width=(editorWidth - (compact ? 34 : 60)), height=max(360, screenHeight - 250))
                       case none
                         view display="none"
-                    row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
+                    match first(panel.home)
+                      case some(home)
+                        ModelLibrary(home=home, opened=(panel.item != "" and panel.item != "@"), compact=compact, busy=busy, pages=recordPages, go=goTo, records=work, retry=retry)
+                      case none
+                        view display="none"
+                    row display=(panel.section == "access" or surveyed ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       match panel.sheet
                         case some(sheet)
                           RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=RuleProof(proof, past=(past.app == panel.app ? past : noPast()), looking=pending(searched)), proving=pending(trialled), proofProblem=proofProblem, pastProblem=pastProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof, look=lookBack)
@@ -1200,7 +1212,7 @@ component Designer
                                       text (t("Allowed:") + " " + check.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=("allowed-" + check.label)
                                   button class=StudioPress press=pickItem(check.id) disabled=busy aria-label=((check.tag == "Change" ? t("Change") : t("Add")) + " " + check.label) testId=("missing-" + check.label)
                                     text (check.tag == "Change" ? t("Change") : t("Add"))
-                          else if checks.length > 0 and !trial and !trying and !flowing
+                          else if checks.length > 0 and !trial and !trying and !flowing and panel.section != "releases"
                             column gap=9 role="status"
                               for check in checks key=check.id
                                 button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=softColor(entryTone(check.tone, "amber")) disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
@@ -1220,7 +1232,7 @@ component Designer
                             if graph.facts.length > 0 and !panel.item.includes("/transition/")
                               FlowFacts(graph=graph)
                           for told in panel.stories.filter(s => s.locale == locale) key=told.locale
-                            ReleaseReview(story=told, open=goTo, busy=(busy or lost), compact=compact)
+                            ReleaseReview(problem=(nearby and !updating ? notice : ""), places=places, again=(outcome == ""), reload=reloadDraft, story=told, open=goTo, busy=(busy or lost), compact=compact)
                           if flowing and !running
                             StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
                           if flowing and !running and panel.notes.length > 0
@@ -1259,18 +1271,14 @@ component Designer
                                   text t("More options") font="type.strong"
                               if moreOpen or !moreKeys.includes(field.key)
                                 StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
-                          if nearby
-                            row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
-                              text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
-                              if outcome == ""
-                                button class=StudioPress press=reloadDraft
-                                  text t("Reload draft")
+                          if nearby and !updating and panel.stories.filter(s => s.locale == locale).length == 0
+                            ReleaseProblem(problem=notice, places=places, again=(outcome == ""), reload=reloadDraft, open=goTo, busy=busy)
                           if lost
                             text t("Connection lost. Checking whether it was published…") font="type.row" color="ink.amber" role="status" overflow-wrap="anywhere" testId="release-settling"
                           if doubted
                             ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=(busy or lost), keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
-                            for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
+                            for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (c.id != "discard" and c.id != "install" and (c.id != "review" or !nearby or checks.length == 0)))) key=ctl.id
                               button class=StudioPress press=press(ctl.id) disabled=(busy or releasing or lost or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
                                 color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") id=("studio-do-" + ctl.id) testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"
@@ -1293,6 +1301,15 @@ component Designer
                               else
                                 button class=StudioLink press=changeValue(field.index, "confirm") align-self="flex-start" disabled=(busy or lost) testId="studio-request-discard" padding="5px 0"
                                   text t("Discard draft…") color="ink.muted" font="type.meta"
+                          if panel.update != "" and !doubted
+                            column gap="space.md" min-width=0 align-items="flex-start" testId="release-update"
+                              text t("Update from source") font="type.strong" role="heading" aria-level=3
+                              text panel.update font="type.row" color="ink.primary" max-width="100%" overflow-wrap="anywhere"
+                              if nearby and updating
+                                ReleaseProblem(problem=notice, places=places, again=false, reload=reloadDraft, open=goTo, busy=busy)
+                              for ctl in actions.filter(c => c.id == "install") key=ctl.id
+                                button class=StudioPress press=press(ctl.id) disabled=(busy or releasing or lost) testId="studio-action-install"
+                                  text ctl.label overflow-wrap="anywhere"
                           if panel.releaseGroups.length > 0
                             ReleaseDetails(groups=panel.releaseGroups, compact=compact)
 
@@ -1593,7 +1610,6 @@ component MappingReview
 fn propertyLabel(raw: string): string = raw == "Kind of object" ? t("Kind of object") : raw == "Name" ? t("Name") : raw == "Permanent ID" ? t("Permanent ID") : raw == "Keep records separate by" ? t("Keep records separate by") : raw == "Who can read" ? t("Who can read") : raw == "Include in" ? t("Include in") : raw == "Pack version" ? t("Pack version") : raw == "Depends on" ? t("Depends on") : raw == "Build on" ? t("Build on") : raw == "Information labels" ? t("Information labels") : raw == "How records can be used" ? t("How records can be used") : raw == "Record title" ? t("Record title") : raw == "Show in lists" ? t("Show in lists") : raw == "New number field name" ? t("New number field name") : raw == "Allowed values" ? t("Allowed values") : raw == "Whole number value" ? t("Whole number value") : raw == "Decimal value" ? t("Decimal value") : raw == "Find the currency on" ? t("Find the currency on") : raw == "Currency field" ? t("Currency field") : raw == "How many records can be linked" ? t("How many records can be linked") : raw == "Additivity" ? t("How totals are calculated") : raw == "Scale" ? t("Decimal places") : raw == "Technical field" ? t("For internal use") : raw == "Show presence" ? t("Show who is editing") : raw == "Registry type" ? t("Type name") : raw == "Field type" ? t("Field type") : raw == "Information label" ? t("Information label") : raw == "New label" ? t("New label") : domainProperty(raw)
 fn propertyHint(raw: string): string = raw == "Tells the engine how to treat these records. Process suits anything that moves through stages." ? t("Tells the engine how to treat these records. Process suits anything that moves through stages.") : raw == "Group related objects and choose who can read them." ? t("Group related objects and choose who can read them.") : raw == "Choose a name your team will recognize." ? t("Choose a name your team will recognize.") : raw == "Other domains use this namespace to refer to your objects. You can change it until you create the domain." ? t("Other domains use this namespace to refer to your objects. You can change it until you create the domain.") : raw == "Identifies this version when you publish." ? t("Identifies this version when you publish.") : raw == "Each selected boundary separates records that would otherwise be shared." ? t("Each selected boundary separates records that would otherwise be shared.") : raw == "Sets the local time used for dates and schedules." ? t("Sets the local time used for dates and schedules.") : raw == "Leave this empty to create a dedicated reader role for this domain." ? t("Leave this empty to create a dedicated reader role for this domain.") : raw == "Choose which installed pack this domain belongs to." ? t("Choose which installed pack this domain belongs to.") : raw == "Pins this domain to a specific pack release." ? t("Pins this domain to a specific pack release.") : raw == "These packs must be part of the model before publishing." ? t("These packs must be part of the model before publishing.") : raw == "Inherit the fields and relationships of another object." ? t("Inherit the fields and relationships of another object.") : raw == "These labels apply to every record of this kind." ? t("These labels apply to every record of this kind.") : raw == "Controls whether an action can consume the same record again." ? t("Controls whether an action can consume the same record again.") : raw == "Show this field as the record name." ? t("Show this field as the record name.") : raw == "Selected fields appear in this order in record lists." ? t("Selected fields appear in this order in record lists.") : raw == "Store each number in a text field. Automatic uses the standard number field." ? t("Store each number in a text field. Automatic uses the standard number field.") : raw == "Choose an object declared in any domain in this draft." ? t("Choose an object declared in any domain in this draft.") : raw == "The child field used to identify each row." ? t("The child field used to identify each row.") : raw == "The child field used to keep rows in order." ? t("The child field used to keep rows in order.") : raw == "Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace." ? t("Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace.") : raw == "Use the currency stored in another field to interpret this amount." ? t("Use the currency stored in another field to interpret this amount.") : raw == "Each line becomes an allowed value." ? t("Each line becomes an allowed value.") : raw == "Links point to a qualified object type and set the permitted number of targets." ? t("Choose which records can be linked and how many.") : raw == "Select one or more fields. Every selected field must identify a record within its scope." ? t("Two records in the same scope cannot share this combination of values.") : raw == "Add a typed field to this declaration." ? t("Choose what this field will store.") : raw == "Add an effective dated domain setting." ? t("Choose when this setting takes effect.") : raw == "Start with a capital letter, for example Parcel." ? t("Start the name with a capital letter.") : modelHint(raw)
 fn optionLabel(raw: string): string = raw == "Choose an interface" ? t("Choose an interface") : raw == "Add label" ? t("Add label") : raw == "Organization" ? t("Organization") : raw == "Tenant" ? t("Tenant") : raw == "Environment" ? t("Environment") : raw == "Workspace" ? t("Workspace") : raw == "Business unit" ? t("Business unit") : raw == "Not set" ? t("Not set") : raw == "No pack" ? t("No pack") : raw == "No parent" ? t("No parent") : raw == "Inherit" ? t("Inherit") : raw == "Any number of times" ? t("Any number of times") : raw == "At most once" ? t("At most once") : raw == "Exactly once" ? t("Exactly once") : raw == "Automatic" ? t("Automatic") : raw == "Create a text field" ? t("Create a text field") : raw == "This record" ? t("This record") : raw == "Default" ? t("Default") : raw == "None" ? t("None") : raw == "Exactly one" ? t("Exactly one") : raw == "Zero or one" ? t("Zero or one") : raw == "Any number" ? t("Any number") : raw == "One or more" ? t("One or more") : raw == "Never" ? t("Never") : raw == "Every year" ? t("Every year") : raw == "Every month" ? t("Every month") : raw == "Sum all values" ? t("Sum all values") : raw == "Sum across some dimensions" ? t("Sum across some dimensions") : raw == "Do not sum" ? t("Do not sum") : raw == "Reject extra digits" ? t("Reject extra digits") : raw == "Round toward zero" ? t("Round toward zero") : raw == "Round ties to even" ? t("Round ties to even") : raw == "Round ties away from zero" ? t("Round ties away from zero") : raw == "Round down" ? t("Round down") : raw == "true" ? t("Yes") : raw == "false" ? t("No") : raw == "neutral" ? t("Neutral") : raw == "info" ? t("Information") : raw == "positive" ? t("Positive") : raw == "warning" ? t("Warning") : raw == "critical" ? t("Critical") : raw
-fn kindName(raw: string): string = raw == "text" ? t("Text") : raw == "int" ? t("Whole number") : raw == "bool" ? t("Yes or no") : raw == "date" ? t("Date") : raw == "enum" ? t("Choice") : raw == "decimal" ? t("Decimal number") : raw == "currency" ? t("Currency") : raw == "instant" ? t("Date and time") : raw == "duration" ? t("Duration") : raw == "option" ? t("Optional value") : raw == "named" ? t("Named type") : raw == "list" ? t("List") : raw == "record" ? t("Group of fields") : raw
 fn kindHelp(raw: string): string = raw == "text" ? t("Store a name, code or note.") : raw == "int" ? t("Count items without fractions.") : raw == "bool" ? t("Record whether something is true.") : raw == "date" ? t("Pick a day on the calendar.") : raw == "enum" ? t("Choose one of the values you define.") : raw == "decimal" ? t("Keep a precise amount or measurement.") : raw == "currency" ? t("Identify the currency used for an amount.") : raw == "instant" ? t("Record the exact time something happened.") : raw == "duration" ? t("Measure how long something takes.") : raw == "option" ? t("Allow a field to be left empty.") : raw == "named" ? t("Give a value type a shared name.") : raw == "list" ? t("Store an ordered series of values.") : raw == "record" ? t("Keep related fields together.") : raw
 
 fn domainKey(name: string): string = name.trim().toLowerCase().split(" ").filter(word => word != "").join("_")

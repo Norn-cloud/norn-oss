@@ -1,4 +1,4 @@
-import type { Input, StudioPanel } from "../exact/studio-view.ts"
+import type { Entry, Input, StudioPanel } from "../exact/studio-view.ts"
 
 export class FormRefusal extends Error {
   constructor(message: string, readonly field: string, cause?: unknown) { super(message, { cause }) }
@@ -32,6 +32,8 @@ function placeOf(text: string) {
 
 const unpublished = {
   changed: "Not published. The rules, this draft or your access changed after your check. Review the release again.",
+  overtaken: "Not published. Another release went live first. Your changes are still in your draft.",
+  elsewhere: "Not published. Something other than Studio changed this company’s setup. Your changes are still in your draft. Ask the person who runs this workspace to check it.",
   recheck: "Not published. Review the release again before you publish it.",
   differs: "Not published. The check gives a different result now. Review what is different before you publish.",
   moving: "Not published. Records kept changing during the check. Publish again.",
@@ -40,8 +42,12 @@ export class Unpublished extends Error {
   constructor(readonly outcome: keyof typeof unpublished) { super(unpublished[outcome]) }
 }
 
+export class Stopped extends Error {
+  constructor(message: string, readonly open: Entry | undefined, cause?: unknown) { super(message, { cause }) }
+}
+
 export function formRefusal(error: unknown, panel: StudioPanel, input: unknown): Error {
-  if (error instanceof FormRefusal || error instanceof Unpublished) return error
+  if (error instanceof FormRefusal || error instanceof Unpublished || error instanceof Stopped) return error
   const text = error instanceof Error ? error.message : ""
   const values = (input as { values?: unknown[] } | null)?.values
   const typed = (field: Input) => String(Array.isArray(values) ? values[field.index] ?? "" : field.value).trim()

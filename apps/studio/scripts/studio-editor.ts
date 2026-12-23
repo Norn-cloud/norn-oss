@@ -41,6 +41,7 @@ import { emptyData, emptyWorkflow } from "./studio-empty.ts"
 import { ownSource } from "./source-access.ts"
 import { installer } from "./source-modules.ts"
 import { ours, told } from "./studio-told.ts"
+import type { ModelReader } from "./studio-models.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -70,6 +71,7 @@ export type StudioHost = {
   seen?: Context["seen"]
   source?: Context["source"]
   installed?: Context["installed"]
+  reader?: ModelReader
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -150,10 +152,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     return
   }
   if (stale) {
-    const {changes,conflicts} = store.compareDraft(editor,stamp)
-    f.heading("A newer release is live","Your private draft is based on an earlier version. Compare your changes with release " + live.revision + ".")
-    f.note(...changes.slice(0,20))
-    if (changes.length > 20) f.note((changes.length-20) + " more changes.")
+    const {conflicts} = store.compareDraft(editor,stamp)
+    f.heading("A newer release is live","Your draft started from an earlier release. Below is what your draft changes.")
+    f.panel.story = store.storyBefore(editor.id)
     if (conflicts.length) {
       f.note("Your edits overlap published changes. Your original draft is still available.",...conflicts.slice(0,20))
     } else {
@@ -172,7 +173,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   } else f.heading("Draft changes","Review the release to see what this does before you publish.")
   const refused = store.refusedInstall()
   if (refused) {
-    f.note(told("An updated source is waiting. This workspace keeps running release {release}. {reason}",{release:String(live.revision),reason:ours(refused)}))
+    f.panel.update = told("An updated source is waiting. This workspace keeps running release {release}. {reason}",{release:String(live.revision),reason:ours(refused)})
     if (editor.publish) f.action("install","Try the update again",async () => {
       await install()
       const reason = store.refusedInstall()
@@ -273,8 +274,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company}),...(host.seen && {seen:host.seen}),...(host.installed && {installed:host.installed}),...(host.source !== undefined && {source:host.source && ownSource(host.source,project.modules)})}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
+  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {},...host.company ? {company:host.company} : {},...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)

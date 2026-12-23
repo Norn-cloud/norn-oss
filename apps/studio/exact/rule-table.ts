@@ -95,7 +95,7 @@ export function partMatches(part: Pick<RulePart, "field" | "operator" | "value" 
   const { kind } = bench.measure(part.field), { operator } = part, value = bench.read(record, part.field)
   if (operator === "empty" || operator === "present") return kind === "text" && (typeof value === "string" && value.trim() !== "") === (operator === "present")
   const against = part.other ? bench.read(record, part.value) : part.value
-  if (value === undefined || against === undefined) return false
+  if (value === undefined || against === undefined || (kind === "date" && (value === "" || against === ""))) return false
   const left = numeric(kind) ? exactValue(value) : undefined, right = numeric(kind) ? exactValue(against) : undefined
   if (numeric(kind) && (!left || !right)) return false
   const order = left && right ? compareExact(left, right) : String(value) === String(against) ? 0 : String(value) < String(against) ? -1 : 1
@@ -192,7 +192,7 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
     let day = Date.UTC(2026, 0, 15)
     while (known.has(new Date(day).toISOString().slice(0, 10))) day += 86_400_000
     const beside = [...known].flatMap(value => [-86_400_000, 86_400_000].map(step => new Date(Date.parse(value) + step).toISOString().slice(0, 10)))
-    return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside])]
+    return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside]), ...(field.required ? [] : [""])]
   }
   if (field.values?.length) {
     const listed = field.values.map(value => value.id), other = listed.find(value => !known.has(value))

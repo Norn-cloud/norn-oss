@@ -6,7 +6,7 @@ import { appMarks, type AppMark } from "./navigation.ts"
 import { markedApps } from "./app-marks.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type ActionEvidence, type InputEvidence, type Mine, type Need, type Opening, type ApartPlace, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type ActionEvidence, type InputEvidence, type Mine, type Need, type Opening, type ApartPlace, type Place, type RuleReads, type Written } from "./generated-inputs.ts"
 import { lateOf, madeOf, makerOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import { rowType, type RowSource } from "./item-rows.ts"
@@ -94,6 +94,7 @@ export type GeneratedAction = {
   writes: string[]
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
+  reads?: RuleReads[]
   capped?: { type: string; field: string; by: string }[]
   saved: SavedValue[]
   logs?: string
@@ -357,7 +358,7 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
   })
 }
 
-const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
+export const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
 
 type Grouped = { id: string; domain: string; label?: typeof Text.Type; icon: AppMark | ""; space: string; objects: readonly string[] }
 
@@ -574,7 +575,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       return (need?.any ?? [need?.value]).flatMap(from => typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : [])
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, reads: known?.reads ?? [], ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       opens: (known?.opens ?? []).filter(place => shownPlace(objects, bindings, place)), timezone: text(action.timezone) || "UTC",
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),

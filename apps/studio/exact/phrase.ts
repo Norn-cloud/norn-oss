@@ -63,7 +63,7 @@ export function phraseBook(table: Table, told: (text: string, say: (text: string
   return say
 
   function say(text: string, words: Words = noWords): string {
-    const known = told(text, part => detail(part, words), name => !words.names.has(name) && Object.hasOwn(words.labels, name) ? words.labels[name]! : name)
+    const known = told(text, part => detail(part, words), name => word(name, { ...words, ours: false }) ?? name)
     if (known !== undefined) return known
     if (!text || (!words.ours && words.names.has(text))) return text
     for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)

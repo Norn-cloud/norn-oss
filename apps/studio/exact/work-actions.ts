@@ -1,3 +1,4 @@
+import { isolate } from "./area-text.ts"
 import { boardView } from "./board.ts"
 import { builtCollectionViews, collectionSwitch, declaredOptions, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
@@ -28,7 +29,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "", ask: "", own: false, named: false }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", trace: "", limit: noLimit, changes: [], calculated: [], sheets: [] as ItemSheet[], items: [] as ItemView[], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", trace: "", limit: noLimit, changes: [], calculated: [], sheets: [] as ItemSheet[], items: [] as ItemView[], fixes: "", ...review }
 }
 
 export function countItems(value: unknown) {
@@ -39,7 +40,8 @@ type FilterChoice = { id: string; label: string; owner: string; short: string; t
 
 type Refused = { code: string; message: string; explanation: string }
 
-const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
+const ended = (text: string) => { const trimmed = text.trim(); return trimmed + (/[.!?؟…:][)\]"'’”»]*$/.test(trimmed) ? "" : ".") }
+const sentence = (text: string) => { const whole = ended(text); return whole.charAt(0).toUpperCase() + whole.slice(1) }
 
 const generic: [RegExp, string, string][] = [
   [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one.", "withheld"],
@@ -65,26 +67,30 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
+const either = (names: readonly string[], locale = "en") => new Intl.ListFormat(/^en(-US)?$/i.test(locale) ? "en-GB" : locale, { type: "disjunction" }).format(names)
+
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
-  const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  if (!found) return answer
+  if (answer.status !== "refused") return answer
+  const fixes = either(offer.fixes?.(result.code, answers, command.input) ?? [], locale)
+  const found = offer.limit?.(result.code, answers, command.input)
+  if (!found) return { ...answer, fixes }
   const { written, ...limit } = found, whole = written ? answer.message.trim() : ""
   const [, said = whole, ask = ""] = /^(.*?[.!?؟])\s+(\S.*)$/s.exec(whole) ?? []
   const named = [limit.bound, limit.bound.replace(/\.0+(?!\d)/, "")].some(bound => said.includes(bound))
-  return { ...answer, limit: { ...limit, said, ask, named } }
+  return { ...answer, limit: { ...limit, said: said && isolate(ended(said)), ask: ask && isolate(ended(ask)), named }, fixes }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const sent = (after: string) => response("sent", "Sent. You can’t see the result of this one. Someone who can see it can confirm.", "", "", after)
-const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
+const unchecked = (tried = false) => response("unchecked", tried ? "We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice." : "Couldn’t check this change, so nothing was submitted. Try again.")
 const recordedBefore = () => response("refused", "An earlier try was already recorded, so this one was not. Close this form and check the record.")
 const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Your session ended. Sign in again.")
 const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
 
-function interrupted(error: unknown) {
+function interrupted(error: unknown, tried = false) {
   const message = error instanceof Error ? error.message : ""
   if (error instanceof FieldError) return response("invalid", message, "", "", "", error.problem)
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
@@ -92,7 +98,7 @@ function interrupted(error: unknown) {
   if (message === "Session expired") return signedOut()
   if (cutOff(error)) return offline()
   if (changed.test(message)) return stale()
-  return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
+  return tried ? unchecked(true) : response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
 type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; fresh: string; page: string; record: string; made: string }
@@ -157,7 +163,7 @@ export function fieldSwitch(field: Pick<NonNullable<Offer["fields"]>[number], "k
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(({ summed = "", ...field }) =>
   ({ ...field, switched: fieldSwitch(field).items, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: !!field.guarded,
-    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed }) : "", most: field.most ?? 0,
+    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed, label: field.label, total: field.detail ?? "" }) : "", most: field.most ?? 0,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope, shown: ReadonlyMap<string, ItemView[]> = new Map()) {
@@ -237,7 +243,7 @@ async function objectActivity(work: Workspace, type: string, id: string, names: 
       const doc: unknown = JSON.parse(await response.text())
       const history = historyRows(doc, type, id)
       return { history, activity: activityFrom(history, [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
-    } else if (response.status === 404 && guarded) state = "protected"
+    } else if (guarded && (response.status === 404 || response.status === 403)) state = "protected"
     else if (response.status === 403) state = "denied"
   } catch {}
   return { history: [], activity: [], activityState: state, activityMore: false }
@@ -496,7 +502,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
-    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "",
+    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "", later: selected.later ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
@@ -563,6 +569,8 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   return { current, proof, offer, command, token, binding, row, answers, before: new Set(list.rows.map(item => item.id)), retried: !!earlier, recorded, items, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
 }
 
+const tried = (raw: unknown) => { try { return !!formValue(raw).attempt } catch { return false } }
+
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   if (key === "@sent") return traceStep(send, adapters, page, pin, id, value)
@@ -573,12 +581,12 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return { ...unchecked(), items }
+    if (result.kind === "unknown") return { ...unchecked(retried), items }
     if (result.kind === "refused") return { ...retried && clashed(result.code) ? recordedBefore() : await stopped(result, work.adapter, offer, answers, command, locale), items }
-    if (items.some(view => view.state === "failed")) return { ...response("failed", "Couldn’t load the items, so this can’t be confirmed. Try again."), items }
+    if (items.some(view => view.state === "failed")) return { ...retried ? unchecked(true) : response("failed", "Couldn’t load the items, so this can’t be confirmed. Try again."), items }
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, { ...review, items })
     return { ...response("ready", offer.consequence, "", proof, "", noProblem, { ...review, items }), trace: traceOf(offer, command, token) }
-  } catch (error) { return interrupted(error) }
+  } catch (error) { return interrupted(error, tried(value)) }
 }
 
 function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>, before: ReadonlySet<string>) {
@@ -614,7 +622,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return started ? uncertain() : unchecked()
+    if (result.kind === "unknown") return started ? uncertain() : unchecked(retried)
     if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : { ...await stopped(result, work.adapter, offer, answers, command, locale), items: await renewed(work, offer, id) }
     if (result.kind === "sent") return { ...sent(row ? "record" : "queue"), ...row ? { page: work.page.id, record: row.id } : {} }
     const list = await work.adapter.load(work.context).catch(() => null)
@@ -629,7 +637,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
         response("updating", "A receipt arrived. Refresh to confirm the change.", result.receipt, "", after), ...place }
     return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : (work.adapter.stepNames?.find(name => name.id === offer.id)?.done ?? doneText(offer.label, locale)) || offer.label + " · Confirmed",
       result.receipt, "", after), ...place }
-  } catch (error) { return started ? uncertain() : interrupted(error) }
+  } catch (error) { return started ? uncertain() : interrupted(error, tried(value)) }
 }
 
 const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, ""), page, record, about })

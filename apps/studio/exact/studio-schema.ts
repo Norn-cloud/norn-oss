@@ -44,7 +44,7 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool,nullable:Schema.optionalKey(Schema.Literal(true))})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
@@ -71,7 +71,7 @@ const LegacyModelSchema=Schema.Struct({...RecordModelSchema.fields,steps:Schema.
 export function recordCreateCommandSchema(object:Pick<CompanyObject,"model"|"history">) {
   const scalar = {int:RecordInt,bool:Bool,date:RecordDate,text:RecordText}
   const fieldTypes:Record<string,Schema.ConstraintDecoder<unknown>>={reference:RecordText}
-  for (const field of object.model.fields) fieldTypes[field.key]=scalar[field.kind]
+  for (const field of object.model.fields) fieldTypes[field.key]=field.kind==="date" && field.nullable ? Schema.optionalKey(RecordDate) : scalar[field.kind]
   const ids=object.history ? Schema.Struct({record:Text,event:Text}) : Schema.Struct({record:Text})
   return Schema.Struct({ids,input:Schema.Struct(fieldTypes),idempotencyKey:Text.check(Schema.isMinLength(1))})
 }

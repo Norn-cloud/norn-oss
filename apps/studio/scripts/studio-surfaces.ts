@@ -6,7 +6,7 @@ import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, checkPlace, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { placeFields, placeName, savePlace } from "./studio-places.ts"
-import { fill } from "../exact/area-text.ts"
+import { told } from "./studio-told.ts"
 import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 
 const accentNames: Readonly<Record<string,string>> = {indigo:"Blue",amber:"Orange"}
@@ -95,7 +95,7 @@ export function surfaces(f: Form, {app,project,editor,company}: Active) {
   const fields=app.kind === "records" ? app.model.fields : []
   const blocks=app.kind === "records" ? app.blocks ?? [] : []
   f.heading(target ? "Edit shared page" : "New shared page",target ? "Page address · /apps/"+target.id : "A second page with the same records. They share every change, the history and the rules.")
-  f.note(fill("Its records come from the page {name}.",{name:app.title}))
+  f.note(told("Its records come from the page {name}.",{name:app.title}))
   placeFields(f,{project,company},target ?? app,app,!!target)
   f.field("title","Page name",title,[],"For example, My approvals")
   if (!target) f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
@@ -144,6 +144,6 @@ export function surfaces(f: Form, {app,project,editor,company}: Active) {
     },"danger")
   }
   const audience=assignedPeople(project,app,f.panel.fields.find(field=>field.key==="role")?.value ?? "")
-  f.note(audience.length===1?fill("{count} person can see this page now.",{count:"1"}):fill("{count} people can see this page now.",{count:String(audience.length)}))
+  f.note(audience.length===1?told("{count} person can see this page now.",{count:"1"}):told("{count} people can see this page now.",{count:String(audience.length)}))
   f.note("This page gives nobody new rights. People see its records only if one of their roles allows it.")
 }

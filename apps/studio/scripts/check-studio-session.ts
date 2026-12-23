@@ -1,11 +1,49 @@
 import assert from "node:assert/strict"
 import { join } from "node:path"
-import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
+import { adapters, studioIdentity, studioPath, turnedAway } from "../exact/operations.ts"
 import { loadQueue } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
+import { createWorkspaceTab } from "../exact/workspace-context.ts"
 import { runOperationsHost, type OperationsHostOptions } from "./operations-host.ts"
 
+async function checkKeptCompany() {
+  const origin = "https://studio.example.com", user = { id:"member", name:"Studio member", email:"member@example.org" }
+  const places = ["one","two"].map(id => ({ id, name:"Company "+id, role:"member", environmentId:"local", accessMode:"member", status:"available",
+    hasCell:true, deployment:origin, context:"context-"+id }))
+  const reached = async (path:string,status:number,said:string) => {
+    let refused = false, asked = ""
+    const tab = createWorkspaceTab(async (target,init) => {
+      if (target === "/api/workspaces?contexts=1") return Response.json({ contextVersion:1, workspaces:places })
+      const context = new Headers(init.headers).get("x-norn-workspace-context"), place = places.find(item => item.context === context) ?? places[0]!
+      asked = place.id
+      if (refused) return Response.json({ status:said },{ status })
+      return Response.json({ user, organization:{ id:place.id, name:place.name, role:place.role }, environmentId:"local", roles:["supervisor"],
+        workspaceContext:context, sessionBinding:{ revision:"a".repeat(64) } })
+    },origin)
+    await tab.select(JSON.stringify([user.id]),"two",true)
+    refused = true
+    const answer = await tab.capture()(path,{}).catch(() => null)
+    const stopped = !!answer && await turnedAway(answer)
+    refused = false
+    asked = ""
+    await tab.capture()("/api/me",{}).catch(() => null)
+    return { kept:asked === "two", stopped }
+  }
+  let answers = 0
+  for (const path of ["/api/me","/work/api/me","/api/host/v1/objects/receivables.Receivable"])
+    for (const status of [400,401,403,404,409,422,500,502,503])
+      for (const said of ["inactive","stale","busy","other",""]) {
+        const { kept, stopped } = await reached(path,status,said), account = path.endsWith("/api/me")
+        const waits = status === 403 ? said === "inactive" : status === 409 && (said === "stale" || said === "busy")
+        assert.equal(stopped,status === 403 && said === "inactive",`${path} ${status} ${said}: stopped access`)
+        assert.equal(kept,status !== 401 && (!account || waits || ![400,403,409].includes(status)),`${path} ${status} ${said}: chosen company`)
+        answers++
+      }
+  process.stdout.write(`Chosen company passed for ${answers} refused answers: stopped access keeps it and says so.\n`)
+}
+
 export async function checkStudioSession(config: OperationsHostOptions) {
+  await checkKeptCompany()
   const origin = "https://studio.example.com"
   const workspace = config.workspaces[0]!
   const member = config.users[0]!.id

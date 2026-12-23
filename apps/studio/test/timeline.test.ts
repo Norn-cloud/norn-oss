@@ -7,7 +7,7 @@ const event = (id: string, at: number | string, more: Partial<TimelineInput> = {
 const base = { locale: "en", now: time(22, 18), open: [] as string[], foldTitle: (events: readonly TimelineInput[]) => "Changed " + events.length }
 const outline = (events: TimelineInput[], more = {}) => timelineData(events, { ...base, ...more }).rows.map(row => row.kind + ":" + (row.title || row.time || row.count))
 
-test("a plain event is no stop and never folds, and equal minutes show seconds in an ungrouped line", () => {
+test("a plain event is no stop and never folds, and equal minutes keep their order without seconds", () => {
   const events = [event("a", time(22, 9) + 9000), event("b", time(22, 9)), event("c", time(22, 8)), event("d", "2026-12-20", { plain: true, fold: "x" })]
   const { rows, count } = timelineData(events, { ...base, grouped: false })
   expect(rows.map(row => [row.stop, row.plain, row.time])).toEqual([[0, false, "09:00"], [1, false, "09:00"], [2, false, "08:00"], [-1, true, ""]])

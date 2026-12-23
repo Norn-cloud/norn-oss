@@ -13,7 +13,8 @@ export type Mine = Place & { refusal: string }
 export type ApartPlace = Place & { code?: string }
 export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }>; rows: Map<string, RowSource> }
+export type RuleReads = { code: string; inputs: string[]; bindings: string[] }
+export type ActionEvidence = { reads: RuleReads[]; needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }>; rows: Map<string, RowSource> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -75,11 +76,14 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map(), rows: rowSources(action, type => invariants.get(type) ?? [], types) }
+    const found: ActionEvidence = { reads: [], needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map(), rows: rowSources(action, type => invariants.get(type) ?? [], types) }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
       if (!program) continue
+      const slots = [...program.ops.keys()].map(program.slot)
+      found.reads.push({ code: text(condition.refusal), inputs: [...new Set(slots.flatMap(slot => slot?.kind === "input" ? [slot.key] : []))],
+        bindings: [...new Set([...program.ops.values()].flatMap(op => op.kind === "read" && dict(op.path) && types.has(text(op.path.alias)) ? [text(op.path.alias)] : []))] })
       const pending = [program.result], seen = new Set<unknown>()
       while (pending.length) {
         const step = pending.pop()!

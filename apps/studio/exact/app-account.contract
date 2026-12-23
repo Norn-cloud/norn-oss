@@ -12,6 +12,12 @@ shape SamplePerson
   opens: bool
 
 shape Profile
+  access: string
+  inactive: bool
+  asked: number
+  unread: bool
+  beat: number
+  refusals: number
   workspacePin: string
   browserTools: bool
   operations: bool
@@ -222,7 +228,7 @@ component AccountEntry
   mutation started as shape SessionResult
   action choose(id: string)
     if sample and !pending(started)
-      send started = trySample(id)
+      send started = trySample(id, false)
   action signInHere
     if !sample and url != ""
       openURL(url)
@@ -234,7 +240,8 @@ component AccountEntry
   derive opener = match first(people.filter(person => person.opens)) { case some(person) => person.id, case none => "" }
   derive opening = sample and direct and opener != "" and !failed(started)
   action openDirectly
-    choose(opener)
+    if opening and !pending(started)
+      send started = trySample(opener, true)
   task open when opening and !ready and !pending(started)
     after(1, openDirectly)
   view

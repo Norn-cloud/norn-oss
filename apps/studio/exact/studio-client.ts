@@ -10,7 +10,7 @@ import { record, type Send } from "./work-session.ts"
 type Route = [pin: string, app: string, section: string, item: string, locale?: string]
 
 class Refused extends Error {
-  constructor(message: string, readonly field: string, readonly outcome: string) { super(message) }
+  constructor(message: string, readonly field: string, readonly outcome: string, readonly checks: Entry[]) { super(message) }
 }
 
 class Unheard extends Error {}
@@ -55,7 +55,7 @@ async function request(send: Send,[pin,app,section,item,locale=""]: Route, chang
   const data: unknown = await response.json().catch(cause => { throw new Unheard("Studio did not answer.",{cause}) })
   await confirm()
   if (!record(data)) throw Error("Could not read the Studio response.")
-  if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "",typeof data.outcome === "string" ? data.outcome : "")
+  if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "",typeof data.outcome === "string" ? data.outcome : "",Array.isArray(data.checks) ? data.checks as Entry[] : [])
   return data
 }
 
@@ -68,7 +68,7 @@ export async function studioView(send: Send,...args: Route) {
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const {story,...view} = panel as StudioPanel
-  return {...view,leftOut:view.leftOut ?? [],rows:view.rows.map(entry => dated(entry,locale)),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],members:view.members ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,locale)}))})),stories:story ? ["en","ar"].map(language=>reviewStory(language,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools,view.section === "apps" && view.item !== view.app ? "" : view.apps.find(app => app.id === view.app)?.label ?? "")}
+  return {...view,home:view.home ?? [],leftOut:view.leftOut ?? [],update:view.update ?? "",rows:view.rows.map(entry => dated(entry,locale)),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],members:view.members ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,locale)}))})),stories:story ? ["en","ar"].map(language=>reviewStory(language,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools,view.section === "apps" && view.item !== view.app ? "" : view.apps.find(app => app.id === view.app)?.label ?? "")}
 }
 
 export async function studioEdit(send: Send,...args: [pin: string, app: string, section: string, item: string, stamp: string, input: unknown]): Promise<Outcome> {
@@ -80,7 +80,7 @@ export async function studioEdit(send: Send,...args: [pin: string, app: string, 
     return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? [],past:(data as Outcome).past ?? emptyPast()}
   } catch (error) {
     if (unheard(error)) throw error
-    return {ok:false,outcome:error instanceof Refused ? error.outcome : "",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
+    return {ok:false,outcome:error instanceof Refused ? error.outcome : "",stopped:"",observed:"",checks:error instanceof Refused ? error.checks : [],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
       restart:false,lines:[],samples:[],trace:[],past:emptyPast()}
   }
 }

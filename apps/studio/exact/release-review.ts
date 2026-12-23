@@ -8,14 +8,23 @@ import { ruleMessage, type PastReport, type RuleRow } from "./rule-table.ts"
 export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null; source: boolean; arabic?: Record<string, string> }
 export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
 export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[]; records?: { page: string; ids: [string, string][] }; arabic?: Record<string, string> }
-export type PageChange = { person: string; self: boolean; gains: string[]; losses: string[]; arabic: Record<string, string> }
+export type RightChange = { kind: "act" | "read" | "show" | "share"; type: string; limit: "" | "own" | "some" | "every" | "notOwn" | "notAll"; name: string; object: string; arabic: { name: string; object: string } }
+export type PageChange = { id: string; person: string; self: boolean; gains: string[]; losses: string[]; arabic: Record<string, string>; rights: { gains: RightChange[]; losses: RightChange[] } }
+export type AccessGap = { kind: "role" | "empty" | "all"; role: string }
 export type WriteFinding = { action: string; object: string; app: string }
 export type ReleaseDifference = { object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
 export type ReleaseStory = {
   access: AccessLine[]; unknown: string[]; failed: boolean; released: boolean
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
-  gains: string[]; losses: string[]; findings: WriteFinding[]; pages: PageChange[]; concerns: string[]; differs: ReleaseDifference[]
+  gains: string[]; losses: string[]; findings: WriteFinding[]; pages: PageChange[]; unsure: AccessGap[]; concerns: string[]; differs: ReleaseDifference[]
 }
+const deeds = { "": "{name}", own: "{name} (except own records)", some: "{name} (in some cases)", every: "{name} (now in every case)", notOwn: "{name} (own records)", notAll: "{name} (in other cases)" } as const satisfies Record<RightChange["limit"], string>
+const kinds = { act: "{name}", read: "View records", show: "See protected {name}", share: "Share protected {name}" } as const satisfies Record<RightChange["kind"], string>
+const unclear = {
+  role: "What {role} allows can’t be worked out in full here. Ask the person who maintains the model before you publish.",
+  empty: "{role} allows nothing in this version.",
+  all: "Some access rules can’t be worked out here, so this list may not be complete. Ask the person who maintains the model before you publish.",
+} as const satisfies Record<AccessGap["kind"], string>
 const series = (locale: string, names: string[]) => locale.startsWith("ar") ? "\u200f" + names.map(name => "\u2068" + name + "\u2069").join("، ") : names.join(", ")
 
 export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
@@ -37,6 +46,8 @@ export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">):
   ])
 }
 
+const arabicRight = (right: RightChange): RightChange => ({ ...right, name: right.arabic.name || right.name, object: right.arabic.object || right.object })
+
 function inWords(locale: string, story: ReleaseStory): ReleaseStory {
   if (!locale.startsWith("ar")) return story
   const said = (names: Record<string, string> | undefined) => (label: string) => names && Object.hasOwn(names, label) ? names[label]! : label
@@ -51,7 +62,8 @@ function inWords(locale: string, story: ReleaseStory): ReleaseStory {
       const word = said(effect.arabic)
       return { ...effect, object: word(effect.object), blocked: effect.blocked.map(word), steps: effect.steps.map(word) }
     }),
-    pages: story.pages.map(item => ({ ...item, gains: item.gains.map(said(item.arabic)), losses: item.losses.map(said(item.arabic)) })),
+    pages: story.pages.map(item => ({ ...item, gains: item.gains.map(said(item.arabic)), losses: item.losses.map(said(item.arabic)),
+      rights: { gains: item.rights.gains.map(arabicRight), losses: item.rights.losses.map(arabicRight) } })),
     differs: story.differs.map(item => ({ ...item, object: said(item.arabic)(item.object) })),
   }
 }
@@ -109,15 +121,34 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
     ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
   ]
-  const pages = story.pages.flatMap(({ person, self, gains, losses }, index) => ([[losses, "loses", "wrong"], [gains, "gains", "good"]] as const).flatMap(([names, key, tone]) => {
-    if (!names.length) return []
-    const values = { person, count: amount(names.length), names: series(locale, names) }, long = names.length > named
-    const text = key === "loses" ? long ? self ? say("You no longer see {count} pages.", values) : say("{person} no longer sees {count} pages.", values) : self ? say("You no longer see: {names}.", values) : say("{person} no longer sees: {names}.", values)
-      : long ? self ? say("You now see {count} more pages.", values) : say("{person} now sees {count} more pages.", values) : self ? say("You now see: {names}.", values) : say("{person} now sees: {names}.", values)
-    return [line("pages/" + index + "/" + key, text, { tone, names: long ? values.names : "" })]
-  }))
-  const steady = !story.released && !access.length && !pages.length && !story.access.length && !story.unknown.length && !story.failed
-  const roles = story.access.map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
+  const listing = (items: RightChange[]) => [...Map.groupBy(items, item => item.object)].map(([object, own]) => {
+    const names = series(locale, [...new Set(own.map(({ kind, limit, name }) => say(deeds[limit], { name: say(kinds[kind], { name }) })))])
+    return object ? say("In {name}: {names}", { name: object, names }) : names
+  }).join("\n")
+  const parted = (names: string[]) => names.length ? series(locale, names) : ""
+  const persons = story.pages.map(({ id, person, self, gains, losses, rights }, index) => {
+    const given = story.access.filter(item => item.who === id), told = given.map(({ text, values }) => say(text, values))
+    const blocks = ([
+      [parted(losses), losses.length, "No longer sees: {names}.", "Pages no longer seen: {count}."], [listing(rights.losses), rights.losses.length, "Can no longer do this: {names}.", "Things no longer possible: {count}."],
+      [parted(gains), gains.length, "Now sees: {names}.", "New pages: {count}."], [listing(rights.gains), rights.gains.length, "Can now do this: {names}.", "New things possible: {count}."],
+    ] as const).filter(([, count]) => count)
+    const inline = blocks.every(([names, count]) => count <= named && !names.includes("\n"))
+    const said = blocks.map(([names, count, short, long]) => inline ? say(short, { names }) : say(long, { count: amount(count) }))
+    const text = [...(told.length ? told : [say("For {name}:", { name: person })]), ...(said.length ? said : [self ? say("What you can see and do stays the same.") : say("What {person} can see and do stays the same.", { person })])].join(" ")
+    const lost = losses.length + rights.losses.length > 0
+    return line("person/" + index, text, { tone: lost || given.some(item => item.self) ? "wrong" : said.length ? "good" : "quiet", names: inline ? "" : blocks.map(([names, , short]) => say(short, { names: "\n" + names }).replace(/\n?\.$/, "")).join("\n\n") })
+  })
+  const listedPeople = new Set(story.pages.map(item => item.id)), moved = new Set(story.pages.filter(item => item.gains.length + item.losses.length + item.rights.gains.length + item.rights.losses.length).map(item => item.id))
+  const loose = story.access.filter(item => !(item.who && listedPeople.has(item.who)) && !(story.checked && item.role && item.holders?.length && item.holders.every(id => moved.has(id))))
+  const vacant = (item: AccessLine) => story.checked && !!item.role && !item.holders?.length
+  const waitingRoles = [...Map.groupBy(loose.filter(vacant), item => item.role!).values()].map((items, index) => line("role/vacant/" + index, [...items.map(({ text, values }) => say(text, values)), say("Nobody has this role yet.")].map(text => /[.!?؟]$/.test(text) ? text : text + ".").join(" "), { tone: "quiet" }))
+  const reassigned = story.access.some(({ text }) => text.includes("{role}"))
+  const gaps = [
+    ...story.unsure.map(({ kind, role }, index) => line("gap/" + index, say(unclear[kind], { role }), { tone: kind === "empty" ? "quiet" : "wrong" })),
+    ...(reassigned && !story.checked ? [line("gap/unchecked", story.released ? say("This lists which roles changed, not everything each role allowed.") : say("Review the release to see everything each person gains or loses."), { tone: "quiet" })] : []),
+  ]
+  const steady = !story.released && !access.length && !persons.length && !gaps.length && !story.access.length && !story.unknown.length && !story.failed
+  const roles = loose.filter(item => !vacant(item)).map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
   const drifting = story.rules.flatMap(({ app, object, measures, after }, index) => {
     if (!after || after.off || story.released) return []
     const { measured, shownValue } = ruleWords(locale, measures), told = given.rules[index]!.after!
@@ -143,7 +174,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   })
   const parts: ReviewPart[] = [
     { id: "failed", label: story.released ? say("This release could not be compared with the one before it.") : say("This draft could not be compared with what is live."), lines: !story.failed ? [] : [line("failed", story.released ? say("Reload the page. If it still fails, ask the person who maintains the model.") : say("You can’t publish it until the comparison works. Reload the page. If it still fails, ask the person who maintains the model."), { tone: "wrong" })] },
-    { id: "access", label: say("Access"), lines: [...roles, ...pages, ...access] },
+    { id: "access", label: say("Access"), lines: [...persons, ...roles, ...access, ...gaps, ...waitingRoles] },
     { id: "effect", label: say("What it does"), lines: effect },
     { id: "people", label: say("Who it affects"), lines: reach },
     { id: "same", label: say("Access"), lines: steady ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [] },

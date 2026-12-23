@@ -114,7 +114,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         const check = await preflightAction(work.request,command.action,command.ids,command.input,await rowKey(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
-          row.reason = check.kind === "refused" ? await heldReason(say,check,work.adapter,language) : say("Couldn’t check this row. Nothing was recorded. Review the rows again.")
+          row.reason = check.kind === "refused" ? await heldReason(say,check,work.adapter,language) : say("Couldn’t check this row. Review the rows again.")
           delete row.command
         } else if (command.action === "receivables.open_receivable" && command.ids.receivable) {
           newOrders.set(command.ids.receivable,row.line)
@@ -159,7 +159,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         const uncertain = answer.kind === "unknown" && submitted
         entry.status = uncertain ? "Unconfirmed" : "Held"
         entry.reason = uncertain ? say("No receipt was confirmed. Check the destination for this row before retrying.")
-          : answer.kind === "unknown" ? say("Couldn’t check this row, so nothing was recorded. Review the rows again.")
+          : answer.kind === "unknown" ? say("Couldn’t check this row. Review the rows again.")
             : await heldReason(say,answer,work.adapter,language)
       }
     }
