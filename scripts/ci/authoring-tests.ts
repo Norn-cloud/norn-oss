@@ -17,8 +17,6 @@ import {
 import { defaultCargoTargetDir } from "./task-env.ts"
 import { resolveEffectiveTestTier, scanWorkspaceTests, selectTsTestFiles } from "./test-tiers.ts"
 
-const SKIP_ALLOWED = new Set(["test/engine-alpha.test.ts"])
-
 function domainSmoke(cwd: string): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const env = currentEnv()
@@ -84,7 +82,7 @@ export function verifyAuthoringJunit(xmlText: string, expectedFiles: readonly st
     )
   }
   const idle = [...expectedCounts.keys()]
-    .filter(file => !executed.has(file) && !SKIP_ALLOWED.has(file))
+    .filter(file => !executed.has(file))
     .sort()
   if (idle.length > 0) {
     return Effect.fail(
@@ -124,17 +122,9 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
       Effect.gen(function* () {
         const toolDir = join(cwd, "tools/norn-ts")
         const inventory = yield* scanWorkspaceTests(cwd)
-        const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
+        const tests = [...selectTsTestFiles(inventory, "authoring")]
         if (tests.length === 0) {
-          if (tier === "fast") {
-            yield* writeLine(
-              `::notice::authoring suite tier=${tier} profile=${profile} selects no test files; skipping`,
-            )
-          } else {
-            return yield* Effect.fail(
-              new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
-            )
-          }
+          return yield* Effect.fail(new ScriptError({ message: "no authoring tests discovered", exitCode: 1 }))
         } else {
           yield* writeLine(`::notice::authoring suite tier=${tier} profile=${profile} files=${tests.length}`)
           const cpus = Math.max(1, availableParallelism())
