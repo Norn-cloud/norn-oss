@@ -8,7 +8,8 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type RecordDates, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
+import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
+import type { HistoryRow } from "./record-surface.ts"
 import { periodOf } from "./cardinality.ts"
 import { roundOf, walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
@@ -186,7 +187,7 @@ const followed = (model: MemberModel, object: GeneratedObject) => object.type !=
 
 function doneBy(object: GeneratedObject, row: CellRow): Pick<WorkItem, "initials" | "icon"> {
   const id = object.fields.some(field => field.key === "actor_id" && field.person) ? row.values.actor_id : "", name = typeof id === "string" && id ? personName(id, row.values) : ""
-  return name && name !== pendingName ? { initials: recordInitials(name) } : { icon: "activity" }
+  return name && name !== pendingName ? { icon: "", initials: recordInitials(name) } : { icon: "activity" }
 }
 
 const retold = (object: GeneratedObject) => object.type === object.domain + ".StepEvent" &&
@@ -339,7 +340,7 @@ function secretsOf(model: MemberModel, object: GeneratedObject, row: CellRow, ro
 
 type Typed = (type: string) => GeneratedObject | undefined
 
-async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, turn: { kind: DetailTurn; step: string }, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
+async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, turn: { kind: DetailTurn; step: string }, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[], history: readonly HistoryRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
   const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
@@ -360,7 +361,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   })
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
   const today = todayOf(context)
-  const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values), today)
+  const traced = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values), today)
+  const events = recordedEvents(traced, object.traces, history, statusKey(object) ?? "", state, stateWord(object, state), id => context.names?.get(id) ?? "")
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
@@ -404,7 +406,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
-  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
+  return { icon: goodsOf(object, row) || iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || !settled ? steps : [],
     dates,
     lines: incoming.lines,
@@ -966,9 +968,9 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, open: openLines(model, object, row, rowsOf, todayOf(context)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row), ...followed(model, object) ? doneBy(object, row) : {},
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row) || iconOf(model, object), ...followed(model, object) ? doneBy(object, row) : {},
     ...shared.dated ? { when: whenOf(shared.dated, object, row, offers, context) } : {},
-    layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting), state, context, rowsOf),
+    layers: history => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting), state, context, rowsOf, history),
     activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }

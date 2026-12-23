@@ -55,6 +55,8 @@ export function localInstant(value: string, locale = "en") {
   return turned(day + " · " + text.slice(text.indexOf(", ") + 2), locale)
 }
 
+export const clockTime = (iso: string, locale = "en") => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
+
 export function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   const month = match ? months[Number(match[2]) - 1] : undefined
