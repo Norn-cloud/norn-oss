@@ -290,6 +290,12 @@ export async function checkPlan(send: Send, adapters: readonly WorkAdapter[], pa
   return found ? { status: "checked", key: found.key, proof: found.proof } : { status: "moved", key: made.key, proof: "" }
 }
 
+const moved = /^(?:Workspace changed|Application unavailable|Page duty is no longer assigned)$/
+export const halted = (error: unknown) => {
+  const message = error instanceof Error ? error.message : ""
+  return error instanceof TypeError ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
+}
+
 const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", ...more })
 
 export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown, proof: string): Promise<PlanResult> {
@@ -311,7 +317,7 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied")
     const refusal = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
     return answered("refused", { code: result.code, message: refusal ?? (result.message || result.explanation) })
-  } catch {
-    return answered(started ? "unknown" : "failed")
+  } catch (error) {
+    return answered(started ? "unknown" : halted(error))
   }
 }

@@ -1965,6 +1965,7 @@ export const messages = {
   "Nothing was recorded.": "لم يُسجَّل شيء.",
   "This plan changed. These choices no longer fit, so they were left out:": "تغيّرت هذه الخطة. لم تعد هذه الاختيارات مناسبة لها، لذلك لم تُنقل إليها:",
   "This plan changed. These changes no longer fit, so they were left out:": "تغيّرت هذه الخطة. لم تعد هذه التغييرات مناسبة لها، لذلك لم تُنقل إليها:",
+  "The server gave no reason.": "لم يذكر الخادم السبب.",
   "Reload the workspace and sign in again.": "أعد تحميل مساحة العمل وسجّل الدخول مرة أخرى.",
   "Wait a moment, then refresh.": "انتظر لحظة ثم حدّث.",
   "Correct the values, then check again.": "صحّح القيم ثم افحص مرة أخرى.",
