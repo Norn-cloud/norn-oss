@@ -8,7 +8,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
 import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -449,7 +449,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return switchAccount(args[0], args[1])
+    return operationsOrigin === sampleOrigin && args[1].startsWith("/") ? signOutAt((path, init) => fetch(studioOrigin + path, init), args[1])
+      : switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
