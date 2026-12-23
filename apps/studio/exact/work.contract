@@ -2029,7 +2029,7 @@ component WorkRecord
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    text (["protected", "denied"].includes(record.activityState) ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                    text (["protected", "denied"].includes(record.activityState) ? t("This record’s activity can’t be shown here.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
                     case some(l)
