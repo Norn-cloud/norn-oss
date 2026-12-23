@@ -133,7 +133,7 @@ function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
 const opaque = (object: GeneratedObject | undefined) => !!object && object.key.some(key => object.fields.find(field => field.key === key)?.technical)
 const coded = (text: string) => /(^|[-:_])[0-9a-f]{24,}$/i.test(text)
 const byName = (object: GeneratedObject | undefined) => !!object?.key.length && /^(display_name|full_name|holder_name|name|title|label)$/.test(object.title) && !object.key.includes(object.title) && object.key.every(key => /(^|_)(code|id)$/.test(key))
-const unnamed = (object: GeneratedObject, id: string) => opaque(object) || byName(object) || coded(id) || /^[a-z]+[-_]/.test(id)
+const unnamed = (object: GeneratedObject, id: string) => opaque(object) || byName(object) || coded(id) || /^[a-z]+(?:[-_]|$)/.test(id)
 
 function pickLabel(object: GeneratedObject, row: CellRow, titles: ReadonlyMap<string, number>, locale: string) {
   const title = titleOf(object, row, locale)
