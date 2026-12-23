@@ -614,9 +614,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
-                    concrete = self
-                        .retained_snapshot_type(ty, key, current)?
-                        .unwrap_or_else(|| ty.to_owned());
+                    if self.reader().ever_held_values(self.world, ty, key)?
+                        && let Some(last) =
+                            self.retained_snapshot_type(self.reader().root_type(ty)?, key, current)?
+                    {
+                        concrete = last;
+                    }
                     self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;

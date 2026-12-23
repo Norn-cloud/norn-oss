@@ -350,11 +350,34 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok((snapshot, Some(receipt)))
     }
 
+    pub(crate) fn ever_held_values(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+    ) -> Result<bool, CellError> {
+        let first = self.find_snapshot_row(&SnapshotQuery {
+            world,
+            root: self.root_type(object_type)?,
+            object_type,
+            key,
+            version: 1,
+        })?;
+        Ok(first.is_none_or(|(_, snapshot, _)| snapshot.values.is_some()))
+    }
+
     fn load_snapshot_row(
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<(i64, FactSnapshot, String), CellError> {
-        let (commit_seq, encoded, hash): (i64, String, String) = self
+        self.find_snapshot_row(query)?.ok_or_else(unproven_snapshot)
+    }
+
+    fn find_snapshot_row(
+        &self,
+        query: &SnapshotQuery<'_>,
+    ) -> Result<Option<(i64, FactSnapshot, String)>, CellError> {
+        let Some((commit_seq, encoded, hash)): Option<(i64, String, String)> = self
             .conn
             .query_optional(
                 &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
@@ -372,7 +395,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     ))
                 },
             )?
-            .ok_or_else(unproven_snapshot)?;
+        else {
+            return Ok(None);
+        };
         let snapshot: FactSnapshot =
             serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
         if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
@@ -380,7 +405,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Err(unproven_snapshot());
         }
-        Ok((commit_seq, snapshot, hash))
+        Ok(Some((commit_seq, snapshot, hash)))
     }
 
     fn proven_snapshot_for_root(

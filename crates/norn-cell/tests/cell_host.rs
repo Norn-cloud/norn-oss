@@ -774,6 +774,138 @@ fn admission_canary_replay() {
     });
 }
 
+#[derive(Clone, Copy)]
+struct TypedWrite {
+    child: bool,
+    put: bool,
+}
+
+fn typed_histories(length: usize) -> Vec<Vec<TypedWrite>> {
+    let writes = [(false, false), (false, true), (true, false), (true, true)]
+        .map(|(child, put)| TypedWrite { child, put });
+    (0..length).fold(vec![Vec::new()], |histories, _| {
+        histories
+            .iter()
+            .flat_map(|history| {
+                writes.map(|write| history.iter().copied().chain([write]).collect())
+            })
+            .collect()
+    })
+}
+
+fn typed_commit<E, C, I>(
+    write: TypedWrite,
+    version: u64,
+    values: JsonObject,
+) -> CellCommit<E, C, I> {
+    CellCommit {
+        writes: vec![FactWrite {
+            key: if write.child {
+                law_key(2)
+            } else {
+                law_alias(2)
+            },
+            expected: FactVersion(version),
+            mutation: if write.put {
+                FactMutation::Put { values }
+            } else {
+                FactMutation::Delete
+            },
+        }],
+        ..CellCommit::empty()
+    }
+}
+
+#[test]
+fn a_deletion_is_recorded_under_the_type_the_record_had() {
+    for history in typed_histories(4) {
+        let (mut version, mut held, mut live) = (0_u64, None, false);
+        let commits = history
+            .into_iter()
+            .map(|write| {
+                let commit = typed_commit(write, version, law_values(1));
+                let accepted = if write.put {
+                    version == 0 || (live && held == Some(write.child))
+                } else {
+                    !live || held == Some(true) || !write.child
+                };
+                if accepted {
+                    version = version.saturating_add(1);
+                    live = write.put;
+                    if write.put {
+                        held = Some(write.child);
+                    }
+                }
+                CellOp::Commit(commit)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            run_cell_host_sequence::<LawSqlite<false>>(commits.clone()),
+            Ok(())
+        );
+        assert_eq!(
+            run_cell_host_sequence::<LawSqlite<false, CallbackLawEngine>>(commits),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn a_deletion_keeps_every_marking_of_the_version_before_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let property =
+        |markings: &[&str]| json!({"id": "v", "type": {"kind": "integer"}, "markings": markings});
+    let mut admitted = Vec::new();
+    let subsets: [&[&str]; 4] = [&[], &["law.a"], &["law.b"], &["law.a", "law.b"]];
+    for (parent, child) in subsets
+        .into_iter()
+        .flat_map(|parent| subsets.map(|child| (parent, child)))
+    {
+        let defs: Vec<ObjectTypeDef> = from_value(json!([
+            {"name": "law.Thing", "properties": [property(parent)]},
+            {"name": "law.Child", "extends": "law.Thing", "properties": [property(child)]},
+        ]))?;
+        let Ok(model) = Model::from_definitions(&defs, &[]) else {
+            continue;
+        };
+        admitted.push((parent, child));
+        for history in typed_histories(3) {
+            let mut cell = mem(model.clone());
+            let mut before = std::collections::BTreeSet::new();
+            for write in history {
+                let version = cell.load(&law_alias(2))?.version.0;
+                let Ok(receipt) = cell.commit(typed_commit(write, version, law_values(1))) else {
+                    continue;
+                };
+                for row in receipt.written {
+                    let after: std::collections::BTreeSet<String> = cell
+                        .owner()
+                        .read()
+                        .effective_markings(
+                            norn_cell::MAIN_WORLD,
+                            row.key.object_type.as_str(),
+                            &row.key.key,
+                            Some(row.version.0),
+                        )?
+                        .and_then(|markings| markings.get("v").cloned())
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    assert!(before.is_subset(&after), "{before:?} {after:?}");
+                    before = after;
+                }
+            }
+        }
+    }
+    assert!(
+        subsets
+            .into_iter()
+            .all(|own| admitted.contains(&(own, own))),
+        "{admitted:?}"
+    );
+    Ok(())
+}
+
 fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawCommand, LawInput> {
     CellCommit {
         effects: vec![Effect::Perform(law_command(id, generation, payload))],
