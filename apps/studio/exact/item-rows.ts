@@ -170,6 +170,6 @@ function itemSheet(ask: ItemAsk) {
   return {
     key: ask.key,
     rows: rows.map(row => ({ worked: ask.columns.filter(column => column.left).map(({ key }) => ({ id: key, label: row.values[key] === undefined ? "" : amountIn(String(row.values[key]), ask.unit), note: "" })), problems: row.problems })),
-    total: summed ? amountIn(sumOf(rows.map(row => row.values), summed.key, scaleOf(JSON.parse(summed.type) as IrType)), ask.unit) : "",
+    total: !summed ? "" : !rows.some(row => row.values[summed.key] !== undefined) ? "—" : amountIn(sumOf(rows.map(row => row.values), summed.key, scaleOf(JSON.parse(summed.type) as IrType)), ask.unit),
   }
 }
