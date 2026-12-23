@@ -61,7 +61,7 @@ export const spotsIn = (type: string, measure: Measure): Spot[] => measure.kind 
 
 const clock = ["__norn_now", "__norn_today"]
 
-export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string; loose?: boolean }
+export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string; loose?: boolean; wrote?: string[]; count?: string }
 export type Path = { property: string; starts: string[]; moves: { from: string; to: string; back: boolean; weight: number }[] }
 export type Trend = { field: string; by: string }
 
@@ -105,6 +105,13 @@ export function tracesOf(type: string, property: string, actions: readonly Track
   }))
   const loose = (target: string, by: string, at: string) => !!by && !!at && actions.some(({ evidence }) => evidence.writes.some(write => write.type === target && write.property === at && write.slot &&
     !evidence.writes.some(other => other.binding === write.binding && other.property === by)))
+  const counted = (action: Tracked, binding: Bound) => action.evidence.saved.find(({ binding: name, property: key, sum }) => {
+    if (name !== binding.name || !sum || !("op" in sum) || sum.op === "mul") return false
+    const own = (side: typeof sum.left) => "binding" in side && side.binding === name && side.property === key
+    const step = (side: typeof sum.left) => "value" in side && typeof side.value === "number" && side.value !== 0
+    return own(sum.left) && step(sum.right) && !actions.some(other => other.bindings.some(item => item.objectType === binding.objectType && item.mode !== "produce" && !(other === action && item === binding) &&
+      other.evidence.writes.some(write => write.binding === item.name && write.property === key)))
+  })?.property
   const traces = marks.flatMap((mark): Trace[] => {
     const { action, binding, by, at, names } = mark, own = binding.objectType === type
     const owner = own ? binding : action.bindings.find(item => item.objectType === type)
@@ -114,7 +121,8 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const name = names.find(item => rivals.every(rival => rival.names.some(other => other.property === item.property && other.value !== item.value)))
     if (rivals.length && !name) return []
     const state = action.evidence.saved.find(item => item.binding === owner.name && item.property === property)?.value
-    return [{ type: binding.objectType, join, at, by, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "", ...loose(binding.objectType, by, at) ? { loose: true } : {} }]
+    const count = counted(action, binding)
+    return [{ type: binding.objectType, join, at, by, ...binding.mode === "produce" ? {} : { wrote: action.evidence.writes.filter(item => item.binding === binding.name).map(item => item.property) }, ...count ? { count } : {}, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "", ...loose(binding.objectType, by, at) ? { loose: true } : {} }]
   })
   return traces.filter(trace => trace.at || !traces.some(other => other.action === trace.action && other.at))
 }
