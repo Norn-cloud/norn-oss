@@ -8,13 +8,14 @@ import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type ApartPlace, type InputEvidence, type Mine, type Need, type Opening, type Place, type RuleReads, type Written } from "./generated-inputs.ts"
 import { madeOf, makerOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
+import { rowType, type RowSource } from "./item-rows.ts"
 import type { ValueLimit } from "./value-limit.ts"
 import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
 export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
-export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry"
+export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry" | "total"
 export type InputMoney = { input: string; binding: string; property: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
@@ -68,13 +69,17 @@ export type GeneratedObject = {
   path: Path | null
   standing: string[]
   traces: Trace[]
+  lines?: OwnLines
+  counters: string[]
   maker: string
   detail: DetailSpec
+  numbered?: true
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
-  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
+  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null; rows?: RowSource }
+export type OwnLines = { input: GeneratedInput; total: { property: string; type: CoreType } | null; markers: string[]; shared: boolean }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
@@ -466,7 +471,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", tint: workTints[0], consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [], maker: "",
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [], counters: [], maker: "", ...dict(object.namingSeries) ? { numbered: true as const } : {},
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
@@ -548,6 +553,14 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       if (rule) field.rule = rule
       if (added) field.added = added
     }
+    const targets = (action: GeneratedAction, binding: string) => action.bindings.find(entry => entry.name === binding)?.objectType === object.type
+    object.counters = [...new Set(own.flatMap(action => action.saved.flatMap(item => counted(item) && targets(action, item.binding) ? [item.property] : [])))]
+    for (const action of own) for (const input of action.input) {
+      if (!input.rows || !targets(action, input.rows.binding)) continue
+      const markers = action.saved.flatMap(item => counted(item) && item.binding === input.rows!.binding ? [item.property] : [])
+      const total = action.input.find(item => item.key === input.rows!.total)
+      if (!object.lines || markers.length > object.lines.markers.length) object.lines = { input, markers, shared: true, total: total?.from?.type === object.type ? { property: total.from.property, type: total.type } : null }
+    }
   }
   const canonicals = new Map(rows.flatMap(artifact => {
     const { payload, ext } = v2(artifact)
@@ -614,6 +627,10 @@ function markReturns(actions: readonly GeneratedAction[], evidence: InputEvidenc
   }
 }
 
+const counted = ({ binding, property, sum }: SavedValue) => !!sum && "op" in sum && sum.op === "add" &&
+  leaves(sum).length === 2 && leaves(sum).some(leaf => "value" in leaf && leaf.value === 1) &&
+  leaves(sum).some(leaf => "binding" in leaf && leaf.binding === binding && leaf.property === property)
+
 function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], place: Place) {
   const type = bindings.find(binding => binding.name === place.binding && binding.mode !== "produce")?.objectType
   return !!type && objects.get(type)!.fields.some(field => field.key === place.property && !field.marking)
@@ -647,6 +664,13 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
       money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
   })
+  for (const input of inputs) {
+    const source = found?.rows.get(input.key), row = source && objects.get(source.type)
+    if (!row || !rowType(input.type)) continue
+    input.rows = { ...source, choices: Object.fromEntries(row.fields.flatMap(({ key }) => { const target = uniqueTarget(objects, evidence, row.type + "." + key); return target ? [[key, target]] : [] })) }
+    const total = inputs.find(item => item.key === source.total)
+    if (total) total.supply = "total"
+  }
   return inputs
 }
 
@@ -734,11 +758,15 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const held = new Set(roles)
   const granted = full.actions.filter(action => action.roles.some(role => held.has(role)))
     .map(action => ({ ...action, roles: action.roles.filter(role => held.has(role)) }))
+  const opens = (type: string) => !full.access.reads.has(type) || [...full.access.reads.get(type)!].some(role => held.has(role))
   const readable = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role)))
     .map(object => object.type))
   for (const action of granted) for (const binding of action.bindings) readable.add(binding.objectType)
+  for (const action of granted) for (const { rows } of action.input) if (rows) readable.add(rows.type)
+  for (const { type, lines } of full.objects) if (lines && readable.has(type)) readable.add(lines.input.rows!.type)
   const objects = full.objects.filter(object => readable.has(object.type)).map(object => ({
     ...object,
+    ...object.lines ? { lines: { ...object.lines, shared: opens(object.lines.input.rows!.type) } } : {},
     fields: object.fields.map(field => ({ ...field, revealable: !!field.marking &&
       [...full.access.reveals.get(field.marking) ?? []].some(role => held.has(role)) })),
   }))
