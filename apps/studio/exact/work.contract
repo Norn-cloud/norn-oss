@@ -722,9 +722,9 @@ component WorkSpace
   derive answered = current(news) and !pending(news) and !failed(news)
   action checkAccess
     recheck()
-  state publishing = false
+  state settling = false
   action note
-    publishing = news.held
+    settling = news.held or !news.ready
     if !news.held
       live = news.ready and news.whole and news.wait == 0
     noted = news.mark
@@ -742,18 +742,18 @@ component WorkSpace
   state looks = 0
   action look
     looks = looks + 1
-  task lookOften when awake and !live and !publishing
+  task lookOften when awake and !live and !settling
     every(2000, look)
   state rounds = 0
   action lookRound
     rounds = rounds + 1
-  task lookSlowly when awake and !live and !publishing
+  task lookSlowly when awake and !live and !settling
     every(10000, lookRound)
   state checks = 0
   action lookAnyway
     checks = checks + 1
     rounds = rounds + 1
-  task lookStill when awake and live and !publishing
+  task lookStill when awake and live and !settling
     every(30000, lookAnyway)
   action manageTest
     switchSpace("studio")
