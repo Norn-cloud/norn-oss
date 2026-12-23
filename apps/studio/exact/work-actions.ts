@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, workNames, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -328,13 +328,14 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
   }
 }
 
-export async function workPulse(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) {
+export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin: string, shown: string, page: string, locale: string) {
+  if (!page) return { ...await workNames(pin, shown), page, stamp: "" }
   try {
     const work = await openWork(send, adapters, page, pin, { locale })
     const list = await work.adapter.load(work.context)
-    return { page, stamp: work.incomplete ? "" : await stamp(work, list) }
+    return { ready: true, page, stamp: work.incomplete ? "" : await stamp(work, list) }
   } catch {
-    return { page, stamp: "" }
+    return { ready: false, page, stamp: "" }
   }
 }
 

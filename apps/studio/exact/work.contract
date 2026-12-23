@@ -236,10 +236,8 @@ shape WorkQueue
   days: DayEntry
   stepNames: StepName[]
 
-shape NamesReady
+shape WorkNews
   ready: bool
-
-shape WorkPulse
   page: string
   stamp: string
 
@@ -1074,7 +1072,7 @@ component WorkBoard
   resource attention = exactPage() as shape WorkAttention
   state following = false
   derive followable = current(board) and board.available and board.all <= 200 and mode != "create" and mode != "import"
-  resource pulse = workPulse(app.id, pin, writing.lang) when following and followable as shape WorkPulse else empty()
+  resource pulse = workNews(pin, "", app.id, writing.lang) when following and followable as shape WorkNews else empty()
   action beat
     if !following
       following = true
@@ -1104,7 +1102,7 @@ component WorkBoard
       dismiss()
     arriving = ""
     clearMode()
-  resource names = workNames(pin, board.stamp) when current(board) and board.naming as shape NamesReady else empty()
+  resource names = workNews(pin, board.stamp, "", "") when current(board) and board.naming as shape WorkNews else empty()
   action showNames
     refresh board
   task fillNames when board.naming and current(names) and names.ready key=board.stamp
@@ -1821,7 +1819,7 @@ component WorkRecord
       reread()
   task followRefresh when true key=turn
     change(followTurn)
-  resource names = workNames(pin, info.stamp) when current(info) and info.naming as shape NamesReady else empty()
+  resource names = workNews(pin, info.stamp, "", "") when current(info) and info.naming as shape WorkNews else empty()
   action showNames
     refresh info
   task fillNames when info.naming and current(names) and names.ready key=info.stamp
