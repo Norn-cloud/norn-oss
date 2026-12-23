@@ -806,7 +806,7 @@ component WorkInbox
     change(hold)
   action askAgain
     refresh inboxes
-  task catchUp when current(inboxes) and behind
+  task catchUp when current(inboxes) and !pending(inboxes) and behind
     after(300, askAgain)
   action takeFirst
     moving = false
@@ -1142,7 +1142,7 @@ component WorkBoard
       refreshWork()
   action reread
     refresh board
-  task catchUp when current(board) and board.behind
+  task catchUp when current(board) and !pending(board) and board.behind
     after(board.incomplete ? 1000 : 300, reread)
   action afterImport(outcome: string)
     mode = "import"
@@ -1848,10 +1848,10 @@ component WorkRecord
   derive ready = current(info) or (held == place and info.available and info.hideAfter == 0 and !failed(info))
   derive pastReady = !failed(past) and (current(past) or (heldPast == place and past.available and past.hideAfter == 0))
   state stepped = false
-  derive fresh = !info.behind and (current(info) or !stepped)
+  derive fresh = !info.behind and (!stepped or (current(info) and !pending(info)))
   action settleStep
     stepped = false
-  task settle when stepped and current(info)
+  task settle when stepped and current(info) and !pending(info)
     after(1, settleStep)
   action hold
     held = place
@@ -1863,11 +1863,11 @@ component WorkRecord
     change(holdPast)
   action askAgain
     refresh info
-  task catchUp when current(info) and info.behind
+  task catchUp when current(info) and !pending(info) and info.behind
     after(info.incomplete ? 1000 : 300, askAgain)
   action askPast
     refresh past
-  task catchUpPast when current(past) and past.behind
+  task catchUpPast when current(past) and !pending(past) and past.behind
     after(past.incomplete ? 1000 : 300, askPast)
   derive tryable = ready and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action store
