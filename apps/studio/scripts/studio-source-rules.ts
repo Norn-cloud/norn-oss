@@ -142,7 +142,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
   const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
   const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]?.id ?? ""
-  f.select("try.action", "Action", actions, chosen)
+  f.field("try.action", "Action", chosen, actions)
   for (const field of inputsOf) {
     if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))
     else if (field.values?.length) f.select("try.value." + field.key, field.label, field.values.map(({ id, label }) => choice(id, label)), String(allowed[field.key] ?? field.values[0]!.id))

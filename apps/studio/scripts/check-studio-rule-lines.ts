@@ -8,6 +8,11 @@ import { formulaKeys, parseFormula, type Measure } from "../exact/formula.ts"
 import { nativeCli } from "./native-cli.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { applySourceRules, readSourceRules, rowTest, sameTest, type SourceObject } from "./source-rules.ts"
+import type { StudioPanel } from "../exact/studio-view.ts"
+import { form } from "./studio-form.ts"
+import { projectOf } from "./studio-ontology.ts"
+import { makeDesign } from "./studio-project.ts"
+import { sourceRuleTable } from "./studio-source-rules.ts"
 
 const basket: SourceModule = { path: "till.norn.ts", source: `import { E, Norn, T } from "@norn/authoring/v2"
 
@@ -109,11 +114,21 @@ function shapes(module: SourceModule) {
 const sampleOf = (field: Measure) => field.kind === "bool" ? "true" : field.kind === "date" ? "2026-06-01" : field.kind === "text" ? field.values?.[0]?.id ?? "x" : field.formula || !field.lo ? "7" : (Number(field.lo) + Math.min(7, Math.floor((Number(field.hi) - Number(field.lo)) / 2))).toFixed(field.scale)
 const ruleOf = (object: SourceObject, action: string, test: Omit<SourceTest, "on">, key = "new_rule"): SourceRule => ({ object: object.id, key, label: "New rule", on: [action], ...test, by: "sam", at: "2026-01-01T00:00:00.000Z" })
 
+const editor = { id: "sam", publish: true, assign: true }, context = { dir: "", project: projectOf([makeDesign("records", "Till requests", "People", "till-requests")]), people: [], editor }
+function opened(module: SourceModule, object: SourceObject) {
+  const panel: StudioPanel = { app: "object/" + object.id.replace(".", "-"), section: "rules", item: "", stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
+  sourceRuleTable(form(panel), context, { object: object.id, modules: [module], waiting: [], live: [], readPast: () => { throw Error("Opening the page reads no past records.") } })
+  const { rows, actions, locked } = panel.sheet!
+  return [rows.map(row => row.key), actions.filter(action => !action.id.includes("+")).map(action => action.id), locked]
+}
+const listed = (object: SourceObject) => [object.rows.map(row => row.key), object.actions.map(action => action.id), object.locked]
+
 let edits = 0, declined = 0, actions = 0
 function lawful(module: SourceModule) {
   const before = shapes(module)
   for (const object of readSourceRules([module])) {
     const kept = (after: SourceObject, but = "") => after.rows.filter(row => row.key !== but).map(row => [row.key, rowTest(row)])
+    assert.deepEqual(opened(module, object), listed(object), object.id + ": the page opens with every rule and action")
     for (const action of object.actions) {
       actions++
       for (const field of object.fields) for (const operator of field.kind === "text" ? ["eq", "empty"] as const : field.kind === "bool" ? ["eq"] as const : ["gt", "le"] as const) {
@@ -171,6 +186,7 @@ const silent = readSourceRules([{ ...kept, source: kept.source.replace("refusal:
 assert.deepEqual(silent.locked.find(item => item.label === "No rule can be added here yet")?.actions, ["Give discount"], "an action without checks is named too")
 const only = { ...kept, source: kept.source.replaceAll(/  decide: ctx => \(\{([^]*?)\n  \}\),/g, "  decide: elsewhere,").replace("const byCard", "let byCard") }, alone = readSourceRules([only])[0]!
 assert.deepEqual([alone.actions, alone.rows, [...new Set(alone.locked.flatMap(item => item.actions))].sort()], [[], [], ["Correct payment", "Give discount", "Open basket", "Take payment"]], "an object whose actions cannot be read still appears")
+assert.deepEqual(opened(only, alone!), listed(alone!), "and its page opens")
 assert.throws(() => applySourceRules([swapped("const byCard = ctx.input.method === \"card\"\n    const received = E.if(byCard,", "const Rule_till_new_rule = ctx.input.method === \"card\"\n    const received = E.if(Rule_till_new_rule,")], [ruleOf(object, "take_payment", { conditions: [{ field: "method", operator: "eq", value: "card" }] })]), /a different message/)
 const closed = { ...basket, source: basket.source.replace("    const byCard", "    let byCard") }, hidden = readSourceRules([closed])[0]!
 assert.deepEqual(hidden.actions.map(action => action.id), ["open_basket", "give_discount", "correct_payment"])
