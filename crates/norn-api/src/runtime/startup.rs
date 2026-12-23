@@ -156,23 +156,58 @@ mod tests {
         })
     }
 
+    fn open_at(
+        path: &std::path::Path,
+        artifacts: &[Value],
+    ) -> Test<Result<CellRuntime<norn_cell::engine::NativeEngine>, super::Refusal>> {
+        let app_artifacts = raw(artifacts)?;
+        let packs = LocalCellPacks {
+            app_artifacts: &app_artifacts,
+            ..LocalCellPacks::default()
+        };
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        Ok(CellRuntime::open_file(path, scope, 1_000, &packs))
+    }
+
+    fn entity(id: &str, object: &Value) -> Value {
+        artifact(
+            id,
+            "entity",
+            "1.0.0",
+            &json!({"entityVersion": "2.0", "objectType": object}),
+        )
+    }
+
+    fn papers(rules: &[Value]) -> Vec<Value> {
+        vec![
+            entity(
+                "demo.Paper.entity",
+                &json!({"name": "demo.Paper", "properties": [
+                    {"id": "label", "type": {"kind": "text"}},
+                ]}),
+            ),
+            entity(
+                "demo.Letter.entity",
+                &json!({"name": "demo.Letter", "extends": "demo.Paper", "properties": []}),
+            ),
+            artifact(
+                "demo.desk.policy",
+                "policy",
+                "1.0.0",
+                &json!({"accessVersion": "0.1", "policyId": "demo.desk", "rules": rules}),
+            ),
+        ]
+    }
+
     #[test]
     fn an_installed_rule_on_a_built_in_type_is_ignored_and_reported_but_never_reinstalled() -> Test
     {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("cell.db");
-        let open = |artifacts: &[Value]| -> Test<Result<CellRuntime<_>, super::Refusal>> {
-            let app_artifacts = raw(artifacts)?;
-            let packs = LocalCellPacks {
-                app_artifacts: &app_artifacts,
-                ..LocalCellPacks::default()
-            };
-            let scope = CellScope {
-                org_id: "org_demo".into(),
-                environment_id: "dev".into(),
-            };
-            Ok(CellRuntime::open_file(&path, scope, 1_000, &packs))
-        };
+        let open = |artifacts: &[Value]| open_at(&path, artifacts);
         let good = [rule("item", "demo.Item")];
         let bad = [rule("item", "demo.Item"), rule("calls", "norn.ActionCall")];
 
@@ -254,34 +289,6 @@ mod tests {
 
     #[test]
     fn a_name_nobody_declares_is_refused_when_new_and_only_reported_when_stored() -> Test {
-        let entity = |id: &str, object: &Value| {
-            artifact(
-                id,
-                "entity",
-                "1.0.0",
-                &json!({"entityVersion": "2.0", "objectType": object}),
-            )
-        };
-        let set = |rules: &[Value]| {
-            vec![
-                entity(
-                    "demo.Paper.entity",
-                    &json!({"name": "demo.Paper", "properties": [
-                        {"id": "label", "type": {"kind": "text"}},
-                    ]}),
-                ),
-                entity(
-                    "demo.Letter.entity",
-                    &json!({"name": "demo.Letter", "extends": "demo.Paper", "properties": []}),
-                ),
-                artifact(
-                    "demo.desk.policy",
-                    "policy",
-                    "1.0.0",
-                    &json!({"accessVersion": "0.1", "policyId": "demo.desk", "rules": rules}),
-                ),
-            ]
-        };
         let reader = |id: &str, resource: &str, role: &str| {
             let mut read = rule(id, resource);
             read["allOf"] = json!([{"role": {"anyOf": [role]}}]);
@@ -297,25 +304,10 @@ mod tests {
             (vec![letters.clone(), limit.clone(), call], "demo.gone"),
         ] {
             let directory = tempfile::tempdir()?;
-            let open = |file: &str, artifacts: &[Value]| -> Test<_> {
-                let app_artifacts = raw(artifacts)?;
-                let packs = LocalCellPacks {
-                    app_artifacts: &app_artifacts,
-                    ..LocalCellPacks::default()
-                };
-                let scope = CellScope {
-                    org_id: "org_demo".into(),
-                    environment_id: "dev".into(),
-                };
-                Ok(CellRuntime::open_file(
-                    &directory.path().join(file),
-                    scope,
-                    1_000,
-                    &packs,
-                ))
-            };
-            let bad = set(&bad);
-            let good = set(&[letters.clone(), limit.clone()]);
+            let open =
+                |file: &str, artifacts: &[Value]| open_at(&directory.path().join(file), artifacts);
+            let bad = papers(&bad);
+            let good = papers(&[letters.clone(), limit.clone()]);
             let refused = open("new.db", &bad)?.err().ok_or("installed")?;
             assert!(
                 refused

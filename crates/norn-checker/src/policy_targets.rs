@@ -185,7 +185,7 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
         let Some(access) = access(artifact) else {
             continue;
         };
-        let mut names = Vec::new();
+        let mut mentioned = Vec::new();
         for (index, rule) in access.rules.iter().enumerate() {
             let mut named = rule_names(index, rule);
             if declared.built_in_read(rule) {
@@ -201,9 +201,9 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
                     format!("/payload/rules/{index}/resourceType"),
                 ));
             }
-            names.push(named);
+            mentioned.push(named);
         }
-        names.extend(
+        mentioned.extend(
             access
                 .separation_of_duties
                 .iter()
@@ -214,7 +214,7 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
             source,
             actions,
             resources,
-        } in names
+        } in mentioned
         {
             for (action, pointer) in actions {
                 if !declared.action(action) {
