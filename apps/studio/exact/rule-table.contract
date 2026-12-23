@@ -349,7 +349,7 @@ component RuleEditor
         row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          if sheet.actions.length == 0 and drawn.unruled != ""
+          if drawn.unruled != ""
             text drawn.unruled font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId="rule-unruled"
           button class=StudioPress press=tryPast display=(sheet.actions.length == 0 ? "none" : "flex") disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true

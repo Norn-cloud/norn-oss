@@ -196,6 +196,15 @@ const dueOf = (source: string) => readSourceRules([{ ...basket, source }])[0]!.f
 assert.equal(dueOf(doubled)?.formula, "price + price", "a value every action works out the same way can be checked")
 assert.equal(dueOf(doubled.replace("write: { basket: { off: ctx.input.off } }", "write: { basket: { off: ctx.input.off, due: E.dec(\"0.00\") } }")), undefined, "a fixed value counts as another way of writing it")
 assert.equal(dueOf(doubled.replace("write: { basket: { off: ctx.input.off } }", "write: { basket: { off: ctx.input.off, price: E.dec(\"1.00\") } }")), undefined, "so does changing a part of it alone")
+const shut = swapped("export const permissions", `export const forgive = Norn.action(till, {
+  id: "forgive", access: "till.permissions", consumes: { basket: Basket }, input: {}, refusal: [],
+  decide: ctx => {
+    let nothing = E.dec("0.00")
+    return { refuse: [], write: { basket: { due: nothing } } }
+  },
+})
+export const permissions`).source.slice(basket.source.indexOf("export const permissions"))
+assert.equal(dueOf(doubled.replace(/export const permissions[^]*$/, () => shut)), undefined, "an action that cannot be read may change it another way")
 const helped = { ...basket, source: basket.source.replace("decide: ctx => {\n    const byCard", "decide: ctx => {\n    let byCard").replace("Norn.refuseIf(received < ctx.basket.due, NotEnough),", "short(received, ctx.basket.due),") + "function short(received, due) { return Norn.refuseIf(received < due, NotEnough) }\n" }
 assert.deepEqual(readSourceRules([helped])[0]!.locked.find(item => item.key === "not_enough")?.actions.sort(), ["Correct payment", "Take payment"], "a check made by a helper is named")
 const only = { ...kept, source: kept.source.replaceAll(/  decide: ctx => \(\{([^]*?)\n  \}\),/g, "  decide: elsewhere,").replace("const byCard", "let byCard") }, alone = readSourceRules([only])[0]!
