@@ -279,11 +279,11 @@ async function loaded<T>(work: Workspace, type: string, view: (commits: Commits,
   return view(commitsOf(work), response?.rows)
 }
 
-async function heldBy(work: Workspace, { holds }: WorkItem): Promise<HeldItems[]> {
+async function heldBy(work: Workspace, { id, holds }: WorkItem): Promise<(HeldItems & { id: string })[]> {
   if (!holds) return []
   const first = work.incomplete ? undefined : await loaded(work, holds.type, holds.view, false).catch(() => undefined)
-  if (first && (first.view.state === "unshared" || first.view.lines.length)) return [first]
-  return [await loaded(work, holds.type, holds.view, true).catch((): HeldItems => ({ view: noItems, partial: false }))]
+  if (first && (first.view.state === "unshared" || first.view.lines.length)) return [{ id, ...first }]
+  return [{ id, ...await loaded(work, holds.type, holds.view, true).catch((): HeldItems => ({ view: noItems, partial: false })) }]
 }
 
 async function itemsOf(work: Workspace, offer: Offer, id: string, fresh: boolean): Promise<ItemView[]> {

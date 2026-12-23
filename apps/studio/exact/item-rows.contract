@@ -53,6 +53,7 @@ shape ItemView
   changed: bool
 
 shape HeldItems
+  id: string
   view: ItemView
   partial: bool
 
@@ -141,7 +142,8 @@ component RecordItems
   state all = false
   derive view = held.view
   derive most = 8
-  derive lines = all ? view.lines : view.lines.slice(0, most)
+  derive short = view.lines.length > most and !all
+  derive lines = short ? view.lines.slice(0, most) : view.lines
   action expand
     all = true
   view
@@ -154,9 +156,13 @@ component RecordItems
       if view.state == "ready" and view.lines.length == 0
         text (held.partial ? t("No items to show.") : t("No items yet.")) font="type.row" color="ink.muted" testId="record-items-none"
       else
-        ItemLines(view=view, busy=false, note="", lines=lines)
-        if view.lines.length > most and !all
+        ItemLines(view=(short ? ItemView(view, total="") : view), busy=false, note="", lines=lines)
+        if short
           button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-items-all"
             text t("See all")
+          if view.total != ""
+            row gap="space.lg" align-items="baseline" justify-content="flex-end" flex-wrap="wrap" min-width=0
+              text view.totalLabel font="type.meta" color="ink.muted"
+              text view.total font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" testId="record-items-total"
         if held.partial
           text t("This list may not be complete, so there is no total.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-items-partial"

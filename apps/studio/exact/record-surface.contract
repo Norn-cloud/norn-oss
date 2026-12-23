@@ -638,7 +638,7 @@ component RecordOverview
           if !worked or layers.visual != "steps"
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
           RecordLines(lines=layers.lines, openLink=openLink)
-      for held in items key=held.view.label
+      for held in items key=held.id
         RecordItems(held=held)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
