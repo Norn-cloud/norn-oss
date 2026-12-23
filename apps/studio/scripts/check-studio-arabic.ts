@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import ts from "typescript"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { noWords } from "../exact/phrase.ts"
 import { localizeModel, projectModel } from "../exact/generated-model.ts"
@@ -58,6 +59,18 @@ none("A reason for leaving out part of a page has no Arabic.", reasons.length < 
 const notice = Object.keys(panelMessages).filter(key => /^[^.]*“\{[a-z]+\}”[^.]*\.?$/.test(key))
 none("A sentence loses its Arabic when a quoted name or message has more than one sentence.", notice.filter(key =>
   arabicText(key.replace(/“\{[a-z]+\}”/g, "“Too much. Ask first.”").replace(/\{count\}/g, "2").replace(/\{[a-z]+\}/g, "order"), noWords).startsWith(key.split(/[“{]/)[0] || "“")))
+
+const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
+const written = readdirSync(import.meta.dir).filter(file => /^(?:studio|source)-/.test(file) && !/test|studio-(?:text|told|tools)/.test(file) && file.endsWith(".ts")).flatMap(file => {
+  const texts: string[] = [], read = (node: ts.Node) => {
+    if (ts.isStringLiteralLike(node) && !ts.isBinaryExpression(node.parent) && /^[A-Z+][^<>{}=;]* /.test(node.text)) texts.push(node.text)
+    ts.forEachChild(node, read)
+  }
+  read(ts.createSourceFile(file, readFileSync(join(import.meta.dir, file), "utf8"), ts.ScriptTarget.Latest, true))
+  return texts
+})
+none("A fixed Studio text is put together by a pattern. Give it its own Arabic.", written.length < 500 ? ["Only " + written.length + " texts found"] : [...new Set(written)].filter(text =>
+  !Object.hasOwn(table, text) && /\u2068[^\u2069]*[A-Za-z\u0600-\u06ff]/.test(arabicText(text, noWords))))
 
 const stages = ["draft", "pending", "approved"]
 const kind = (name: string, fields: Record<string, unknown>, links = {}) => ({ kind: "entity", payload: { extensions: { "norn.v2/1.0.0": { object: { name: "shop." + name, properties: fields, links, unique: [["ref"]] } } } } })
