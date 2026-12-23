@@ -41,7 +41,8 @@ const graphs = (graph: GraphInput, visit: Visit): GraphInput => ({
     foot: visit(card.foot, "ours"), footValue: visit(card.footValue, "named"),
     facts: card.facts.map(fact => ({ ...fact, label: visit(fact.label, "named"), value: visit(fact.value, "named"), note: visit(fact.note, "named") })),
   })),
-  links: graph.links.map(link => ({ ...link, label: visit(link.label, "named") })),
+  links: graph.links.map(link => ({ ...link, label: visit(link.label, "named"), insertLabel: visit(link.insertLabel, "named") })),
+  forks: graph.forks.map(fork => ({ ...fork, label: visit(fork.label, "named"), insertLabel: visit(fork.insertLabel, "named") })),
 })
 
 const flows = (graph: FlowGraph, visit: Visit): FlowGraph => ({
@@ -69,6 +70,7 @@ const preview = (layout: LayoutPreview, visit: Visit): LayoutPreview => ({
   ...layout, subtitle: visit(layout.subtitle, "ours"),
   blocks: layout.blocks.map(block => ({ ...block, label: visit(block.label, "named"), detail: visit(block.detail, "ours"), text: visit(block.text, "named"), location: visit(block.location, "ours") })),
   quickAdds: layout.quickAdds.map(item => ({ ...item, label: visit(item.label, "ours") })),
+  words: layout.words.map(word => ({ ...word, value: visit(word.value, "named") })),
 })
 const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample => ({ ...sample, line: visit(sample.line, "ours"), error: visit(sample.error, "ours") }))
 
@@ -138,7 +140,8 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
 }
 
 
-const given = Object.entries(starterModel()).flatMap(([key, items]) => (key === "roles" || key === "steps") && Array.isArray(items) ? items.map(item => item.label) : [])
+const given = [starterModel(), starterModel(undefined, false)].flatMap(({ fields, roles, steps, initial }) =>
+  [...[...fields, ...roles, ...steps].map(item => item.label), ...[initial, ...steps.flatMap(step => [step.from, step.to])].map(stageLabel)])
 
 export function authored(project: Blueprint) {
   const found = new Set<string>()
