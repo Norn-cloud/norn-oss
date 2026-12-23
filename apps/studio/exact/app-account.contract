@@ -1,5 +1,5 @@
 use glyph, IconAction, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
+use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, PersonFace, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -40,6 +40,8 @@ shape Profile
   orgDirect: bool
   pin: string
   owner: string
+
+fn accountPerson(pin: string): string = pin.split("\"").slice(1, 2).join("")
 
 shape MembershipOption
   id: string
@@ -115,8 +117,7 @@ component Preferences
             image glyph("close") font-size="size.iconAction" color="ink.primary" aria-hidden=true
         column gap="space.xs"
           row gap=12 align-items="center"
-            row width=42 height=42 border-radius="radius.pill" background-color="viz.violet.soft" align-items="center" justify-content="center"
-              image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
+            PersonFace(name=(unavailable ? "" : profile.name), id=accountPerson(profile.pin), size=42)
             column flex=1 gap=4 min-width=0
               text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
               text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -203,7 +204,7 @@ component OrganizationSwitcher
   task evictRevoked when !standalone and current(directory) and !pending(directory) and !failed(directory) and directory.notice != ""
     after(1, runEvict)
   view
-    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
+    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountId=accountPerson(pin), accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
 
 fn personNote(note: string): string = match note { case "build" => t("Build apps and workflows in Studio"), case "record" => t("Enter records and submit work for review"), case "review" => t("Review requests and confirm payments"), else => note }
 
@@ -249,7 +250,7 @@ component AccountEntry
               column gap=8
                 text t("Choose a person") font="type.stat" role="heading" aria-level=1
                 text t("Change person from the organization menu to try another part of the workflow.") font="type.row" color="ink.muted"
-              EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
+              EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), person=true, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
               if failed(started)
                 text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
               if canSignOut

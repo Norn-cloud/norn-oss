@@ -165,7 +165,7 @@ component LayoutCanvas
                 button class=WorkListEntry press=selectRecord(row.id) aria-pressed=row.selected aria-label=t("Select sample {name}", name=row.title) testId=`layout-row-${row.id}` background-color=(row.selected ? "surface.well" : "surface.island")
                   if row.selected
                     view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
-                  WorkListLabel(initials=row.initials, icon="", title=row.title, amount=row.amount, amountLabel=row.amountLabel, status=row.status, tone="indigo", reference=row.id, aside="")
+                  WorkListLabel(initials=row.initials, face="", icon="", title=row.title, amount=row.amount, amountLabel=row.amountLabel, status=row.status, tone="indigo", reference=row.id, aside="")
               if preview.next != "" or preview.previous != ""
                 row align-items="center" padding="8px 0" padding-inline-start=14 padding-inline-end=10 gap=5
                   text `${preview.start + 1}–${preview.start + preview.rows.length} / ${layout.rows.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr" flex=1
@@ -187,7 +187,7 @@ component LayoutCanvas
             match selectedRow
               case some(row)
                 row align-items="center" gap=14 flex-wrap="wrap" min-width=0
-                  WorkRecordLabel(initials=row.initials, title=row.title, reference=row.id, tone="indigo", status=row.status, owner="", sample=true)
+                  WorkRecordLabel(initials=row.initials, face="", title=row.title, reference=row.id, tone="indigo", status=row.status, owner="", sample=true)
                   if preview.actions.length > 0
                     row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                       for action in preview.actions key=action.id

@@ -164,7 +164,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const initials = row.initials ?? recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
-  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+  return { id, title, initials, face:row.face ?? "", amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
 }
 
