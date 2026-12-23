@@ -4,7 +4,7 @@ type Followed = { tabs: number; person: string; session: string; key: string; or
 type Follower = {
   target: Followed
   mark: () => string
-  whole: () => boolean
+  apart: () => string[]
   known: () => boolean
   downFor: (now: number) => number
   closed: () => boolean
@@ -105,7 +105,7 @@ function follower(target: Followed, room: () => boolean): Follower {
   return {
     target,
     mark: () => mark,
-    whole: () => !long.size && !left.size && !failing.size,
+    apart: () => [...new Set([...long, ...left, ...failing])],
     known: () => known,
     downFor: now => up ? 0 : now - down,
     closed: () => closed,
@@ -134,7 +134,7 @@ function follower(target: Followed, room: () => boolean): Follower {
   }
 }
 
-export type ChangeAnswer = { status: 200; mark: string; whole: boolean; changed: boolean } | { status: 409 | 429 | 499 | 503 }
+export type ChangeAnswer = { status: 200; mark: string; whole: boolean; apart: string[]; changed: boolean } | { status: 409 | 429 | 499 | 503 }
 type Rights = { steady: () => boolean; confirm: () => Promise<boolean> }
 
 export function changeSignals() {
@@ -191,7 +191,8 @@ export function changeSignals() {
           })
           wake = () => {}
         }
-        const answer = { status: 200, mark: one.mark(), whole: one.whole(), changed: one.mark() !== since } as const
+        const apart = one.apart()
+        const answer = { status: 200, mark: one.mark(), whole: !apart.length, apart, changed: one.mark() !== since } as const
         return await confirm() ? answer : { status: 409 }
       } finally { gone.removeEventListener("abort", stop); leave() }
     },
