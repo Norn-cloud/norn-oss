@@ -1009,7 +1009,11 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 }
 
 export class UnknownEntry extends Error {
-  constructor(entry: string) { super("The applet has an entry this version doesn’t know: " + entry) }
+  readonly cosmetic: boolean
+  constructor(entry: string) {
+    super("The applet has an entry this version doesn’t know: " + entry)
+    this.cosmetic = /(^|\.)(id|icon)$/.test(entry)
+  }
 }
 
 const readApplet = (raw: unknown): AppletSpec => Schema.decodeUnknownSync(AppletSpecSchema)(raw)

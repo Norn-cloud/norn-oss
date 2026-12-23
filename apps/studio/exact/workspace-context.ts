@@ -95,7 +95,7 @@ function tone(id: string) {
 
 function subtitle(environment: string, role: string, access: string) {
   const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : ""
-  return [label, environment, role].filter(Boolean).join(" · ")
+  return [label, environment, role.toLowerCase() === "member" ? "" : role].filter(Boolean).join(" · ")
 }
 
 export function organizationProfile(data: unknown, sample = false, locale = "") {

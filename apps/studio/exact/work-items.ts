@@ -211,6 +211,7 @@ export type WorkItem = {
   apart?: string
   icon?: string
   initials?: string
+  face?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
