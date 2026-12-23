@@ -9,6 +9,7 @@ import { hostedProject } from "./hosted-project.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -251,12 +252,14 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
-  const server = Bun.serve({
+  const server = Bun.serve<LiveConnection>({
     hostname: host,
     port,
     idleTimeout: 60,
     maxRequestBodySize: 1_048_576,
-    async fetch(request) {
+    websocket: liveGateway,
+    async fetch(received, listener) {
+      const request = received.headers.get("upgrade") === null ? received : new Request(received.url, { headers: received.headers })
       const url = new URL(request.url)
       const browserOrigin = studio?.origin ?? issuer
       const requestHost = request.headers.get("host")
@@ -289,7 +292,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (path.startsWith("/api/") && !profile && !gateway && !authoring) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
-      const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
+      const live = path === "/api/host" + livePath && request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket"
+      if (live && request.headers.get("origin") !== browserOrigin) return denied()
+      const pinOf = (name: "session" | "revision") => live ? url.searchParams.get(name) : request.headers.get("x-norn-" + name)
+      const readPin = gateway && request.method === "GET" ? pinOf("session") : null
       let session: StudioSession | null = null
       if (profile || gateway || authoring) {
         try { session = await readSession(request, readPin) }
@@ -392,32 +398,65 @@ export async function runOperationsHost(options: OperationsHostOptions) {
 
       if (gateway) {
         if (!activeUser || !workspace || !session) return denied(403)
-        const revisionPin = request.headers.get("x-norn-revision")
-        const sessionPin = request.headers.get("x-norn-session")
-        const pinned = revisionPin !== null || sessionPin !== null
+        const revisionPin = pinOf("revision")
+        const sessionPin = pinOf("session")
+        const pinned = live || revisionPin !== null || sessionPin !== null
         if ((pinned && (revisionPin !== currentRevision || sessionPin !== session.pin)) ||
             (!["GET", "HEAD"].includes(request.method) && !pinned))
           return json({ status: "stale" }, 409)
-        const queryOrg = url.searchParams.getAll("orgId")
-        const queryEnv = url.searchParams.getAll("environmentId")
-        if (queryOrg.length !== 1 || queryEnv.length !== 1 ||
-            queryOrg[0] !== workspace.id || queryEnv[0] !== workspace.environmentId) return denied()
+        const scoped = (query: URLSearchParams) => {
+          const queryOrg = query.getAll("orgId")
+          const queryEnv = query.getAll("environmentId")
+          return queryOrg.length === 1 && queryEnv.length === 1 && queryOrg[0] === workspace.id && queryEnv[0] === workspace.environmentId
+        }
+        if (!scoped(url.searchParams)) return denied()
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!live && !allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
-        if (endpoint.startsWith("/v1/views/")) {
-          const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
-          if (!currentPages().some(page=>page.widgets?.some(links))) {
-            const pages=await viewPages().catch(()=>null)
-            if (!releaseCurrent()) return json({status:"stale"},409)
-            if (!pages) return denied(503)
-            if (!pages.some(page=>page.widgets.some(links))) return denied(403)
-          }
-        } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
+        const refusedRead = async (endpoint: string) => {
+          if (endpoint.startsWith("/v1/views/")) {
+            const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
+            if (!currentPages().some(page=>page.widgets?.some(links))) {
+              const pages=await viewPages().catch(()=>null)
+              if (!releaseCurrent()) return json({status:"stale"},409)
+              if (!pages) return denied(503)
+              if (!pages.some(page=>page.widgets.some(links))) return denied(403)
+            }
+          } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
+          return null
+        }
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
+        if (live) {
+          const reader = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
+          const grant: LiveGrant = {
+            origin: managed?.origin ?? cell.origin,
+            search: "?" + new URLSearchParams({ orgId: workspace.id, environmentId: workspace.environmentId }),
+            tokenSeconds: tokenLifetime,
+            token: () => signJwt(privateKey, issuer, workspace, reader, userRoles, tokenLifetime),
+            current: releaseCurrent,
+            confirmed: sameAccount,
+            permits: async (path: string) => {
+              const target = new URL(path, "http://cell")
+              return allowedNativeRoute("GET", target.pathname) && scoped(target.searchParams) && await refusedRead(target.pathname) === null
+            },
+          }
+          const connection = await connectLive(grant, request.headers.get("sec-websocket-protocol"))
+          if (!connection) return json({ status: "unavailable" }, 503)
+          const { upstream } = connection
+          const current = await stillCurrent()
+          const upgraded = current && listener.upgrade(received, {
+            headers: upstream.protocol ? { "sec-websocket-protocol": upstream.protocol } : {},
+            data: { ...grant, ...connection },
+          })
+          if (upgraded) return undefined
+          upstream.close(1000)
+          return current ? denied(400) : json({status:"stale"},409)
+        }
+        const refusal = await refusedRead(endpoint)
+        if (refusal) return refusal
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
         const latestBearer = signJwt(privateKey, issuer, workspace, actor, userRoles, tokenLifetime)

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { admitDefinition } from "../scripts/screen-admission.ts"
 import { admitPanels, renderPanels } from "../scripts/panel-admission.ts"
 import { panelFacts } from "../scripts/panel-admission.ts"
+import { readAppTemplate } from "../scripts/interface-admission.ts"
 
 const dir = new URL("../exact", import.meta.url).pathname
 
@@ -11,7 +11,7 @@ test("the native panel object admits the ordered settings groups and returns the
   expect(admission.laws.total).toBe(5)
   expect(admission.laws.byEnforcement.enforced).toBe(5)
   expect(admission.projection).toEqual(panelFacts)
-  const contract = renderPanels(readFileSync(new URL("../exact/app.contract", import.meta.url),"utf8"), admission.projection)
+  const contract = renderPanels(readAppTemplate(dir), admission.projection)
   expect(contract).not.toContain("@panel.")
   expect(contract).toContain('for mode in ["light", "dark", "system"] key=mode')
   expect(contract).toContain('for color in ["auto", "sky", "iris", "mint", "honey"] key=color')
@@ -33,7 +33,7 @@ test("the native ontology refuses missing, duplicated, reordered, and relabeled 
 })
 
 test("the contract template fails closed if a panel anchor is renamed", () => {
-  const source = readFileSync(new URL("../exact/app.contract", import.meta.url),"utf8")
+  const source = readAppTemplate(dir)
   const changed = source.replace('text t("@panel.appearance.title") font="type.strong"', 'text t("Theme") font="type.strong"')
   expect(() => renderPanels(changed,panelFacts)).toThrow("Panel template changed")
 })

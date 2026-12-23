@@ -1,0 +1,783 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    reason = "the model check stops at the first difference"
+)]
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use hegel::generators as gs;
+use norn_api::LocalActor;
+use norn_api::live::{
+    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Rules, Written,
+};
+use serde_json::{Value, json};
+
+const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
+
+#[derive(Clone)]
+struct Row {
+    id: u8,
+    edits: u64,
+    readers: BTreeSet<usize>,
+}
+
+#[derive(Clone, Default)]
+struct World {
+    seq: u64,
+    rows: Vec<Row>,
+    barred: BTreeSet<usize>,
+    named: bool,
+    model: u64,
+}
+
+struct Cell(RefCell<World>, RefCell<u64>);
+
+fn token(row: &Row) -> String {
+    format!("held-{}-{}-", row.id, row.edits)
+}
+
+impl World {
+    fn body(&self, person: usize) -> (u16, Value) {
+        if self.barred.contains(&person) {
+            return (403, json!({ "code": "authz.denied" }));
+        }
+        let rows = self
+            .rows
+            .iter()
+            .filter(|row| row.readers.contains(&person))
+            .map(|row| {
+                let mut record = json!({
+                    "version": row.edits,
+                    "values": { "held": token(row), "even": row.edits % 2 == 0 },
+                });
+                if row.edits % 3 == 0 {
+                    record["values"]["third"] = json!([row.edits, { "id": "inner" }]);
+                }
+                if self.named {
+                    record["id"] = json!(format!("r{}", row.id));
+                }
+                record
+            })
+            .collect::<Vec<_>>();
+        (200, json!({ "total": rows.len(), "records": rows }))
+    }
+
+    fn hidden_tokens(&self, person: usize) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|row| self.barred.contains(&person) || !row.readers.contains(&person))
+            .map(token)
+            .collect()
+    }
+}
+
+fn person(question: &Question) -> usize {
+    let actor = question.actor.as_ref().unwrap();
+    PEOPLE
+        .iter()
+        .position(|name| *name == actor.user_id)
+        .unwrap()
+}
+
+impl LiveCell for Cell {
+    fn now_ms(&self) -> u64 {
+        self.0.borrow().seq
+    }
+
+    fn head(&self) -> u64 {
+        self.0.borrow().seq
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(self.0.borrow().model),
+        }
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        let world = self.0.borrow();
+        let row = |kind: &str| Written {
+            kinds: [kind.to_owned()].into(),
+            key: "r0".to_owned(),
+        };
+        (seq..world.seq)
+            .map(|at| {
+                (
+                    at + 1,
+                    row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
+                )
+            })
+            .collect()
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        *self.1.borrow_mut() += 1;
+        let (status, body) = self.0.borrow().body(person(question));
+        Reply {
+            status,
+            body: body.to_string(),
+        }
+    }
+}
+
+struct Screen {
+    person: usize,
+    session: LiveSession,
+    held: Option<(String, u16, Value)>,
+    scope: Option<String>,
+    at: u64,
+    covers: u64,
+    behind: Option<u64>,
+}
+
+fn place(items: &[Value], step: &Value) -> usize {
+    items.iter().position(|item| &item["id"] == step).unwrap()
+}
+
+fn follow<'a>(root: &'a mut Value, path: &[Value]) -> &'a mut Value {
+    path.iter().fold(root, |held, step| {
+        if held.is_array() {
+            let index = place(held.as_array().unwrap(), step);
+            &mut held[index]
+        } else {
+            &mut held[step.as_str().unwrap()]
+        }
+    })
+}
+
+fn put(items: &mut Vec<Value>, after: &Value, value: Value) {
+    let index = if after.is_null() {
+        0
+    } else {
+        place(items, after) + 1
+    };
+    items.insert(index, value);
+}
+
+fn apply(document: &mut Value, op: &Value) {
+    let at = op["at"].as_array().unwrap();
+    let (last, parent) = at
+        .split_last()
+        .map_or((&Value::Null, &[][..]), |(last, parent)| (last, parent));
+    match op["op"].as_str().unwrap() {
+        "set" => *follow(document, at) = op["value"].clone(),
+        "remove" => match follow(document, parent) {
+            Value::Array(items) => {
+                items.remove(place(items, last));
+            }
+            Value::Object(members) => {
+                members.remove(last.as_str().unwrap()).unwrap();
+            }
+            other => panic!("cannot remove from {other}"),
+        },
+        "insert" => put(
+            follow(document, at).as_array_mut().unwrap(),
+            &op["after"],
+            op["value"].clone(),
+        ),
+        "move" => {
+            let items = follow(document, parent).as_array_mut().unwrap();
+            let moved = items.remove(place(items, last));
+            put(items, &op["after"], moved);
+        }
+        "splice" => {
+            let start = usize::try_from(op["start"].as_u64().unwrap()).unwrap();
+            let removed = usize::try_from(op["remove"].as_u64().unwrap()).unwrap();
+            let items = follow(document, at).as_array_mut().unwrap();
+            items.splice(
+                start..start + removed,
+                op["insert"].as_array().unwrap().clone(),
+            );
+        }
+        other => panic!("unknown change {other}"),
+    }
+}
+
+impl Screen {
+    fn open(person: usize) -> Self {
+        Self {
+            person,
+            session: LiveSession::new(
+                Some(CHANGES_PROTOCOL),
+                Some(LocalActor::new(PEOPLE[person], vec![])),
+            ),
+            held: None,
+            scope: None,
+            at: 0,
+            covers: 0,
+            behind: None,
+        }
+    }
+
+    fn subscribe(&mut self, cell: &Cell, reads: &LiveReads, resume: bool) {
+        let mut message =
+            json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+        if resume && let Some((digest, _, _)) = &self.held {
+            message["since"] = json!(digest);
+        }
+        let out = self.session.receive(reads, cell, &message.to_string());
+        self.settle(cell, out);
+    }
+
+    fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+        self.take(cell, out);
+        let world = cell.0.borrow();
+        let (_, status, document) = self.held.as_ref().unwrap();
+        assert_eq!((*status, document.clone()), world.body(self.person));
+        self.covers = world.seq;
+    }
+
+    fn take(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+        for outgoing in out {
+            let Outgoing::Message(text) = outgoing else {
+                panic!("unexpected {outgoing:?}")
+            };
+            for hidden in cell.0.borrow().hidden_tokens(self.person) {
+                assert!(!text.contains(&hidden), "{text} shows {hidden}");
+            }
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["type"] == "access" {
+                let scope = message["scope"].as_str().unwrap().to_owned();
+                if self
+                    .scope
+                    .replace(scope.clone())
+                    .is_some_and(|held| held != scope)
+                {
+                    self.held = None;
+                }
+                continue;
+            }
+            if message["type"] == "caughtUp" {
+                continue;
+            }
+            if message["type"] == "behind" {
+                let since = message["since"].as_u64().unwrap();
+                assert_eq!(*self.behind.get_or_insert(since), since);
+                continue;
+            }
+            if message["type"] == "current" {
+                assert_eq!(self.behind, None, "a waiting page was called current");
+            } else {
+                self.behind = None;
+            }
+            self.at = message["at"].as_u64().unwrap();
+            let digest = || message["digest"].as_str().unwrap().to_owned();
+            match message["type"].as_str().unwrap() {
+                "snapshot" => {
+                    let status = u16::try_from(message["status"].as_u64().unwrap()).unwrap();
+                    self.held = Some((digest(), status, message["body"].clone()));
+                }
+                "change" => {
+                    let (held, _, document) = self.held.as_mut().unwrap();
+                    assert_eq!(message["from"], json!(held));
+                    for op in message["ops"].as_array().unwrap() {
+                        apply(document, op);
+                    }
+                    *held = digest();
+                }
+                "current" => {}
+                other => panic!("unknown message {other}"),
+            }
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(400))]
+fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::TestCase) {
+    let first = World {
+        named: tc.draw(gs::booleans()),
+        ..World::default()
+    };
+    let mut worlds = vec![first.clone()];
+    let mut wrote = [0_u64; PEOPLE.len()];
+    let cell = Cell(RefCell::new(first), RefCell::default());
+    let reads = LiveReads::default();
+    let mut screens: BTreeMap<usize, Screen> = BTreeMap::new();
+    let steps = tc.draw(crate::ints(1_usize, 24));
+    let mut created = 0_u8;
+    for _ in 0..steps {
+        let action = tc.draw(crate::ints(0_u8, 11));
+        let slot = tc.draw(crate::ints(0_usize, 3));
+        let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+        let pick = tc.draw(crate::ints(0_usize, 15));
+        let mut world = cell.0.borrow_mut();
+        let chosen = (!world.rows.is_empty()).then(|| pick % world.rows.len());
+        let committed = match (action, chosen) {
+            (0 | 1, _) => {
+                let at = chosen.unwrap_or(0);
+                let readers = (0..PEOPLE.len())
+                    .filter(|person| (pick >> person) & 1 == 0)
+                    .collect();
+                world.rows.insert(
+                    at,
+                    Row {
+                        id: created,
+                        edits: 1,
+                        readers,
+                    },
+                );
+                created += 1;
+                true
+            }
+            (2, Some(row)) => {
+                world.rows[row].edits += 1;
+                true
+            }
+            (3, Some(row)) => {
+                if !world.rows[row].readers.remove(&who) {
+                    world.rows[row].readers.insert(who);
+                }
+                true
+            }
+            (4, Some(row)) => {
+                world.rows.remove(row);
+                true
+            }
+            (5, Some(row)) => {
+                world.rows.rotate_left(row);
+                true
+            }
+            (6, _) => {
+                if !world.barred.remove(&who) {
+                    world.barred.insert(who);
+                }
+                true
+            }
+            (10, _) => {
+                world.model += 1;
+                true
+            }
+            _ => false,
+        };
+        world.seq += u64::from(committed);
+        drop(world);
+        if committed {
+            let writer = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+            let world = cell.0.borrow().clone();
+            wrote[writer] = world.seq;
+            worlds.push(world);
+            reads.committed(&cell, Some(PEOPLE[writer]));
+        }
+        match action {
+            7 => {
+                let mut screen = Screen::open(who);
+                screen.subscribe(&cell, &reads, false);
+                screens.insert(slot, screen);
+            }
+            8 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let mut again = Screen::open(screen.person);
+                    again.held = screen.held.take();
+                    again.scope = screen.scope.take();
+                    again.subscribe(&cell, &reads, true);
+                    *screen = again;
+                }
+            }
+            9 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    screen.person = who;
+                    let actor = Some(LocalActor::new(PEOPLE[who], vec![]));
+                    let out = screen.session.renew(&reads, &cell, actor);
+                    screen.settle(&cell, out);
+                }
+            }
+            11 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let ask = r#"{"type":"catchUp","id":"mine"}"#;
+                    let own = wrote[screen.person];
+                    let before = *cell.1.borrow();
+                    let same_rules = worlds[usize::try_from(screen.covers).unwrap()].model
+                        == cell.0.borrow().model;
+                    let out = screen.session.receive(&reads, &cell, ask);
+                    if same_rules && own <= screen.covers {
+                        assert_eq!(*cell.1.borrow(), before, "a hidden commit was read");
+                    }
+                    let Some(Outgoing::Message(last)) = out.last() else {
+                        panic!("no answer to {ask}")
+                    };
+                    assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
+                    screen.take(&cell, out);
+                    let (_, status, document) = screen.held.as_ref().unwrap();
+                    let held = (*status, document.clone());
+                    let since = usize::try_from(own).unwrap();
+                    assert!(
+                        worlds[since..]
+                            .iter()
+                            .any(|world| world.body(screen.person) == held),
+                        "the answer misses the person's own change"
+                    );
+                }
+            }
+            _ => {}
+        }
+        for (slot, screen) in &mut screens {
+            if (pick >> slot) & 1 == 0 {
+                let out = screen.session.refresh_likely(&reads, &cell);
+                screen.take(&cell, out);
+            } else if pick.is_multiple_of(5) {
+                let mut out = Vec::new();
+                while screen.session.overdue(&reads) {
+                    out.extend(screen.session.refresh_oldest(&reads, &cell));
+                }
+                screen.settle(&cell, out);
+            }
+        }
+    }
+    for screen in screens.values_mut() {
+        let out = screen.session.pulse(&reads, &cell);
+        screen.settle(&cell, out);
+        assert_eq!(screen.at, cell.0.borrow().seq);
+    }
+}
+
+struct Busy {
+    cell: Cell,
+    moves: RefCell<u32>,
+    late: RefCell<Option<u64>>,
+    waited: RefCell<u64>,
+}
+
+impl LiveCell for Busy {
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms() + *self.waited.borrow()
+    }
+
+    fn head(&self) -> u64 {
+        self.late.borrow().unwrap_or_else(|| self.cell.head())
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let mut moves = self.moves.borrow_mut();
+        let Some(left) = moves.checked_sub(1) else {
+            return self.cell.ask(question);
+        };
+        *moves = left;
+        self.cell.0.borrow_mut().seq += 1;
+        Reply {
+            status: 409,
+            body: json!({ "code": "object.snapshot_moved" }).to_string(),
+        }
+    }
+}
+
+impl Busy {
+    fn show(&self, screen: &mut Screen, out: Vec<Outgoing>) {
+        for outgoing in out {
+            let before = screen.held.take().map(|(digest, status, document)| {
+                screen.held = Some((digest, status, document.clone()));
+                document
+            });
+            let current = matches!(&outgoing, Outgoing::Message(text) if text.contains(r#""type":"current""#));
+            let aside = matches!(&outgoing, Outgoing::Message(text)
+                if text.contains(r#""type":"access""#) || text.contains(r#""type":"behind""#));
+            let waited = screen.behind.is_some();
+            screen.take(&self.cell, vec![outgoing]);
+            if aside {
+                continue;
+            }
+            let (_, status, document) = screen.held.as_ref().unwrap();
+            assert_eq!(*status, 200, "an unfinished read was sent");
+            if before.as_ref() == Some(document) {
+                assert!(current || waited, "a message without a change");
+            } else {
+                assert!(!current, "a change without a message");
+            }
+            assert_eq!(
+                (*status, document.clone()),
+                self.cell.0.borrow().body(screen.person)
+            );
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(300))]
+fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(tc.draw(crate::ints(0_u32, 20))),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    for person in 0..2 {
+        busy.cell.0.borrow_mut().rows.push(Row {
+            id: u8::try_from(person).unwrap(),
+            edits: 1,
+            readers: [person].into(),
+        });
+    }
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let first = screen.session.receive(&reads, &busy, ask);
+    busy.show(&mut screen, first);
+    for _ in 0..tc.draw(crate::ints(0_usize, 12)) {
+        let row = tc.draw(crate::ints(0_usize, 1));
+        let mut world = busy.cell.0.borrow_mut();
+        world.rows[row].edits += 1;
+        world.seq += 1;
+        drop(world);
+        reads.committed(&busy, Some(PEOPLE[1]));
+        *busy.moves.borrow_mut() = tc.draw(crate::ints(0_u32, 20));
+        let out = match tc.draw(crate::ints(0_u8, 2)) {
+            0 => screen.session.refresh_likely(&reads, &busy),
+            1 => screen.session.refresh_oldest(&reads, &busy),
+            _ => screen.session.pulse(&reads, &busy),
+        };
+        busy.show(&mut screen, out);
+    }
+    *busy.moves.borrow_mut() = 0;
+    let out = screen.session.pulse(&reads, &busy);
+    assert!(
+        matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"current""#)),
+        "{out:?}"
+    );
+    busy.show(&mut screen, out);
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    busy.cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    screen.subscribe(&busy.cell, &reads, false);
+    for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
+        let before = busy.cell.head();
+        for _ in 0..tc.draw(crate::ints(1_u8, 4)) {
+            let mut world = busy.cell.0.borrow_mut();
+            world.rows[0].edits += 1;
+            world.seq += 1;
+        }
+        let mut told = vec![busy.cell.head()];
+        for _ in 0..tc.draw(crate::ints(0_usize, 3)) {
+            told.push(tc.draw(crate::ints(before, busy.cell.head())));
+        }
+        if tc.draw(gs::booleans()) {
+            told.reverse();
+        }
+        for head in told {
+            *busy.late.borrow_mut() = Some(head);
+            reads.committed(&busy, Some(PEOPLE[0]));
+        }
+        *busy.late.borrow_mut() = None;
+        let ask = r#"{"type":"catchUp","id":"mine"}"#;
+        let out = screen.session.receive(&reads, &busy, ask);
+        assert!(
+            matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"caughtUp""#)),
+            "{out:?}"
+        );
+        screen.settle(&busy.cell, out);
+    }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
+    tc: hegel::TestCase,
+) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    busy.cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    screen.subscribe(&busy.cell, &reads, false);
+    let held = screen.held.as_ref().unwrap().0.clone();
+    {
+        let mut world = busy.cell.0.borrow_mut();
+        world.rows[0].edits += 1;
+        world.seq += 1;
+    }
+    reads.committed(&busy, Some(PEOPLE[1]));
+    *busy.moves.borrow_mut() = tc.draw(crate::ints(0_u32, 20));
+    screen.session = Screen::open(0).session;
+    let ask = json!({
+        "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50", "since": held
+    });
+    let out = screen.session.receive(&reads, &busy, &ask.to_string());
+    busy.show(&mut screen, out);
+    *busy.moves.borrow_mut() = 0;
+    let out = screen.session.pulse(&reads, &busy);
+    screen.settle(&busy.cell, out);
+}
+
+#[hegel::test(crate::hegel_cases(300))]
+fn a_waiting_page_hears_so_at_every_pulse_and_again_when_it_is_current(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    busy.cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    screen.subscribe(&busy.cell, &reads, false);
+    let mut missed_at = None;
+    for _ in 0..tc.draw(crate::ints(1_usize, 16)) {
+        let shown = tc.draw(gs::booleans());
+        let mut world = busy.cell.0.borrow_mut();
+        world.rows[0].edits += u64::from(shown);
+        world.seq += 1;
+        drop(world);
+        reads.committed(&busy, Some(PEOPLE[1]));
+        *busy.waited.borrow_mut() += tc.draw(crate::ints(0_u64, 700));
+        *busy.moves.borrow_mut() = [0, 100][tc.draw(crate::ints(0_usize, 1))];
+        let turn = tc.draw(crate::ints(0_u8, 2));
+        let before = screen.behind;
+        let started = busy.now_ms();
+        let out = match turn {
+            0 => screen.session.refresh_likely(&reads, &busy),
+            1 => screen.session.refresh_behind(&reads, &busy),
+            _ => screen.session.pulse(&reads, &busy),
+        };
+        let spoke = !out.is_empty();
+        busy.show(&mut screen, out);
+        if screen.session.behind() {
+            let since = *missed_at.get_or_insert(started);
+            let long = busy.now_ms() - since >= 1_100;
+            assert!(
+                !long || screen.behind.is_some(),
+                "a long wait stayed silent"
+            );
+        } else {
+            missed_at = None;
+            assert_eq!(
+                screen.behind, None,
+                "a current page still counts as waiting"
+            );
+        }
+        assert!(before.is_none() || screen.behind.is_none() || before == screen.behind);
+        if turn == 2 {
+            assert!(spoke, "a pulse stayed silent");
+            assert_eq!(screen.session.behind(), screen.behind.is_some());
+        }
+    }
+    *busy.moves.borrow_mut() = 0;
+    let out = screen.session.refresh_behind(&reads, &busy);
+    busy.show(&mut screen, out);
+    assert!(!screen.session.behind() && screen.behind.is_none());
+}
+
+#[hegel::test(crate::hegel_cases(60))]
+fn a_waiting_page_reads_less_the_longer_it_waits(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(u32::MAX),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    let reads = LiveReads::default();
+    let mut screens = (0..tc.draw(crate::ints(1_usize, 4)))
+        .map(|_| Screen::open(0))
+        .collect::<Vec<_>>();
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    for screen in &mut screens {
+        let first = screen.session.receive(&reads, &busy, ask);
+        busy.show(screen, first);
+    }
+    let commits = tc.draw(crate::ints(1_u32, 200));
+    let before = *busy.moves.borrow();
+    for _ in 0..commits {
+        reads.committed(&busy, Some(PEOPLE[1]));
+        for screen in &mut screens {
+            let out = screen.session.refresh_likely(&reads, &busy);
+            busy.show(screen, out);
+        }
+    }
+    let asked = before - *busy.moves.borrow();
+    assert!(
+        asked <= 9 * (commits / 8 + 4),
+        "{asked} reads for {commits}"
+    );
+}
+
+struct Refuses {
+    cell: Cell,
+    code: &'static str,
+    moves: bool,
+}
+
+impl LiveCell for Refuses {
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.cell.head()
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
+    }
+
+    fn ask(&self, _: &Question) -> Reply {
+        self.cell.0.borrow_mut().seq += u64::from(self.moves);
+        Reply {
+            status: 409,
+            body: json!({ "code": self.code }).to_string(),
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(60))]
+fn only_a_read_that_moved_is_held_back(tc: hegel::TestCase) {
+    const CODES: [&str; 3] = [
+        "object.snapshot_moved",
+        "definitions.version_conflict",
+        "object.snapshot_moved_elsewhere",
+    ];
+    let refuses = Refuses {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        code: CODES[tc.draw(crate::ints(0_usize, 2))],
+        moves: tc.draw(gs::booleans()),
+    };
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let out = screen.session.receive(&reads, &refuses, ask);
+    screen.take(&refuses.cell, out);
+    let held_back = refuses.moves && refuses.code == CODES[0];
+    assert_eq!(screen.session.behind(), held_back);
+    assert_eq!(
+        screen.held.map(|(_, status, _)| status),
+        (!held_back).then_some(409)
+    );
+}

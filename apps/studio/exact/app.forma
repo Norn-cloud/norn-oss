@@ -3,15 +3,15 @@ forma polar
 theme
   space.gold = light-dark(#faf5eb, #231e18)
   space.credit = light-dark(#ecf6f3, #11201f)
-  space.operations = light-dark(#eef3fb, #141c2a)
-  space.studio = light-dark(#f3f0fb, #1d1928)
+  space.operations = light-dark(#f5f6f8, #0e1013)
+  space.studio = light-dark(#f6f6f8, #0f1013)
   space.operations.selected = light-dark(#dce8fc, #253c5c)
   space.studio.selected = light-dark(#e9e2fa, #392859)
-  space.caption = light-dark(#515c70, #b8c0d0)  pair=space.credit,space.gold,space.operations,space.studio
+  space.caption = light-dark(#515c70, #b8c0d0)  pair=space.credit,space.gold,space.operations,space.studio,space.operations.selected,space.studio.selected
   rail.focus = light-dark(#526bd1, #a5b4fc)
-  rail.wash = light-dark(rgb(39 36 62 / 0.045), rgb(231 226 255 / 0.065))
-  rail.current = light-dark(rgb(255 255 255 / 0.94), rgb(241 239 255 / 0.12))
-  rail.rule = light-dark(rgb(40 37 60 / 0.11), rgb(231 226 255 / 0.13))
+  rail.wash = light-dark(rgb(17 24 39 / 0.04), rgb(255 255 255 / 0.055))
+  rail.current = light-dark(#ffffff, rgb(255 255 255 / 0.09))
+  rail.rule = light-dark(rgb(17 24 39 / 0.08), rgb(255 255 255 / 0.09))
   cover.blue = light-dark(#a6c8ff, #243e85)
   cover.sky = light-dark(#c5eaff, #174368)
   cover.mint = light-dark(#95e5c4, #115340)
@@ -19,71 +19,75 @@ theme
   cover.peach = light-dark(#ffcfaa, #813e34)
   cover.pink = light-dark(#fda9c9, #78294e)
   cover.glow = light-dark(rgb(255 255 255 / 0.21), rgb(255 255 255 / 0.07))
-  surface.ground = light-dark(#f6f7f9, #101113)
-  surface.subtle = light-dark(#fafbfc, #191a1d)
+  surface.ground = light-dark(#f7f7f8, #0e0f11)
+  surface.subtle = light-dark(#fafafb, #18191c)
   surface.island = light-dark(#ffffff, #151618)
-  surface.well = light-dark(#f5f6f8, #202226)
-  surface.raised = light-dark(#ffffff, #303339)
+  surface.well = light-dark(#f4f4f6, #1d1e22)
+  surface.raised = light-dark(#ffffff, #26282d)
   surface.selection = light-dark(#eef3ff, #222e49)
-  line.hairline = light-dark(#eaecef, #2b2d32)
-  line.border = light-dark(#e1e4e9, #34363c)
-  line.input = light-dark(#c6cbd3, #565b66)
-  line.well = light-dark(#e9ebef, #30333a)
-  shade.edge = light-dark(rgb(18 24 38 / 0.055), rgb(0 0 0 / 0.12))
-  shade.ambient = light-dark(rgb(18 24 38 / 0.08), rgb(0 0 0 / 0.20))
-  shadow.island: box-shadow = 0 1px 2px shade.edge
-  shadow.control: box-shadow = none
-  shadow.action: box-shadow = none
+  line.hairline = light-dark(#ebecef, #232529)
+  line.border = light-dark(#e1e4e9, #2b2d32)
+  line.input = light-dark(#d3d7de, #41454d)
+  line.well = light-dark(#e9eaee, #292b30)
+  shade.edge = light-dark(rgb(17 24 39 / 0.05), rgb(0 0 0 / 0.26))
+  shade.ambient = light-dark(rgb(17 24 39 / 0.08), rgb(0 0 0 / 0.36))
+  shade.rim = light-dark(rgb(17 24 39 / 0.08), rgb(255 255 255 / 0.09))
+  shade.gloss = light-dark(rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.60))
+  shadow.island: box-shadow = 0 1px 2px shade.edge, 0 2px 8px -4px shade.ambient
+  shadow.control: box-shadow = 0 0 0 1px shade.rim, 0 1px 2px shade.edge
+  shadow.action: box-shadow = inset 0 1px 0 shade.gloss, 0 1px 2px shade.ambient
   shadow.frame: box-shadow = inset 0 0 0 1px line.border
-  shadow.panel: box-shadow = 0 1px 3px shade.edge
-  shadow.overlay: box-shadow = 0 1px 3px shade.edge, 0 5px 16px -6px shade.ambient
-  fill.hover = light-dark(rgb(23 30 48 / 0.045), rgb(255 255 255 / 0.065))
+  shadow.panel: box-shadow = 0 1px 2px shade.edge, 0 3px 10px -5px shade.ambient
+  shadow.overlay: box-shadow = 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
+  fill.hover = light-dark(rgb(17 24 39 / 0.045), rgb(255 255 255 / 0.06))
   action.fill = light-dark(#181818, #f3f4f6)
   action.text = light-dark(#ffffff, #18191c)  pair=action.fill
   action.inactive = light-dark(#eceef1, #2b2e34)
-  ink.primary = light-dark(#1a1c20, #f0f1f3)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection
-  ink.muted = light-dark(#5d6470, #a7afbc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,action.inactive
-  ink.faint = light-dark(#686e7a, #a2aab8)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection
-  ink.emerald = light-dark(#046b50, #6ee7b7)  pair=surface.island,surface.well
-  ink.indigo = light-dark(#4338ca, #a5b4fc)  pair=surface.island,surface.well
-  ink.sky = light-dark(#075d94, #7dd3fc)  pair=surface.island,surface.well
-  ink.violet = light-dark(#7e22ce, #d8b4fe)  pair=surface.island,surface.well
-  ink.gold = light-dark(#984800, #fcd34d)  pair=surface.island,surface.well
-  ink.amber = light-dark(#aa390b, #fdba74)  pair=surface.island,surface.well
-  ink.rose = light-dark(#b01942, #fda4af)  pair=surface.island,surface.well
+  ink.primary = light-dark(#1a1c20, #f0f1f3)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,action.inactive,space.gold,space.credit,space.operations,space.studio,space.operations.selected,space.studio.selected,viz.emerald.soft,viz.gold.soft,viz.amber.soft,viz.indigo.soft,viz.rose.soft,viz.sky.soft,viz.violet.soft,viz.neutral.soft
+  ink.muted = light-dark(#5d6470, #a7afbc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,action.inactive,space.gold,space.credit,space.operations,space.studio,space.operations.selected,space.studio.selected,viz.emerald.soft,viz.gold.soft,viz.amber.soft,viz.indigo.soft,viz.rose.soft,viz.sky.soft,viz.violet.soft,viz.neutral.soft
+  ink.faint = light-dark(#5f6571, #a2aab8)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,action.inactive,space.gold,space.credit,space.operations,space.studio,space.operations.selected,space.studio.selected,viz.emerald.soft,viz.gold.soft,viz.amber.soft,viz.indigo.soft,viz.rose.soft,viz.sky.soft,viz.violet.soft,viz.neutral.soft
+  ink.emerald = light-dark(#046b50, #6ee7b7)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.emerald.soft
+  ink.indigo = light-dark(#4338ca, #a5b4fc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.indigo.soft
+  ink.sky = light-dark(#075d94, #7dd3fc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.sky.soft
+  ink.violet = light-dark(#7e22ce, #d8b4fe)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.violet.soft
+  ink.gold = light-dark(#984800, #fcd34d)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.gold.soft
+  ink.amber = light-dark(#aa390b, #fdba74)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.amber.soft
+  ink.rose = light-dark(#b01942, #fda4af)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,viz.rose.soft
   AccentColor = light-dark(#181818, #f4f4f4)
-  viz.gold = light-dark(#d97706, #f59e0b)
-  viz.indigo = light-dark(#3a6df0, #5b8cff)
-  viz.remainder = light-dark(#cddafb, #434f89)
+  viz.gold = light-dark(#c96d05, #f59e0b)
+  viz.indigo = light-dark(#3a6df0, #a2bdff)
+  viz.remainder = light-dark(#718bd0, #55619c)
   viz.emerald = light-dark(#059669, #34d399)
   viz.amber = light-dark(#ea580c, #fb923c)
   viz.rose = light-dark(#e11d48, #fb7185)
   viz.sky = light-dark(#0284c7, #38bdf8)
   viz.violet = light-dark(#9333ea, #c084fc)
-  viz.neutral = light-dark(#a3a3a3, #5c5c5c)
+  viz.neutral = light-dark(#848484, #8a8a8a)
   viz.track = light-dark(rgb(23 23 23 / 0.06), rgb(237 237 237 / 0.07))
-  viz.emerald.soft = light-dark(rgb(5 150 105 / 0.10), rgb(52 211 153 / 0.14))
-  viz.gold.soft = light-dark(rgb(217 119 6 / 0.10), rgb(245 158 11 / 0.14))
-  viz.amber.soft = light-dark(rgb(234 88 12 / 0.10), rgb(251 146 60 / 0.14))
-  viz.indigo.soft = light-dark(rgb(79 70 229 / 0.09), rgb(129 140 248 / 0.14))
-  viz.rose.soft = light-dark(rgb(225 29 72 / 0.09), rgb(251 113 133 / 0.14))
-  viz.sky.soft = light-dark(rgb(2 132 199 / 0.09), rgb(56 189 248 / 0.14))
-  viz.violet.soft = light-dark(rgb(147 51 234 / 0.09), rgb(192 132 252 / 0.14))
-  viz.neutral.soft = light-dark(rgb(23 23 23 / 0.06), rgb(237 237 237 / 0.08))
-  dot.quiet = light-dark(#8a8a8a, #7a7a7a)
+  viz.emerald.soft = light-dark(#e6f4f0, #19302a)
+  viz.gold.soft = light-dark(#fbf1e6, #342916)
+  viz.amber.soft = light-dark(#fdeee7, #35271d)
+  viz.indigo.soft = light-dark(#efeefd, #242737)
+  viz.rose.soft = light-dark(#fcebef, #352327)
+  viz.sky.soft = light-dark(#e8f4fa, #1a2d37)
+  viz.violet.soft = light-dark(#f5edfd, #2d2538)
+  viz.neutral.soft = light-dark(#f1f1f1, #262729)
+  dot.quiet = light-dark(#848484, #8a8a8a)
   bar.redacted = light-dark(rgb(23 23 23 / 0.07), rgb(237 237 237 / 0.07))
-  family.sans = Geist, system-ui, sans-serif
+  family.sans = Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   family.mono = "Geist Mono", ui-monospace, monospace
-  type.hero = 500 1.375rem/1.15 Manrope, system-ui, sans-serif
-  type.stat = 500 1.0625rem/1.2 Manrope, system-ui, sans-serif
-  type.section = 500 0.8125rem/1.35 Geist, system-ui, sans-serif
-  type.unit = 400 0.75rem/1.45 Geist, system-ui, sans-serif
-  type.strong = 500 0.75rem/1.45 Geist, system-ui, sans-serif
-  type.row = 400 0.75rem/1.45 Geist, system-ui, sans-serif
-  type.meta = 400 0.6875rem/1.4 Geist, system-ui, sans-serif
-  type.tag = 500 0.6875rem/1.4 "Geist Mono", ui-monospace, monospace
-  type.mono = 400 0.6875rem/1.4 "Geist Mono", ui-monospace, monospace
-  radius.island: length = 11px
+  type.hero = 500 1.375rem/1.15 Manrope, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.figure = 400 1.375rem/1.15 Manrope, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.stat = 500 1.0625rem/1.2 Manrope, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.value = 400 1.0625rem/1.2 Manrope, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.section = 500 0.875rem/1.35 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.unit = 400 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.strong = 500 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.row = 400 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.meta = 400 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
+  type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
+  radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
   radius.segmentTrack: length = 14px
@@ -91,52 +95,76 @@ theme
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
-  segment.active = light-dark(#ffffff, #37343e)
+  rail.slim: length = 48px
+  rail.wide: length = 224px
+  segment.active = light-dark(#ffffff, #2d2f35)
   radius.row: length = 7px
   radius.search: length = 8px
   radius.card: length = 10px
   radius.pill: length = 999px
+  expression.spacing: length = 6px
+  expression.toolbar: length = 8px
+  expression.menu: length = 224px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")
   icon.adjust = icon(svg "lucide-sliders-horizontal.svg")
-  icon.back = icon(svg "lucide-chevron-left.svg")
+  icon.alert = icon(svg "lucide-triangle-alert.svg")
+  icon.arrowLeft = icon(svg "lucide-arrow-left.svg")
+  icon.arrowRight = icon(svg "lucide-arrow-right.svg")
   icon.book = icon(svg "lucide-book-open.svg")
   icon.bookmark = icon(svg "lucide-bookmark.svg")
   icon.calendar = icon(svg "lucide-calendar-days.svg")
   icon.chart = icon(svg "lucide-chart-no-axes-column.svg")
   icon.checkmark = icon(svg "lucide-check.svg")
-  icon.chevron = icon(svg "lucide-chevron-right.svg")
+  icon.chevronLeft = icon(svg "lucide-chevron-left.svg")
+  icon.chevronRight = icon(svg "lucide-chevron-right.svg")
+  icon.chevronsLeft = icon(svg "lucide-chevrons-left.svg")
+  icon.chevronsRight = icon(svg "lucide-chevrons-right.svg")
+  icon.circle = icon(svg "lucide-circle.svg")
   icon.close = icon(svg "lucide-x.svg")
   icon.collapse = icon(svg "lucide-minimize-2.svg")
+  icon.collections = icon(svg "lucide-hand-coins.svg")
   icon.compose = icon(svg "lucide-square-pen.svg")
+  icon.connections = icon(svg "lucide-plug.svg")
+  icon.dashboards = icon(svg "lucide-layout-dashboard.svg")
   icon.document = icon(svg "lucide-file-text.svg")
   icon.down = icon(svg "lucide-arrow-down.svg")
+  icon.dropdown = icon(svg "lucide-chevron-down.svg")
   icon.expand = icon(svg "lucide-maximize-2.svg")
   icon.external = icon(svg "lucide-arrow-up-right.svg")
+  icon.filter = icon(svg "lucide-funnel.svg")
+  icon.flows = icon(svg "lucide-workflow.svg")
   icon.globe = icon(svg "lucide-globe.svg")
   icon.help = icon(svg "lucide-life-buoy.svg")
+  icon.history = icon(svg "lucide-history.svg")
   icon.image = icon(svg "lucide-image.svg")
   icon.inbox = icon(svg "lucide-inbox.svg")
-  icon.last = icon(svg "lucide-chevrons-right.svg")
+  icon.lake = icon(svg "lucide-database.svg")
   icon.layers = icon(svg "lucide-layers.svg")
   icon.link = icon(svg "lucide-link-2.svg")
   icon.list = icon(svg "lucide-list.svg")
   icon.lock = icon(svg "lucide-lock-keyhole.svg")
   icon.logout = icon(svg "lucide-log-out.svg")
   icon.mail = icon(svg "lucide-mail.svg")
+  icon.mapper = icon(svg "lucide-arrow-right-left.svg")
+  icon.minus = icon(svg "lucide-minus.svg")
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
-  icon.next = icon(svg "lucide-arrow-right.svg")
+  icon.ontology = icon(svg "lucide-network.svg")
   icon.package = icon(svg "lucide-package.svg")
+  icon.panelLeft = icon(svg "lucide-panel-left.svg")
+  icon.panelRight = icon(svg "lucide-panel-right.svg")
   icon.people = icon(svg "lucide-users.svg")
   icon.person = icon(svg "lucide-user-round.svg")
   icon.plus = icon(svg "lucide-plus.svg")
+  icon.purchasing = icon(svg "lucide-shopping-cart.svg")
   icon.refresh = icon(svg "lucide-refresh-cw.svg")
+  icon.requests = icon(svg "lucide-clipboard-list.svg")
   icon.review = icon(svg "lucide-list-checks.svg")
   icon.search = icon(svg "lucide-search.svg")
   icon.send = icon(svg "lucide-arrow-up.svg")
   icon.settings = icon(svg "lucide-settings.svg")
-  icon.sidebar = icon(svg "lucide-panel-left.svg")
   icon.sun = icon(svg "lucide-sun.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
+  icon.up = icon.send

@@ -22,10 +22,16 @@ fn deleted_row_reads_refuse_link_mutations() {
     cell_host::deleted_row_link_refusal_regression();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "definition_limit.rs"]
+mod definition_limit;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
 #[cfg(feature = "native")]
 mod extraction_review;
+#[cfg(feature = "native")]
+#[path = "fork_reopen.rs"]
+mod fork_reopen;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]

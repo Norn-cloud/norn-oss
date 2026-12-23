@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub mod access;
+pub mod access_scope;
 pub mod action;
 pub mod aggregate_input;
 pub mod calendar;

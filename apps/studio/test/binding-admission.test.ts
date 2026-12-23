@@ -2,14 +2,14 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { admitDefinition } from "../scripts/screen-admission.ts"
 import { assertHostBinding } from "../exact/bindings.ts"
-import { admitBindings, hostBindings } from "../scripts/binding-admission.ts"
+import { admitBindings, hostOperations } from "../scripts/binding-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
 
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
-  expect(result.projection).toEqual(hostBindings)
-  expect(result.projection.length).toBe(50)
+  expect(result.projection).toEqual(hostOperations)
+  expect(result.projection.length).toBe(55)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -17,7 +17,7 @@ test("all Exact host bindings receive native Norn admission and round trip", () 
 
 test("native admission denies publishing local dashboard write bindings to the web", () => {
   for (const name of ["previewPage","compose","keepPage"]) {
-    const operations = hostBindings.map(op => op.name === name ? {...op,surfaces:["preview","web"]} : op)
+    const operations = hostOperations.map(op => op.name === name ? {...op,surfaces:["preview","web"]} : op)
     expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
       .toThrow("Native admission refused")
   }
@@ -25,7 +25,7 @@ test("native admission denies publishing local dashboard write bindings to the w
 
 test("native view admission refuses unsigned reads or a save described as a read", () => {
   for (const name of ["reportEvidence","saveReport"]) {
-    const operations = hostBindings.map(op => op.name !== name ? op : name === "saveReport"
+    const operations = hostOperations.map(op => op.name !== name ? op : name === "saveReport"
       ? {...op,effect:"read"} : {...op,surfaces:["preview"]})
     expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
       .toThrow("Native admission refused")
@@ -111,6 +111,7 @@ test("mode-specific overloads and fixed host calls preserve declared arities", (
     expect(() => assertHostBinding(projection,"orderBook",invalid,false,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"orderBook",[],false,"web")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"profile",[],true,"web").arity).toBe(0)
+  expect(assertHostBinding(projection,"profile",[""],false,"web").id).toBe("profile.1")
   expect(() => assertHostBinding(projection,"automationCatalog",["pin"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"objects",["Order","pin","after"],false,"native")).toThrow("Norn denied")
 })

@@ -737,6 +737,27 @@ mod test_support {
         tc.draw(gs::integers::<usize>().min_value(lo).max_value(hi))
     }
 
+    pub(crate) fn authorized_visit() -> Fallible<String> {
+        let source = include_str!("../tests/fixtures/v2/count_recording.ts");
+        let mut out = source.to_owned();
+        for (from, to) in [
+            (
+                "  pins: { site: Site },\n  produces: { visit: Visit },",
+                "  pins: { site: Site, auth: Authorization },\n  authority: \"auth\",\n  produces: { visit: Visit },",
+            ),
+            (
+                "refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.visit_ref)) === 0, invalid)]",
+                "refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.visit_ref)) === 0, invalid), Norn.refuseIf(ctx.auth.status !== \"active\", invalid), Norn.refuseIf(ctx.auth.principal !== ctx.actor.id, invalid)]",
+            ),
+        ] {
+            if out.matches(from).count() != 1 {
+                return Err(from.into());
+            }
+            out = out.replace(from, to);
+        }
+        Ok(out)
+    }
+
     pub(crate) fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }

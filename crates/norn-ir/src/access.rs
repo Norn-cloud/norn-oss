@@ -9,6 +9,8 @@ pub const SLICE_READ_ACTION: &str = "norn.read.slice";
 pub const DISCLOSE_REFUSAL_DETAIL_ACTION: &str = "norn.disclose_refusal_detail";
 pub const REFUSAL_DETAIL_RESOURCE: &str = "norn.RefusalDetail";
 pub const REVEAL_ACTION: &str = "norn.reveal";
+pub const AUDIT_ACTION: &str = "norn.audit";
+pub const AUDIT_RESOURCE: &str = "norn.Activity";
 pub const DECLASSIFY_ACTION: &str = "norn.declassify";
 pub const MARKING_RESOURCE_TYPE: &str = "norn.Marking";
 

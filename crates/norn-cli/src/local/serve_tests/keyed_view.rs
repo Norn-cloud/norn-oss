@@ -11,13 +11,22 @@ const ARCHIVE: &str = include_str!("../../../tests/fixtures/v2/keyed_view.ts");
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn signed(issuer: &TestHostIssuer, role: &str) -> Test<String> {
+fn signed(issuer: &TestHostIssuer, role: &str, attributes: &Value) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
-    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!("member");
+    let (host_role, domain_roles) = match role {
+        "viewer" | "member" | "admin" | "owner" => (role, json!([])),
+        _ => ("member", json!([role])),
+    };
+    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!(host_role);
     *claims
         .pointer_mut("/norn/domainRoles")
-        .ok_or("no domain roles")? = json!([role]);
+        .ok_or("no domain roles")? = domain_roles;
     *claims.get_mut("sub").ok_or("no subject")? = json!(role);
+    claims
+        .pointer_mut("/norn")
+        .and_then(Value::as_object_mut)
+        .ok_or("no claims")?
+        .insert("attributes".to_owned(), attributes.clone());
     Ok(format!("Bearer {}", issuer.sign_jwt(&claims)))
 }
 
@@ -42,6 +51,27 @@ fn run_with(
     source: &str,
     check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test,
 ) -> Test {
+    serve(source, &json!({}), |call| {
+        for index in 0..=2 {
+            call(
+                "clerk",
+                "/v2/actions/archive.insert",
+                Q_DEV,
+                &insert(index),
+                200,
+            )?;
+        }
+        check(&|role, path, body, status| call(role, path, Q_DEV, body, status))?;
+        call("clerk", LOOKUP, "orgId=other&environmentId=dev", KEY, 403)?;
+        Ok(())
+    })
+}
+
+fn serve(
+    source: &str,
+    attributes: &Value,
+    check: impl FnOnce(&dyn Fn(&str, &str, &str, &str, u16) -> Test<Value>) -> Test,
+) -> Test {
     let issuer = TestHostIssuer::from_seed([8_u8; 32], "lookup");
     let jwks = spawn_jwks_server(issuer.jwks_json())?;
     let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
@@ -65,27 +95,87 @@ fn run_with(
         None,
     )
     .map_err(boot_err)?;
-    let call = |role: &str, path: &str, body: &str, status: u16| -> Test<Value> {
-        let auth = signed(&issuer, role)?;
+    let call = |role: &str, path: &str, query: &str, body: &str, status: u16| -> Test<Value> {
+        let auth = signed(&issuer, role, attributes)?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
-        let request = make_request(verb, path, Q_DEV, &[("authorization", &auth)], body);
+        let request = make_request(verb, path, query, &[("authorization", &auth)], body);
         let response = dispatch_serve(&cell, &state, &request);
         assert_eq!(response.status, status, "{role} {path}: {}", response.body);
         Ok(serde_json::from_str(&response.body)?)
     };
-    for index in 0..=2 {
-        call("clerk", "/v2/actions/archive.insert", &insert(index), 200)?;
-    }
-    check(&call)?;
-    let bearer = signed(&issuer, "clerk")?;
-    let wrong_scope = make_request(
-        "POST",
-        LOOKUP,
-        "orgId=other&environmentId=dev",
-        &[("authorization", &bearer)],
-        KEY,
+    check(&call)
+}
+
+#[test]
+fn capability_and_snapshot_routes_enforce_the_mandate() -> Test {
+    let source = format!(
+        "{}{}",
+        include_str!("../../../tests/fixtures/decision_basis.ts.txt"),
+        r#"
+export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: ctx => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: ctx.actor.id, action_id: "ops.finish", grant_state: "active", valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
+export const regrade = Norn.action(d, { id: "regrade", pins: { mandate: Mandate }, input: { state: Mandate.properties.grant_state }, decide: ctx => ({ write: { mandate: { grant_state: ctx.input.state } } }) })
+"#
     );
-    assert_eq!(dispatch_serve(&cell, &state, &wrong_scope).status, 403);
+    let mut held = json!({
+        "mandate_org": "org_demo", "mandate_env": "dev", "mandate_type": "ops.Mandate",
+        "mandate_id": "held", "mandate_version": "1", "mandate_action": "ops.finish",
+        "company_id": "north", "branch_id": "east",
+    });
+    serve(&source, &held, |call| {
+        let run = |action: &str, body: &Value, status| {
+            let path = format!("/v2/actions/ops.{action}");
+            call("staff", &path, Q_DEV, &body.to_string(), status)
+        };
+        run(
+            "create",
+            &json!({"ids": {"entry": "e1"}, "input": {"company": "north", "branch": "east"}, "idempotencyKey": "e1"}),
+            200,
+        )?;
+        for (mandate, decision, status) in [("held", "allow", 200), ("other", "deny", 403)] {
+            run(
+                "issue",
+                &json!({"ids": {"mandate": mandate}, "input": {}, "idempotencyKey": mandate}),
+                200,
+            )?;
+            let finish = json!({"ids": {"entry": "e1", "mandate": mandate}, "input": {}, "idempotencyKey": "finish"});
+            let token = run("finish/capability", &finish, 200)?;
+            assert_eq!(
+                token.pointer("/claims/decision"),
+                Some(&json!(decision)),
+                "{mandate}"
+            );
+            run("finish/snapshot", &finish, status)?;
+        }
+        Ok(())
+    })?;
+    held["mandate_version"] = json!("2");
+    for (state, decision, status) in [("active", "allow", 200), ("revoked", "deny", 403)] {
+        serve(&source, &held, |call| {
+            let run = |action: &str, input: &Value, status| {
+                let path = format!("/v2/actions/ops.{action}");
+                let body = json!({
+                    "ids": match action {
+                        "create" => json!({"entry": "e1"}),
+                        "issue" | "regrade" => json!({"mandate": "held"}),
+                        _ => json!({"entry": "e1", "mandate": "held"}),
+                    },
+                    "input": input, "idempotencyKey": action
+                });
+                call("staff", &path, Q_DEV, &body.to_string(), status)
+            };
+            run(
+                "create",
+                &json!({"company": "north", "branch": "east"}),
+                200,
+            )?;
+            run("issue", &json!({}), 200)?;
+            run("regrade", &json!({"state": state}), 200)?;
+            let token = run("finish/capability", &json!({}), 200)?;
+            assert_eq!(token.pointer("/claims/decision"), Some(&json!(decision)));
+            run("finish/snapshot", &json!({}), status)?;
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -272,6 +362,185 @@ fn signed_snapshots_consider_the_object_marking_even_without_property_marks() ->
         assert_eq!(withheld.get("rows"), Some(&json!([])));
         assert_eq!(withheld.pointer("/principal/clearance"), Some(&json!([])));
         call("guest", path, input, 403)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn built_in_records_are_refused_on_every_public_read() -> Test {
+    run(|call| {
+        let recorded = "archive.insert%2Finsert-1";
+        for role in ["viewer", "member", "clerk", "auditor", "admin", "owner"] {
+            for kind in [
+                "ActionCall",
+                "OwnedRows",
+                "FunctionCommand",
+                "ObservedTombstone",
+                "ObservedSource",
+                "NamingSeriesCounter",
+                "PendingLinks",
+                "NeverDeclared",
+            ] {
+                let list = format!("/v1/objects/norn.{kind}");
+                let mut answers = Vec::new();
+                for path in [
+                    list.clone(),
+                    format!("{list}/{recorded}"),
+                    format!("{list}/absent"),
+                    format!("{list}/{recorded}/lineage"),
+                    format!("{list}/absent/lineage"),
+                ] {
+                    let denied = call(role, &path, "", 403)?;
+                    assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
+                    answers.push(denied);
+                }
+                assert!(answers.windows(2).all(|pair| pair.first() == pair.last()));
+            }
+            let definitions = call(role, "/v1/definitions", "", 200)?;
+            let counts = definitions
+                .get("objectCounts")
+                .and_then(Value::as_object)
+                .ok_or("no counts")?;
+            assert!(counts.keys().all(|name| !name.starts_with("norn.")));
+        }
+        call("clerk", "/v2/actions/archive.insert", &insert(1), 200)?;
+        let found = call("clerk", LOOKUP, KEY, 200)?;
+        assert_eq!(found.pointer("/rows/0/reference"), Some(&json!("R2")));
+        Ok(())
+    })
+}
+
+#[test]
+fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
+    run(|call| {
+        let page = call("clerk", "/v1/activity", "", 200)?;
+        let entries = page
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or("no entries")?;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries
+                .first()
+                .and_then(|entry| entry.pointer("/change/actions/0/actor")),
+            Some(&json!("user:clerk"))
+        );
+        assert_eq!(
+            entries
+                .first()
+                .and_then(|entry| entry.pointer("/change/actions/0/actionId")),
+            Some(&json!("archive.insert"))
+        );
+        assert!(entries.iter().all(|entry| {
+            entry.get("objectType") == Some(&json!("archive.Record"))
+                && entry.get("partial") == Some(&json!(false))
+        }));
+        for role in ["assistant", "guest", "viewer", "admin", "owner"] {
+            let other = call(role, "/v1/activity", "", 200)?;
+            assert!(!other.to_string().contains("secret-"), "{role}");
+            assert!(!other.to_string().contains("archive.insert"), "{role}");
+        }
+        Ok(())
+    })?;
+    serve(ARCHIVE, &json!({}), |call| {
+        for query in [
+            "objectType=norn.ActionCall",
+            "objectType=norn.ActionCall&id=archive.insert%2Finsert-1",
+            "objectType=norn.NeverDeclared",
+        ] {
+            let query = format!("{Q_DEV}&{query}");
+            for role in ["clerk", "admin", "owner"] {
+                call(role, "/v1/activity", &query, "", 403)?;
+            }
+        }
+        for query in [
+            "limit=0",
+            "limit=101",
+            "id=entry-1",
+            "from=now",
+            "unknown=1",
+            "cursor=x",
+        ] {
+            call(
+                "clerk",
+                "/v1/activity",
+                &format!("{Q_DEV}&{query}"),
+                "",
+                400,
+            )?;
+        }
+        call(
+            "clerk",
+            "/v1/activity",
+            "orgId=other&environmentId=dev",
+            "",
+            403,
+        )?;
+        Ok(())
+    })
+}
+
+#[test]
+fn a_shelf_does_not_name_the_seller_of_a_sale_the_reader_cannot_open() -> Test {
+    let source = include_str!("../../../tests/fixtures/v2/shelf_sales.ts");
+    serve(source, &json!({"stores": ["harbour"]}), |call| {
+        let act = |role: &str, action: &str, ids: Value, input: Value| {
+            let body = json!({"ids": ids, "input": input, "idempotencyKey": ids.to_string()});
+            let path = format!("/v2/actions/store.{action}");
+            call(role, &path, Q_DEV, &body.to_string(), 200)
+        };
+        for place in ["harbour", "hill"] {
+            act(
+                "sam",
+                "stock",
+                json!({"shelf": place}),
+                json!({"place": place}),
+            )?;
+            act(
+                "kim",
+                "sell",
+                json!({"shelf": place, "sale": format!("sale-{place}")}),
+                json!({}),
+            )?;
+        }
+        call("sam", "/v1/objects/store.Sale/sale-harbour", Q_DEV, "", 200)?;
+        let hidden = call("sam", "/v1/objects/store.Sale/sale-hill", Q_DEV, "", 404)?;
+        let absent = call("sam", "/v1/objects/store.Sale/sale-none", Q_DEV, "", 404)?;
+        assert_eq!(hidden.get("code"), absent.get("code"));
+
+        let shelf = |place: &str, by: &str| {
+            let query = format!("{Q_DEV}&objectType=store.Shelf&id={place}{by}");
+            call("sam", "/v1/activity", &query, "", 200)
+        };
+        let named = json!([{"actionId": "store.sell", "actor": "user:kim"}]);
+        let seen = shelf("harbour", "")?;
+        assert_eq!(seen.pointer("/entries/0/change/actions"), Some(&named));
+        let unseen = shelf("hill", "")?;
+        let change = unseen.pointer("/entries/0/change").ok_or("no change")?;
+        assert_eq!(change.get("attribution"), Some(&json!("unclear")));
+        assert_eq!(change.get("actions"), Some(&json!([])));
+        assert_eq!(
+            change.get("fields"),
+            Some(&json!([{"property": "units", "masked": false, "before": 10, "after": 9}]))
+        );
+        for by in ["&actor=user:kim", "&actionId=store.sell"] {
+            assert_eq!(shelf("hill", by)?, json!({"entries": []}));
+        }
+        let whole = call("sam", "/v1/activity", Q_DEV, "", 200)?;
+        let sales = whole.to_string().matches("user:kim").count();
+        assert_eq!(sales, 2, "the open sale and its shelf: {whole}");
+        let lineage = call(
+            "sam",
+            "/v1/objects/store.Shelf/hill/lineage",
+            Q_DEV,
+            "",
+            200,
+        )?;
+        for text in [unseen.to_string(), lineage.to_string()] {
+            for private in ["kim", "store.sell", "sale-hill"] {
+                assert!(!text.contains(private), "{private}: {text}");
+            }
+        }
         Ok(())
     })
 }
