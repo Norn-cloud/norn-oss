@@ -452,7 +452,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
   if (name === "artifacts") return loadShelf(workSend,adapters,...args as [string,unknown,string])
-  if (name === "changeArtifact") return changeArtifact(workSend,adapters,...args as [string,unknown])
+  if (name === "changeArtifact") return changeArtifact(workSend,adapters,...args as [string,unknown,string])
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])

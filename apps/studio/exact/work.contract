@@ -888,6 +888,7 @@ component ArtifactSave
     spaces: Choice[]
     done: action
     cancel: action
+  resource writing = exactPage() as shape Writing
   state title = draft.title
   state picked = ""
   derive form = picked != "" ? picked : match first(kinds) { case some(k) => k, case none => "" }
@@ -910,7 +911,7 @@ component ArtifactSave
     space = id
   action keep
     if usable and !pending(changed)
-      send changed = changeArtifact(pin, ArtifactAsk(artifactAsk(form, draft), title=title.trim(), space=space))
+      send changed = changeArtifact(pin, ArtifactAsk(artifactAsk(form, draft), title=title.trim(), space=space), writing.lang)
   action entered(k: string, e: KeyboardEvent)
     if k == "Enter" and !e.isComposing
       keep()
@@ -1135,6 +1136,7 @@ component WorkArtifacts
     comeBack: action
     explain: action
     recordsOpened: number
+  resource writing = exactPage() as shape Writing
   mutation changed as shape ArtifactResult then settle
   state asked = noNews()
   state said = noNews()
@@ -1145,7 +1147,7 @@ component WorkArtifacts
     if !pending(changed)
       problem = ""
       asked = ArtifactNews(op=(ask.op == "pin" and !ask.pinned ? "unpin" : ask.op == "dashboard" ? "save" : ask.op), title=ask.title, place=spaceName(spaces, ask.space), id=ask.id, version=ask.version)
-      send changed = changeArtifact(pin, ask)
+      send changed = changeArtifact(pin, ask, writing.lang)
   action settle
     match changed
       case some(result)

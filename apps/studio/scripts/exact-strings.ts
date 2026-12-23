@@ -2588,7 +2588,7 @@ export const messages = {
   "This changed in the meantime. Check it and try again.": "تغيّر هذا العنصر في هذه الأثناء. راجعه ثم حاول مرة أخرى.",
   "This is no longer available.": "لم يعد هذا العنصر متاحًا.",
   "This workspace can’t hold more saved items. Delete some first.": "لا تتسع مساحة العمل لمزيد من المحفوظات. احذف بعضها أولًا.",
-  "This name or search can’t be saved. Shorten it and try again.": "لا يمكن حفظ هذا الاسم أو البحث. اختصره ثم حاول مجددًا.",
+  "This couldn’t be saved. Check the name and try again.": "تعذّر الحفظ. تحقّق من الاسم ثم حاول مجددًا.",
   "You can’t save something you can’t open.": "لا يمكنك حفظ ما لا يمكنك فتحه.",
   "Couldn’t save this. Check your connection, then try again.": "تعذّر الحفظ. تحقق من الاتصال ثم حاول مرة أخرى.",
   "“{name}” deleted": "حُذف «{name}»",

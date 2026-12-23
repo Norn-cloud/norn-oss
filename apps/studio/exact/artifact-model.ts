@@ -10,6 +10,8 @@ const Name = plain(80).check(Schema.isPattern(/\S/))
 const Title = Schema.Union([Name, Schema.Struct({ en: Name, ar: Name })])
 export type ArtifactTitle = typeof Title.Type
 export const titleIn = (title: ArtifactTitle, locale: string) => typeof title === "string" ? title : title[locale === "ar" ? "ar" : "en"]
+export const trimmed = (title: ArtifactTitle): ArtifactTitle => typeof title === "string" ? title.trim() : { en: title.en.trim(), ar: title.ar.trim() }
+export const renamed = (held: ArtifactTitle | null, title: string, locale: "en" | "ar"): ArtifactTitle => held && typeof held !== "string" ? { ...held, [locale]: title.trim() } : title.trim()
 export const layouts = ["list-detail", "table", "board"] as const
 const source = { page: Page, filter: plain(120), term: plain(200) }
 const List = Schema.Struct({ kind: Schema.Literal("view"), ...source, layout: Schema.Literals(layouts), sort: plain(120), down: Schema.Boolean })
@@ -21,7 +23,7 @@ export type ArtifactContent = typeof ContentSchema.Type
 export type ArtifactTile = typeof Tile.Type
 export const CommandSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("save"), space: Space, title: Title, content: ContentSchema }),
-  Schema.Struct({ op: Schema.Literal("rename"), id: Id, version: Version, title: Title }),
+  Schema.Struct({ op: Schema.Literal("rename"), id: Id, version: Version, locale: Schema.Literals(["en", "ar"]), title: Name }),
   Schema.Struct({ op: Schema.Literal("move"), id: Id, version: Version, space: Space }),
   Schema.Struct({ op: Schema.Literal("pin"), id: Id, version: Version, pinned: Schema.Boolean }),
   Schema.Struct({ op: Schema.Literal("delete"), id: Id, version: Version }),

@@ -192,7 +192,7 @@ function assignedStep(row: WorkItem, work: Workspace) {
   return step(hidden?.subject || hidden?.label)
 }
 
-const needsYou = (row: WorkItem, work: Workspace) => row.attention && (work.incomplete || !!assignedStep(row,work).next)
+export const needsYou = (row: WorkItem, work: Workspace) => row.attention && (work.incomplete || !!assignedStep(row,work).next)
 
 function headline(row: WorkItem, work: Workspace, detail = false, metric?: string) {
   const { id, title, amount, status, tone, owner, attention } = row
