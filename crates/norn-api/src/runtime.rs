@@ -147,7 +147,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
-    marked_parts: Vec<String>,
+    marked_parts: Option<Vec<String>>,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
@@ -431,7 +431,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
-            marked_parts: Vec::new(),
+            marked_parts: None,
             guests: std::sync::Mutex::default(),
         })
     }

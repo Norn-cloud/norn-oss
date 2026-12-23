@@ -295,7 +295,8 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
             "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"
         ));
     }
-    for refusal in cell.access_refusals(resolver.static_token.is_some()) {
+    let refusals = cell.access_refusals(resolver.static_token.is_some());
+    for refusal in refusals.into_iter().chain(cell.marked_parts()) {
         log(&format!("warning: {refusal}"));
     }
     let listener = match TcpListener::bind(addr) {

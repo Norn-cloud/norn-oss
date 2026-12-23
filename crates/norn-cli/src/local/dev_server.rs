@@ -460,7 +460,8 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         args.env,
         auth.token()
     );
-    for refusal in cell.access_refusals(true) {
+    let refusals = cell.access_refusals(true);
+    for refusal in refusals.into_iter().chain(cell.marked_parts()) {
         let _written = writeln!(stderr, "warning: {refusal}");
     }
     drop(stderr);

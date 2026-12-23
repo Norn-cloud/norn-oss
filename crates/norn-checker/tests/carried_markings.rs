@@ -9,9 +9,13 @@ use std::collections::BTreeSet;
 
 use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
 use norn_checker::v2_ext::EXTENSION_KEY;
-use norn_checker::v2_ext::codes::DEFINITION_UNREADABLE;
-use norn_ir::ArtifactEnvelope;
+use norn_checker::v2_ext::codes::{CORE_ADMIT, DEFINITION_UNREADABLE, IFC_FLOW};
+use norn_checker::{
+    Diagnostic, DiagnosticSeverity, EntityArtifactSetContext, ReceiptSources, Span,
+    check_artifact_set_with_receipt,
+};
 use norn_ir::marking_wire::{EntityMarkings, UNREADABLE_MARKING};
+use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use norn_testkit::hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
 
@@ -40,6 +44,7 @@ struct Field {
 
 #[derive(Debug, Clone)]
 struct Form {
+    names: usize,
     parents: BTreeSet<usize>,
     whole: BTreeSet<usize>,
     fields: Vec<Field>,
@@ -78,10 +83,10 @@ fn shape(uses: Option<usize>, record: bool) -> Value {
     }
 }
 
-fn object_form(index: usize, form: &Form) -> Value {
+fn object_form(form: &Form) -> Value {
     let parents: Vec<String> = form.parents.iter().copied().map(name).collect();
     let mut object = json!({
-        "name": name(index), "implements": parents, "markings": markings(&form.whole),
+        "name": name(form.names), "implements": parents, "markings": markings(&form.whole),
         "properties": {}
     });
     for field in &form.fields {
@@ -131,7 +136,7 @@ fn payloads(graph: &[Declared], shared: &[Shared]) -> Vec<Value> {
             }})
         });
         if let (Some(form), Some(payload)) = (&declared.form, payloads.last_mut()) {
-            payload["extensions"] = json!({(EXTENSION_KEY): {"object": object_form(index, form)}});
+            payload["extensions"] = json!({(EXTENSION_KEY): {"object": object_form(form)}});
         }
         for (field, marking) in &declared.added {
             payloads.push(json!({"objectTypeExtension": {
@@ -181,16 +186,29 @@ fn placed(
     whole.chain(fields).collect()
 }
 
-fn own(declared: &Declared) -> Found {
-    let form = declared.form.iter();
-    let form = form.flat_map(|form| placed(&form.whole, &form.fields, |field| &field.resolved));
-    let added = declared
-        .added
+fn describing(graph: &[Declared], index: usize) -> impl Iterator<Item = &Declared> {
+    graph
         .iter()
-        .map(|(field, marking)| (Some(*field), *marking));
-    placed(&declared.whole, &declared.fields, |field| &field.resolved)
-        .into_iter()
-        .chain(form)
+        .enumerate()
+        .filter(move |(own, declared)| {
+            *own == index || declared.form.iter().any(|form| form.names == index)
+        })
+        .map(|(_, declared)| declared)
+}
+
+fn own(graph: &[Declared], index: usize) -> Found {
+    let added = graph[index].added.iter();
+    let added = added.map(|(field, marking)| (Some(*field), *marking));
+    describing(graph, index)
+        .flat_map(|declared| {
+            let form = declared.form.iter();
+            let form =
+                form.flat_map(|form| placed(&form.whole, &form.fields, |field| &field.resolved));
+            placed(&declared.whole, &declared.fields, |field| &field.resolved)
+                .into_iter()
+                .chain(form)
+                .collect::<Found>()
+        })
         .chain(added)
         .collect()
 }
@@ -200,10 +218,10 @@ fn reached(graph: &[Declared], start: usize) -> BTreeSet<usize> {
     for _ in graph {
         let next: Vec<usize> = reached
             .iter()
-            .flat_map(|index| {
-                let form = graph[*index].form.iter().flat_map(|form| &form.parents);
-                let declared = graph[*index].parents.iter().chain(&graph[*index].base);
-                declared.chain(form)
+            .flat_map(|index| describing(graph, *index))
+            .flat_map(|declared| {
+                let form = declared.form.iter().flat_map(|form| &form.parents);
+                declared.parents.iter().chain(&declared.base).chain(form)
             })
             .copied()
             .collect();
@@ -212,15 +230,19 @@ fn reached(graph: &[Declared], start: usize) -> BTreeSet<usize> {
     reached
 }
 
-fn stated_in_each_form(declared: &Declared) -> Found {
-    let stated = placed(&declared.whole, &declared.fields, |field| &field.stated);
-    match &declared.form {
-        None => stated,
-        Some(form) => {
-            let form = placed(&form.whole, &form.fields, |field| &field.stated);
-            stated.intersection(&form).copied().collect()
-        }
+fn stated_in_each_form(graph: &[Declared], index: usize) -> Found {
+    let stated: Found = describing(graph, index)
+        .flat_map(|declared| placed(&declared.whole, &declared.fields, |field| &field.stated))
+        .collect();
+    let forms: Vec<Found> = describing(graph, index)
+        .filter_map(|declared| declared.form.as_ref())
+        .map(|form| placed(&form.whole, &form.fields, |field| &field.stated))
+        .collect();
+    if forms.is_empty() {
+        return stated;
     }
+    let formed: Found = forms.into_iter().flatten().collect();
+    stated.intersection(&formed).copied().collect()
 }
 
 fn drawn(tc: &TestCase) -> (Vec<Declared>, Vec<Shared>) {
@@ -273,6 +295,11 @@ fn drawn(tc: &TestCase) -> (Vec<Declared>, Vec<Shared>) {
                 .then(|| tc.draw(ints(INTERFACES, index - 1)));
             let own: Vec<Field> = fields();
             let form = (index >= INTERFACES && tc.draw(gs::booleans())).then(|| Form {
+                names: if tc.draw(ints(0_u8, 3)) == 0 {
+                    tc.draw(ints(INTERFACES, INTERFACES + TYPES - 1))
+                } else {
+                    index
+                },
                 parents: (0..lower).filter(|_| tc.draw(gs::booleans())).collect(),
                 whole: chosen(5),
                 fields: if tc.draw(gs::booleans()) {
@@ -308,10 +335,10 @@ fn every_marking_reached_is_carried(tc: &TestCase) {
         let carried = found(&contracts.carried_by(&name(index)));
         let reached: Found = reached(&graph, index)
             .into_iter()
-            .flat_map(|source| own(&graph[source]))
+            .flat_map(|source| own(&graph, source))
             .collect();
         assert_eq!(carried, reached);
-        let stated = stated_in_each_form(&graph[index]);
+        let stated = stated_in_each_form(&graph, index);
         assert!(stated.is_subset(&carried), "{stated:?} {carried:?}");
         let named: Found = contracts
             .stated_elsewhere(&name(index))
@@ -374,6 +401,7 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         json!([name(0), 7]),
     ];
     let member = tc.draw(gs::sampled_from(vec![
+        "object",
         "name",
         "implements",
         "markings",
@@ -385,6 +413,10 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         "named" => {
             form["properties"]["amount"]["named"] = value.clone();
             value.is_string()
+        }
+        "object" => {
+            form = value.clone();
+            false
         }
         "name" => {
             if let Some(fields) = form.as_object_mut() {
@@ -424,7 +456,10 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
             .iter()
             .any(|marking| marking.as_str() == UNREADABLE_MARKING)
     };
-    assert_eq!(hidden(&carried.whole), member == "markings");
+    assert_eq!(
+        hidden(&carried.whole),
+        member == "markings" || (member == "object" && !value.is_object())
+    );
     if member == "implements" && value != json!(7) {
         assert!(plain.carried_by(&name(0)).whole.is_subset(&carried.whole));
     }
@@ -456,4 +491,60 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
 #[test]
 fn an_unreadable_form_never_shows_more_and_only_its_own_change_is_refused() {
     hegel(200, |tc| an_unreadable_form_hides_and_is_named(&tc));
+}
+
+fn only_the_same_finding_is_excused_and_only_once(tc: &TestCase) {
+    let mut checked = check_artifact_set_with_receipt(
+        &ReceiptSources::new(&[], &[]).expect("no sources"),
+        &EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base: &[],
+            tenant: None,
+        },
+        &ResourceLimitProfile::norn_limits_v1(),
+    )
+    .expect("an empty set is checked");
+    let drawn = |most: usize| -> Vec<(usize, usize, usize, usize)> {
+        (0..tc.draw(ints(0_usize, most)))
+            .map(|_| {
+                let part = |last: usize| tc.draw(ints(0_usize, last));
+                (part(1), part(1), part(1), part(1))
+            })
+            .collect()
+    };
+    let codes = [IFC_FLOW, CORE_ADMIT];
+    let finding = |&(code, artifact, place, text): &(usize, usize, usize, usize)| {
+        let place = Span::pointer(format!("/writes/{place}"));
+        let mut finding = Diagnostic::error_at(codes[code], format!("finding {text}"), place);
+        finding.artifact_id = Some(format!("sample.D{artifact}.action"));
+        finding
+    };
+    let (installed, found) = (drawn(6), drawn(6));
+    checked.diagnostics = found.iter().map(finding).collect();
+    let known: Vec<Diagnostic> = installed.iter().map(finding).collect();
+    let checked = checked
+        .over_installed(&known, |id| id == "sample.D0.action")
+        .expect("a readable set");
+    for (index, (found, told)) in found.iter().zip(&checked.diagnostics).enumerate() {
+        let earlier = checked.diagnostics[..index]
+            .iter()
+            .filter(|earlier| earlier.message == told.message && earlier.span == told.span)
+            .filter(|earlier| earlier.code == told.code && earlier.artifact_id == told.artifact_id)
+            .count();
+        let known = installed.iter().filter(|known| *known == found).count();
+        let excused = found.0 == 0 && found.1 == 0 && earlier < known;
+        assert_eq!(told.severity == DiagnosticSeverity::Warning, excused);
+    }
+    let refused = checked
+        .diagnostics
+        .iter()
+        .any(|finding| finding.severity == DiagnosticSeverity::Error);
+    assert_eq!(checked.receipt.admitted, !refused);
+}
+
+#[test]
+fn a_change_is_excused_only_from_what_was_already_installed() {
+    hegel(300, |tc| {
+        only_the_same_finding_is_excused_and_only_once(&tc)
+    });
 }

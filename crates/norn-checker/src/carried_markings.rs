@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use norn_ir::marking_wire::{EntityMarkings, NamedWire, SharedWire};
 use norn_ir::{
@@ -191,12 +191,12 @@ impl MarkingContracts {
             }
         }
         for name in names {
-            self.declared.insert(name, contract.clone());
+            self.declare(name, contract.clone());
         }
         if let Some(interface) = &payload.interface {
             let mut own = direct(&StatedIn::ObjectType, None, &interface.markings);
             own.extend(shared.named(&StatedIn::ObjectType, &interface.properties));
-            self.declared.insert(
+            self.declare(
                 interface.name.clone(),
                 Contract {
                     interface: true,
@@ -209,6 +209,21 @@ impl MarkingContracts {
         if let Some(extension) = &payload.object_type_extension {
             let own = shared.named(&StatedIn::Extension, &extension.properties);
             self.add(&extension.target, own);
+        }
+    }
+
+    fn declare(&mut self, name: String, contract: Contract) {
+        match self.declared.entry(name) {
+            Entry::Vacant(place) => {
+                place.insert(contract);
+            }
+            Entry::Occupied(mut held) => {
+                let held = held.get_mut();
+                held.interface &= contract.interface;
+                held.forms.extend(contract.forms);
+                held.parents.extend(contract.parents);
+                held.own.extend(contract.own);
+            }
         }
     }
 
@@ -225,7 +240,7 @@ impl MarkingContracts {
         let interfaces = def.implements.iter().map(|name| name.as_str().to_owned());
         let mut own = direct(&StatedIn::ObjectType, None, &def.markings);
         own.extend(defined(&def.properties, shared));
-        self.declared.insert(
+        self.declare(
             def.name.as_str().to_owned(),
             Contract {
                 interface: false,
@@ -250,7 +265,7 @@ impl MarkingContracts {
                 held.iter().chain(&property.markings),
             ));
         }
-        self.declared.insert(
+        self.declare(
             def.name.as_str().to_owned(),
             Contract {
                 interface: true,
@@ -277,7 +292,9 @@ impl MarkingContracts {
     pub fn carried_by(&self, name: &str) -> CarriedMarkings {
         let mut carried = CarriedMarkings::default();
         for (_, own) in self.sources(name) {
-            own.iter().for_each(|statement| carried.hold(statement));
+            for statement in own {
+                carried.hold(statement);
+            }
         }
         carried
     }

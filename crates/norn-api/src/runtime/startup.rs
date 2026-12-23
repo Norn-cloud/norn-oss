@@ -21,12 +21,20 @@ fn may_keep_running(refusal: &Refusal) -> bool {
     errors.peek().is_some() && errors.all(|diagnostic| diagnostic.code == BUILT_IN_TARGET)
 }
 
-fn marked_parts(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
-    diagnostics
-        .iter()
-        .filter(|diagnostic| MARKED_PARTS.contains(&diagnostic.code.as_str()))
-        .map(|diagnostic| format!("{}{KEEPS_RUNNING}", diagnostic.message))
+fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    findings
+        .into_iter()
+        .filter(|(code, _)| MARKED_PARTS.contains(code))
+        .map(|(_, message)| format!("{message}{KEEPS_RUNNING}"))
         .collect()
+}
+
+fn told(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
+    marked_parts(
+        diagnostics
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.message.as_str())),
+    )
 }
 
 impl<E: SqlEngine> CellRuntime<E> {
@@ -38,11 +46,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
-            self.marked_parts = match self.apply_definitions(&scope, Some(&owner), &body) {
-                Ok(applied) => marked_parts(&applied.plan.diagnostics),
+            self.marked_parts = Some(match self.apply_definitions(&scope, Some(&owner), &body) {
+                Ok(applied) => told(&applied.plan.diagnostics),
                 Err(mut refusal) => {
                     if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
-                        marked_parts(&refusal.diagnostics)
+                        told(&refusal.diagnostics)
                     } else {
                         if self.installed_set_starts() {
                             refusal.explanation.push_str(STILL_STARTS);
@@ -50,14 +58,14 @@ impl<E: SqlEngine> CellRuntime<E> {
                         return Err(refusal);
                     }
                 }
-            };
+            });
         }
         Ok(self)
     }
 
     fn installed_set_starts(&self) -> bool {
         match admit_installed(&self.host) {
-            Ok(installed) => installed,
+            Ok(installed) => installed.is_some(),
             Err(refusal) => may_keep_running(&refusal),
         }
     }
@@ -69,9 +77,25 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn access_refusals(&self, unverified_callers: bool) -> Vec<String> {
-        let mut refusals = self.policy.refusals(unverified_callers);
-        refusals.extend(self.marked_parts.iter().cloned());
-        refusals
+        self.policy.refusals(unverified_callers)
+    }
+
+    #[must_use]
+    pub fn marked_parts(&self) -> Vec<String> {
+        if let Some(known) = &self.marked_parts {
+            return known.clone();
+        }
+        match admit_installed(&self.host) {
+            Ok(installed) => {
+                let findings = installed.iter().flat_map(|set| &set.diagnostics);
+                marked_parts(findings.map(|found| (found.code.as_str(), found.message.as_str())))
+            }
+            Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
+                "the installed definitions could not be checked: {}",
+                refusal.explanation
+            )],
+            Err(refusal) => told(&refusal.diagnostics),
+        }
     }
 }
 
@@ -556,10 +580,6 @@ mod tests {
         drop(runtime);
         let stored = depot("1.0.1", marked)?;
         installed_by_an_older_engine(&directory, &stored)?;
-        assert_eq!(
-            said(opened(&directory, &[])?)?.access_refusals(false),
-            [""; 0]
-        );
         let count = marked.iter().filter(|marked| **marked).count();
         let mut with_another = stored.clone();
         with_another.push(artifact(
@@ -570,8 +590,8 @@ mod tests {
                 "name": "depot.Note", "properties": [{"id": "label", "type": {"kind": "text"}}],
             }}),
         ));
-        for startup in [&stored, &with_another] {
-            let told = said(opened(&directory, startup)?)?.access_refusals(false);
+        for startup in [&[][..], stored.as_slice(), with_another.as_slice()] {
+            let told = said(opened(&directory, startup)?)?.marked_parts();
             assert!(told.iter().all(|line| line.ends_with(KEEPS_RUNNING)));
             assert_eq!(told.len(), count, "{told:?}");
         }
@@ -615,7 +635,7 @@ mod tests {
         }
         let corrected = undecided(depot("1.0.3", OPEN)?, marked)?;
         let corrected = said(opened(&directory, &corrected)?)?;
-        assert_eq!(corrected.access_refusals(false), [""; 0]);
+        assert_eq!(corrected.marked_parts(), [""; 0]);
         Ok(())
     }
 
@@ -693,9 +713,8 @@ mod tests {
         installed_by_an_older_engine(&directory, &stored)?;
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
             let runtime = said(opened(&directory, startup)?)?;
-            let told = runtime.access_refusals(false);
-            let named = usize::from(unreadable && !startup.is_empty());
-            assert_eq!(told.len(), named, "{told:?}");
+            let told = runtime.marked_parts();
+            assert_eq!(told.len(), usize::from(unreadable), "{told:?}");
             let input = json!({"amount": amount, "due": "2030-01-02"});
             let (path, body) = call(id, "issue", &input, id);
             for _ in 0..2 {
@@ -735,7 +754,7 @@ mod tests {
             .ok_or("the marking was dropped")?;
         assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
         let corrected = said(opened(&directory, &depot("1.0.3", OPEN)?)?)?;
-        assert_eq!(corrected.access_refusals(false), [""; 0]);
+        assert_eq!(corrected.marked_parts(), [""; 0]);
         Ok(())
     }
 

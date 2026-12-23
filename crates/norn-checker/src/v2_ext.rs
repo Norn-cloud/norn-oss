@@ -875,7 +875,7 @@ impl World {
                 codes::DEFINITION_UNREADABLE,
                 &format!("{SLOT}/object{}", unread.place),
                 format!(
-                    "{}: the norn.v2 form of {} {}",
+                    "/object{}: the norn.v2 form of {} {}",
                     unread.place, site.artifact, unread.reason
                 ),
             );

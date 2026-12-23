@@ -125,15 +125,13 @@ impl CheckedArtifactSet {
         installed: &[Diagnostic],
         untouched: impl Fn(&str) -> bool,
     ) -> Result<Self, ReceiptError> {
+        let mut known: Vec<&Diagnostic> = installed.iter().collect();
         for found in &mut self.diagnostics {
-            let kept = crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
+            if crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
                 && found.artifact_id.as_deref().is_some_and(&untouched)
-                && installed.iter().any(|known| {
-                    known.code == found.code
-                        && known.artifact_id == found.artifact_id
-                        && known.message == found.message
-                });
-            if kept {
+                && let Some(same) = known.iter().position(|known| **known == *found)
+            {
+                known.swap_remove(same);
                 found.severity = DiagnosticSeverity::Warning;
             }
         }

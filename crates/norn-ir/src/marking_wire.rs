@@ -71,6 +71,12 @@ fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
 impl ObjectForm {
     fn of(object: &Value) -> Self {
         let mut form = Self::default();
+        if !object.is_object() {
+            form.unread("", "needs an object");
+            form.markings
+                .insert(MarkingId(UNREADABLE_MARKING.to_owned()));
+            return form;
+        }
         match object.get("name") {
             Some(Value::String(name)) => form.name = Some(name.clone()),
             _ => form.unread("/name", "needs the name of the type"),
