@@ -100,6 +100,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
+    ...(panel.leftOut ? { leftOut: panel.leftOut.map(line => visit(line, "named")) } : {}),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     layouts: panel.layouts.map(layout => preview(layout, visit)),
     ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),

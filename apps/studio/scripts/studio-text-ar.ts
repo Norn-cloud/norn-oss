@@ -2043,7 +2043,6 @@ export const messages = {
   "The plan {plan} needs a schedule with a day, a date and whole numbers": "تحتاج الخطة {plan} إلى جدول فيه يوم وتاريخ وأعداد صحيحة",
   "The plan {plan} needs a rate with whole numbers, money and a currency": "تحتاج الخطة {plan} إلى سعر فيه أعداد صحيحة ومبلغ وعملة",
   "The plan {plan} needs an action that sets one number on one day": "تحتاج الخطة {plan} إلى إجراء يضبط عددًا واحدًا في يوم واحد",
-  "Part of a page is left out because it does not fit the published rules. {details}.": "لا يظهر جزء من إحدى الصفحات لأنه لا يتوافق مع القواعد المنشورة. {details}.",
   "This change would leave part of a page without what it shows. {details}. Undo your last change, or ask the person who maintains the model.": "يُفقد هذا التغيير جزءًا من إحدى الصفحات ما يعرضه. {details}. تراجع عن آخر تغيير، أو اسأل الشخص المسؤول عن النموذج.",
   "“{name}” is already published and cannot be removed. Put it back, or discard this draft.": "«{name}» منشور بالفعل ولا يمكن إزالته. أعِده، أو تجاهل هذه المسودة.",
   "Choose who may see “{field}” on “{object}” before its first record is saved. Add a new optional field instead.": "حدّد من يمكنه رؤية «{field}» في «{object}» قبل حفظ أول سجل. أضف حقلًا اختياريًا جديدًا بدلًا من ذلك.",

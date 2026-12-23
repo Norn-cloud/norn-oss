@@ -65,7 +65,7 @@ const said = (code: string) => code.split(/"([^"]*)"/).map((part, at) => at % 2 
 const needs = [...model.matchAll(/\bbroken\(("[^"]+")\)/g)].map(match => "The plan shop.order needs " + said(match[1]!))
 const reasons = [...[...model.matchAll(/refuse\(Error\((".*?)\)\)/g)].map(match => said(match[1]!)), ...needs]
 none("A reason for leaving out part of a page has no Arabic.", reasons.length < 14 ? ["Only " + reasons.length + " reasons found"] : reasons.flatMap(reason => [reason, reason.replace(/^The applet /, "The page file ")]).flatMap(reason => [
-  "Part of a page is left out because it does not fit the published rules. " + reason + ".",
+  reason,
   "This change would leave part of a page without what it shows. " + reason + ". Undo your last change, or ask the person who maintains the model.",
 ]).filter(text => /[A-Za-z]/.test(arabicText(text, noWords).replaceAll("shop.order", ""))))
 

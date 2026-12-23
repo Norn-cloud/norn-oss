@@ -111,6 +111,7 @@ shape StudioPanel
   home: ModelHome[]
   controls: StudioButton[]
   notes: string[]
+  leftOut: string[]
   review: string
   testing: string
 
@@ -1203,6 +1204,8 @@ component Designer
                           else if panel.notes.length > 0 and !running
                             column padding=13 gap=8 background-color="surface.subtle" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
+                          if panel.leftOut.length > 0 and !running
+                            LeftOut(parts=panel.leftOut)
                           if panel.section == "roles" and !panel.item.startsWith("+")
                             RoleMembers(members=panel.members, controls=panel.controls, busy=busy, take=run)
                           match first(displayed.filter(v => v.key == "importText"))
@@ -1504,6 +1507,21 @@ component ImportResults
               text result.detail font="type.row" color=(entryTone(result.tone, "neutral") == "rose" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
       if checks.length == 0
         text t("There are no rows to import.") color="ink.muted" font="type.row" role="status"
+
+component LeftOut
+  props
+    parts: string[]
+  state shown = false
+  action toggle
+    shown = !shown
+  view
+    column gap="space.xs" testId="left-out"
+      row align-items="center" flex-wrap="wrap" gap="space.md"
+        text t("Some page settings weren’t used.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        button class=StudioLink press=toggle aria-expanded=shown testId="left-out-details"
+          text t("Details")
+      if shown
+        text parts.join("\n") font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
 
 component MappingReview
   props

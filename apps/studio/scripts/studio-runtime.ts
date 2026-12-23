@@ -389,7 +389,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
     const reader:ModelReader|undefined = !body && ["ontology","model"].includes(param("section")) && isModelHome(param("item")) ? {
       published:await publishedModel().catch(error=>{ console.error(error instanceof Error ? error.message : error); return null }),
-      roles:assignedRoles(store.active().blueprint,session.user.id),locale:speak ? "ar" : "en",sources:store.sources(store.draft(editor.id).project),
+      roles:assignedRoles(store.active().blueprint,session.user.id),locale:speak ? "ar" : "en",names:source()?.roles ?? {},sources:store.sources(store.draft(editor.id).project),
     } : undefined
     const leftOut = body ? [] : await store.leftOut()
     if (!known && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
