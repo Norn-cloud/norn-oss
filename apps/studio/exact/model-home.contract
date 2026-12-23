@@ -68,6 +68,16 @@ component ModelHeading
       text label font="type.strong"
       text formatNumber(count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
 
+component ModelLocked
+  props
+    label: string
+  view
+    row align-items="center" gap="space.lg" padding="space.xl" min-width=0 testId="model-locked"
+      image glyph("lock") class=IconAction color="ink.muted" aria-hidden=true
+      column flex=1 min-width=0 gap="space.xs"
+        text label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
+        text t("Your roles don’t open these records.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
 component ModelTypeCard
   props
     item: ModelType
@@ -87,11 +97,7 @@ component ModelTypeCard
   view
     column flex-shrink=0 min-width=0 overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.hairline" testId=`model-type-${item.id}`
       if item.locked
-        row align-items="center" gap="space.lg" padding="space.xl" min-width=0
-          image glyph("lock") class=IconAction color="ink.muted" aria-hidden=true
-          column flex=1 min-width=0 gap="space.xs"
-            text item.label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
-            text t("Your roles don’t open these records.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        ModelLocked(label=item.label)
       else
         button class=StudioLink press=toggle(item.id) aria-expanded=open padding="space.xl" gap="space.lg" border-radius=0 testId=`model-open-${item.id}`
           image iconSource(glyph(item.icon)) class=IconAction color="ink.emerald" aria-hidden=true

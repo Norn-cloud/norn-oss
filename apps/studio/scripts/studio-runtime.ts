@@ -21,6 +21,7 @@ import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
+import type { Closed } from "./studio-closed.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
 import { sentAs, openStudioStore, type OpenPages, type PageProblems } from "./studio-store.ts"
@@ -28,7 +29,7 @@ import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
-import { isModelHome, type ModelReader, type Published } from "./studio-models.ts"
+import { closedTypes, isModelHome, type ModelReader, type Published } from "./studio-models.ts"
 import { limitsFor } from "./value-limits.ts"
 import { Stopped, Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
@@ -397,8 +398,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       published:await publishedModel().catch(error=>{ console.error(error instanceof Error ? error.message : error); return null }),
       roles:assignedRoles(store.active().blueprint,session.user.id),locale:speak ? "ar" : "en",sources:store.sources(store.draft(editor.id).project),
     } : undefined
+    const guarded = param("section") === "releases" || !!sourceObject(param("app"))
+    const closed:Closed = guarded ? closedTypes(await publishedModel(),assignedRoles(store.active().blueprint,session.user.id)) : () => true
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(reader ? {reader} : {})},
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,closed,...(reader ? {reader} : {})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")

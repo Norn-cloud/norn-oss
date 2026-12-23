@@ -1,6 +1,6 @@
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
-import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
+import type { Outcome, ReleaseGroup, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 import { designFor, type Editor, type Person } from "./studio-project.ts"
@@ -39,6 +39,7 @@ import { apps, definitions, page } from "./studio-pages.ts"
 import { installer } from "./source-modules.ts"
 import { ours, told } from "./studio-told.ts"
 import type { ModelReader } from "./studio-models.ts"
+import { closedLabel, sealedGroups, sealedStory, sealedText, type Closed } from "./studio-closed.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -64,6 +65,7 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  closed: Closed
   reader?: ModelReader
 }
 
@@ -104,12 +106,13 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install,closed}: StudioHost) {
   if (f.panel.item === "+step") return f.heading(store.step(editor.id))
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
   const {stamp,stale,saved} = f.panel
+  const open = (groups: ReleaseGroup[]) => sealedGroups(groups,{live:live.blueprint,project},store.sources(project),closed)
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
@@ -132,7 +135,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (previous) {
     f.heading("Release " + id,"")
     f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
-    const check = store.applied(previous.revision), told = store.released(previous.revision)
+    const check = store.applied(previous.revision), told = store.released(previous.revision,closed)
     f.panel.story = told.story
     f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...told.groups)
     if (previous.revision < live.revision) {
@@ -147,9 +150,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (stale) {
     const {conflicts} = store.compareDraft(editor,stamp)
     f.heading("A newer release is live","Your draft started from an earlier release. Below is what your draft changes.")
-    f.panel.story = store.storyBefore(editor.id)
+    f.panel.story = sealedStory(store.storyBefore(editor.id),closed)
     if (conflicts.length) {
-      f.note("Your edits overlap published changes. Your original draft is still available.",...conflicts.slice(0,20))
+      f.note("Your edits overlap published changes. Your original draft is still available.",...new Set(conflicts.slice(0,20).map(text=>sealedText(text,[live.blueprint,project,store.startOf(editor.id)],closed))))
     } else {
       f.note("Update the draft to include the new release and keep your edits. You can review it again before publishing.")
       f.action("rebase","Update draft",() => {
@@ -162,7 +165,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   else if (review) {
     f.heading("Review release " + (live.revision+1))
     f.panel.review = review.digest
-    f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
+    f.panel.releaseGroups = [...open(review.groups),releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the release to see what this does before you publish.")
   const refused = store.refusedInstall()
   if (refused) {
@@ -174,13 +177,13 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       return {readOnly:true,restart:true,message:"The updated source is installed."}
     },"quiet")
   }
-  const story = saved && !stale ? store.story(editor.id,project,test.impact.binding) : undefined
+  const story = saved && !stale ? sealedStory(store.story(editor.id,project,test.impact.binding),closed) : undefined
   if (story) f.panel.story = story
-  if (story && !story.failed && !review) f.panel.releaseGroups = store.draftGroups(editor.id,project)
+  if (story && !story.failed && !review) f.panel.releaseGroups = open(store.draftGroups(editor.id,project))
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  const stops = review ? stopsWork("en",review) : []
+  const stops = review && story ? stopsWork("en",story) : []
   if (review && editor.publish && !test.person && story && !story.failed) {
     if (stops.length) f.select("anyway","Publish anyway",[choice("no","Keep the draft"),choice("confirm","Publish anyway")])
     f.action("publish","Publish release",async v => {
@@ -262,6 +265,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const f = form(panel)
   const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {}}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
+  else if (fromSource && section === "rules" && host.closed(sourceId)) {
+    f.heading("Rules")
+    panel.locked = closedLabel(imported,sourceId)
+  }
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
@@ -300,7 +307,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
-    catch (error) { throw formRefusal(error,panel,input) }
+    catch (error) {
+      if (section === "releases" && error instanceof Error) error.message = sealedText(error.message,[active.blueprint,project],host.closed)
+      throw formRefusal(error,panel,input)
+    }
   }
   async function apply(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")

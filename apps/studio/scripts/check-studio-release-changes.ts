@@ -11,7 +11,10 @@ import { sampleStudio } from "../test/studio-walk.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { accessText, changedUnits, releaseChanges, type ReleaseChanges, type Sides } from "./studio-release-changes.ts"
 import { readSourceRules, rowTest } from "./source-rules.ts"
-import { listedChanges } from "./studio-release-story.ts"
+import { listedChanges, releaseStory } from "./studio-release-story.ts"
+import { sealedGroups, sealedStory } from "./studio-closed.ts"
+import { releaseGroup } from "./studio-impact-view.ts"
+import { impact } from "./studio-compile.ts"
 
 type Plain = Record<string, any>
 type Put = (value: unknown) => Blueprint
@@ -138,7 +141,7 @@ try {
     const says = (list: string[], start: string) => list.some(line => line.startsWith(start) && line.includes(named(duty)))
     return says(given, "You are giving yourself ") && says(given, "Kim is given ") && says(swapped, "You are giving yourself ") && swapped.some(line => /^(?:You are taking |.* is taken from )/.test(line)) ? [] : [duty]
   }))
-  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], pages: [], unsure: [], concerns: [], differs: [] }
+  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], pages: [], unsure: [], concerns: [], differs: [], closed: [] }
   const page = (story: Partial<ReleaseStory>) => { const { others, parts } = reviewStory("en", { ...base, ...story }); return [...others, ...parts.flatMap(part => part.lines)].map(line => line.text) }
   none("The review page hides an access change, an unknown change or a failed comparison.", [
     ...(page({}).includes(quiet) ? [] : ["nothing changed"]),
@@ -154,5 +157,15 @@ try {
     const shown = reviewStory("en", { ...base, access: swapped, pages: people.map(person => change(person.id)) }).parts.flatMap(part => part.lines).map(line => line.text + " " + line.names).join("\n").replace(/[\u2066-\u2069\u200f]/g, "")
     return [...swapped.filter(item => item.who).map(item => fill(item.text, item.values)), ...[...gains, ...losses].map(item => item.name)].filter(text => !shown.includes(text))
   })))
+  const limits = row.parts.map(part => ruled.fields.find(field => field.key === part.field)!.label), secrets = [row.label, "Private wording", "الصياغة الخاصة", ...limits]
+  const edits: NonNullable<Blueprint["sourceRules"]>[] = [[], [{ ...live.sourceRules[0]!, off: false }], [{ ...live.sourceRules[0]!, label: "Private wording", arabic: "الصياغة الخاصة" }]]
+  none("The review page tells someone about a rule on records their roles don’t open.", edits.flatMap(sourceRules => [live, { ...live, sourceRules }]).flatMap((one, at, all) => {
+    const sides = { live: at % 2 ? live : all[at + 1]!, project: one }
+    const given = { ...compare(sides), gains: [], losses: [], concerns: [] }, told = releaseStory(sides.live, sides.project, modules, given), groups = [releaseGroup("Changes", impact(sides.live, sides.project, modules, Infinity))]
+    const sealed = sealedStory(told, () => true), open = sealedStory(told, () => false), shown = JSON.stringify([sealed, sealedGroups(groups, sides, modules, () => true), reviewStory("en", sealed), reviewStory("ar", sealed)])
+    if (!told.rules.length) return ["case " + at + " changes no rule"]
+    return [...secrets.filter(text => shown.includes(text)).map(text => "case " + at + " shows " + text), ...(sealed.closed.length === 1 && reviewStory("en", sealed).parts.some(part => part.lines.some(line => line.text.includes(ruled.label))) ? [] : ["case " + at + " says nothing"]),
+      ...(open.rules.length === told.rules.length && !open.closed.length ? [] : ["case " + at + " hides an open rule"])]
+  }))
   console.log("The review page names every change: " + found.size + " kinds of change, " + sentences.length + " sentences about access.")
 } finally { studio.close() }

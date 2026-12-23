@@ -54,6 +54,7 @@ export type ModelType = Pick & { icon: string; locked: boolean; fields: ModelFie
 export type ModelHome = { models: ModelEntry[]; chosen: string; drafted: boolean; types: ModelType[]; problem: string }
 export type StudioPanel = Selection & {
   home?: ModelHome[]
+  locked?: string
   releaseGroups?: ReleaseGroup[]
   story?: ReleaseStory | null
   update?: string

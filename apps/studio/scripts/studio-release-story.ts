@@ -80,7 +80,7 @@ export function releaseStory(live: Blueprint, project: Blueprint, modules: reado
       const [namespace = "", name = ""] = type.split(".")
       return { action, object, app: !own.has(namespace) ? "" : project.objects.some(item => item.source === namespace) ? "object/" + namespace : sourceApp(namespace + "." + name) }
     }),
-    pages: given.pages ?? [], unsure: given.unsure ?? [], concerns: given.concerns, differs: given.differs ?? [],
+    pages: given.pages ?? [], unsure: given.unsure ?? [], concerns: given.concerns, differs: given.differs ?? [], closed: [],
   }
 }
 
@@ -207,8 +207,8 @@ const told = (effect: CheckedEffect) => {
 
 export function differences(before: CheckedEffect[], after: CheckedEffect[], rest: boolean): ReleaseDifference[] {
   const found = after.flatMap((effect, index): ReleaseDifference[] => {
-    const old = before[index], { object, arabic } = effect
-    const base = { object, ...(arabic ? { arabic } : {}), refused: [], accepted: [], waiting: [], settled: [] }
+    const old = before[index], { app, object, arabic } = effect
+    const base = { app, object, ...(arabic ? { arabic } : {}), refused: [], accepted: [], waiting: [], settled: [] }
     if (!old) return [base]
     const held = effect.waiting?.refused ?? [], earlier = old.waiting?.refused ?? []
     const refused = beyond(effect.hits, old.hits), accepted = beyond(old.hits, effect.hits)
@@ -217,5 +217,5 @@ export function differences(before: CheckedEffect[], after: CheckedEffect[], res
     if (listed && !effect.past?.skipped && !old.past?.skipped) return [{ ...base, refused, accepted, waiting, settled }]
     return listed || !isDeepStrictEqual(told(effect), told(old)) ? [base] : []
   })
-  return found.length || !rest ? found : [{ object: "", refused: [], accepted: [], waiting: [], settled: [] }]
+  return found.length || !rest ? found : [{ app: "", object: "", refused: [], accepted: [], waiting: [], settled: [] }]
 }

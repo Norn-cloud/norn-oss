@@ -2035,6 +2035,8 @@ export const messages = {
   "Change rule “{name}” in {object}, which stays turned off.": "تغيير قاعدة «{name}» في {object}، وتبقى متوقفة.",
   "Turn on the source’s rule “{name}” in {object} again (refuses when {details}).": "إعادة تشغيل قاعدة المصدر «{name}» في {object} (ترفض عندما {details}).",
   "Remove rule “{name}” in {object} (refuses when {details}).": "إزالة قاعدة «{name}» في {object} (ترفض عندما {details}).",
+  "Something changes in {object}. Your roles don’t open these records.": "سيتغيّر شيء في {object}. أدوارك لا تتيح فتح هذه السجلات.",
+  "A rule on records your roles don’t open is in the way. Ask someone who can open them to check it.": "تمنع ذلك قاعدة على سجلات لا تتيح أدوارك فتحها. اطلب ممن يستطيع فتحها مراجعتها.",
   "The rule “{name}” changed differently in the published release and this draft": "تغيّرت القاعدة «{name}» بشكل مختلف في الإصدار المنشور وفي هذه المسودة",
   "“{name}” has no order, so it can only be equal or different.": "ليس لقيم «{name}» ترتيب، لذلك لا يمكن إلا أن تتطابق أو تختلف.",
   "Only text can be empty. Compare “{name}” with a value.": "لا يكون فارغًا إلا النص. قارن «{name}» بقيمة.",

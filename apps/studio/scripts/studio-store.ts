@@ -20,6 +20,7 @@ import { rebaseDraft } from "./studio-rebase.ts"
 import { accessChanges, accessObjects } from "./studio-access-map.ts"
 import { advisorySummary, findings, isWriteGapLine, writeGaps, type WriteGap } from "./studio-findings.ts"
 import { differences, listedChanges, personChanges, releaseStory, ruleEffects, type CheckedEffect, type StoryReaders } from "./studio-release-story.ts"
+import { sealedGroups, sealedStory, type Closed } from "./studio-closed.ts"
 import type { AccessGap, PageChange, ReleaseDifference, ReleaseStory } from "../exact/release-review.ts"
 import type { OpenPage } from "./applet-files.ts"
 import { readSourceRules } from "./source-rules.ts"
@@ -122,7 +123,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function active() {
     return live
   }
-  const untold:ReleaseStory={access:[],unknown:[],failed:true,released:false,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],pages:[],unsure:[],concerns:[],differs:[]}
+  const untold:ReleaseStory={access:[],unknown:[],failed:true,released:false,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],pages:[],unsure:[],concerns:[],differs:[],closed:[]}
   function original(revision:number) {
     if (!revision) return initial().blueprint
     if (revision===live.revision) return live.blueprint
@@ -406,17 +407,17 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const changeGroups=({access,unknown}:ReleaseChanges)=>[releaseGroup("Access",accessText(access)),
     releaseGroup("Other changes",unknown.map(name=>"Other change: "+name))].filter(group=>group.rows.length)
-  function releasedChanges(revision:number) {
+  function releasedChanges(revision:number,closed:Closed) {
     const row=db.query<{revision:number},[number]>("SELECT revision FROM release WHERE active=1 AND revision<? ORDER BY revision DESC LIMIT 1").get(revision)
     const sides={live:original(row?.revision ?? 0),project:original(revision)}
     const changes=releaseChanges(sides,people,"",{before:financePolicy,after:financePolicy},changeText), model=domainImpact(sides.live,sides.project), modules=sources(sides.project)
     return {
-      story:releaseStory(sides.live,sides.project,modules,{...changes,released:true,gains:[],losses:[],concerns:[]}),
-      groups:[...changeGroups(changes),releaseGroup("Changes",[...model.removals,...model.changes,...impact(sides.live,sides.project,modules,Infinity)])].filter(group=>group.rows.length),
+      story:sealedStory(releaseStory(sides.live,sides.project,modules,{...changes,released:true,gains:[],losses:[],concerns:[]}),closed),
+      groups:sealedGroups([...changeGroups(changes),releaseGroup("Changes",[...model.removals,...model.changes,...impact(sides.live,sides.project,modules,Infinity)])].filter(group=>group.rows.length),sides,modules,closed),
     }
   }
-  function released(revision:number):{story:ReleaseStory;groups:ReleaseGroup[]} {
-    try { return releasedChanges(revision) }
+  function released(revision:number,closed:Closed):{story:ReleaseStory;groups:ReleaseGroup[]} {
+    try { return releasedChanges(revision,closed) }
     catch { return {story:{...untold,released:true},groups:[]} }
   }
   function draftGroups(actor:string,project:Blueprint,pages?:PageChange[]) {
@@ -606,6 +607,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     try { return toldStory(actor,project,binding) }
     catch { return untold }
   }
+  const startOf=(actor:string)=>original(draft(actor).base)
   function storyBefore(actor:string):ReleaseStory {
     const {base,project}=draft(actor), live=original(base)
     try { return releaseStory(live,project,sources(project),{...releaseChanges({live,project},people,actor,{before:financePolicy,after:financePolicy},changeText),gains:[],losses:[],concerns:[]}) }
@@ -732,7 +734,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, storyBefore, quiet, halt, ahead, recordCase, draftGroups, released, step, story,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, startOf, storyBefore, quiet, halt, ahead, recordCase, draftGroups, released, step, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,applied,

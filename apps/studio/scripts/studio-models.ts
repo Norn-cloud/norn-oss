@@ -9,6 +9,7 @@ import { roleName, declarationName } from "./studio-action-overview.ts"
 import { readSourceRules } from "./source-rules.ts"
 import { rootOf, type SourceModule } from "./source-modules.ts"
 import { sourceApp } from "./studio-source-rules.ts"
+import type { Closed } from "./studio-closed.ts"
 
 export type Published = { artifacts: readonly unknown[]; applets: AppletSpec[] }
 export type ModelReader = { published: Published | null; roles: readonly string[]; locale: string; sources: readonly SourceModule[] }
@@ -28,6 +29,13 @@ function readModel(published: Published, locale: string): Reading {
   return reading
 }
 
+const holds = (roles: readonly string[], granted: Iterable<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
+
+export function closedTypes(published: Published, roles: readonly string[]): Closed {
+  const { model, access } = readModel(published, "en")
+  return type => !holds(roles, access.reads.get(type)) && !model.actions.some(action => holds(roles, action.roles) && action.bindings.some(binding => binding.objectType === type))
+}
+
 const plain = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? plain(type.inner) : type
 const listed = (items: readonly string[], most: number) => items.slice(0, most).join(" · ") + (items.length > most ? " · …" : "")
 
@@ -35,7 +43,7 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   const modules = new Set((project.modules ?? []).map(module => module.namespace))
   if (!modules.size || !published) return []
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
-  const holds = (granted: ReadonlySet<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
+  const closed = closedTypes(published, roles)
   const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
   const used = new Set(["history"])
   const mark = (types: readonly string[]) => {
@@ -49,13 +57,13 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
       const ruled = new Set(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => object.id))
       return domain.objects.map((type): ModelType => {
         const object = objects.get(type)!, bound = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
-        const locked = !holds(access.reads.get(type)) && !bound.some(action => action.roles.some(role => roles.includes(role)))
+        const locked = closed(type)
         const base = { id: type, label: object.label, icon: iconOf(model, object), locked }
         if (locked) return { ...base, fields: [], actions: [], rules: [], links: [], pages: [] }
         const own = bound.filter(action => action.bindings.some(binding => binding.objectType === type && (binding.mode !== "pin" || action.writes.includes(binding.name))))
         const lead = [object.title, ...object.columns], place = (field: GeneratedField) => field.technical ? lead.length + 1 : lead.includes(field.key) ? lead.indexOf(field.key) : lead.length
         const fields = [...object.fields].sort((left, right) => place(left) - place(right)).map((field): ModelField => {
-          const kind = plain(field.type).kind, hidden = !!field.marking && !holds(access.reveals.get(field.marking))
+          const kind = plain(field.type).kind, hidden = !!field.marking && !holds(roles, access.reveals.get(field.marking))
           return { id: field.key, label: field.label, kind: field.money ? "money" : field.person ? "person" : kind, locked: hidden,
             note: hidden ? "" : listed(enumValues(field.type).map(value => field.values[value] ?? stageLabel(value)), 4) }
         })

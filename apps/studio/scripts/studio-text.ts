@@ -104,6 +104,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
+    ...(panel.locked ? { locked: visit(panel.locked, "named") } : {}),
     ...(panel.home ? { home: panel.home.map(home => ({ ...home,
       models: home.models.map(model => ({ ...model, label: visit(model.label, "named") })),
       types: !home.drafted ? home.types : home.types.map(type => ({ ...type, label: visit(type.label, "named"),

@@ -12,11 +12,12 @@ export type RightChange = { kind: "act" | "read" | "show" | "share"; type: strin
 export type PageChange = { id: string; person: string; self: boolean; gains: string[]; losses: string[]; arabic: Record<string, string>; rights: { gains: RightChange[]; losses: RightChange[] } }
 export type AccessGap = { kind: "role" | "empty" | "all"; role: string }
 export type WriteFinding = { action: string; object: string; app: string }
-export type ReleaseDifference = { object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
+export type ReleaseDifference = { app: string; object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
+export type ClosedChange = { object: string; arabic: string; stops: boolean }
 export type ReleaseStory = {
   access: AccessLine[]; unknown: string[]; failed: boolean; released: boolean
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
-  gains: string[]; losses: string[]; findings: WriteFinding[]; pages: PageChange[]; unsure: AccessGap[]; concerns: string[]; differs: ReleaseDifference[]
+  gains: string[]; losses: string[]; findings: WriteFinding[]; pages: PageChange[]; unsure: AccessGap[]; concerns: string[]; differs: ReleaseDifference[]; closed: ClosedChange[]
 }
 const deeds = { "": "{name}", own: "{name} (except own records)", some: "{name} (in some cases)", every: "{name} (now in every case)", notOwn: "{name} (own records)", notAll: "{name} (in other cases)" } as const satisfies Record<RightChange["limit"], string>
 const kinds = { act: "{name}", read: "View records", show: "See protected {name}", share: "Share protected {name}" } as const satisfies Record<RightChange["kind"], string>
@@ -38,12 +39,12 @@ const settled = ({ on, person, either, off, parts }: RuleRow) => JSON.stringify(
 const shown = 6
 
 export const refusesAll = ({ past }: RuleEffect) => !!past?.checked && past.refused === past.checked
-export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">): string[] {
+export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects" | "closed">): string[] {
   const { say, amount } = ruleWords(locale, [])
-  return story.effects.flatMap(effect => [
+  return [...story.closed.filter(item => item.stops).map(item => say("What changes in {name} would stop work there. Ask someone who can open these records to check it.", { name: item.object })), ...story.effects.flatMap(effect => [
     ...(refusesAll(effect) ? [say("This would refuse all {total} past records in {name}.", { total: amount(effect.past!.checked), name: effect.object })] : []),
     ...(effect.blocked.length ? [say("Nothing can pass {action}. Together these rules refuse every record.", { action: series(locale, effect.blocked.map(step => say(step))) })] : []),
-  ])
+  ])]
 }
 
 const arabicRight = (right: RightChange): RightChange => ({ ...right, name: right.arabic.name || right.name, object: right.arabic.object || right.object })
@@ -64,6 +65,7 @@ function inWords(locale: string, story: ReleaseStory): ReleaseStory {
     }),
     pages: story.pages.map(item => ({ ...item, gains: item.gains.map(said(item.arabic)), losses: item.losses.map(said(item.arabic)),
       rights: { gains: item.rights.gains.map(arabicRight), losses: item.rights.losses.map(arabicRight) } })),
+    closed: story.closed.map(item => ({ ...item, object: item.arabic || item.object })),
     differs: story.differs.map(item => ({ ...item, object: said(item.arabic)(item.object) })),
   }
 }
@@ -155,13 +157,16 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     return [...new Set(messageDrift(told, measures).map(({ says, limit, field }) => say("A rule in {name} tells people {value}, but its limit is {limit}. Change the message.", { name: object, value: says, limit: shownValue(measured(field), limit) })))]
       .map((text, at) => line("drift/" + index + "/" + at, text, { tone: "wrong", app, section: "rules", item: after.key, link: say("Open {name}", { name: object }) }))
   })
+  const unseen = story.closed.map(({ object: name }, index) => line("closed/" + index, story.released ? say("Something changed in {name}. Your roles don’t open these records, so what changed isn’t shown.", { name })
+    : say("Something changes in {name}. Your roles don’t open these records, so what changes isn’t shown. Ask someone who can open them to check it before you publish.", { name }), { tone: story.released ? "quiet" : "wrong" }))
   const concerns = [
+    ...(story.released ? [] : unseen),
     ...drifting,
     ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
   ]
   const unusable = story.findings.map((item, index) => line("finding/" + index, say("Nobody can use {action} in {name} yet.", { action: item.action, name: item.object }), { tone: "quiet", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) }))
   const listed = story.changes.slice(0, shown).map((text, index) => line("other/" + index, text)), left = story.changes.length - listed.length
-  const others = [...story.unknown.map((name, index) => line("unknown/" + index, say("Other change: {name}", { name }), { tone: "wrong" })), ...listed]
+  const others = [...(story.released ? unseen : []), ...story.unknown.map((name, index) => line("unknown/" + index, say("Other change: {name}", { name }), { tone: "wrong" })), ...listed]
   const differs = story.differs.flatMap(({ object: name, refused, accepted, waiting, settled }, index): ReviewLine[] => {
     const at = (key: string) => "differs/" + index + "/" + key, counted = (names: string[]) => ({ count: amount(names.length), name, names: joined(names) })
     const lines = [
