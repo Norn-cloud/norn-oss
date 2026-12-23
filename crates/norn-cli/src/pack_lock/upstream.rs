@@ -16,7 +16,7 @@ const HARDENING: [&str; 4] = [
 ];
 
 pub(super) fn git_command(dir: &Path, transport: &str, args: &[&str]) -> Command {
-    let mut command = crate::host_tools::pack_git();
+    let mut command = crate::host_tools::pack_git(&super::GitAccess(()));
     command
         .env(
             "PATH",

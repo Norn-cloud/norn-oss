@@ -19,6 +19,9 @@ use store::{
 };
 use upstream::Upstream;
 
+/// Only this module can make one, so only pack commands reach git.
+pub(crate) struct GitAccess(());
+
 const DEFAULT_REPOSITORY: &str = "Norn-cloud/norn-packs";
 const UPDATE_FORMAT: &str = "norn-pack-update/3";
 

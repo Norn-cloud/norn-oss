@@ -22,7 +22,7 @@ impl HostTool {
     }
 }
 
-pub(crate) fn pack_git() -> Command {
+pub(crate) fn pack_git(_access: &crate::pack_lock::GitAccess) -> Command {
     HostTool::PackGit.command()
 }
 

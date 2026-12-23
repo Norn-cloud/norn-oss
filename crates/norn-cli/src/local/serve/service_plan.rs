@@ -339,7 +339,11 @@ pub(super) fn check(args: &CheckServicesArgs) -> Result<String, String> {
     let declared = Graph::build(&layout.services)?;
     declared.check()?;
     if args.running {
-        service_units::compare(&layout.services, crate::host_tools::unit_properties)?;
+        service_units::compare(
+            &layout.services,
+            crate::host_tools::unit_properties,
+            service_units::running_process,
+        )?;
     }
     Ok(format!(
         "{}\n",
@@ -350,3 +354,6 @@ pub(super) fn check(args: &CheckServicesArgs) -> Result<String, String> {
         })
     ))
 }
+
+#[cfg(test)]
+pub(super) mod tests;
