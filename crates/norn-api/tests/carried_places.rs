@@ -350,10 +350,14 @@ fn check(marked: Marked, values: Values, others: Values) -> Result<(), Failure> 
         if marked {
             wrong.extend(telling.iter().map(|told| format!("{told} tells {value}")));
             let revealed = &given[&format!("auditor reveal {} first", place.field)];
-            assert_eq!(holds(revealed, value), place.field != WHOLE, "{revealed}");
+            assert!(holds(revealed, value), "{revealed}");
         } else {
             assert!(!telling.is_empty(), "nobody reads {}", place.field);
         }
+    }
+    if !chosen(marked).any(|place| place.totalled) {
+        let totals = &given["clerk /v1/views/yard.totals first"];
+        assert_eq!(totals[0][0], json!(200), "{totals}");
     }
     assert_eq!(given.len(), with_others.len());
     wrong.extend(
