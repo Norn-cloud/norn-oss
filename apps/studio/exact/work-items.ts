@@ -132,7 +132,7 @@ export type WorkFormField = {
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
-export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change" | "return"; value: string; detail: string }
 
 export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
 export type WorkFormAnswer = { key: string; value: string }
