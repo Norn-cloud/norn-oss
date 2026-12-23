@@ -119,6 +119,13 @@ export function tracesOf(type: string, property: string, actions: readonly Track
   return traces.filter(trace => trace.at || !traces.some(other => other.action === trace.action && other.at))
 }
 
+export function makerOf(type: string, actions: readonly Tracked[]): string {
+  const written = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).flatMap(binding =>
+    action.evidence.writes.filter(write => write.binding === binding.name).map(write => ({ property: write.property, signs: binding.mode === "produce" && write.slot?.kind === "actor" }))))
+  const makers = [...new Set(written.flatMap(item => item.signs ? [item.property] : []))].filter(key => written.every(item => item.property !== key || item.signs))
+  return makers.length === 1 ? makers[0]! : ""
+}
+
 export function pathOf(type: string, property: string, actions: readonly Tracked[], fixed: readonly { from: string; to: string }[], first: readonly string[]): Path | null {
   if (!property) return null
   const found = actions.flatMap(action => action.moves.filter(move => move.property === property && action.bindings.some(item => item.name === move.binding && item.objectType === type))
