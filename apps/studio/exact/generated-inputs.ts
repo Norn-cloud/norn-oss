@@ -14,7 +14,14 @@ export type ApartPlace = Place & { code?: string }
 export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
 export type RuleReads = { code: string; inputs: string[]; bindings: string[] }
-export type ActionEvidence = { reads: RuleReads[]; needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }>; rows: Map<string, RowSource> }
+function spotIn(program: Program, side: unknown, given: Slot): { key: string; place: Place & { by: string } } | null {
+  const choice = program.ops.get(side as number), chosen = choice?.kind === "if" && dict(choice.then) ? program.ops.get(choice.then.result as number) : undefined
+  const found = chosen?.kind === "unwrap" ? program.ops.get(chosen.value as number) : undefined, query = found?.kind === "list-query" && dict(found.query) && found.query.kind === "at" ? found.query : undefined
+  const held = query && program.slot(found!.list), key = query && program.slot(query.index)
+  return held?.kind === "field" && key?.kind === "input" && given?.kind === "input" && given.key !== key.key ? { key: key.key, place: { binding: held.binding, property: held.property, by: given.key } } : null
+}
+
+export type ActionEvidence = { reads: RuleReads[]; needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }>; spots: Map<string, Place & { by: string }>; rows: Map<string, RowSource> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -85,7 +92,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { reads: [], needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map(), rows: rowSources(action, type => invariants.get(type) ?? [], types) }
+    const found: ActionEvidence = { reads: [], needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map(), spots: new Map(), rows: rowSources(action, type => invariants.get(type) ?? [], types) }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
@@ -105,6 +112,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const several = op.fun === "and" ? anyOf(step, program) : null
         if (several) found.needs.push({ ...several, other: null, value: null, not: false })
         const left = program.slot(op.lhs), right = program.slot(op.rhs)
+        const spot = op.fun === "ne" ? spotIn(program, op.lhs, right) ?? spotIn(program, op.rhs, left) : null
+        if (spot) found.spots.set(spot.key, spot.place)
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
         const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null

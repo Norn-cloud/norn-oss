@@ -900,6 +900,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (item.supply === "exact") {
         if (blank(base) || typeof base === "object") throw fieldError("choose", labelOf(action.bindings.find(b => b.name === item.follow!.binding)!))
         put(item.key, base)
+      } else if (item.supply === "spot") {
+        const by = action.input.find(other => other.key === item.follow!.by)!, days = Array.isArray(base) ? base : [], at = days.indexOf(input[by.key])
+        if (at < 0) throw fieldError("choose", by.label, ...days.length ? ["between", scalarText(days[0]), scalarText(days.at(-1))] : [])
+        put(item.key, at)
       } else if (item.supply === "total") {
         const from = action.input.find(other => other.rows?.total === item.key)!
         put(item.key, workedOut(() => readValue(type, String(rowsTotal(input[from.key] as JsonValue, from.rows!.summed, item.type)), item.label)))
@@ -997,7 +1001,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
   const lines = row && !listed.length ? object.lines : undefined
   const itemised = !!lines && auto.some(input => input.supply === "exact" && input.follow?.binding === own?.name && lines.markers.includes(input.follow!.property))
-  const machine = (input: GeneratedInput) => ["version", "digest"].includes(input.supply) || input.supply === "exact" &&
+  const machine = (input: GeneratedInput) => ["version", "digest", "spot"].includes(input.supply) || input.supply === "exact" &&
     !!model.objects.find(item => item.type === declared.bindings.find(binding => binding.name === input.follow!.binding)?.objectType)?.counters.includes(input.follow!.property)
   const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
   const landing = made && { page: homeOf(model, made.objectType), binding: made.name }

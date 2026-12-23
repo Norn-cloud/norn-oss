@@ -17,7 +17,7 @@ import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule
 export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
-export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry" | "total"
+export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry" | "total" | "spot"
 export type InputMoney = { input: string; binding: string; property: string; code?: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
@@ -80,7 +80,7 @@ export type GeneratedObject = {
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
-  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null; guarded: boolean; rows?: RowSource }
+  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean; by?: string }) | null; money: InputMoney | null; choice: InputChoice | null; guarded: boolean; rows?: RowSource }
 export type OwnLines = { input: GeneratedInput; total: { property: string; type: CoreType } | null; markers: string[]; shared: boolean }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
@@ -735,7 +735,7 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
   const targets = new Map(keys.map(key => [key, placesOf(key).map(place => uniqueTarget(objects, evidence, place.type + "." + place.property, produced)).find(Boolean)]))
   const inputs = Object.entries(schema).flatMap(([key, type]): GeneratedInput[] => {
     if (!dict(type) || typeof type.kind !== "string") return []
-    const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key)
+    const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key), spot = found?.spots.get(key)
     const equal = exact && bindings.find(binding => binding.name === exact.binding)
     const named = inputProperty(objects, bindings, key)
     const written = places.find(place => place.property === key)
@@ -744,11 +744,11 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
     const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
     const entry = entryOf(key), shown = places.find(place => byHand.has(place.type) && objects.get(place.type)!.fields.some(field => field.key === place.property && field.entryLabel))
-    const supply = entry ? "entry" as const : person ? "" : exact && open(exact) ? "exact" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
+    const supply = entry ? "entry" as const : person ? "" : exact && open(exact) ? "exact" as const : spot && open(spot) ? "spot" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
     const own = from && objects.get(from.type)!.fields.find(field => field.key === from.property)
     const told = word("input:" + id + "." + key) ?? (shown ? objects.get(shown.type)!.fields.find(field => field.key === shown.property)!.entryLabel : undefined)
     return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
-      follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
+      follow: supply === "exact" ? { ...exact!, above: false } : supply === "spot" ? { ...spot!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
       money: inputMoney(objects, bindings, found, places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null,
       guarded: guardedAll || found!.writes.some(write => write.slot?.kind === "input" && write.slot.key === key && guardedPlace(write)) }]
