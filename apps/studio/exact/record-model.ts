@@ -1,4 +1,5 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
+import { isArabic } from "./area-text.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
 const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
@@ -17,7 +18,7 @@ export function formatMoney(value: string, currency: string): string {
   return numeric && /^[A-Z]{3}$/.test(currency) ? formatNumber(value) + " " + currency : formatNumber(value)
 }
 
-export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
+export const formatBoolean = (value: boolean, locale = "en") => isArabic(locale) ? (value ? "نعم" : "لا") : value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
 const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
