@@ -178,14 +178,6 @@ impl<E: SqlEngine> DevHost<E> {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn mount_v2(&self, hosted: crate::actions::v2::HostedCell) -> bool {
-        self.hosted_v2
-            .lock()
-            .map(|mut mount| mount.pin(hosted))
-            .is_ok()
-    }
-
     #[must_use]
     pub const fn is_scenario(&self) -> bool {
         self.scenario

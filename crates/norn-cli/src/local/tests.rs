@@ -6,8 +6,10 @@ use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
 use super::serve::{DEFAULT_BIND, ServeState, dispatch_serve, finish, prepare_data_dir};
 use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_file};
+use super::serve_live::{Connection, send_live_messages};
 use super::{BootFailure, boot_durable_cell, format_refusal};
 use crate::test_support::{TempWorkspace, range, repo_root, rx};
+use norn_api::live::Outgoing;
 use norn_api::local_cell::LocalCell;
 use norn_ir::RuntimeValue;
 use norn_testkit::hegel::generators as gs;
@@ -749,7 +751,7 @@ fn assert_restart_durability(
     let reveal_route = format!("{object}:reveal");
     for (index, &path) in paths.iter().enumerate() {
         let reopened = reopen(path)?;
-        let ignored = reopened.ignored_read_rules();
+        let ignored = reopened.ignored_rules();
         assert!(ignored.is_empty(), "{ignored:?}");
         let ready_ver = s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
         let obj = s.json(&reopened, "GET", object, &actors.cleared, "")?;
@@ -918,3 +920,60 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
 }
 
 const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");
+
+struct SignsOut {
+    after: usize,
+    arrived: Vec<String>,
+    renewed: Vec<Outgoing>,
+    closed: Option<u16>,
+}
+
+impl Connection for SignsOut {
+    fn signed_in(&self) -> bool {
+        self.arrived.len() < self.after
+    }
+
+    fn write(&mut self, text: &str) -> bool {
+        self.arrived.push(text.to_owned());
+        true
+    }
+
+    fn close(&mut self, code: u16, _reason: &str) {
+        self.closed = Some(code);
+    }
+
+    fn renew(&mut self, _token: &str) -> Option<Vec<Outgoing>> {
+        Some(std::mem::take(&mut self.renewed))
+    }
+}
+
+#[test]
+fn nothing_arrives_after_signing_out_between_two_messages_of_a_batch() {
+    crate::test_support::assert_hegel(128, |tc| {
+        let (before, renewed, last) = (range(&tc, 0, 6), range(&tc, 0, 6), range(&tc, 0, 6));
+        let middle = before.saturating_add(renewed);
+        let total = middle.saturating_add(last);
+        let after = range(&tc, 0, total.saturating_add(1));
+        let message = |place: usize| Outgoing::Message(place.to_string());
+        let mut batch: Vec<_> = (0..before).map(message).collect();
+        batch.push(Outgoing::Renew {
+            id: "r".to_owned(),
+            token: "t".to_owned(),
+        });
+        batch.extend((middle..total).map(message));
+        let mut connection = SignsOut {
+            after,
+            arrived: Vec::new(),
+            renewed: (before..middle).map(message).collect(),
+            closed: None,
+        };
+        let open = send_live_messages(&mut connection, batch);
+        let expected: Vec<_> = (0..after.min(total))
+            .map(|place| place.to_string())
+            .collect();
+        assert_eq!(connection.arrived, expected);
+        assert_eq!(connection.closed, (after < total).then_some(4401));
+        assert_eq!(open, after >= total);
+        Ok(())
+    });
+}

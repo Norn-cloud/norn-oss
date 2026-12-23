@@ -422,24 +422,52 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         }
     }
     for (id, free) in [("e-se", false), ("e-ne", false), ("e-free", true)] {
-        for (role, expect) in [
+        for (role, company, expect) in [
             (
                 "manager",
+                "north",
                 if free {
                     json!({"ok":true})
                 } else {
                     json!({"refusalCode":"action.id_unavailable"})
                 },
             ),
-            ("auditor", json!({"refusalCode":"action.permission_denied"})),
+            (
+                "manager",
+                "south",
+                json!({"refusalCode":"action.permission_denied"}),
+            ),
+            (
+                "auditor",
+                "north",
+                json!({"refusalCode":"action.permission_denied"}),
+            ),
         ] {
-            steps.push(
-                json!({"op":"action","actionId":"floor.file","preflight":true,
-                "idempotencyKey":format!("reuse-{id}-{role}"),
-                "actor":{"userId":"probe","roles":[role],"attributes":{"company":"north","branch":"east"}},
-                "input":{"ids":{"expense":id},"input":{"company":"north","branch":"east"}},"expect":expect}),
-            );
+            for preflight in [true, false] {
+                if !preflight && expect.get("ok").is_some() {
+                    continue;
+                }
+                steps.push(
+                    json!({"op":"action","actionId":"floor.file","preflight":preflight,
+                    "idempotencyKey":format!("reuse-{id}-{role}-{company}"),
+                    "actor":{"userId":"probe","roles":[role],"attributes":{"company":"north","branch":"east"}},
+                    "input":{"ids":{"expense":id},"input":{"company":company,"branch":"east"}},"expect":expect}),
+                );
+            }
         }
+    }
+    for (role, id, preflight, expect) in [
+        ("owner", "p1", true, "action.id_unavailable"),
+        ("owner", "p1", false, "action.id_unavailable"),
+        ("auditor", "p1", true, "action.permission_denied"),
+        ("auditor", "p-free", true, "action.permission_denied"),
+    ] {
+        steps.push(
+            json!({"op":"action","actionId":"floor.open","preflight":preflight,
+            "idempotencyKey":format!("open-{id}-{role}"),
+            "actor":{"userId":"probe","roles":[role]},
+            "input":{"ids":{"period":id},"input":{}},"expect":{"refusalCode":expect}}),
+        );
     }
     steps.extend(approval_retries());
     let path = ws.write("scoped.scenario.json", &doc.to_string())?;

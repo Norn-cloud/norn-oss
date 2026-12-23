@@ -1,5 +1,4 @@
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use datafusion::arrow::datatypes::DataType;
@@ -14,16 +13,15 @@ use futures::StreamExt as _;
 use super::catalog;
 use super::ingest;
 use super::query::mirror_snapshot;
-use super::storage::{self, Sink, Tenant, col};
+use super::storage::{self, Tenant, col};
 use super::values::{Cell, Dec};
 use super::{
-    EXHAUSTED, EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, STALE, UNSUPPORTED, df,
-    engine_error, refusal,
+    EXHAUSTED, Engine, MAX_PAGE_ROWS, Outcome, STALE, UNSUPPORTED, df, engine_error, refusal,
 };
 use crate::arrow_conv::TypedArray;
 use norn_cell::analytics::{
-    Column, ColumnKind, ExportFormat, ExportRequest, PageClause, PageOp, PageOperand, PageRequest,
-    PageResponse, PageRow, Source, TableSchema,
+    Column, ColumnKind, PageClause, PageOp, PageOperand, PageRequest, PageResponse, PageRow,
+    Source, TableSchema,
 };
 
 const MIRROR_INTERVALS: &str = r#"
@@ -129,63 +127,6 @@ impl Input {
                 ))?;
                 Ok((pop, false))
             }
-        }
-    }
-
-    async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
-        let (pop, empty) = self.population(ctx).await?;
-        let InputFiles::Mirror {
-            scope,
-            model,
-            excluded,
-            ..
-        } = &self.source
-        else {
-            return Ok(pop);
-        };
-        if empty {
-            return Ok(pop);
-        }
-        let bad_scope_expr =
-            df(when(col(":scope").not_eq(lit(scope.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?;
-        let bad_model_expr = match model {
-            Some(m) => {
-                df(when(col(":model").not_eq(lit(m.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?
-            }
-            None => lit(0_i64),
-        };
-        let check = df(pop.clone().aggregate(
-            vec![],
-            vec![
-                sum(bad_scope_expr).alias(":bad_scope_cnt"),
-                sum(bad_model_expr).alias(":bad_model_cnt"),
-            ],
-        ))?;
-        let batches = df(check.collect().await)?;
-        if let Some(first) = batches.first()
-            && first.num_rows() > 0
-        {
-            let bad_scope =
-                TypedArray::from_array(storage::named(first, ":bad_scope_cnt")?.as_ref())
-                    .and_then(|a| a.i64_value(0))
-                    .unwrap_or(0);
-            if bad_scope > 0 {
-                return Err(refusal(STALE, "a row of another scope"));
-            }
-            let bad_model =
-                TypedArray::from_array(storage::named(first, ":bad_model_cnt")?.as_ref())
-                    .and_then(|a| a.i64_value(0))
-                    .unwrap_or(0);
-            if bad_model > 0 {
-                return Err(refusal(UNSUPPORTED, "a version of another model"));
-            }
-        }
-        if excluded.is_empty() {
-            Ok(pop)
-        } else {
-            df(pop.filter(
-                col(":id").in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true),
-            ))
         }
     }
 }
@@ -610,100 +551,4 @@ pub(super) fn page(
         }
         Ok(PageResponse { total, rows })
     })
-}
-
-pub(super) fn export(
-    engine: &Engine,
-    tenant: &mut Tenant,
-    req: &ExportRequest,
-    scratch: &Path,
-) -> Outcome<PathBuf> {
-    let input = Input::open(tenant, &req.source, req.model_pin.as_deref())?;
-    let columns = req
-        .columns
-        .iter()
-        .map(|id| {
-            if EXPORT_RESERVED.contains(&id.as_str()) {
-                return Err(refusal(
-                    "analytics.invalid",
-                    format!("{id} names the row's own column"),
-                ));
-            }
-            find_col(&input.table, id).cloned()
-        })
-        .collect::<Outcome<Vec<_>>>()?;
-    let ext = match req.format {
-        ExportFormat::Parquet => "parquet",
-        ExportFormat::Jsonl => "jsonl",
-        ExportFormat::Vortex => return Err(refusal(UNSUPPORTED, "vortex export is not supported")),
-    };
-    let path = scratch.join(format!("export-{}.{ext}", catalog::unique_suffix()));
-    let ctx = storage::context(
-        tenant,
-        usize::try_from(engine.settings.threads).unwrap_or(1),
-    );
-    let written = storage::run(async {
-        let sorted = df(input
-            .frame(&ctx)
-            .await?
-            .sort(vec![col(":id").sort(true, false)]))?;
-        match req.format {
-            ExportFormat::Parquet => {
-                let mut exprs = vec![col(":id").alias("id"), col(":v").alias("version")];
-                exprs.extend(columns.iter().map(|c| col(&c.id)));
-                let frame = df(sorted.select(exprs))?;
-                let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
-                let mut stream = df(frame.execute_stream().await)?;
-                let mut sink = Sink::bounded(&path, &schema, engine.memory.saturating_div(4))?;
-                while let Some(rec) = stream.next().await {
-                    sink.write(&df(rec)?)?;
-                }
-                let _rows = sink.finish()?;
-                Ok(())
-            }
-            ExportFormat::Jsonl => {
-                write_jsonl(&path, df(sorted.select(projection(&columns)))?, &columns).await
-            }
-            ExportFormat::Vortex => Err(refusal(UNSUPPORTED, "vortex export is not supported")),
-        }
-    });
-    if let Err(err) = written {
-        let _rm = std::fs::remove_file(&path);
-        return Err(err);
-    }
-    Ok(path)
-}
-
-async fn write_jsonl(path: &Path, frame: DataFrame, columns: &[Column]) -> Outcome<()> {
-    let mut stream = df(frame.execute_stream().await)?;
-    let mut out = std::io::BufWriter::new(catalog::create_new(path)?);
-    while let Some(rec) = stream.next().await {
-        for (id, version, values) in decode(&df(rec)?, columns)? {
-            let mut obj = serde_json::Map::new();
-            obj.insert("id".to_owned(), serde_json::Value::String(id));
-            obj.insert("version".to_owned(), serde_json::Value::from(version));
-            for (c, cell) in columns.iter().zip(values) {
-                obj.insert(
-                    c.id.clone(),
-                    match cell {
-                        Cell::Null => serde_json::Value::Null,
-                        Cell::Bool(b) => serde_json::Value::Bool(b),
-                        Cell::Dec(_) | Cell::Text(_) | Cell::Instant { .. } => {
-                            serde_json::Value::String(cell.text().unwrap_or_default())
-                        }
-                    },
-                );
-            }
-            writeln!(
-                out,
-                "{}",
-                serde_json::to_string(&obj).map_err(|e| engine_error(e.to_string()))?
-            )
-            .map_err(|e| engine_error(e.to_string()))?;
-        }
-    }
-    out.into_inner()
-        .map_err(|e| engine_error(e.to_string()))?
-        .sync_all()
-        .map_err(|e| engine_error(e.to_string()))
 }
