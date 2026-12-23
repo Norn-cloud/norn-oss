@@ -707,6 +707,7 @@ component WorkSpace
     switchSpace: action
     returnToList: action
     recheck: action
+    typing: bool
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
@@ -743,18 +744,18 @@ component WorkSpace
   state looks = 0
   action look
     looks = looks + 1
-  task lookOften when awake and !live and !settling
+  task lookOften when awake and !live and !settling and !typing
     every(2000, look)
   state rounds = 0
   action lookRound
     rounds = rounds + 1
-  task lookSlowly when awake and !live and !settling
+  task lookSlowly when awake and !live and !settling and !typing
     every(10000, lookRound)
   state checks = 0
   action lookAnyway
     checks = checks + 1
     rounds = rounds + 1
-  task lookStill when awake and live and !settling
+  task lookStill when awake and live and !settling and !typing
     every(30000, lookAnyway)
   action manageTest
     switchSpace("studio")
