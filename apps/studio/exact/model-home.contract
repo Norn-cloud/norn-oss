@@ -170,7 +170,7 @@ component ModelLibrary
   view
     row flex=1 min-width=0 min-height=0 width="100%" align-items="stretch" testId="model-home"
       if listing
-        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto") border-inline-end-width=(compact ? 0 : "space.hair") border-inline-end-style="solid" border-inline-end-color="line.hairline"
+        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto") border-inline-end-width=(compact ? 0 : 1) border-inline-end-style="solid" border-inline-end-color="line.hairline"
           row align-items="center" gap="space.md" min-width=0
             text t("Models") font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
             button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
