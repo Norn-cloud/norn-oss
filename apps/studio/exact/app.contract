@@ -195,6 +195,8 @@ component App
   state slow = false
   state stuck = false
   state patience = 1000
+  state posed = false
+  state lastAt = 0
   state seenRestores = 0
   derive accessChange = identity.access + ">" + presence.access
   action renewAccount
@@ -202,6 +204,7 @@ component App
     if !away
       showModal("account-cover")
       away = true
+      posed = true
       slow = false
       stuck = false
       patience = 1000
@@ -223,6 +226,12 @@ component App
     askAccount()
   task followRefusal when pulsing and !away and !pending(presence) and pulse.refusals != heardRefusals
     after(1, hearRefusal)
+  action notePulse
+    if lastAt != 0 and (pulse.asked - lastAt > 23000 or pulse.asked < lastAt)
+      goAway()
+    lastAt = pulse.asked
+  task followPulse when pulsing and awake and !away and pulse.asked != lastAt
+    after(1, notePulse)
   action sleepAccount
     slept = true
   task sleep when !awake and !slept
@@ -231,18 +240,40 @@ component App
     slept = false
     if standing == "out"
       refresh identity
-    else if guarded
+    else if guarded and !away
+      beat = beat + 1
       askAnew()
   task wake when awake and slept
     after(1, wakeAccount)
   action noteRestore
     seenRestores = window.restores
-    askAnew()
+    goAway()
   task restored when guarded and window.restores != seenRestores
     after(1, noteRestore)
   derive returned = away and awake and !slept
-  derive vouched = presenceKnown and agreed and presence.access == identity.access
+  derive vouched = posed and presenceKnown and agreed and presence.access == identity.access
   derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
+  action goAway
+    showModal("account-cover")
+    away = true
+    posed = false
+    slow = false
+    stuck = false
+  task leave when !awake and guarded and !away
+    after(20000, goAway)
+  action forgetQuestion
+    posed = false
+    slow = false
+    stuck = false
+  task leaveAgain when !awake and away and posed
+    after(1, forgetQuestion)
+  action greetAccount
+    close("account-cover")
+    showModal("account-cover")
+    posed = true
+    askReturn()
+  task greet when returned and guarded and !posed
+    after(1, greetAccount)
   action askReturn
     judgedAccess = ""
     stuck = false
@@ -251,10 +282,12 @@ component App
   action askLater
     patience = patience < 8000 ? patience * 2 : 8000
     askAccount()
-  task greetAgain when returned and guarded and !pending(presence) and failed(presence)
+  task greetAgain when returned and guarded and posed and !pending(presence) and failed(presence)
     after(patience, askLater)
   action comeBack
     away = false
+    lastAt = 0
+    beat = beat + 1
     close("account-cover")
   action keepCover
     if away
@@ -267,7 +300,7 @@ component App
     after(600, tellSlow)
   action tellStuck
     stuck = true
-  derive unreached = failed(presence) and !pending(presence)
+  derive unreached = posed and failed(presence) and !pending(presence)
   task stuckReturn when returned and !stuck key=unreached
     after(unreached ? 1 : 15000, tellStuck)
   action markMounted
