@@ -6,18 +6,18 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, delete_row, put_row, writes_batch};
+use super::builders::{add_link, delete_row, links_batch, put_row, writes_batch};
 use super::common::export_all;
 use crate::hegel_support::{TestCase, cases, draw};
-use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types};
-use std::collections::BTreeMap;
+use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types, with_earlier_link_order};
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CommitBatch, Consumption, EffectRow, HostStore, Model, OutboxCommand, RestoreError,
-    StoreOptions, TimerEntry,
+    CellError, CommitBatch, Consumption, EffectRow, HostStore, LinkChange, Model, OutboxCommand,
+    RestoreError, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -204,6 +204,161 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
                 store.commit(&writes_batch("org_demo/dev", time, vec![row]))
             })
             .ok();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let dir = tempfile::tempdir()?;
+            let mut exporter = Exporter::local(&dir.path().join("export"))?;
+            export_all(&store, &mut exporter).await;
+            let report = super::common::restore_with_source_identity(
+                &mut exporter,
+                &dir.path().join("restored.sqlite"),
+                model,
+                "org_demo/dev",
+            )
+            .await?;
+            assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+            Ok(())
+        })
+    };
+    if let Err(error) = run() {
+        panic!("{error}");
+    }
+}
+
+type Edge = (&'static str, &'static str, &'static str);
+
+fn free(live: &BTreeSet<Edge>) -> bool {
+    live.iter().all(|edge| {
+        live.iter().all(|other| {
+            edge == other
+                || edge.0 != other.0
+                || (edge.2 != other.2 && (edge.0 != "mark" || edge.1 != other.1))
+        })
+    })
+}
+
+fn changed(live: &BTreeSet<Edge>, changes: &[(Edge, bool)]) -> Option<BTreeSet<Edge>> {
+    let edges: BTreeSet<Edge> = changes.iter().map(|(edge, _)| *edge).collect();
+    let mut next = live.clone();
+    let mut fits = true;
+    for (edge, add) in changes {
+        if *add {
+            next.insert(*edge);
+        } else {
+            next.remove(edge);
+        }
+        fits &= free(&next) || edges.len() == changes.len();
+    }
+    (fits && free(&next)).then_some(next)
+}
+
+#[hegel::test(cases(200))]
+fn link_changes_do_not_depend_on_their_order_and_restore_as_recorded(tc: TestCase) {
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+            {"name": "restore.Part", "properties": [{"id": "name", "type": {"kind": "text"}}]},
+            {"name": "restore.Whole", "properties": [{"id": "name", "type": {"kind": "text"}}], "links": [
+                {"id": "parts", "target": "restore.Part", "cardinality": {"to": "many", "from": "one"}},
+                {"id": "mark", "target": "restore.Part", "cardinality": {"to": "one", "from": "one"}},
+            ]},
+        ]))?;
+        let model = Model::from_definitions(&types, &[])?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
+        store.bind("scope", "org_demo/dev")?;
+        let named = || BTreeMap::from([("name".to_owned(), Value::from("n"))]);
+        let (wholes, parts) = (["a", "b", "c"], ["x", "y"]);
+        store.commit(&writes_batch(
+            "org_demo/dev",
+            1,
+            wholes
+                .into_iter()
+                .map(|id| put_row("restore.Whole", id, named()))
+                .chain(
+                    parts
+                        .into_iter()
+                        .map(|id| put_row("restore.Part", id, named())),
+                )
+                .collect(),
+        ))?;
+        let (mut live, mut versions) = (BTreeSet::new(), BTreeMap::<Edge, u64>::new());
+        for time in 2..=draw(&tc, 3_u64..8) {
+            let changes: Vec<(Edge, bool)> = (0..draw(&tc, 1_usize..5))
+                .map(|_| {
+                    let edge = (
+                        ["parts", "mark"][draw(&tc, 0_usize..2)],
+                        wholes[draw(&tc, 0_usize..3)],
+                        parts[draw(&tc, 0_usize..2)],
+                    );
+                    (edge, draw(&tc, 0_u8..2) == 0)
+                })
+                .collect();
+            let links = changes
+                .iter()
+                .map(|((link, source, target), add)| {
+                    if *add {
+                        add_link("restore.Whole", *link, *source, *target)
+                    } else {
+                        LinkChange::Remove {
+                            object_type: "restore.Whole".to_owned(),
+                            link: (*link).to_owned(),
+                            source: (*source).to_owned(),
+                            target: (*target).to_owned(),
+                            target_type: None,
+                        }
+                    }
+                })
+                .collect();
+            let batch = links_batch("org_demo/dev", time, links);
+            let before = (store.read().dump()?, store.verified_head()?);
+            let next = changed(&live, &changes);
+            let outcome = if draw(&tc, 0_u8..2) == 0 {
+                match with_earlier_link_order(|| store.commit(&batch)) {
+                    Ok(outcome) => Ok(outcome),
+                    Err(_) => {
+                        assert_eq!((store.read().dump()?, store.verified_head()?), before);
+                        store.commit(&batch)
+                    }
+                }
+            } else {
+                store.commit(&batch)
+            };
+            let Some(next) = next else {
+                assert!(matches!(outcome, Err(CellError::LinkTaken { .. })));
+                assert_eq!((store.read().dump()?, store.verified_head()?), before);
+                continue;
+            };
+            let expected: Vec<_> = changes
+                .iter()
+                .map(|(edge, _)| {
+                    let version = versions.entry(*edge).or_default();
+                    *version = version.saturating_add(1);
+                    (
+                        edge.0.to_owned(),
+                        edge.1.to_owned(),
+                        edge.2.to_owned(),
+                        *version,
+                    )
+                })
+                .collect();
+            let recorded: Vec<_> = outcome?
+                .receipt()
+                .body
+                .linked
+                .iter()
+                .map(|row| {
+                    (
+                        row.link.clone(),
+                        row.source.clone(),
+                        row.target.clone(),
+                        row.version,
+                    )
+                })
+                .collect();
+            assert_eq!(recorded, expected);
+            live = next;
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -1899,6 +1899,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     fn link_order(&self) -> Result<Vec<(usize, &'a LinkChange)>, CellError> {
+        #[cfg(test)]
+        if crate::test_door::earlier_link_order() {
+            return Ok(self.batch.links.iter().enumerate().collect());
+        }
         let mut edges = BTreeSet::new();
         let (mut removes, mut adds) = (Vec::new(), Vec::new());
         for (index, change) in self.batch.links.iter().enumerate() {
