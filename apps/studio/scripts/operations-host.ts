@@ -401,7 +401,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
       const organization = session?.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }
       if (standing === "inactive" && profile && session) return json({ user: session.user, organization, environmentId: session.environmentId,
-        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
+        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", ...signOutPath ? { signOutPath } : {}, roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
       if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
@@ -527,7 +527,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas(),places))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
+          if (managed && !managed.modules.length && !(url.searchParams.has("id") && managed.pages.length)) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
@@ -548,7 +548,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets),areas())
+        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places),areas())
         return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 
