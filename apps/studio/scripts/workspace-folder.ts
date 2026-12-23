@@ -5,17 +5,18 @@ import ts from "typescript"
 import { appletSpec } from "../exact/generated-model.ts"
 import type { OperationsHostOptions } from "./operations-host.ts"
 import { runOperationsHost, warnIcons } from "./operations-host.ts"
+import { MembershipSchema, type Membership } from "./workspace-membership.ts"
 
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/))
 const Label = Schema.String.check(Schema.isPattern(/^\S(?:[^\r\n]{0,78}\S)?$/))
 const Duty = Schema.Literals(["author", "publisher", "manager"])
 const Workspace = Schema.Struct({
   format: Schema.Literal("norn-workspace/1"), id: Name, name: Label,
-  packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name),
+  packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name), membership: Schema.optionalKey(MembershipSchema),
   people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; opens?: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; opens?: string; membership?: Membership; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -39,6 +40,25 @@ function declaredNamespace(file: string) {
   return namespace
 }
 
+const written = (node: ts.Node | undefined, key: string) => node && ts.isObjectLiteralExpression(node)
+  ? node.properties.find((entry): entry is ts.PropertyAssignment => ts.isPropertyAssignment(entry) && entry.name.getText() === key)?.initializer : undefined
+
+export function roleRecords({ sourcePaths }: Pick<WorkspaceFolder, "sourcePaths">) {
+  return Object.entries(sourcePaths).flatMap(([namespace, file]) => {
+    const found: string[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.getText() === "Norn.object") {
+        const type = node.arguments[1], name = written(type, "name"), properties = written(type, "properties")
+        const keys = properties && ts.isObjectLiteralExpression(properties) ? properties.properties.map(entry => entry.name?.getText() ?? "") : []
+        if (name && ts.isStringLiteral(name) && written(type, "lifecycle") && keys.includes("role") && keys.some(key => key.startsWith("principal"))) found.push(namespace + "." + name.text)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true))
+    return found
+  })
+}
+
 function projectFiles(folder: string) {
   const { sources } = read(Project, join(folder, "norn.json"), "ignore")
   return [...new Set(sources.flatMap(source => readdirSync(resolve(folder, source), { recursive: true, withFileTypes: true })
@@ -46,7 +66,7 @@ function projectFiles(folder: string) {
 }
 
 export function readWorkspace(path: string): WorkspaceFolder {
-  const root = realpathSync(path), { id, name, people, opens, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
+  const root = realpathSync(path), { id, name, people, opens, membership, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
   if (opens && !people.some(person => person.id === opens)) throw Error(join(root, "workspace.json") + " opens as someone who is not in its people")
   const folders = [root, ...packs.map(pack => realpathSync(resolve(root, pack)))]
   const sourcePaths: Record<string, string> = {}
@@ -64,14 +84,14 @@ export function readWorkspace(path: string): WorkspaceFolder {
     }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
-  return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {} }
+  return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {}, ...membership ? { membership } : {} }
 }
 
 type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
-export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
+export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens, membership }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
     identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
-    workspaces: [{ id: workspace, name: title, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])), ...seedRoles ? { seedRoles } : {},
+    workspaces: [{ id: workspace, name: title, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])), ...seedRoles ? { seedRoles } : {}, ...membership ? { membership } : {},
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }
