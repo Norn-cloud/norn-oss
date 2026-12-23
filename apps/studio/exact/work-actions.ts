@@ -129,7 +129,7 @@ function people(choices: Offer["choices"]) {
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(({ summed = "", ...field }) =>
   ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
-    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed }) : "", most: field.most ?? 0,
+    columns: (field.columns ?? []).map(column => ({ ...column, options: column.options.map(({ id, label }) => ({ id, label, unit: "", fills: [] })) })), sheet: field.columns ? JSON.stringify({ columns: field.columns, summed, label: field.label, total: field.detail ?? "" }) : "", most: field.most ?? 0,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope, shown: ReadonlyMap<string, ItemView[]> = new Map()) {

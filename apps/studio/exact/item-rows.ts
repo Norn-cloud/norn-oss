@@ -203,23 +203,38 @@ export function sinceShown(key: string, view: ItemView): ItemView {
   return { ...view, lines, changed: lines.some(line => line.mark) }
 }
 
-type ItemAsk = { key: string; columns: WorkColumn[]; value: string; unit: string; summed: string }
+type ItemAsk = { key: string; columns: WorkColumn[]; value: string; unit: string; summed: string; label: string; total: string; from: string; now: string }
 
 export function itemSheets(raw: unknown) {
   const { answers } = raw as { answers: { key: string; value: string }[] }
-  return Array.from({ length: answers.length / 3 }, (_, at) => {
-    const [plan, unit, rows] = answers.slice(at * 3, at * 3 + 3)
-    return itemSheet({ key: plan!.key, unit: unit!.value, value: rows!.value, ...JSON.parse(plan!.value) as Pick<ItemAsk, "columns" | "summed"> })
+  return Array.from({ length: answers.length / 5 }, (_, at) => {
+    const [plan, unit, rows, from, now] = answers.slice(at * 5, at * 5 + 5)
+    return itemSheet({ key: plan!.key, unit: unit!.value, value: rows!.value, from: from!.value, now: now!.value, ...JSON.parse(plan!.value) as Pick<ItemAsk, "columns" | "summed" | "label" | "total"> })
   })
 }
 
 export type ItemSheet = ReturnType<typeof itemSheet>
 
+export function newerList({ columns, summed, label, total, unit, from, now }: Omit<ItemAsk, "key" | "value">): ItemView[] {
+  if (!from || from === now) return []
+  const view = { label, columns: shownColumns(columns, summed), totalLabel: total }
+  if (!now) return [{ ...view, state: "failed", lines: [], total: "", changed: false }]
+  const [before, after] = [from, now].map(value => shownLines(columns, readLines(columns, value).filter(row => !row.blank), unit)) as [ShownLine[], ShownLine[]]
+  const lines = markLines(before, after)
+  return [{ ...view, state: "ready", lines, total: total ? totalOf(columns, summed, now, unit) : "", changed: lines.some(line => line.mark) }]
+}
+
+function totalOf(columns: readonly WorkColumn[], key: string, value: string, unit: string) {
+  const summed = columns.find(column => column.key === key), rows = readLines(columns, value)
+  return !summed ? "" : !rows.some(row => row.values[key] !== undefined) ? "—" : amountIn(sumOf(rows.map(row => row.values), key, scaleOf(JSON.parse(summed.type) as IrType)), unit)
+}
+
 function itemSheet(ask: ItemAsk) {
-  const rows = readLines(ask.columns, ask.value), summed = ask.columns.find(column => column.key === ask.summed)
+  const rows = readLines(ask.columns, ask.value)
   return {
     key: ask.key,
     rows: rows.map(row => ({ worked: ask.columns.filter(column => column.left).map(({ key }) => ({ id: key, label: row.values[key] === undefined ? "" : amountIn(String(row.values[key]), ask.unit), note: "" })), problems: row.problems })),
-    total: !summed ? "" : !rows.some(row => row.values[summed.key] !== undefined) ? "—" : amountIn(sumOf(rows.map(row => row.values), summed.key, scaleOf(JSON.parse(summed.type) as IrType)), ask.unit),
+    total: totalOf(ask.columns, ask.summed, ask.value, ask.unit),
+    newer: newerList(ask),
   }
 }
