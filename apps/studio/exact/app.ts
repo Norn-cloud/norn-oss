@@ -298,7 +298,8 @@ export async function session(persisted = "", locale = "en") {
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
+      const once = tab.capture(), limit = locale ? 30_000 : 10_000
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal: AbortSignal.timeout(limit) }), operationsOrigin, studioOrigin, locale)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
@@ -437,6 +438,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, beat: Number(args[1].slice(1)), refusals }
+    if (typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith("?")) return session(args[0], "")
     return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
