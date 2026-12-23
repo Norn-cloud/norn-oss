@@ -74,6 +74,7 @@ shape ReleaseGroup
 
 shape StudioPanel
   held: bool
+  away: bool
   actionOverview: option<ActionOverview>
   path: option<GraphInput>
   sheet: option<RuleSheet>
@@ -266,11 +267,20 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item, "show") as shape StudioPanel else empty()
+  state restingPanel = false
+  resource panel = studioView(pin, app, tool, item, "show") when !restingPanel as shape StudioPanel else empty()
   action renewPanel
     refresh panel
-  task catchUpPanel when current(panel) and panel.held and !pending(panel) and !failed(panel)
+  task catchUpPanel when current(panel) and panel.held and !panel.away and !pending(panel) and !failed(panel)
     after(1, renewPanel)
+  action restPanel
+    restingPanel = true
+  task letGoPanel when current(panel) and !pending(panel) and (panel.away or (failed(panel) and panel.held))
+    after(1, restPanel)
+  action wakePanel
+    restingPanel = false
+  task returnPanel when restingPanel
+    after(1, wakePanel)
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)

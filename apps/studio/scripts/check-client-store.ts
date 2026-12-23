@@ -69,27 +69,53 @@ function checkSends() {
 }
 
 async function checkReturn() {
-  for (const same of [true, false, null]) {
-    const heard = new Map<string, (event: { persisted?: boolean }) => void>(), root = { away: false }
-    let reloads = 0, asked = 0
-    guardReturn(async () => {
+  type Heard = (event: { persisted?: boolean }) => void
+  const answers = { same: true, other: false, down: undefined }
+  for (const [name, answer] of Object.entries(answers)) for (const way of ["back", "tab", "glance"] as const) {
+    const page = new Map<string, Heard>(), tab = new Map<string, Heard>(), timers: { at: number; ring: () => void }[] = []
+    let clock = 0, reloads = 0, asked = 0, veiled = false, visibilityState = "visible"
+    const say = (text: string) => fault(`${way}, ${name}: ${text}`)
+    const pass = async (ms: number) => {
+      for (const end = clock + ms; ;) {
+        for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+        const next = timers.toSorted((a, b) => a.at - b.at)[0]
+        if (!next || next.at > end) return void (clock = end)
+        timers.splice(timers.indexOf(next), 1)
+        clock = next.at
+        next.ring()
+      }
+    }
+    guardReturn(async restored => {
       asked++
-      if (!root.away) fault("a page put away was painted before its account was checked")
-      if (same === null) throw Error("No answer")
-      return same
-    }, { document: { documentElement: { toggleAttribute: (_, force) => root.away = force }, adoptedStyleSheets: [] },
-      CSSStyleSheet: class { replaceSync() {} }, addEventListener: (name, act) => { heard.set(name, act) }, location: { reload: () => { reloads++ } } })
-    heard.get("pageshow")?.({ persisted: false })
-    if (asked || root.away) fault("a page opened for the first time was treated as put away")
-    heard.get("pagehide")?.({ persisted: true })
-    if (!root.away) fault("a page put away stays readable")
-    heard.get("pageshow")?.({ persisted: true })
-    for (let turn = 0; turn < 12; turn++) await Promise.resolve()
-    if (asked !== 1 || root.away === (same === true) || reloads !== (same === true ? 0 : 1)) fault("a page put away came back without the same account")
+      if (!veiled) say("the page was readable before its account was checked")
+      if (restored !== (way === "back")) say("the wrong check was made")
+      if (answer === undefined) throw Error("No answer")
+      return answer
+    }, { document: { documentElement: { toggleAttribute: (_, force) => veiled = force }, adoptedStyleSheets: [],
+      get visibilityState() { return visibilityState }, addEventListener: (event, act) => { tab.set(event, act) } },
+      CSSStyleSheet: class { replaceSync() {} }, addEventListener: (event, act) => { page.set(event, act) }, location: { reload: () => { reloads++ } } },
+      { now: () => clock, wait: ms => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) }) })
+    const turn = (state: string) => { visibilityState = state; tab.get("visibilitychange")?.({}) }
+    page.get("pageshow")?.({ persisted: false })
+    if (asked || veiled) say("a page opened for the first time was hidden")
+    await pass(1)
+    turn("hidden")
+    if (way === "back") page.get("pagehide")?.({ persisted: true })
+    await pass(way === "tab" ? 20_000 : 3_000)
+    if (veiled !== (way !== "glance")) say("a page put away stays readable")
+    turn("visible")
+    if (way === "back") page.get("pageshow")?.({ persisted: true })
+    if (way === "tab" && veiled) {
+      turn("hidden")
+      turn("visible")
+    }
+    await pass(10_000)
+    const back = way === "glance" || answer === true
+    if (veiled === back || reloads !== (back ? 0 : 1) || (way === "glance") !== (asked === 0)) say("the page came back without the same account")
   }
 }
 
-type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; held?: boolean }
+type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean }
 
 function random(seed: number) {
   let state = seed >>> 0
@@ -104,18 +130,24 @@ async function run(seed: number, steps: number) {
   const tagged = pick(4) !== 0, guarded = pick(3) === 0
   let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, usable = true
   let cleared = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
-  const versions = [1, 1, 1], seen = new Map<string, { version: number; since: number; landed: number }>()
+  const versions = [1, 1, 1], seen = new Map<string, { version: number; era: number; since: number; landed: number }>()
   const pin = () => `${person}:${release}:${session}`
   const say = (text: string) => fault(`run ${seed}, step ${tick}: ${text}`)
   const pause = () => new Promise<void>(resolve => { waiting.push(resolve) })
   type End = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
   const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
   const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
-  const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean }[] = [], overdue = new Set<string>()
-  let vouched = -Infinity
+  const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
+  let vouched = -Infinity, replied = -Infinity
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
     wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
   const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
+  const eras = [0, 0, 0], lags = [2, 2, 2]
+  const versionOf = (record: number) => versions[record]! - (lags[record]! > 0 && pick(4) === 0 && lags[record]!-- ? 1 : 0)
+  const change = (record: number, version: number) => {
+    versions[record] = version
+    lags[record] = 2
+  }
   const transport: Send = async (path, init) => {
     if (++requests > steps * 40) throw Error("Too many requests")
     if (path.endsWith("/lineage")) return Response.json({}, { status: 403 })
@@ -123,8 +155,8 @@ async function run(seed: number, steps: number) {
     if (!early) await pause()
     const status = mode, headers: Record<string, string> = tagged && path !== "/api/me" ? { [accountTag]: pin() } : {}, sent = tick
     const body = path === "/api/me" ? { pin: pin(), ...tagged ? { accountTag: pin() } : {} }
-      : { pin: pin(), record: path.slice(6), version: versions[Number(path.slice(6))]! - (pick(6) === 0 ? 1 : 0), sent, usable }
-    if ((init.method ?? "GET") !== "GET" && status === 200) versions[Number(path.slice(6))]!++
+      : { pin: pin(), record: path.slice(6), version: versionOf(Number(path.slice(6))), era: eras[Number(path.slice(6))]!, sent, usable }
+    if ((init.method ?? "GET") !== "GET" && status === 200) change(Number(path.slice(6)), versions[Number(path.slice(6))]! + 1)
     if (early) await pause()
     return Response.json(status === 200 ? body : {}, { status, headers })
   }
@@ -156,6 +188,7 @@ async function run(seed: number, steps: number) {
     if (!reading) wrote = tick
     if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading))) required = tick
     last.set(path, response.status)
+    replied = clock
     learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
     if (me && response.ok) {
       confirmed = clock
@@ -164,20 +197,27 @@ async function run(seed: number, steps: number) {
     return response
   }
   const load = (owner: string, record: number) => async (): Promise<Fact> => {
+    const key = JSON.stringify([owner, record]), own = Symbol(key)
+    newestLoad.set(key, own)
+    const noted: Send = async (path, init) => {
+      const response = await read(path, init)
+      if (newestLoad.get(key) === own) replies.set(key, clock)
+      return response
+    }
     const read = store.reader(send), confirm = async (first: boolean) => {
       const newest = known, before = asked, due = first && clock - confirmed >= 60_000 && account === 0
       account++
-      const response = await read("/api/me", {}).finally(() => { account-- })
+      const response = await noted("/api/me", {}).finally(() => { account-- })
       if (due && asked === before) say("an account older than a minute was not read again")
       const given = response.ok ? (await response.json() as { pin: string }).pin : ""
       if (given && ageOf(given) < newest.age) say(`the account ${given} was given after ${newest.pin} was known`)
       if (given !== owner) throw Error("Workspace changed")
     }
     await confirm(true)
-    const response = await read("/data/" + record, {})
+    const response = await noted("/data/" + record, {})
     if (!response.ok) throw Error("Read unavailable")
     const fact = await response.json() as Fact
-    if (guarded) await read(`/api/host/v1/objects/sample.Order/${record}/lineage`, {})
+    if (guarded) await noted(`/api/host/v1/objects/sample.Order/${record}/lineage`, {})
     await confirm(false)
     if (fact.pin !== owner) say(`an answer for ${fact.pin} was confirmed for ${owner}`)
     if (!fact.usable) seen.delete(owner + "/" + record)
@@ -186,9 +226,10 @@ async function run(seed: number, steps: number) {
   const ask = (owner: string, record: number) => ({ key: [record], owner, load: () => load(owner, record)().catch(error => {
     seen.delete(owner + "/" + record)
     throw error
-  }), mark: (value: Fact, kept: boolean) => ({ ...value, held: kept }),
+  }), mark: (value: Fact, kept: boolean, away: boolean) => ({ ...value, held: kept, away }),
     keeps: (value: Fact) => value.usable, versions: (value: Fact) => ({ [value.record]: value.version }) })
   const inspect = (owner: string, record: number, from: number, value: Fact) => {
+    if (value.away) return
     if (value.pin !== owner) say(`${owner} was shown an answer for ${value.pin}`)
     if (value.record !== String(record)) say(`record ${record} was shown record ${value.record}`)
     const bound = Math.max(cleared, required)
@@ -203,8 +244,8 @@ async function run(seed: number, steps: number) {
     } else landed++
     const key = owner + "/" + record, since = Math.max(cleared, required, wrote), before = seen.get(key)
     if (from !== since || !value.usable) return void seen.delete(key)
-    if (before?.since === since && clock - before.landed < 300_000 && value.version < before.version) say(`version ${value.version} replaced version ${before.version}`)
-    seen.set(key, { version: value.version, since, landed: value.landed })
+    if (before?.since === since && before.era === value.era && clock - before.landed < 300_000 && value.version < before.version) say(`version ${value.version} replaced version ${before.version}`)
+    seen.set(key, { version: value.version, era: value.era, since, landed: value.landed })
   }
   const settle = async () => { for (let turn = 0; turn < 24; turn++) await Promise.resolve() }
   const all: Promise<unknown>[] = []
@@ -219,18 +260,28 @@ async function run(seed: number, steps: number) {
         inspect(owner, record, from, shown)
         if (shown.held && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
         if (shown.held) {
-          const owe = { from: clock, done: false }, again = store.show(ask(owner, record))
+          const owe = { from: clock, done: false }, again = store.show(ask(owner, record)), reading = newestLoad.get(JSON.stringify([owner, record]))
           owing.push(owe)
-          if (again instanceof Promise) all.push(again.then(value => { owe.done = true; if (value.held || value.landed === shown.landed) say("a kept answer came back as a fresh one"); inspect(owner, record, from, value) }, () => {
+          if (again instanceof Promise) all.push(again.then(value => {
             owe.done = true
-            if (clock - owe.from >= 5_000) overdue.add(JSON.stringify([owner, record, shown.landed]))
-          }))
+            if (!value.away) {
+              if (value.held || value.landed === shown.landed) say("a kept answer came back as a fresh one")
+              return inspect(owner, record, from, value)
+            }
+            overdue.add(JSON.stringify([owner, record, shown.landed]))
+            if (from === Math.max(cleared, required, wrote) && reading === newestLoad.get(JSON.stringify([owner, record])) && clock - Math.max(owe.from, replies.get(JSON.stringify([owner, record])) ?? 0) < 5_000 && clock - Math.max(owe.from, vouched) < 20_000)
+              say("a page was taken away while the server was still answering")
+          }, () => { owe.done = true }))
           else if (again.held) say("a kept answer was shown twice")
           else owe.done = true
         }
       }
     } else if (event < 38) all.push(store.ahead(ask(owner, record)).then(value => inspect(owner, record, from, value), () => {}))
-    else if (event < 42) versions[record]!++
+    else if (event < 41) change(record, versions[record]! + 1)
+    else if (event === 41) {
+      change(record, 1)
+      eras[record]!++
+    }
     else if (event === 42) all.push(send("/data/" + record, { method: "POST" }).catch(() => {}))
     else if (event === 43) { person = 1 - person; session++; store.drop() }
     else if (event === 44) release++
@@ -245,7 +296,8 @@ async function run(seed: number, steps: number) {
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
     for (const owe of owing.splice(0)) if (!owe.done) {
-      if (clock - owe.from >= 5_000) say("a kept answer stayed for more than five seconds without a fresh one")
+      if (clock - Math.max(owe.from, replied) >= 5_000) say("a kept answer stayed for more than five seconds after the last reply")
+      else if (clock - Math.max(owe.from, vouched) >= 20_000) say("a kept answer stayed for more than twenty seconds after the last account answer")
       else owing.push(owe)
     }
   }
@@ -259,9 +311,101 @@ async function run(seed: number, steps: number) {
   return { held, landed, drops }
 }
 
+type Slow = { reply: number; stops: number; stage: number; account: boolean; behind?: number; away: number; fresh: number }
+
+async function checkSlow(slowness: Slow) {
+  for (const twin of [false, true]) await checkPage(slowness, twin)
+}
+
+async function checkPage({ reply, stops, stage, account, behind = 0, away, fresh }: Slow, twin: boolean) {
+  const timers: { at: number; ring: () => void }[] = [], say = (text: string) => fault(`${reply} ms per reply, ${stops} replies${twin ? ", second page" : ""}: ${text}`)
+  let clock = 0, answered = 0, slow = false, loads = 0, gone = 0, landed = 0
+  const wait = (ms: number) => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) })
+  const store = createClientStore({ now: () => clock, wait })
+  const send = store.watch(async path => {
+    if (slow) await wait(reply)
+    if (slow && answered >= stops) await new Promise(() => {})
+    if (slow) answered++
+    return Response.json(path === "/api/me" ? { accountTag: "a" } : {}, { headers: path === "/api/me" ? {} : { [accountTag]: "a" } })
+  })
+  const load = async () => {
+    const version = slow && loads++ < behind ? 0 : 1
+    const read = store.reader(send, account), again = store.reader(send, account)
+    await Promise.all([read("/api/me", {}), again("/api/me", {})])
+    for (let part = 0; part < stage; part++) await Promise.all([read("/data/" + part, {}), again("/data/" + part, {})])
+    return { version, held: false, away: false }
+  }
+  type Page = { version: number; held: boolean; away: boolean }
+  const ask = { key: ["page"], owner: "a", load, mark: ({ version }: Page, held: boolean, away: boolean) => ({ version, held, away }), versions: ({ version }: Page) => ({ row: version }) }
+  const first = { ...ask, key: ["first"], load: () => {
+    const read = store.reader(send, account)
+    return read("/api/me", {}).then(async () => {
+      for (let part = 0; part < stage; part++) await read("/data/" + part, {})
+      return { version: 1, held: false, away: false }
+    })
+  } }
+  await store.show(ask)
+  if (twin) await store.show(first)
+  slow = true
+  clock = 1_000
+  if (twin) store.show(first)
+  const kept = store.show(ask), start = clock
+  if (kept instanceof Promise || !kept.held || kept.away) return say("nothing was kept")
+  const follow = async () => {
+    let next = await store.show(ask)
+    if (next.away) {
+      gone = clock - start
+      const waiting = store.show(ask)
+      if (!(waiting instanceof Promise)) return say("a page taken away was shown again")
+      next = await waiting
+    }
+    if (next.held || next.away) return say("a page taken away was shown again")
+    landed = clock - start
+  }
+  void follow()
+  for (let turn = 0; turn < 2_000 && !landed; turn++) {
+    for (let settle = 0; settle < 60; settle++) await Promise.resolve()
+    if (landed) break
+    const next = timers.splice(0).toSorted((a, b) => a.at - b.at), first = next.shift()
+    if (!first) break
+    timers.push(...next)
+    clock = first.at
+    first.ring()
+  }
+  if (gone !== away || landed !== fresh) say(`expected loading at ${away} ms and fresh at ${fresh} ms, got ${gone} and ${landed}`)
+  if (loads !== behind + 1) say(`a late answer was read again: ${loads} loads`)
+}
+
+async function checkReset() {
+  let version = 5, clock = 0
+  const store = createClientStore({ now: () => clock, wait: () => new Promise(() => {}) }), send = store.watch(async () => Response.json({}))
+  const ask = { key: ["page"], owner: "a", load: async () => { await store.reader(send, true)("/api/me", {}); return { version, held: false } },
+    mark: (value: { version: number; held: boolean }, held: boolean) => ({ ...value, held }), versions: (value: { version: number }) => ({ row: value.version }) }
+  await store.show(ask)
+  version = 1
+  clock = 10
+  store.show(ask)
+  const after = await store.show(ask), next = store.show(ask)
+  if (after.version !== 1 || after.held) fault("records that were reset stay unreadable")
+  if (next instanceof Promise || next.version !== 1) fault("a value from before a reset is still kept")
+  for (const command of ["validate", "try", "past", "trace", "save", "publish"]) {
+    store.drop()
+    await store.show(ask)
+    const kept = store.size
+    await send("/api/studio?app=a", { method: "POST", body: JSON.stringify({ stamp: "", input: { command, values: [], digest: "" } }) })
+    if ((store.size === kept) !== !["save", "publish"].includes(command)) fault(`${command} ${store.size === kept ? "keeps what it may have changed" : "clears what it only read"}`)
+  }
+}
+
 checkReads()
 checkSends()
 await checkReturn()
+await checkReset()
+for (const reply of [800, 2_000, 4_000]) await checkSlow({ reply, stops: 99, stage: 2, account: true, away: 0, fresh: reply * 3 })
+await checkSlow({ reply: 6_000, stops: 99, stage: 2, account: true, away: 5_000, fresh: 18_000 })
+for (const stops of [0, 1, 2]) await checkSlow({ reply: 2_000, stops, stage: 2, account: true, away: stops * 2_000 + 5_000, fresh: 0 })
+await checkSlow({ reply: 2_000, stops: 99, stage: 12, account: false, away: 20_000, fresh: 24_000 })
+await checkSlow({ reply: 2_000, stops: 99, stage: 2, account: true, behind: 2, away: 0, fresh: 18_000 })
 const total = { held: 0, landed: 0, drops: 0 }, runs = 1000
 for (let seed = 1; seed <= runs && !faults.length; seed++) {
   const seen = await run(seed, 160)

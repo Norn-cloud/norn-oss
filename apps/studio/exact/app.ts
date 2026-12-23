@@ -159,7 +159,7 @@ function colorDataset<T extends {target:string}>(dataset:T) {
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, held:false, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, held:false, away:false, tone:objectTone(page.id,objectColors), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -285,16 +285,17 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
 const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
-guardReturn(async () => {
+guardReturn(async restored => {
   const before = store.account
-  store.drop()
+  if (restored) store.drop()
   const answer = await store.reader(tab.capture(), true)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-  return answer.ok && before !== "" && store.account === before
+  if (answer.status >= 500) throw Error("The account could not be checked")
+  return answer.ok && store.account === before && (before !== "" || !restored)
 })
 type Kept = Record<string, unknown> & { held?: boolean }
 
-function shown<T>(value: T, held: boolean): T {
-  return (Array.isArray(value) ? value.map((item: Kept) => ({ ...item, held })) : { ...value, held }) as T
+function shown<T>(value: T, held: boolean, away: boolean): T {
+  return (Array.isArray(value) ? value.map((item: Kept) => ({ ...item, held, away })) : { ...value, held, away }) as T
 }
 
 function lasting(value: unknown) {
@@ -374,7 +375,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   const asked = kept.purpose ? args.slice(0, -1) : args, purpose = kept.purpose ? args.at(-1) : "show", owner = asked[kept.owner]
   if (purpose !== "show" && purpose !== "ahead" && purpose !== "live") throw Error("Unknown read purpose")
   const load = async () => respond(name, asked, storage)
-  if (purpose === "live") return load().then(value => shown(value, false))
+  if (purpose === "live") return load().then(value => shown(value, false, false))
   const ask: Ask<Awaited<ReturnType<typeof respond>>> = { key: [name, ...asked], owner: typeof owner === "string" ? owner : "", load,
     mark: shown, keeps: lasting, versions: shownVersions }
   return purpose === "ahead" ? store.ahead(ask) : store.show(ask)
