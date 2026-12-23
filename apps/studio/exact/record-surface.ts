@@ -1,4 +1,4 @@
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant, plainText } from "./record-model.ts"
 import { isCurrency, money, timestamp } from "./work-items.ts"
 
 export type RecordValueKind = "text" | "number" | "money" | "date" | "instant" | "bool" | "enum" | "reference" | "json"
@@ -83,14 +83,14 @@ export function displayText(kind: RecordValueKind, value: unknown, options: read
   if (kind === "money") return moneyText(value)
   if (kind === "date") return localDate(scalar(value), locale)
   if (kind === "instant") return /^en(-|$)/i.test(locale) ? timestamp(scalar(value)) : localInstant(scalar(value), locale)
-  if (kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : scalar(value)
+  if (kind === "bool") return typeof value === "boolean" ? formatBoolean(value, locale) : scalar(value)
   if (kind === "enum") {
     const key = scalar(value)
     return options.find(option => option.id === key)?.label ?? humanize(key)
   }
-  if (kind === "json") return typeof value === "string" ? value : JSON.stringify(value)
+  if (kind === "json") return plainText(value, locale)
   if (dict(value)) return scalar(value.label ?? value.title ?? value.name ?? value.id)
-  return typeof value === "boolean" ? formatBoolean(value) : scalar(value)
+  return typeof value === "boolean" ? formatBoolean(value, locale) : scalar(value)
 }
 
 function referenceId(value: unknown): string {

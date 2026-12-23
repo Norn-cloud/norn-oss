@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
+import { formatBoolean, formatNumber, humanize, listed, localDate, localDayOf, localInstant, namedPart, shortList, spread, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -10,7 +10,7 @@ import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked, type Measure } from "./generated-measures.ts"
-import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, type ChangeText, type FoundLimit } from "./rule-limits.ts"
 
 const definition = "0".repeat(64)
 const optionLimit = 200
@@ -59,11 +59,18 @@ function currencyIn(field: GeneratedField | undefined, values: Record<string, un
 
 const minorOf = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? value : typeof value === "string" && /^-?\d+$/.test(value) ? BigInt(value) : undefined
 
+function gatheredText(field: GeneratedField | undefined, value: object, values: Record<string, unknown>, locale: string): string {
+  const type = field && inner(field.type)
+  const typed = (type: CoreType | undefined) => field && type ? { ...field, type } : undefined
+  if (!Array.isArray(value)) return Object.entries(value).map(([key, part]) => namedPart(key, part, cellText(typed(type?.kind === "record" ? type.members[key] : undefined), part, values, locale))).filter(Boolean).join(" · ")
+  return shortList(value.map(part => cellText(typed(type?.kind === "list" ? type.elem : undefined), part, values, locale)).filter(Boolean))
+}
+
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>, locale = "en") {
   if (value === undefined || value === null || value === "") return ""
   const type: CoreType = field ? inner(field.type) : { kind: "text" }
   const currency = currencyIn(field, values)
-  if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
+  if (type.kind === "bool") return typeof value === "boolean" ? formatBoolean(value, locale) : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
     return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
@@ -78,8 +85,8 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "instant" && typeof value === "string") return localInstant(value, locale)
   if (type.kind === "enum" && typeof value === "string") return field?.values[value] ?? humanize(value)
   if (field?.person && typeof value === "string") return personName(value, values)
-  if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
-  if (typeof value === "object") return Object.keys(value as object).length + " values"
+  const whole = !field || type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? spread(value) : value
+  if (typeof whole === "object" && whole) return gatheredText(field, whole, values, locale)
   return field?.values[String(value)] ?? String(value)
 }
 
@@ -571,6 +578,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     if (from && inner(from.type).kind !== "bool") field.now = cellText(from, row.values[from.key], row.values, scope.context.locale)
   }
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
+  for (const field of fields) if (action.input.some(input => input.key === field.key && input.guarded)) field.guarded = true
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
   const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
@@ -648,7 +656,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     return !input.money ? formatNumber(String(value)) : minor === undefined ? "" : money(minor, currency!)
   }
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
-  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
+  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): FoundLimit | undefined => {
+    const written = !!action.refusals.find(item => item.code === code)?.message
     const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
     const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
@@ -673,11 +682,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (!name || !value || !bound) continue
       if (rule.held) {
         const way = step && model.actions.find(item => item.id !== action.id && item.moves.some(other => other.property === step.property && other.from === step.from && other.to !== step.to && item.bindings.some(binding => binding.name === other.binding && binding.objectType === object.type)))
-        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
+        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "", written }
       }
       const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
       const pass = other ? amountText(other, broken.pass!.value, answers) : ""
-      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass) }
+      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass), written }
     }
     return undefined
   }
@@ -765,7 +774,7 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
     const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && !field?.money && text !== row.id && !coded(text)) return text
+    if (text && !field?.money && (!field || inner(field.type).kind !== "bool") && text !== row.id && !coded(text)) return text
   }
   return ""
 }
@@ -1036,7 +1045,6 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
   return chosen
 }
 
-export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
 
 function logged(model: MemberModel, type: string) {
   const object = model.objects.find(item => item.type === type)!
@@ -1055,6 +1063,8 @@ function pageParts(model: MemberModel, object: GeneratedObject): { adapter: Work
       load: () => Promise.reject(Error("This page does not fit the published rules: " + problem, { cause })) } }
   }
 }
+
+export const shownApps = (model: MemberModel) => [...new Set(generatedPages(model).map(({ app }) => model.apps.find(item => item.id === app.app)?.label ?? app.space))]
 
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap(domain => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type })))

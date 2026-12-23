@@ -1,13 +1,31 @@
 use glyph, IconMicro, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
 use tagInk, vizColor, softColor from "./registry.contract"
 
+shape WorkFormAnswer
+  key: string
+  value: string
+
+shape WorkFormValue
+  locale: string
+  value: string
+  answers: WorkFormAnswer[]
+
+shape HeldDraft
+  gate: string
+  saved: string
+  page: string
+  record: string
+  step: string
+  value: string
+  answers: WorkFormAnswer[]
+
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
 
 fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
 
 fn actionTitle(status: string): string = status == "confirmed" ? t("Recorded") : status == "replay" ? t("Already recorded") : status == "replayed" ? t("Original receipt") : status == "accepted" ? t("Accepted · pending") : status == "partial" ? t("Partly recorded") : status == "denied" ? t("Not allowed") : status == "refused" ? t("Not accepted") : status == "stale" ? t("Record changed") : status == "unknown" ? t("Not confirmed") : status == "unchecked" ? t("Not checked") : status == "failed" ? t("Couldn’t finish") : status == "offline" ? t("Connection problem") : status == "expired" ? t("Session ended") : status == "updating" ? t("Still updating") : status == "invalid" ? t("Check the values") : ""
 
-fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace admin for this role, or open another record.") : status == "refused" ? t("Change what the rule names, then check again.") : status == "stale" ? t("Refresh to see the latest record, then try again.") : status == "unknown" ? t("Refresh and check the record before retrying.") : status == "unchecked" ? t("Run the check again before confirming.") : status == "failed" ? t("Nothing was recorded. Try again.") : status == "offline" ? t("Check your connection, then try again.") : status == "expired" ? t("Reload the workspace and sign in again.") : status == "updating" ? t("Wait a moment, then refresh.") : status == "invalid" ? t("Correct the values, then check again.") : ""
+fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace admin for this role, or open another record.") : status == "refused" ? t("Change what the rule names, then check again.") : status == "stale" ? t("Refresh to see the latest record, then try again.") : status == "unknown" ? t("Refresh and check the record before retrying.") : status == "unchecked" ? t("Run the check again before confirming.") : status == "failed" ? t("Nothing was recorded.") : status == "offline" ? t("Check your connection, then try again.") : status == "expired" ? t("Reload the workspace and sign in again.") : status == "updating" ? t("Wait a moment, then refresh.") : status == "invalid" ? t("Correct the values, then check again.") : ""
 
 fn actionRetry(status: string): string = status == "expired" ? t("Reload workspace") : status == "offline" or status == "failed" ? t("Try again") : status == "stale" or status == "unknown" or status == "updating" ? t("Refresh") : ""
 
@@ -82,13 +100,8 @@ component ReceiptLine
 
 component ActionToast
   props
-    status: string
     message: string
-    code: string
     receipt: string
-    busy: bool
-    closable: bool
-    again: action
     dismiss: action
     tid: string
   state shown = false
@@ -97,24 +110,16 @@ component ActionToast
   view
     row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
       column class=Panel gap="space.sm" pointer-events="auto" max-width="page.aside" width="100%" testId=`${tid}-toast`
-        if status == "confirmed"
-          row align-items="center" gap="space.md" min-width=0 role="status" testId=tid
-            image glyph("checkmark") class=IconControl color=tagInk("emerald") aria-hidden=true
-            text message font="type.row" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-message`
-            if receipt != ""
-              button class=ActionTool press=reveal aria-expanded=shown testId=`${tid}-view`
-                text (shown ? t("Hide receipt") : t("View receipt")) color="ink.primary"
-            button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
-              image glyph("close") class=IconMicro aria-hidden=true
-          if shown
-            ReceiptLine(receipt=receipt, receiptTid=`${tid}-receipt`, tid=tid)
-        else
-          row align-items="flex-start" gap="space.sm" min-width=0
-            column flex=1 min-width=0
-              ActionRefusal(status=status, reason=message, code=code, busy=busy, again=again, tid=tid)
-            if closable
-              button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
-                image glyph("close") class=IconMicro aria-hidden=true
+        row align-items="center" gap="space.md" min-width=0 role="status" testId=tid
+          image glyph("checkmark") class=IconControl color=tagInk("emerald") aria-hidden=true
+          text message font="type.row" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-message`
+          if receipt != ""
+            button class=ActionTool press=reveal aria-expanded=shown testId=`${tid}-view`
+              text (shown ? t("Hide receipt") : t("View receipt")) color="ink.primary"
+          button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+            image glyph("close") class=IconMicro aria-hidden=true
+        if shown
+          ReceiptLine(receipt=receipt, receiptTid=`${tid}-receipt`, tid=tid)
 
 component ActionReceipt
   props
@@ -158,6 +163,7 @@ component ActionRefusal
     busy: bool
     again: action
     tid: string
+  derive why = reason == "" and status == "failed" ? t("The server gave no reason.") : reason
   view
     column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
       row align-items="center" gap="space.md" min-width=0
@@ -166,10 +172,10 @@ component ActionRefusal
         if actionRetry(status) != ""
           button class=ActionTool press=again disabled=busy testId=`${tid}-again`
             text actionRetry(status) font="type.meta" color="ink.primary"
-      if reason != "" or actionNext(status) != ""
+      if why != "" or actionNext(status) != ""
         column gap=2 min-width=0
-          if reason != ""
-            text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+          if why != ""
+            text why font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
           if actionNext(status) != ""
             text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
       if code != ""

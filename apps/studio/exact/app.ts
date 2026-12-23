@@ -353,11 +353,11 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
 export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   const locale = pageLocale(name,args)
-  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage, locale)
   return isArabic(locale) ? spokenAnswer(name,locale,found) : found
 }
 
-function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage, locale: string) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
@@ -396,7 +396,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
-        starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
+        starters: panel.starters.map(entry => studioEntry(entry)), members: panel.members.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
@@ -521,7 +521,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return viewPage(send, args[0], args[1], args[2])
+    return viewPage(send, args[0], args[1], args[2], locale)
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])

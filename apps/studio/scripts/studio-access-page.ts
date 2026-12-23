@@ -26,7 +26,7 @@ export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
     groups:view==="roles" ? accessGroups(project,live,readPolicy,ctx.app.source,editable) : [],
     risks:view==="roles" ? accessRisks(project,people,readPolicy) : [],
     people:view==="people" ? accessPeople(project,people) : [],
-    person:person ? [personAccess(project,live,person,readPolicy)] : [],
+    person:person ? [personAccess(project,live,person,readPolicy,ctx.seen)] : [],
     changes:editor.assign && view!=="person" ? accessChanges(live,project,people,readPolicy,readPolicy) : [],
     count:countChanges(live,project,readPolicy),undo:editable && !!undo,
   }]
@@ -48,7 +48,7 @@ export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
     f.field("duty","Role")
     f.action("change","Change role",values=>{
       guard()
-      return {item:requested,message:togglePerson(project,people,person.id,fieldValue(values,"duty"))}
+      return {item:requested,message:togglePerson(project,live,people,person.id,fieldValue(values,"duty"))}
     })
   }
 }

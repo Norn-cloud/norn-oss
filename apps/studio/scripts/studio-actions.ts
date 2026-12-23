@@ -536,7 +536,7 @@ export function actionForm(
           "Message " + (i + 1),
           options,
           code,
-          i === 0 ? "The order published with the app. Checks still run in their own order." : "",
+          i === 0 ? "The order published with the page. Checks still run in their own order." : "",
         )
     }
     tryIt()

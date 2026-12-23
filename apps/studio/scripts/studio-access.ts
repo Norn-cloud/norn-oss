@@ -3,7 +3,9 @@ import { modelRole } from "../exact/blueprint.ts"
 import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.ts"
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
-import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { roleChoice, roleLabels, togglePerson } from "./studio-access-map.ts"
+import { fill } from "../exact/area-text.ts"
+import { bool, choice, entry, fieldValue, quantity, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
 function assertCanAssign({editor}: Active) {
@@ -19,166 +21,182 @@ function roleKey(values: Values, existing?: AppRole) {
   return existing?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
 }
 
-function companyDutyLabel(ctx:Active,duty:string) {
-  const label=ctx.project.duties.find(item=>item.id===duty)?.label??duty
-  const objects=ctx.project.objects.filter(object=>Object.values(object.bindings).includes(duty)).map(object=>object.name)
-  return `${label} · ${duty}${objects.length?` · ${objects.join(", ")}`:" · not bound to an object"}`
+function companyRoles({project}: Active) {
+  const labels=roleLabels(project), grants=companyGrants(project)
+  return project.duties.map(duty=>entry("company:"+duty.id,labels.get(duty.id)!,quantity(grants.filter(grant=>grant.duty===duty.id).length,"person","people")))
 }
+
+type Entry = ReturnType<typeof entry>
 
 function assignmentLabels(ctx: Active, role: string) {
   const duty=dutyOf(ctx.app,role)
-  return companyGrants(ctx.project).filter(grant => grant.duty === duty)
-    .map(grant => {
-      const person = ctx.people.find(item => item.id === grant.user)?.name ?? "Former member"
-      const groups = (ctx.project.groups ?? []).filter(group => group.members.includes(grant.user) && group.duties.includes(duty))
-      return groups.length ? `${person} · ${groups.map(group => group.label).join("/")}` : person
-    })
+  return companyGrants(ctx.project).filter(grant=>grant.duty===duty).map(grant=>holder(ctx,duty,grant.user))
+}
+
+function holder({project,people}: Active, duty: string, user: string) {
+  const groups=(project.groups ?? []).filter(group=>group.members.includes(user)&&group.duties.includes(duty)).map(group=>group.label).join(", ")
+  const direct=project.assignments.some(grant=>grant.user===user&&grant.duty===duty)
+  return {direct,row:entry(user,people.find(person=>person.id===user)?.name ?? "Former member",groups ? fill("Through the group {group}",{group:groups}) : "")}
+}
+
+function newCompanyRole(f: Form, ctx: Active) {
+  const {project,people}=ctx
+  f.heading("New company role","You can give this role to people, then choose what they can do with it in each app.")
+  f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
+  f.action("create-duty","Create company role",values=>{
+    assertCanAssign(ctx)
+    const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
+    if (project.duties.some(item=>item.id===id)) throw Error("Choose a unique company role key.")
+    const duty={id,label:fieldValue(values,"label").trim()};if (!duty.label||duty.label.length>120) throw Error("Enter a role name of up to 120 characters.")
+    project.duties.push(duty);checkBlueprint(project,people)
+    return {item:"company:"+id,message:"Company role created. Now give it to people and choose what they can do in each app."}
+  })
+}
+
+function usedIn(project: Active["project"], duty: string) {
+  const named=(value: unknown)=>Array.isArray(value) ? value.includes(duty) : !!value&&typeof value==="object"&&Object.hasOwn(value,duty)
+  return [
+    ...project.objects.flatMap(object=>rolesOf(object).filter(role=>object.bindings[role.key]===duty).map(role=>object.name+" · "+role.label)),
+    ...(project.domains ?? []).filter(domain=>domain.declarations.some(rule=>rule.kind==="policy"&&(named(rule.spec.roles)||named(rule.spec.grants)))).map(domain=>domain.name||humanize(domain.namespace)),
+  ]
+}
+
+function companyRole(f: Form, ctx: Active, id: string) {
+  const {editor,project,people}=ctx
+  const duty=project.duties.find(item=>item.id===id)
+  if (!duty) return
+  const used=usedIn(project,duty.id), grants=companyGrants(project).filter(grant=>grant.duty===duty.id)
+  f.heading(roleLabels(project).get(duty.id)!,"A role in the whole company")
+  f.field("label","Role name",duty.label)
+  f.note(used.length ? "Used in · "+used.join(" · ") : "No app uses this role yet.")
+  const holders=grants.map(grant=>holder(ctx,duty.id,grant.user))
+  f.panel.members=holders.map(({direct,row})=>({...row,tag:direct&&editor.assign ? "take:"+row.id : ""}))
+  if (!editor.assign) return f.note("Access management permission required.")
+  f.action("save","Save role",values=>{
+    assertCanAssign(ctx)
+    const updated={...duty,label:fieldValue(values,"label").trim()}
+    if (!updated.label||updated.label.length>120) throw Error("Enter a role name of up to 120 characters.")
+    const duties=project.duties.map(item=>item.id===duty.id?updated:item)
+    checkBlueprint({...project,duties},people);project.duties=duties
+    return {item:"company:"+duty.id,message:"The role has its new name in every app that uses it."}
+  })
+  f.chips("members","Give this role to people",people.filter(person=>!grants.some(grant=>grant.user===person.id)).map(person=>choice(person.id,person.name)),[],"")
+  f.action("give","Give role",values=>{
+    assertCanAssign(ctx)
+    const assignments=project.assignments.slice(), ids=fieldValue(values,"members").split(",")
+    const chosen=people.filter(person=>ids.includes(person.id))
+    if (!chosen.length) throw Error("Choose at least one person.")
+    for (const person of chosen) {
+      if (companyGrants({...project,assignments}).some(grant=>grant.user===person.id&&grant.duty===duty.id)) throw Error(person.name+" already has "+duty.label+".")
+      assignments.push({user:person.id,duty:duty.id})
+    }
+    checkBlueprint({...project,assignments},people);project.assignments=assignments
+    return {item:"company:"+duty.id,message:"Gave "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+"."}
+  },"quiet")
+  for (const {direct,row} of holders) if (direct) f.action("take:"+row.id,fill("Take this role from {name}",{name:row.label}),()=>{
+    assertCanAssign(ctx)
+    if (!project.assignments.some(grant=>grant.user===row.id&&grant.duty===duty.id)) throw Error("This person or role changed. Reload the page.")
+    togglePerson(project,project,people,row.id,duty.id)
+    const groups=(project.groups ?? []).filter(group=>group.members.includes(row.id)&&group.duties.includes(duty.id)).map(group=>group.label).join(", ")
+    return {item:"company:"+duty.id,message:groups ? fill("{name} still has {role} through the group {group}.",{name:row.label,role:duty.label,group:groups}) : fill("{name} no longer has {role}.",{name:row.label,role:duty.label})}
+  },"quiet")
+  f.action("remove","Delete role",()=>{
+    assertCanAssign(ctx)
+    const held=companyGrants(project).some(grant=>grant.duty===duty.id), grouped=(project.groups ?? []).some(group=>group.duties.includes(duty.id))
+    if (held||grouped) throw Error("People or groups still have this role. Take it from them before you delete it.")
+    if (used.length) throw Error("An app still uses this role. Choose another role there before you delete it.")
+    project.duties=project.duties.filter(item=>item.id!==duty.id);checkBlueprint(project,people)
+    return {item:"",message:"Role deleted."}
+  },"danger")
+}
+
+const rolesHelp = "Give people a role in the whole company. Then choose for each app what people with that role can do."
+
+function roleList(f: Form, ctx: Active, own: Entry[], add: boolean) {
+  const whole="Roles in the whole company", here=fill("What people can do in {app}",{app:ctx.app.title})
+  return f.list("Roles",rolesHelp,"Roles",[
+    ...companyRoles(ctx).map(row=>({...row,tag:whole})),
+    ...(ctx.editor.assign ? [entry("+company","+ Add company role","",whole)] : []),
+    ...own.map(row=>({...row,tag:here})),
+    ...(ctx.editor.assign&&add ? [entry("+","+ Add role in this app","",here)] : []),
+  ])
+}
+
+function whoHasIt(f: Form, ctx: Active, role: string) {
+  f.panel.members=assignmentLabels(ctx,role).map(({row})=>row)
 }
 
 export function modelRoles(f: Form, ctx: Active) {
   const {app,editor,project,people} = ctx
-  if (f.panel.item.startsWith("company:")) {
-    const id=f.panel.item.slice("company:".length),duty=project.duties.find(item=>item.id===id)
-    if (!duty) return
-    const bound=project.objects.flatMap(object=>rolesOf(object).filter(role=>object.bindings[role.key]===duty.id)
-      .map(role=>object.name+" · "+role.label))
-    const grants=companyGrants(project).filter(grant=>grant.duty===duty.id)
-    f.heading(duty.label,"Company-wide role · "+duty.id)
-    f.field("label","Role name",duty.label)
-    f.note("Used by · "+(bound.join(" · ")||"No object actions"))
-    f.note("Assigned to · "+(grants.map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one"))
-    if (!editor.assign) return f.note("Access management permission required.")
-    f.action("save","Save company role",values=>{
-      assertCanAssign(ctx)
-      const updated={...duty,label:fieldValue(values,"label").trim()}
-      if (!updated.label||updated.label.length>120) throw Error("Enter a role name of up to 120 characters.")
-      const duties=project.duties.map(item=>item.id===duty.id?updated:item)
-      checkBlueprint({...project,duties},people);project.duties=duties
-      return {item:"company:"+duty.id,message:"Company role updated across every object that uses it."}
-    })
-    f.field("members","Give this role to people","",[],"One name or identity ID per line.",true)
-    f.action("give","Give role",values=>{
-      assertCanAssign(ctx)
-      const assignments=project.assignments.slice()
-      const chosen=membersFrom(fieldValue(values,"members"),people)
-      if (!chosen.length) throw Error("Enter at least one person.")
-      for (const person of chosen) {
-        if (companyGrants({...project,assignments}).some(grant=>grant.user===person.id&&grant.duty===duty.id)) throw Error(person.name+" already has "+duty.label+".")
-        assignments.push({user:person.id,duty:duty.id})
-      }
-      checkBlueprint({...project,assignments},people);project.assignments=assignments
-      return {item:"company:"+duty.id,message:"Gave "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+"."}
-    },"quiet")
-    if (!bound.length&&!grants.length&&!(project.groups??[]).some(group=>group.duties.includes(duty.id))) f.action("remove","Remove unused company role",()=>{
-      assertCanAssign(ctx);project.duties=project.duties.filter(item=>item.id!==duty.id);checkBlueprint(project,people)
-      return {item:"",message:"Unused company role removed."}
-    },"danger")
-    else f.note("This role is in use. Remove its assignments and object bindings before deleting it.")
-    return
-  }
   if (app.kind !== "records") {
     const roles=rolesOf(app),object=project.objects.find(item=>item.source===app.source)!
     const readPolicy=ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
-    const key=f.list("Roles","Bind each native permission to a company role. The native action checks remain in force.","Company authority",[
-      ...roles.map(role=>entry("role:"+role.key,role.label,financeRoleActions(app,role.key,readPolicy).map(humanize).join(" · "),companyDutyLabel(ctx,dutyOf(app,role.key)))),
-      ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(ctx,duty.id),"Company role · "+duty.id)),
-      ...(editor.assign?[entry("+company","+ Add company role")]:[]),
-    ])
-    if (key==="+company") {
-      f.heading("New company role","This role can bind to finance actions and be assigned across the company.")
-      f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
-      f.action("create-duty","Create company role",values=>{
-        assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
-        if(project.duties.some(item=>item.id===id))throw Error("Choose a unique company role key.")
-        const duty={id,label:fieldValue(values,"label").trim()};if(!duty.label||duty.label.length>120)throw Error("Enter a role name of up to 120 characters.")
-        project.duties.push(duty);checkBlueprint(project,people)
-        return {item:"company:"+id,message:"Company role created. Bind it to finance actions and assign it to people or groups."}
-      })
-      return
-    }
+    const can=(role: string)=>financeRoleActions(app,role,readPolicy).map(humanize).join(" · ")
+    const key=roleList(f,ctx,roles.map(role=>entry("role:"+role.key,role.label,can(role.key))),false)
+    if (key.startsWith("company:")) return companyRole(f,ctx,key.slice("company:".length))
+    if (key==="+company") return newCompanyRole(f,ctx)
     const selected=roles.find(role=>"role:"+role.key===key)
     if (!selected) return
     const bound=dutyOf(app,selected.key)
-    f.heading(selected.label,"Company capability · "+financeRoleActions(app,selected.key,readPolicy).map(humanize).join(" · "))
-    f.note("Assigned to · "+(assignmentLabels(ctx,selected.key).join(", ")||"No one"))
+    f.heading(selected.label,can(selected.key))
+    whoHasIt(f,ctx,selected.key)
     if(!editor.assign)return f.note("Access management permission required.")
     const available=project.duties.filter(duty=>duty.id===bound||!Object.entries(object.bindings).some(([role,id])=>role!==selected.key&&id===duty.id))
-    f.select("binding","Company role",available.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id))),bound,"A company role can bind to one finance capability on this object.")
-    f.note("Role assignments · "+(companyGrants(project).filter(grant=>grant.duty===bound).map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one assigned")+
-      " · bound objects "+project.objects.filter(item=>Object.values(item.bindings).includes(bound)).map(item=>item.name).join(", "))
-    f.action("save","Bind company role",values=>{
+    f.select("binding","Company role",available.map(duty=>choice(duty.id,roleChoice(project,duty.id))),bound,"Everyone with this company role can do this here. A company role can be chosen once in an app.")
+    f.action("save","Save role",values=>{
       assertCanAssign(ctx);const duty=project.duties.find(item=>item.id===fieldValue(values,"binding"))
-      if(!duty||!available.some(item=>item.id===duty.id))throw Error("Choose an unbound company role.")
+      if(!duty||!available.some(item=>item.id===duty.id))throw Error("This company role is already used in this app. Choose another one.")
       object.bindings[selected.key]=duty.id;checkBlueprint(project,people)
-      return {item:"role:"+selected.key,message:"Finance permission now uses "+duty.label+". People with the role receive the change on publish."}
+      return {item:"role:"+selected.key,message:fill("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
     })
     return
   }
   const {roles,steps} = app.model
   const actions = (role: AppRole) => ["Read records",...(role.create ? ["Create records"] : []),...(role.edit ? ["Edit initial records"] : []),
-    ...steps.filter(step => step.role === role.key).map(step => `${step.label}${step.independent ? " · requires a different actor" : ""}`)]
-  const key = f.list("Roles","Company roles are assigned once. Bind a role to this object’s actions to grant the same authority here.","Company authority",[
-    ...roles.map(role => entry("role:"+role.key,role.label,actions(role).join(" · "),project.duties.find(item=>item.id===modelRole(app,role.key))?companyDutyLabel(ctx,modelRole(app,role.key)):"Unbound")),
-    ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(ctx,duty.id),"Company role · "+duty.id)),
-    ...(editor.assign ? [entry("+","+ Add object capability"),entry("+company","+ Add company role")] : []),
-  ])
-  if (key === "+company") {
-    f.heading("New company role","This role can be bound to object actions and assigned across the company.")
-    f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
-    f.action("create-duty","Create company role",values=>{
-      assertCanAssign(ctx)
-      const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
-      if (project.duties.some(item=>item.id===id)) throw Error("Choose a unique company role key.")
-      const duty={id,label:fieldValue(values,"label").trim()};if (!duty.label||duty.label.length>120) throw Error("Enter a role name of up to 120 characters.")
-      project.duties.push(duty);checkBlueprint(project,people)
-      return {item:"company:"+id,message:"Company role created. Bind it to object actions and assign it to people or groups."}
-    })
-    return
-  }
+    ...steps.filter(step => step.role === role.key).map(step => step.independent ? fill("{action} (someone else must do this)",{action:step.label}) : step.label)]
+  const key=roleList(f,ctx,roles.map(role=>entry("role:"+role.key,role.label,actions(role).join(" · "))),true)
+  if (key.startsWith("company:")) return companyRole(f,ctx,key.slice("company:".length))
+  if (key === "+company") return newCompanyRole(f,ctx)
   if (key === "+") {
-    f.heading("New object capability","Choose which actions this capability permits, then bind it to a company role.")
-    identify(f,"Capability name");f.select("create","Create records and import",yesNo,bool(false));f.select("edit","Edit initial records",yesNo,bool(false))
-    f.action("save","Add object capability",values=>{
+    f.heading(fill("New role in {app}",{app:app.title}),"Choose what people with this role can do here. Studio also creates a company role with the same name.")
+    identify(f,"Role name");f.select("create","Create records and import",yesNo,bool(false));f.select("edit","Edit initial records",yesNo,bool(false))
+    f.action("save","Add role",values=>{
       assertCanAssign(ctx);const id=roleKey(values),updated:AppRole={key:id,label:fieldValue(values,"label"),create:values.create==="yes",edit:values.edit==="yes"}
-      if(roles.some(item=>item.key===id))throw Error("Choose a unique capability key.")
+      if(roles.some(item=>item.key===id))throw Error("Choose a unique role key.")
       const dutyId=defaultDuty(app.source,id)
-      if(project.duties.some(item=>item.id===dutyId))throw Error("Choose a different capability key. The matching company role already exists.")
+      if(project.duties.some(item=>item.id===dutyId))throw Error("Choose a different role key. The matching company role already exists.")
       const duties=[...project.duties,{id:dutyId,label:updated.label}],object=project.objects.find(item=>item.source===app.source)!
       const candidate={...project,duties,objects:project.objects.map(item=>item.source===app.source?{...item,model:{...item.model,roles:[...item.model.roles,updated]},bindings:{...item.bindings,[id]:dutyId}}:item)}
       checkBlueprint(candidate,people)
       object.model.roles.push(updated);object.bindings[id]=dutyId;project.duties=duties
-      return {item:"role:"+id,message:"Capability and its new company role were added. Assign the role to give it effect."}
+      return {item:"role:"+id,message:"Role added, with a company role of the same name. Give that company role to people."}
     })
     return
   }
   const role = roles.find(item => item.key === key.slice("role:".length))
-  if (!role) { f.heading("Object roles","Choose a capability to bind it to company authority, or select a company role to edit its name.");return }
+  if (!role) { f.heading("Roles","Choose a role to see who has it and what it can do.");return }
   const bound=modelRole(app,role.key)
-  f.heading(role.label,"Object capability · "+actions(role).join(" · "))
+  f.heading(role.label,actions(role).join(" · "))
+  whoHasIt(f,ctx,role.key)
   if (!editor.assign) return f.note("Access management permission required.")
-  identify(f,"Capability name",role)
+  identify(f,"Role name",role)
   f.select("create","Create records and import",yesNo,bool(role?.create))
   f.select("edit","Edit initial records",yesNo,bool(role?.edit))
   const available=project.duties.filter(duty=>duty.id===bound||!Object.entries(app.bindings).some(([key,id])=>key!==role.key&&id===duty.id))
-  f.select("binding","Company role",available.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id))),bound,"A company role can bind to one capability on this object. Assigning it grants this capability.")
-  f.note("Company role impact · "+(companyGrants(project).filter(grant=>grant.duty===bound).map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one assigned")+
-    " · bound objects "+project.objects.filter(object=>Object.values(object.bindings).includes(bound)).map(object=>object.name).join(", "))
-  f.action("save","Save capability",v => {
+  f.select("binding","Company role",available.map(duty=>choice(duty.id,roleChoice(project,duty.id))),bound,"Everyone with this company role can do this here. A company role can be chosen once in an app.")
+  f.action("save","Save role",v => {
     assertCanAssign(ctx)
     const updated:AppRole={key:role.key,label:fieldValue(v,"label"),create:v.create==="yes",edit:v.edit==="yes"}
-    const duty=project.duties.find(item=>item.id===fieldValue(v,"binding"));if(!duty||available.every(item=>item.id!==duty.id))throw Error("Choose an unbound company role.")
+    const duty=project.duties.find(item=>item.id===fieldValue(v,"binding"));if(!duty||available.every(item=>item.id!==duty.id))throw Error("This company role is already used in this app. Choose another one.")
     const object=project.objects.find(item=>item.source===app.source)!,oldRoles=object.model.roles.slice(),oldBindings={...object.bindings}
     object.model.roles[object.model.roles.indexOf(role)]=updated;object.bindings[role.key]=duty.id
     try {checkBlueprint(project,people)} catch(error) {object.model.roles.splice(0,object.model.roles.length,...oldRoles);for(const key of Object.keys(object.bindings))delete object.bindings[key];Object.assign(object.bindings,oldBindings);throw error}
-    return {item:"role:"+role.key,message:"Capability saved and bound to "+duty.label+". People with the role receive the change on publish."}
+    return {item:"role:"+role.key,message:fill("Everyone with the company role {role} can do this after you publish.",{role:duty.label})}
   })
-  f.note("Binding this capability to a company role applies that company-wide authority to this object. People and groups keep their assignments when the binding changes.")
   {
-    const assigned = assignmentLabels(ctx,role.key)
-    f.note("Assigned to · " + (assigned.join(", ") || "No one"))
     const gated = steps.filter(step => step.role === role.key && step.independent)
-    for (const step of gated) f.note(`${step.label} · native action refuses the record creator and last editor.`)
-    f.action("remove","Remove object capability",() => {
+    for (const step of gated) f.note(fill("{action}: not by the person who created or last changed the record.",{action:step.label}))
+    f.action("remove","Delete role in this app",() => {
       assertCanAssign(ctx)
       const remaining = roles.filter(item => item !== role)
       if (role.create && !remaining.some(item => item.create)) throw Error("Keep a role that can create records.")
@@ -188,22 +206,7 @@ export function modelRoles(f: Form, ctx: Active) {
       object.model.roles.splice(object.model.roles.indexOf(role),1)
       delete object.bindings[role.key]
       checkBlueprint(project,people)
-      return { item:"",message:"Object capability removed. Its company role and assignments are retained for other objects." }
+      return { item:"",message:"Role deleted in this app. People keep their company role." }
     },"danger")
   }
-}
-
-function membersFrom(value: string, people: Active["people"]) {
-  const requested = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const unique = [...new Set(requested)]
-  if (unique.length !== requested.length) throw Error("List each person once.")
-  const resolved = unique.map(token => {
-    const exactId = people.find(person => person.id === token)
-    if (exactId) return exactId
-    const matches = people.filter(person => person.name.toLocaleLowerCase() === token.toLocaleLowerCase())
-    if (matches.length !== 1) throw Error(matches.length ? `“${token}” matches more than one person. Use their identity ID.` : `“${token}” is not a workspace member.`)
-    return matches[0]!
-  })
-  if (new Set(resolved.map(person => person.id)).size !== resolved.length) throw Error("List each person once.")
-  return resolved
 }

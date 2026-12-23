@@ -1,5 +1,5 @@
 use glyph from "./controls.contract"
-use vizColor, OptionPicker, PickItem, PillSwitch, PillItem, SwatchGroup, pill from "./registry.contract"
+use vizColor, OptionPicker, PickItem, PillSwitch, PillItem, SwatchGroup, AppMark, pill from "./registry.contract"
 
 shape StudioChoice
   id: string
@@ -18,11 +18,19 @@ fn priorValue(item: option<StudioInput>): string = match item { case some(f) => 
 
 fn leaning(value: string, locale: string): string = locale == "ar" and (value == "" or !"/abcdefghijklmnopqrstuvwxyz".includes(value.slice(0, 1).toLowerCase())) ? "rtl" : "ltr"
 
+fn inPlace(terms: StudioTerm[], place: string, app: string): StudioTerm[] = terms.filter(term => term.id == app and (place == "" ? term.kind.startsWith("app@") : term.kind == `app@${place}`))
+
+fn placeAsked(field: StudioInput, terms: StudioTerm[], place: string, app: string): bool = !["space", "mark"].includes(field.key) or app == "" or app == "+new" or inPlace(terms, place, app).filter(term => term.flag or field.key == "mark").length > 0
+
+fn placedField(field: StudioInput, terms: StudioTerm[], place: string, app: string): StudioInput = (field.key == "app" and terms.filter(term => term.kind.startsWith("app@")).length > 0 ? StudioInput(field, options=field.options.filter(o => o.id == "+new" or inPlace(terms, place, o.id).length > 0)) :
+  field.key == "mark" and inPlace(terms, place, app).filter(term => !term.flag).length > 0 ? StudioInput(field, options=field.options.filter(o => terms.filter(term => term.id == app and term.kind == `mark:${o.id}`).length > 0), hint=t("The icon belongs to the app.")) :
+  field)
+
 fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale == "es" ? "Elegir…" : locale == "ar" ? "اختر…" : "Choose…"
 
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.card" cursor="pointer"
+  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.pill" cursor="pointer"
   font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
@@ -75,7 +83,7 @@ component StudioOptions
   view
     column gap=6 min-width=0 direction=(locale == "" ? "inherit" : locale == "ar" ? "rtl" : "ltr")
       if symbols or palette or marks
-        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
+        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks and o.id == "+fitting" ? "" : marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
         PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
       else
@@ -135,7 +143,11 @@ component StudioField
     row flex-direction=(aligned ? "row" : "column") align-items=(aligned ? "flex-start" : "stretch") gap=(aligned ? 16 : 6) min-width=0
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
-        if field.options.length > 0
+        if field.key == "mark" and field.options.length == 1
+          for held in field.options key=held.id
+            row align-items="center" testId="studio-held-mark" role="img" aria-label=held.label
+              AppMark(icon=`app:${held.id}`, size="rail.tileIcon")
+        else if field.options.length > 0
           StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale=locale, describedBy=hintId)
         else if field.multiline
           textarea class=StudioText direction=leaning(field.value, locale) text-align=(locale == "ar" ? "right" : "left") rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"

@@ -182,11 +182,11 @@ component GridValue
                 image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
           else if cell.editor == "choice"
             row gap="space.sm" align-items="center" width="100%" min-width=0
-              text cell.text flex=1 min-width=0 font="type.row" color=(cell.disabled or cell.full == "" or cell.mark == "off" ? "ink.muted" : cell.tone == "" ? "ink.primary" : cellInk(cell.tone)) white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
+              text cell.text flex=1 min-width=0 font="type.row" color=(cell.disabled or cell.full == "" or cell.mark == "off" or cell.mark == "quiet" ? "ink.muted" : cell.tone == "" ? "ink.primary" : cellInk(cell.tone)) white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
               if !cell.disabled
                 image glyph("dropdown") class=IconSmall color="ink.muted" aria-hidden=true
           else
-            text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.mark == "off" ? "ink.muted" : cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
+            text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.mark == "off" or cell.mark == "quiet" ? "ink.muted" : cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
           if cell.note != ""
             text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" and tall ? "0 space.md" : "0") min-width=0 white-space=(tall ? "normal" : "inherit") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
           if cell.reason != "" and active
@@ -196,7 +196,7 @@ component GridValue
           if cell.tone != ""
             view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(cell.tone) aria-hidden=true
           view display="flex" flex-direction=(tall ? "column" : "row") align-items=(tall ? "stretch" : "baseline") gap=(tall ? "0px" : "space.md") flex=1 min-width=0
-            text cell.text font="type.row" color=(cell.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
+            text cell.text font="type.row" color=(cell.full == "" or cell.mark == "quiet" ? "ink.muted" : "ink.primary") min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
             if cell.note != ""
               text cell.note font="type.meta" color="ink.muted" min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
 
@@ -293,14 +293,14 @@ component GridLine
                 button press=fold tabindex=-1 retainFocus=true aria-expanded=(row.fold == "open") aria-label=(row.fold == "open" ? `${t("Collapse")} ${c.full}` : `${t("Expand")} ${c.full}`) width=(unit == 45 ? "segment.compact" : "segment.desktop") flex-shrink=0 display="flex" align-items="center" justify-content="center" border-width=0 background-color="transparent" cursor="pointer" testId=`${tid}-fold-${row.key}`
                   image (row.fold == "open" ? glyph("dropdown") : glyphDir("forward", rtl ? "rtl" : "ltr")) class=IconControl color="ink.muted" aria-hidden=true
             if plainCell(c)
-              text c.text id=`${tid}-at-${at}-0` role="gridcell" align-self="center" flex=1 min-width=0 padding="space.sm space.lg" font=(foot ? "type.strong" : "type.row") color=(c.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" box-shadow=(active == 0 ? "shadow.focus" : "none") title=c.full
+              text c.text id=`${tid}-at-${at}-0` role="gridcell" align-self="center" flex=1 min-width=0 padding="space.sm space.lg" font=(foot and c.mark != "quiet" ? "type.strong" : "type.row") color=(c.full == "" or c.mark == "quiet" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" box-shadow=(active == 0 ? "shadow.focus" : "none") title=c.full
             else if lightCell(c) and column != c.id
               GridLight(cell=c, row=row.key, id=`${tid}-at-${at}-0`, first=true, active=(active == 0), act=act, tid=tid)
             else
               GridValue(cell=c, row=row.key, id=`${tid}-at-${at}-0`, first=true, tall=wrap, active=(active == 0), selected=(column == c.id), editing=(editing == c.id), act=act, edit=edit, commit=commit(row.key, c.id), cancel=cancel, tid=tid)
         for c, i in row.cells.slice(1) key=c.id
           if plainCell(c)
-            text c.text id=`${tid}-at-${at}-${i + 1}` role="gridcell" align-self="center" flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" padding="space.sm space.lg" font=(foot ? "type.strong" : "type.row") color=(c.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(c.numeric or c.kind == "date" ? "ltr" : "inherit") text-align=(c.numeric == rtl ? "left" : "right") box-shadow=(active == i + 1 ? "shadow.focus" : "none") title=c.full
+            text c.text id=`${tid}-at-${at}-${i + 1}` role="gridcell" align-self="center" flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" padding="space.sm space.lg" font=(foot and c.mark != "quiet" ? "type.strong" : "type.row") color=(c.full == "" or c.mark == "quiet" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(c.numeric or c.kind == "date" ? "ltr" : "inherit") text-align=(c.numeric == rtl ? "left" : "right") box-shadow=(active == i + 1 ? "shadow.focus" : "none") title=c.full
           else if lightCell(c) and column != c.id
             GridLight(cell=c, row=row.key, id=`${tid}-at-${at}-${i + 1}`, first=false, active=(active == i + 1), act=act, tid=tid)
           else
@@ -314,6 +314,7 @@ component Grid
     label: string
     height: number
     selectable: bool
+    flush: bool
     emptyLabel: string
     act: action
     tid: string
@@ -597,7 +598,7 @@ component Grid
     lifted = ""
     place = -1
   view
-    column height=(tall ? "auto" : `${limit}px`) max-height=limit min-width=0 box-sizing="border-box" overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
+    column height=(tall ? "auto" : `${limit}px`) max-height=limit min-width=0 box-sizing="border-box" overflow="hidden" border-radius=(flush ? "0px" : "radius.panel") background-color="surface.island" border-width=(flush ? "0px" : "space.hair") border-bottom-width="space.hair" border-style="solid" border-color="line.border" testId=tid
       if selectable and count > 0
         row min-height="segment.compact" flex-shrink=0 gap="space.md" align-items="center" flex-wrap="wrap" padding="space.xs space.md space.xs space.lg" background-color="surface.selection" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=t("Bulk actions") testId=`${tid}-bulk`
           text counted(count, page.lang, t("1 selected"), t("2 selected"), t("selected (few)"), t("selected (many)"), t("selected")) font="type.row" font-weight=500 font-variant-numeric="tabular-nums" flex="1 1 auto" min-width=0 role="status"
