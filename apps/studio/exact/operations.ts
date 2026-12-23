@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", access: "", inactive: false, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", access: "", inactive: false, asked: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
