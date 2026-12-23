@@ -1,5 +1,6 @@
 import { readDocument, member } from "../src/lib/exact.ts"
 import { memberDuties, sessionBinding } from "./studio-schema.ts"
+import { pickText } from "./generated-labels.ts"
 import { timestamp } from "./work-items.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
@@ -74,14 +75,14 @@ export function requireShellRead(reads: Readonly<ShellReads>, name: string) {
     throw Error("Shell read unavailable")
 }
 
-export async function signInProfile(send: Transport) {
+export async function signInProfile(send: Transport, locale = "") {
   let signedOut = false
   try {
     const profile = await accountProfile(async (path, init) => {
       const result = await send(path,init)
       signedOut = result.status === 401
       return result
-    })
+    }, locale)
     return { ...profile, signedOut: false }
   } catch (error) {
     if (signedOut) return { name: "", email: "", org: "", pin: "", signedOut: true }
@@ -100,14 +101,19 @@ async function sessionData(send: Transport, path: string, write = false, token =
   return data
 }
 
-export async function accountProfile(send: Transport) {
+export function organizationName({ name, names }: Record<string, unknown>, locale: string) {
+  const own = record(names) ? Object.fromEntries(Object.entries(names).flatMap(([tag, value]) => typeof value === "string" && value.trim() ? [[tag, value]] : [])) : undefined
+  return text(pickText(own, locale) ?? name)
+}
+
+export async function accountProfile(send: Transport, locale = "") {
   const { user, organization, operations, sessionPin, environmentId, accessMode } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
     environment: typeof environmentId === "string" ? environmentId : "",
     accessMode: typeof accessMode === "string" ? accessMode : "",
-    name, email: text(user.email), org: organization ? text(organization.name) : "",
+    name, email: text(user.email), org: organization ? organizationName(organization, locale) : "",
     pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
 }
@@ -118,7 +124,7 @@ export async function memberships(send: Transport, pin: string) {
   return legacyMemberships(send, pin, workspaces)
 }
 
-export async function legacyMemberships(send: Transport, pin: string, workspaces: unknown) {
+export async function legacyMemberships(send: Transport, pin: string, workspaces: unknown, locale = "") {
   if (!Array.isArray(workspaces) || (await accountProfile(send)).pin !== pin) throw Error("Session changed")
   const seen = new Set<string>()
   const active = JSON.parse(pin)[1]
@@ -127,7 +133,7 @@ export async function legacyMemberships(send: Transport, pin: string, workspaces
     const id = text(item.id)
     if (item.active !== (id === active) || seen.has(id) || id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid workspace")
     seen.add(id)
-    return { id, name: text(item.name), active: item.active, practice: item.practice === true, managed:item.managed === true }
+    return { id, name: organizationName(item, locale), active: item.active, practice: item.practice === true, managed:item.managed === true }
   })
 }
 
