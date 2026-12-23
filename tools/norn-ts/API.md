@@ -365,10 +365,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`SignedCell`](src/testing.ts#L27) | Interface | Required fields: `baseUrl`, `authorization`, `transport`, `restart`. |
-| [`SignedCellOptions`](src/testing.ts#L11) | Interface | Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`. |
-| [`TestPrincipal`](src/testing.ts#L20) | Interface | Required fields: `subject`, `role`. Optional fields: `domainRoles`. |
-| [`withSignedCell`](src/testing.ts#L151) | Function | `` Promise<A> `` |
+| [`SignedCell`](src/testing.ts#L28) | Interface | Required fields: `baseUrl`, `authorization`, `transport`, `restart`. |
+| [`SignedCellOptions`](src/testing.ts#L12) | Interface | Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`. |
+| [`TestPrincipal`](src/testing.ts#L21) | Interface | Required fields: `subject`, `role`. Optional fields: `domainRoles`. |
+| [`withSignedCell`](src/testing.ts#L150) | Function | `` Promise<A> `` |
 
 ## `@norn/authoring/client/effect`
 
