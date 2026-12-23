@@ -2648,17 +2648,25 @@ component StepTrace
     tell: action
   resource writing = exactPage() as shape Writing
   resource found = checkStep(page, pin, recordId, "@sent", WorkFormValue(value="", answers=[WorkFormAnswer(key="@unsure", value=sent)], locale=writing.lang), "") as shape WorkResult else empty()
+  state waited = false
   derive unread = failed(found) or (current(found) and found.status == "offline")
   action look
     refresh found
   task lookAgain when unread
     every(3000, look)
+  action lookOnce
+    waited = true
+    refresh found
+  task lookLater when current(found) and found.status == "open" and !waited
+    after(10000, lookOnce)
   action answer
     if found.status == "recorded"
       recorded(found.about, found.record, found.page)
+    else if found.status == "open" and !waited
+      tell("unknown")
     else
       tell(found.status)
-  task report when current(found) and !unread and found.status != "" key=(sent + found.status)
+  task report when current(found) and !unread and found.status != "" key=(sent + found.status + (waited ? "again" : ""))
     after(1, answer)
   view
     view height=0
