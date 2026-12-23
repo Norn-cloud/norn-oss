@@ -134,6 +134,7 @@ export type WorkFormField = {
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
+export type FieldStart = { key: string; page: string; label: string }
 export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
@@ -156,6 +157,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  adds?: FieldStart[]
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
@@ -192,6 +194,7 @@ export type WorkItem = {
   owner: string
   reason: string
   waiting?: string
+  later?: string
   waitingWhy?: string
   attention: boolean
   intake?: { action: string; label: string }
