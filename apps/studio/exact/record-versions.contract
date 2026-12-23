@@ -14,6 +14,7 @@ shape VersionStop
   position: number
   version: number
   at: string
+  moment: string
   by: string
   step: string
   from: string
@@ -144,7 +145,7 @@ component VersionSlider
                 button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
                   image glyphDir("forward", dir) class=IconControl aria-hidden=true
             row gap="space.lg" align-items="baseline" flex-wrap="wrap" min-width=0
-              text stop.at font="type.strong" font-variant-numeric="tabular-nums" testId="version-position"
+              text stop.at font="type.strong" font-variant-numeric="tabular-nums" title=stop.moment testId="version-position"
               text (at == last ? t("Current") : t("Earlier version, for reading only")) font="type.meta" color="ink.muted"
           column gap="space.xs" min-width=0 testId="version-details"
             row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
