@@ -443,6 +443,7 @@ component NewChat
   state title = ""
   state touched = false
   mutation started as shape WorkResult then finish
+  derive settled = about.record == "" or current(attached) or failed(attached)
   derive named = touched or about.record == "" or !current(attached) ? title : attached.cards.map(c => c.title).join("")
   action write(value: string)
     title = value
@@ -463,7 +464,7 @@ component NewChat
         touched = true
   action begin
     focus("chat-new-title")
-  task ready when true key=about.record
+  task ready when settled key=about.record
     after(1, begin)
   view
     PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
@@ -481,7 +482,10 @@ component NewChat
             text t("Loading…") font="type.meta" color="ink.muted"
       column gap="space.sm" min-width=0
         text t("What is it about?") font="type.strong"
-        GridField(cell=writingCell("title", t("Chat title"), named, labelDirection(named), pending(started)), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, tid="chat-new-title")
+        if settled
+          GridField(cell=writingCell("title", t("Chat title"), named, labelDirection(named), pending(started)), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, tid="chat-new-title")
+        else
+          text t("Loading…") font="type.meta" color="ink.muted"
       ChatProblem(message=(failed(started) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match started { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" }))
       button class=PrimaryAction press=start disabled=(pending(started) or named.trim() == "") align-self="flex-start" testId="chat-start"
         text t("Start chat")
