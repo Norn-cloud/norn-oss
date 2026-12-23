@@ -100,8 +100,9 @@ try {
   see("second opening repairs nothing", String(repairs().length), (got) => got === "0")
   console.log("# publishes on the new runner")
   await begin("series", source(TEXT))
-  for (const [name, code, unique, value] of [["other type", INT, false, 3]]) { see("series " + name, await publish("series", source(code, unique)), yes); see("series " + name + " saves", await save("series", value), yes) }
-  see("series field with values removed", await publish("series", source("")), (got) => yes(got) || plain(got)); see("series saves without it", await save("series"), (got) => yes(got) || plain(got))
+  see("series other type is refused plainly", await publish("series", source(INT)), plain); see("series still saves", await save("series", "a"), yes)
+  see("series field with values removed", await publish("series", source("")), yes); see("series saves without it", await save("series"), yes)
+  see("series other type again", await publish("series", source(INT)), (got) => yes(got) || plain(got)); see("series first type again", await publish("series", source(OPT)), (got) => yes(got) || plain(got)); see("series saves after that", await save("series", null), yes)
   await begin("empty", source(TEXT, true))
   for (const [name, code, unique, value] of [["removed", "", false, undefined]]) { see("empty " + name, await publish("empty", source(code, unique)), yes); see("empty " + name + " saves", await save("empty", value), yes) }
   see("held to optional", await publish("held", source(OPT)), yes); see("held saves without a value", await save("held", null), yes)
