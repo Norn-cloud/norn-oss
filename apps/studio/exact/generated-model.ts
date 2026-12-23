@@ -5,8 +5,8 @@ import { workTints, type WorkPage } from "./studio-boundary.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type InputEvidence, type Need, type RuleReads, type ApartPlace, type Place, type Written } from "./generated-inputs.ts"
-import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
+import { inputEvidence, type ApartPlace, type InputEvidence, type Mine, type Need, type Opening, type Place, type RuleReads, type Written } from "./generated-inputs.ts"
+import { madeOf, makerOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
 import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule, type RuleLimit, type SavedValue } from "./rule-limits.ts"
@@ -68,6 +68,7 @@ export type GeneratedObject = {
   path: Path | null
   standing: string[]
   traces: Trace[]
+  maker: string
   detail: DetailSpec
   running: { field: string; states: Readonly<Record<string, { since: string; seconds: number; late: string }>> } | null
 }
@@ -98,7 +99,9 @@ export type GeneratedAction = {
   timers: GeneratedTimer[]
   separation: string[]
   apart: ApartPlace[]
-  mine: Place[]
+  mine: Mine[]
+  opens: Opening[]
+  timezone: string
   roles: string[]
   desk: string
 }
@@ -213,6 +216,19 @@ export function pluralLabel(label: string) {
 export function domainLabel(namespace: string) {
   return fieldLabel(namespace)
 }
+
+const dated = (type: CoreType) => ["date", "instant"].includes((type.kind === "option" ? type.inner : type).kind)
+
+function startFirst<T extends { key: string; type: CoreType }>(list: readonly T[], orders: readonly { first: string; last: string }[]): T[] {
+  return orders.reduce((all, order) => {
+    const from = all.findIndex(item => item.key === order.first), to = all.findIndex(item => item.key === order.last)
+    if (to < 0 || from < to || !dated(all[from]!.type) || !dated(all[to]!.type)) return all
+    const rest = all.filter((_, at) => at !== from)
+    return [...rest.slice(0, to), all[from]!, ...rest.slice(to)]
+  }, [...list])
+}
+
+export const vouches = (action: Pick<GeneratedAction, "mine" | "writes">, binding: string) => !action.writes.includes(binding) && action.mine.some(place => place.binding === binding)
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
 
@@ -447,7 +463,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", tint: workTints[0], consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [],
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [], maker: "",
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], quiet: [...override?.detail?.quiet ?? []], list: override?.detail?.list ?? null, made: [], stamped: [] },
       running: override?.detail?.running ?? null,
     })
@@ -475,7 +491,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType),
           ...told(id, text(binding.name)) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
-    const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
+    const input = startFirst(inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word }), evidence.actions.get(id)?.orders ?? [])
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
     const known = evidence.actions.get(id)
@@ -493,15 +509,17 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         ? [{ type: made.get(item.binding)!.type, field: item.property, by: by.objectType }] : []
     }))
     const moves = saved.flatMap(({ binding, property, value }) => {
-      const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
-      return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
+      const need = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)
+      return (need?.any ?? [need?.value]).flatMap(from => typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : [])
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
       needs, limits, reads: known?.reads ?? [], ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      opens: (known?.opens ?? []).filter(place => shownPlace(objects, bindings, place)), timezone: text(action.timezone) || "UTC",
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
+  for (const action of actions) action.bindings.sort((a, b) => Number(vouches(action, a.name)) - Number(vouches(action, b.name)))
   markReturns(actions, evidence)
   for (const action of actions) {
     const key = (makes.get(action.id) ?? []).filter(item => item.property === "step_key").map(item => item.value)
@@ -540,6 +558,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
     object.standing = standingOf(object.type, property, measured).filter(state => object.path?.starts.includes(state))
+    object.maker = makerOf(object.type, measured)
     object.traces = tracesOf(object.type, property, measured, type => objects.get(type)).filter(trace =>
       [trace.at, trace.by, trace.only?.property ?? "", ...trace.join.map(({ other }) => other)].every(key => !key || objects.get(trace.type)!.fields.some(field => field.key === key && !field.marking)) &&
       trace.join.every(({ own }) => object.fields.some(field => field.key === own && !field.marking)))
@@ -1003,7 +1022,7 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
   const point = (action: GeneratedAction, object: string, scope: "record" | "list"): EntryPoint =>
     ({ action: action.id, page: desks.get(object) ?? generatedPageId(object), object, scope })
   const natural = (action: GeneratedAction): EntryPoint | undefined => {
-    const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType))
+    const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType) && !vouches(action, binding.name))
     if (target) return point(action, target.objectType, "record")
     const produced = action.bindings.find(binding => shown.has(binding.objectType))
     const own = model.domains.find(domain => domain.id === action.domain)?.objects ?? []
@@ -1013,8 +1032,7 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
   const started = (action: GeneratedAction, parent: string) => {
     const held = action.bindings.filter(binding => binding.mode !== "produce")
     const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
-    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name)) &&
-      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain) || model.objects.some(object => object.type === made && object.primary === action.id)) ? [point(action, made, "list")] : []
+    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name)) ? [point(action, made, "list")] : []
   }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
