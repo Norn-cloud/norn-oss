@@ -36,6 +36,7 @@ import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 import { installer } from "./source-modules.ts"
+import type { ModelReader } from "./studio-models.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -61,6 +62,7 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  reader?: ModelReader
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -253,7 +255,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
