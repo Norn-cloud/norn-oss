@@ -21,6 +21,7 @@ shape ItemSheet
   key: string
   rows: ItemLine[]
   total: string
+  newer: ItemView[]
 
 shape LineCell
   id: string
@@ -33,6 +34,22 @@ shape ShownLine
   id: string
   mark: string
   cells: LineCell[]
+
+shape ShownColumn
+  key: string
+  label: string
+  kind: string
+  numeric: bool
+  part: string
+
+shape ItemView
+  state: string
+  label: string
+  columns: ShownColumn[]
+  lines: ShownLine[]
+  total: string
+  totalLabel: string
+  changed: bool
 
 fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : code == "keep" ? t("Keep") : t("Enter")
 fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
