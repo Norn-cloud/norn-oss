@@ -325,7 +325,7 @@ component OptionControl
     tid: string
   view
     if options.pills
-      PillSwitch(touch=false, items=options.items.map(o => pill(o.id, o.label)), selected=selected, label=label, tabs=tabs, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid=tid)
+      PillSwitch(items=options.items.map(o => pill(o.id, o.label)), selected=selected, label=label, tabs=tabs, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid=tid, touch=false)
     else
       OptionPicker(touch=false, items=options.items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
 
@@ -663,7 +663,7 @@ component WorkspaceFrame
           children
         if open and !composed
           FrameOverview()
-            PillSwitch(touch=false, items=spaces.map(o => PillItem(id=o.id, label=o.label, icon=o.icon, tone=o.tone, tid="")), selected=space, label=t("Spaces"), tabs=false, panel="", fill=false, rail=true, busy=false, hintId="", pick=openSpace, tid="open-space")
+            PillSwitch(items=spaces.map(o => PillItem(id=o.id, label=o.label, icon=o.icon, tone=o.tone, tid="")), selected=space, label=t("Spaces"), tabs=false, panel="", fill=false, rail=true, busy=false, hintId="", pick=openSpace, tid="open-space", touch=false)
       if compact and !bare and !open
         MobileBar(limit=pillLimit, items=items, selected=selected, pick=openView, studio=(space == "studio"), published=sectionTabs, tint=tint, count=pins.length, toggleSpaces=toggleSpaces)
 
@@ -811,7 +811,7 @@ component FrameSpaces
     space: string
     switchSpace: action
   view
-    PillSwitch(touch=false, items=spaces.map(o => PillItem(id=o.id, label=o.label, icon=o.icon, tone=o.tone, tid=`tab-${o.id}`)), selected=space, label=t("Spaces"), tabs=true, panel=panels, fill=false, rail=true, busy=false, hintId="", pick=switchSpace, tid="spaces")
+    PillSwitch(items=spaces.map(o => PillItem(id=o.id, label=o.label, icon=o.icon, tone=o.tone, tid=`tab-${o.id}`)), selected=space, label=t("Spaces"), tabs=true, panel=panels, fill=false, rail=true, busy=false, hintId="", pick=switchSpace, tid="spaces", touch=false)
 
 component RailDock
   props

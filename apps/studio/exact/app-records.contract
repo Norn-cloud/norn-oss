@@ -593,7 +593,7 @@ component RecordExplorer
                       button class=Tool press=select("") aria-label="Close record"
                         image glyph("close") class=IconAction aria-hidden=true
                   DetailTabs(small=small)
-                    PillSwitch(touch=false, items=detail.tabs.map(tab => pill(tab.id, (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id))), selected=section, label=t("Record sections"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=openSection, tid="record-sections")
+                    PillSwitch(items=detail.tabs.map(tab => pill(tab.id, (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id))), selected=section, label=t("Record sections"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=openSection, tid="record-sections", touch=false)
                   DetailBody(small=small)
                     if section == "Overview" and item.state != "Unknown"
                       row align-items="center" gap=8

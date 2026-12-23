@@ -671,7 +671,7 @@ component WorkSpace
                   text (group.id == "inbox" ? navTerm(group.title, "") : group.title) color="ink.primary" font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if !compact and (narrow or floating) and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
                 column flex-shrink=1 min-width=0 max-width="45%"
-                  PillSwitch(touch=false, items=group.pages.map(tab => pillAs("app-link-" + tab.id, tab.id, tab.label)), selected=page, label=t("Apps in this space"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid="space-apps")
+                  PillSwitch(items=group.pages.map(tab => pillAs("app-link-" + tab.id, tab.id, tab.label)), selected=page, label=t("Apps in this space"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid="space-apps", touch=false)
               row align-items="center" justify-content="flex-end" gap="space.md" flex=(compact ? "none" : "1") min-width=0
                 if testing != ""
                   button class=WorkLink press=switchSpace("studio") testId="manage-test" title=t("Manage test") min-width=0
@@ -1971,7 +1971,7 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              PillSwitch(touch=false, items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
+              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections", touch=false)
               column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : tab == "whatif" and tryable.length > 0 ? t("Try a change") : t("Overview")) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
@@ -2429,7 +2429,7 @@ component ImportRecords
         text t("Import a file") font="type.strong"
       if hint != ""
         text hint font="type.row" overflow-wrap="anywhere"
-      PillSwitch(touch=false, items=(practice ? [PillItem(id="sample", label=t("Try sample data"), icon=glyph("layers"), tone="", tid="try-sample")] : []).concat([PillItem(id="file", label=t("CSV file"), icon=glyph("document"), tone="", tid="work-source-file"), PillItem(id="paste", label=t("Paste CSV"), icon=glyph("list"), tone="", tid="work-source-paste")]), selected=(pasteMode ? "paste" : sourceKind == "sample" ? "sample" : upload or (!practice and sourceKind == "file") ? "file" : ""), label=t("Import source"), tabs=false, panel="", fill=false, rail=false, busy=waiting, hintId="", pick=chooseSource, tid="work-source")
+      PillSwitch(items=(practice ? [PillItem(id="sample", label=t("Try sample data"), icon=glyph("layers"), tone="", tid="try-sample")] : []).concat([PillItem(id="file", label=t("CSV file"), icon=glyph("document"), tone="", tid="work-source-file"), PillItem(id="paste", label=t("Paste CSV"), icon=glyph("list"), tone="", tid="work-source-paste")]), selected=(pasteMode ? "paste" : sourceKind == "sample" ? "sample" : upload or (!practice and sourceKind == "file") ? "file" : ""), label=t("Import source"), tabs=false, panel="", fill=false, rail=false, busy=waiting, hintId="", pick=chooseSource, tid="work-source", touch=false)
       if sourceKind == "file"
         text t("Include the header row. Up to 250 rows and 256 KB per import. You can review each record before importing.") font="type.meta" color="ink.muted"
         if !pasteMode and (upload or !practice)
@@ -2601,10 +2601,10 @@ component WorkField
     column gap=5 min-width=0
       if field.kind == "bool"
         column id=`step-${field.key}-trigger` tabindex=-1 outline="none" min-width=0 align-self="flex-start" max-width="100%"
-          PillSwitch(touch=false, items=[pillAs(`step-${field.key}-yes`, "true", t("Yes")), pillAs(`step-${field.key}-no`, "false", t("No"))], selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
+          PillSwitch(items=[pillAs(`step-${field.key}-yes`, "true", t("Yes")), pillAs(`step-${field.key}-no`, "false", t("No"))], selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`, touch=false)
       else if field.kind == "enum" and field.options.length <= 4 and !onlyOption(field, value)
         column id=`step-${field.key}-trigger` tabindex=-1 outline="none" min-width=0 align-self="flex-start" max-width="100%"
-          PillSwitch(touch=false, items=field.options.map(option => pill(option.id, option.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
+          PillSwitch(items=field.options.map(option => pill(option.id, option.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`, touch=false)
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"

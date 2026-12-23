@@ -35,7 +35,7 @@ component CashDesk
         row align-items="center" gap=12 flex-wrap="wrap"
           text t("Cash drawer") font="type.strong" flex=1
           input class=TextField value=drawer input=edit placeholder=t("Drawer number") aria-label=t("Drawer number") disabled=pending(opened) width=150
-          PillSwitch(touch=false, items=[pill("USD", "USD"), pill("EGP", "EGP")], selected=currency, label=t("Currency"), tabs=false, panel="", fill=false, rail=false, busy=pending(opened), hintId="", pick=selectCurrency, tid="drawer-currency")
+          PillSwitch(items=[pill("USD", "USD"), pill("EGP", "EGP")], selected=currency, label=t("Currency"), tabs=false, panel="", fill=false, rail=false, busy=pending(opened), hintId="", pick=selectCurrency, tid="drawer-currency", touch=false)
           button class=PrimaryAction align-self="center" press=submit disabled=(drawer == "" or pending(opened)) testId="open-drawer"
             text (pending(opened) ? t("Opening…") : t("Open drawer"))
         if showResult and !pending(opened)

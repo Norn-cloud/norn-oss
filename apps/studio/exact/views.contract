@@ -501,7 +501,7 @@ component ViewRows
         column width=(narrow ? "100%" : "27%") min-width=0 gap="space.lg"
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
-            PillSwitch(touch=false, items=[pillAs("rows-all", "all", t("All")), pillAs("rows-pending", "pending", t("Pending")), pillAs("rows-issues", "issues", t("Discrepancies"))], selected=segment, label=t("Filter rows"), tabs=false, panel="", fill=false, rail=false, busy=(mode != ""), hintId="", pick=showGroup, tid="rows-filter")
+            PillSwitch(items=[pillAs("rows-all", "all", t("All")), pillAs("rows-pending", "pending", t("Pending")), pillAs("rows-issues", "issues", t("Discrepancies"))], selected=segment, label=t("Filter rows"), tabs=false, panel="", fill=false, rail=false, busy=(mode != ""), hintId="", pick=showGroup, tid="rows-filter", touch=false)
           row gap="space.md" align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
             if page.atLimit
@@ -581,7 +581,7 @@ component ViewRows
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap="space.xl" min-width=0
-                PillSwitch(touch=false, items=[pillAs("show-overview", "overview", t("Overview")), pillAs("show-source", "source", (page.review ? t("Evidence") : t("Sources"))), pillAs("show-details", "details", t("Details"))], selected=panel, label=item.heading, tabs=true, panel=`report-panel-${item.key}`, fill=false, rail=false, busy=false, hintId="", pick=seePanel, tid="row-sections")
+                PillSwitch(items=[pillAs("show-overview", "overview", t("Overview")), pillAs("show-source", "source", (page.review ? t("Evidence") : t("Sources"))), pillAs("show-details", "details", t("Details"))], selected=panel, label=item.heading, tabs=true, panel=`report-panel-${item.key}`, fill=false, rail=false, busy=false, hintId="", pick=seePanel, tid="row-sections", touch=false)
                 column role="tabpanel" id=`report-panel-${item.key}` aria-label=(panel == "overview" ? t("Overview") : panel == "source" ? (page.review ? t("Evidence") : t("Sources")) : t("Details")) gap="space.xl" min-width=0
                   if panel == "overview" and page.review
                     match first(item.reports)

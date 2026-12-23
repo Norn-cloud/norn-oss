@@ -74,7 +74,7 @@ component StudioOptions
       if symbols or palette
         SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
-        PillSwitch(touch=false, items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
+        PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`, touch=false)
       else
         OptionPicker(touch=false, items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=value, label=field.label, empty=chooseLabel(locale), entry=true, optional=false, typed=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
 
@@ -165,7 +165,7 @@ component IntentLine
         padding="13px 0"
       row align-items="center" gap=8 flex-wrap="wrap"
         text intent.label font="type.meta" color="ink.muted" flex=1 min-width=75
-        PillSwitch(touch=false, items=[pill("en", "EN"), pill("fr", "FR"), pill("es", "ES"), pill("ar", "AR")], selected=locale, label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=language, tid="intent-language")
+        PillSwitch(items=[pill("en", "EN"), pill("fr", "FR"), pill("es", "ES"), pill("ar", "AR")], selected=locale, label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=language, tid="intent-language", touch=false)
       row min-width=0 align-items="center" flex-wrap="wrap" gap="6px 6px" direction=(locale == "ar" ? "rtl" : "ltr")
         for word in intent.words key=word.id
           match first(word.input)
