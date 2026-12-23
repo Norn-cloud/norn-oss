@@ -9,7 +9,7 @@ import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { builderMenu, currentSection, sectionTarget } from "./sweep-builder.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
-import { checkOpenTabs, checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
+import { checkOpenTabs, checkPersonSwitch, checkReturn, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
@@ -27,6 +27,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
   try { await checkOpenTabs(tabs) }
   catch (error) { errors.push("Signing out left another tab open: " + error) }
   finally { await tabs.close() }
+  const back = await browser.newContext()
+  try { await checkReturn(back) }
+  catch (error) { errors.push("The page was not checked after a return: " + error) }
+  finally { await back.close() }
   for (const role of ["collector","reviewer","builder"]) {
     const builder = role === "builder"
     const enter = builder ? enterBuilder : (page:Page) => enterWork(page,role === "collector" ? "sam" : "kim")
