@@ -583,6 +583,7 @@ component WorkspaceFrame
     openOrganizations
     settings
     account
+    accountId
     tint
     toggleRail
     dark
@@ -625,6 +626,7 @@ component WorkspaceFrame
     openOrganizations
     settings
     account
+    accountId
     tint
     toggleRail
     dark
