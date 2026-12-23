@@ -701,10 +701,8 @@ component WorkSpace
     every(30000, lookAnyway)
   state counted = ""
   action countChange
-    let first = counted == ""
     counted = changed
-    if !first
-      refresh tallies
+    refresh tallies
   task countChanges when changed != counted and current(tallies) and !pending(tallies)
     after(150, countChange)
   action manageTest
@@ -867,10 +865,8 @@ component WorkInbox
     after(300, askAgain)
   state known = changed
   action followChange
-    let first = known == ""
     known = changed
-    if !first
-      refresh inboxes
+    refresh inboxes
   task followChanges when changed != known and current(inboxes) and !behind
     after(150, followChange)
   action takeFirst
@@ -1213,10 +1209,8 @@ component WorkBoard
     after(board.incomplete ? 1000 : 300, reread)
   state known = changed
   action followChange
-    let first = known == ""
     known = changed
-    if !first
-      refresh board
+    refresh board
   task followChanges when changed != known and current(board) and !board.behind
     after(150, followChange)
   state looked = looks
@@ -1950,11 +1944,9 @@ component WorkRecord
     after(info.incomplete ? 1000 : 300, askAgain)
   state known = changed
   action followChange
-    let first = known == ""
     known = changed
-    if !first
-      refresh info
-      refresh past
+    refresh info
+    refresh past
   task followChanges when changed != known and current(info) and !info.behind and info.hideAfter == 0
     after(150, followChange)
   state looked = looks
