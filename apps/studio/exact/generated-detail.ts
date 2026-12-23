@@ -178,8 +178,9 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
   return { field: field.key, rise: share ? apart(formatNumber(Math.abs(share)) + "%", locale) : "", from: share ? show(then!) : "", notable: share >= detailLimits.notable, data: trendLine({ points: drawn.map(item => ({ id: item.id, label: localDate(day(item).slice(0, 10), locale), value: figure(item.values[field.key], kind, currency, locale).value })), current: row.id, show }) }
 }
 
-export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {
+export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string, span?: { start: DateInput & { at: string }; end: DateInput & { at: string } }): DatesData {
   const today = localDayOf(now)
+  if (span) return dateLine({ dates: [span.start, span.end], now, locale, focus: today < localDayOf(span.start.at) ? span.start.id : span.end.id, span: true })
   const opened = started.map(event => event.at ? localDayOf(event.at) : "").filter(Boolean).sort()[0]
   const later = dates.some(date => date.at && localDayOf(date.at) > today)
   const ahead = dates.filter(date => date.at && (opened === today && later ? localDayOf(date.at) > today : localDayOf(date.at) >= today)).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]

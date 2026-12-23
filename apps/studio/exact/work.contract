@@ -761,6 +761,9 @@ shape InboxGroup
   sourceUnavailable: bool
   rows: WorkRow[]
 
+fn resting(g: InboxGroup): bool = g.available and !g.incomplete and !g.sourceUnavailable and g.incoming == 0 and g.waiting == 0
+fn named(names: string[]): string = names.length > 3 ? names.slice(0, 3).join(t(", ")) + " " + t("and {count} more", count=names.length - 3) : names.length < 2 ? names.join("") : t("{names} and {last}", names=names.slice(0, names.length - 1).join(t(", ")), last=names.slice(names.length - 1).join(""))
+
 component WorkInbox
   props
     pin: string
@@ -861,15 +864,17 @@ component WorkInbox
               if !current(inboxes)
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
               else
-                if idle and !compact
+                if idle
                   column align-items="center" padding=28 gap="space.lg"
                     row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                       image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
                     text t("Nothing is waiting for you.") font="type.stat" role="status" text-align="center"
                     text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
                 column width="100%" max-width=(idle and !compact ? "72rem" : "none") align-self="center" padding="0 0 16px"
-                  for inbox in inboxes key=inbox.id
+                  for inbox in inboxes.filter(g => !resting(g)) key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
+                  if !idle and inboxes.filter(resting).length > 0
+                    text t("Nothing waiting in {names}.", names=named(inboxes.filter(resting).map(g => g.title))) font="type.meta" color="ink.muted" padding="space.md space.lg" overflow-wrap="anywhere" testId="inbox-resting"
       if split or (compact and reviewing != "")
         column class=Island flex=1
           if compact
@@ -2063,7 +2068,7 @@ component WorkRecord
                 row gap="space.lg" align-items="flex-start" min-width=0 flex-wrap="wrap" flex=1
                   match first(record.layers)
                     case some(l)
-                      RecordHeading(icon=l.icon, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
+                      RecordHeading(icon=l.icon, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) or (l.turn == "done" and (info.offers.filter(o => !o.reveal).length > 0 or l.onward.length > 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
                     case none
                       WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                   row gap=9 align-items="center" flex-wrap="wrap" min-width=0

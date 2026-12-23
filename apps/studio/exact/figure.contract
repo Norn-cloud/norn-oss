@@ -75,6 +75,7 @@ shape DatesData
   nowAt: number
   next: number
   days: number
+  length: number
   stops: DateStop[]
 
 fn within(label: string): string = label.slice(1, 2) == label.slice(1, 2).toLowerCase() ? label.slice(0, 1).toLowerCase() + label.slice(1) : label
@@ -277,8 +278,11 @@ component DateLine
         for s in data.stops.slice(data.next, data.next + 1) key=s.id
           FigureSays(says=datesSay(s.label, data.days, page.lang), alarm=false, tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" min-width=0 aria-live="polite" testId=`${tid}-readout`
-          for s in data.stops.slice(shown, shown + 1) key=s.id
-            text s.label font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+          if active < 0 and data.length > 0
+            text t("{from} to {to}", from=data.stops.slice(0, 1).map(s => s.shown).join(""), to=data.stops.slice(data.stops.length - 1).map(s => s.shown).join("")) font="type.label" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+            text daysSay(data.length, page.lang) font="type.meta" color="ink.muted" white-space="nowrap"
+          for s in (active < 0 and data.length > 0 ? [] : data.stops.slice(shown, shown + 1)) key=s.id
+            text (active < 0 ? "" : s.label) font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere"
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text dateWord(s.place) font="type.meta" color="ink.muted" white-space="nowrap"
               text s.shown font="type.label" color="ink.primary" white-space="nowrap"

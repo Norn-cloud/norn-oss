@@ -13,7 +13,7 @@ export type TrendData = { ready: boolean; current: number; turn: "" | "up" | "do
 export type MarksData = { ready: boolean; state: "same" | "more" | "less"; expected: string; actual: string; gap: string; low: string; high: string; from: number; to: number; start: number; span: number; allowed: string; broken: boolean; room: number }
 export type DateInput = { id: string; label: string; at: string | null; tone?: string }
 export type DateStop = { id: string; label: string; shown: string; tone: string; x: number; from: number; width: number; place: "past" | "today" | "ahead" }
-export type DatesData = { ready: boolean; now: string; nowAt: number; next: number; days: number; stops: DateStop[] }
+export type DatesData = { ready: boolean; now: string; nowAt: number; next: number; days: number; length: number; stops: DateStop[] }
 
 const round = (value: number) => Number(value.toFixed(3))
 const minus = (a: number, b: number) => Number((a - b).toPrecision(15))
@@ -83,13 +83,13 @@ function instant(at: string) {
   return time
 }
 
-export function dateLine(input: { dates: readonly DateInput[]; now: string; locale: string; focus?: string }): DatesData {
+export function dateLine(input: { dates: readonly DateInput[]; now: string; locale: string; focus?: string; span?: boolean }): DatesData {
   distinct(input.dates.map(date => date.id))
   const dated = input.dates.filter((date): date is DateInput & { at: string } => date.at !== null)
     .map(date => ({ ...date, tone: tone(date.tone, "indigo"), time: instant(date.at) })).sort((a, b) => a.time - b.time)
   const today = localDayOf(input.now), moment = dated.every(date => dayOnly.test(date.at)) ? today : input.now, now = instant(moment)
   const shown = (at: string) => dayOnly.test(at) ? localDate(at, input.locale) : localInstant(at, input.locale)
-  if (dated.length < 2) return { ready: false, now: "", nowAt: 0, next: 0, days: 0, stops: [] }
+  if (dated.length < 2) return { ready: false, now: "", nowAt: 0, next: 0, days: 0, length: 0, stops: [] }
   const low = Math.min(now, dated[0]!.time), high = Math.max(now, dated[dated.length - 1]!.time)
   const at = (time: number) => high === low ? 50 : round((time - low) / (high - low) * 100)
   const places = dated.map(date => at(date.time)), edges = [0, ...places.slice(1).map((x, i) => round((x + places[i]!) / 2)), 100]
@@ -97,5 +97,6 @@ export function dateLine(input: { dates: readonly DateInput[]; now: string; loca
     place: localDayOf(date.at) === today ? "today" : date.time < now ? "past" : "ahead" }))
   const chosen = stops.findIndex(stop => stop.id === input.focus), next = chosen < 0 ? stops.findIndex(stop => stop.place !== "past") : chosen
   const told = next < 0 ? stops.length - 1 : next
-  return { ready: true, now: shown(moment), nowAt: at(now), next: told, days: Math.round((Date.parse(dated[told]!.at.slice(0, 10)) - Date.parse(today)) / 86400000), stops }
+  return { ready: true, now: shown(moment), nowAt: at(now), next: told, days: Math.round((Date.parse(dated[told]!.at.slice(0, 10)) - Date.parse(today)) / 86400000),
+    length: input.span ? Math.round((Date.parse(dated.at(-1)!.at.slice(0, 10)) - Date.parse(dated[0]!.at.slice(0, 10))) / 86400000) + 1 : 0, stops }
 }

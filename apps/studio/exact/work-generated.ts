@@ -167,11 +167,6 @@ function pageOf(model: MemberModel, type: string) {
 
 const homeOf = (model: MemberModel, type: string) => model.objects.find(object => object.type === type)?.desk || pageOf(model, type)
 
-const markedIn = (model: MemberModel, action: GeneratedAction, place: { binding: string; property: string }) => {
-  const type = action.bindings.find(binding => binding.name === place.binding)?.objectType
-  return !!model.objects.find(object => object.type === type)?.fields.find(field => field.key === place.property)?.marking
-}
-
 const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key)
 
 function surfaceField(model: MemberModel, object: GeneratedObject, field: GeneratedField): SurfaceField {
@@ -381,7 +376,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
-  const dates = figured || state && object.path && settled ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), today, locale)
+  const dates = figured || state && object.path && settled ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), today, locale, spanOf(object, row, locale))
   const drawnKeys = new Set([...retold(object), ...followed(model, object) ? ["to_stage"] : [], ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : []])
   const used = new Set([...drawnKeys, ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
   const dated = days(object, row, "own", locale)
@@ -417,7 +412,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
-  return { icon: goodsOf(object, row) || iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
+  return { icon: goodsOf(object, row) || iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || (acts.kind === "other" && acts.step ? demand(acts.step, object.label, locale) : acts.step), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || !settled ? steps : [],
     dates,
     lines: incoming.lines,
@@ -515,6 +510,19 @@ const days = (object: GeneratedObject | undefined, row: CellRow, id: string, loc
   return inner(field.type).kind === "date" && !field.marking && !field.technical && typeof at === "string" && at ? [{ id: id + ":" + field.key, label: field.label, at, shown: localDate(at, locale) }] : []
 })
 const awaited = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => days(object, row, id, locale).filter(day => !object?.detail.stamped.includes(day.id.slice(id.length + 1)))
+
+function spanOf(object: GeneratedObject, row: CellRow, locale: string) {
+  const period = periodOf(object), held = period ? days(object, row, "own", locale) : []
+  const start = held.find(day => day.id === "own:" + period!.start), end = held.find(day => day.id === "own:" + period!.end)
+  return start && end && start.at <= end.at ? { start, end } : undefined
+}
+
+function demand(label: string, kind: string, locale: string) {
+  const [verb = "", ...rest] = label.split(" "), own = kind.toLowerCase(), thing = rest.join(" ").toLowerCase()
+  if (!/^en(-|$)/i.test(locale)) return label
+  const asked = /^[A-Z][a-z]/.test(verb) ? verb.toLowerCase() : verb
+  return asked + " " + (!thing || own === thing || own.startsWith(thing + " ") || own.endsWith(" " + thing) ? "this " + own : rest.join(" "))
+}
 
 function deadlines(typed: Typed, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], locale: string) {
   const own = awaited(object, row, "own", locale), known = new Set(own.map(day => day.at))
@@ -808,7 +816,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
     const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
     const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
-    const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
+    const paid = action.input.find(item => item.money && !markedInput(model, action, item)), main = money_(target), own = main?.marking ? undefined : main
     const worked = !!own && (paid?.from?.type === target.type && paid.from.property !== own.key || action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated))
     const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
     const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
