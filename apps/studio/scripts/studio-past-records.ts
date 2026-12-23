@@ -6,9 +6,9 @@ import { compared, fieldMeasures } from "../exact/formula.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { Person } from "./studio-project.ts"
 import { controls } from "./studio-scenario.ts"
-import { casesOf, observePast, onceEach, type PastTrial } from "./studio-trace.ts"
+import { casesOf, inBackground, observePast, onceEach, type Bench, type PastTrial } from "./studio-trace.ts"
 
-export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel }
+export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel; bench?: Bench }
 export type ReadPast = (source: string) => Promise<PastSource>
 
 const workload = 6000
@@ -46,11 +46,17 @@ function history(events: CellRow[]) {
   return steps
 }
 
+export async function livePastRecords(app: AppDesign, people: Person[], read: () => Promise<PastSource>) {
+  const source = inBackground(await read()), live = comparable(app, enforcedRules(source.model))
+  if (live?.model.rules.length) await tryPastRecords(live, people, source, "", () => [])
+}
+
 export async function tryPastRecords(app: AppDesign, people: Person[], source: PastSource, stamp: string, fill: (action: string, values: Record<string, string>, who: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
   const rows = enforcedRules(app.model).map(ruleRow), earlier = comparable(app, enforcedRules(source.model))
   const before = earlier?.model.rules.map(ruleRow) ?? [], every = [...rows, ...before]
   const actions = ["create", "edit", ...app.model.steps.map(step => step.key)].filter(action => every.some(row => rowApplies(row, action)))
-  const tests: Comparison[] = [...every.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...app.model.steps.filter(step => actions.includes(step.key)).flatMap(step => step.when ?? [])]
+  const gates: Comparison[] = app.model.steps.filter(step => actions.includes(step.key)).flatMap(step => step.when ?? [])
+  const tests: Comparison[] = [...every.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...gates]
   const read = new Set(tests.flatMap(compared))
   const personal = every.some(row => row.person), unclear = new Set(source.unclear)
   const needed = ["reference", ...(personal ? ["created_by", "updated_by"] : [])]
@@ -85,9 +91,12 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     return { action, values, creator, actor: action === "create" ? creator : done ? masked(done.actor) : nobody, updater: done ? masked(done.updater) : masked(String(row.values.updated_by)) }
   }))
   const unchanged = JSON.stringify(rows) === JSON.stringify(before)
-  const { same } = casesOf(tests, fieldMeasures(app.model.fields)), who = ({ actor, creator, updater }: PastTrial) => personal ? [actor === creator, actor === updater, actor === nobody] : [actor === nobody]
-  const ask = (design: AppDesign) => onceEach(trials, trial => JSON.stringify([trial.action, who(trial), same(trial.values)]), distinct => observePast(design, distinct))
-  const [codes, live] = await Promise.all([ask(app), earlier && !unchanged ? ask(earlier) : undefined])
+  const ask = (design: AppDesign, own: readonly RuleRow[]) => {
+    const { same } = casesOf([...own.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...gates], fieldMeasures(app.model.fields)), named = own.some(row => row.person)
+    const who = ({ actor, creator, updater }: PastTrial) => named ? [actor === creator, actor === updater, actor === nobody] : [actor === nobody]
+    return onceEach(trials, trial => JSON.stringify([trial.action, who(trial), same(trial.values)]), distinct => observePast(design, distinct, source.bench))
+  }
+  const [codes, live] = await Promise.all([ask(app, rows), earlier && !unchanged ? ask(earlier, before) : undefined])
   const prefix = modelNamespace(app) + "."
   const stops = (found: (string | undefined)[], known: RuleRow[], index: number) => actions.map((_, at) => {
     const code = found[index * actions.length + at] ?? "", key = code.startsWith(prefix) ? code.slice(prefix.length) : ""

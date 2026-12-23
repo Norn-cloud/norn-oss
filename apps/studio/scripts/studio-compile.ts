@@ -3,7 +3,7 @@ import { draftRefusal } from "./studio-refusal.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
-import { nativeCli } from "./native-cli.ts"
+import { cliEnv, nativeCli } from "./native-cli.ts"
 import { plainName } from "../exact/model-graph.ts"
 import { formulaWords, parseFormula } from "../exact/formula.ts"
 import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
@@ -177,22 +177,26 @@ export function compileProject(...given: Compiling) {
   const work = compiling(...given)
   let step = work.next()
   while (!step.done) {
-    const { command, cwd } = step.value, result = Bun.spawnSync(command,{timeout:20_000,cwd})
+    const { command, cwd } = step.value, result = Bun.spawnSync(command,{timeout:20_000,cwd,env:cliEnv()})
     step = work.next({ exitCode:result.exitCode,stdout:result.stdout.toString(),stderr:result.stderr.toString() })
   }
   return step.value
 }
 
-export async function compileBeside(signal: AbortSignal | undefined, ...given: Compiling) {
+export async function compileBeside(signal: AbortSignal | undefined, turn: (work: () => Promise<Ran>) => Promise<Ran>, ...given: Compiling) {
   const work = compiling(...given)
   try {
     let step = work.next()
     while (!step.done) {
+      const { command, cwd } = step.value
+      const ran = await turn(async () => {
+        signal?.throwIfAborted()
+        const run = Bun.spawn(command,{timeout:20_000,cwd,env:cliEnv(),stdout:"pipe",stderr:"pipe",...(signal ? {signal} : {})})
+        const [stdout,stderr,exitCode] = await Promise.all([new Response(run.stdout).text(),new Response(run.stderr).text(),run.exited])
+        return { exitCode,stdout,stderr }
+      })
       signal?.throwIfAborted()
-      const { command, cwd } = step.value, run = Bun.spawn(command,{timeout:20_000,cwd,stdout:"pipe",stderr:"pipe",...(signal ? {signal} : {})})
-      const [stdout,stderr,exitCode] = await Promise.all([new Response(run.stdout).text(),new Response(run.stderr).text(),run.exited])
-      signal?.throwIfAborted()
-      step = work.next({ exitCode,stdout,stderr })
+      step = work.next(ran)
     }
     return step.value
   } finally { work.return(undefined as never) }

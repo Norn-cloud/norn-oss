@@ -479,7 +479,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const steps = new Map<string,string>()
   const step = (actor:string) => steps.get(actor) ?? ""
-  let early: {actor:string;stamp:string;binding:string;at:number;begun:boolean;stop:AbortController;ready:Promise<Ready | undefined>} | undefined
+  let early: {actor:string;stamp:string;binding:string;at:number;begun:boolean;stop:AbortController;ready:Promise<Ready | undefined>;hurry:(() => void) | undefined;soon:() => void} | undefined
   function halt(actor=early?.actor) {
     if (early?.actor!==actor) return
     early?.stop.abort()
@@ -488,10 +488,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function ahead(editor:Editor,stamp:string,native:NativeRequest,session:ImpactSession,readers:StoryReaders,current:() => Promise<boolean>) {
     const last = early?.ready
     halt()
-    const stop = new AbortController(), {signal} = stop
-    const mine = {actor:editor.id,stamp,binding:session.binding,at:Date.now(),begun:false,stop,ready:Promise.resolve<Ready | undefined>(undefined)}
+    const stop = new AbortController(), {signal} = stop, asked = Promise.withResolvers<void>()
+    const mine = {actor:editor.id,stamp,binding:session.binding,at:Date.now(),begun:false,stop,ready:Promise.resolve<Ready | undefined>(undefined),hurry:readers.hurry,soon:asked.resolve}
     mine.ready = (async () => {
-      await Bun.sleep(earlyPause)
+      await Promise.race([Bun.sleep(earlyPause),asked.promise])
       await last
       if (signal.aborted || steps.size || !await current()) return
       mine.begun = true
@@ -501,10 +501,14 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })().catch(() => undefined)
     early = mine
   }
+  function soon(actor:string,stamp:string) {
+    if (early?.actor===actor && early.stamp===stamp) early.soon()
+  }
   async function prepared(editor:Editor,stamp:string,binding:string) {
     const found = early
     if (!found?.begun || found.actor!==editor.id || found.stamp!==stamp || found.binding!==binding || Date.now()-found.at>earlyLife) { halt(); return }
     steps.set(editor.id,"Checking the draft and access")
+    found.hurry?.()
     const ready = await found.ready
     if (early===found) early = undefined
     return found.stop.signal.aborted ? undefined : ready
@@ -520,7 +524,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const from = await recordsSettled()
     const installed = scoped(target,(await currentCatalog()).artifacts)
     const inputs = hash([project,people,sources(project),installed.map(item=>item.artifactId)])
-    const compiled = prior?.inputs===inputs ? prior.compiled : await compileBeside(signal,dir,target,project,people,sources(project),signal ? () => {} : matches=>comparisons.set(editor.id,{stamp,matches}),
+    const compiled = prior?.inputs===inputs ? prior.compiled : await compileBeside(signal,readers?.turn ?? (work => work()),dir,target,project,people,sources(project),signal ? () => {} : matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))
     for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
       const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
@@ -736,7 +740,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, startOf, storyBefore, quiet, halt, ahead, recordCase, draftGroups, released, step, story,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, startOf, storyBefore, quiet, halt, ahead, soon, recordCase, draftGroups, released, step, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,applied,

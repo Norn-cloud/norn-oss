@@ -1,4 +1,7 @@
 import { strict as assert } from "node:assert"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { AppRule, Blueprint } from "../exact/blueprint.ts"
 import type { SourceRule } from "../exact/studio-schema.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
@@ -12,7 +15,7 @@ import { applySourceRules, readSourceRules, rowTest } from "./source-rules.ts"
 import type { PastSource } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 import { probeOf } from "./studio-source-rules.ts"
-import { casesOf, observeRules, onceEach } from "./studio-trace.ts"
+import { casesOf, hurry, observeRules, onceEach, openBench, testsWaiting } from "./studio-trace.ts"
 
 const app = makeDesign("records", "Site requests", "People", "site-requests")
 app.model = starterModel()
@@ -228,6 +231,33 @@ for (const rows of [order.rows, order.rows.filter(row => row.key !== "over_limit
   answered += trials.length
 }
 assert.ok(asked < answered, "fewer questions than records")
+const home = mkdtempSync(join(tmpdir(), "norn-bench-"))
+try {
+  const { probe, groups } = probeOf(order, order.rows), trials = samples.slice(0, 40).flatMap(values => groups.map(group => ({ action: group.id, values })))
+  const dir = openBench(home), cache = join(dir, "answers"), click = { dir, background: false }, plain = await observeRules(probe, trials)
+  const stored = () => readdirSync(join(cache, "scenario_result")).sort()
+  for (let old = 0; old < 250; old++) { mkdirSync(join(cache, "old"), { recursive: true, mode: 0o700 }); writeFileSync(join(cache, "old", String(old)), ""); utimesSync(join(cache, "old", String(old)), 1, 1) }
+  const pair = await Promise.all([observeRules(probe, trials, click), observeRules(probe, trials, click)]), first = stored(), again = await observeRules(probe, trials, click)
+  assert.deepEqual([...pair, again], [plain, plain, plain], "a kept answer is the answer of a new test")
+  assert.deepEqual([first.length, stored()], [1, first], "the same test asked twice runs once and is found again")
+  assert.deepEqual(readdirSync(dir), ["answers"], "the records are gone when the test is over")
+  assert.ok(readdirSync(cache, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length <= 200, "old answers are removed")
+  assert.deepEqual([dir, cache].map(path => statSync(path).mode & 0o777), [0o700, 0o700], "kept answers are private")
+  const ended: string[] = [], later = () => ({ dir, background: true }), ask = (name: string, from: number, bench: typeof click) => observeRules(probe, trials.slice(from), bench).then(answer => { ended.push(name); return answer })
+  const taken = later(), asks = [ask("background", 1, later()), ask("waiting", 2, later()), ask("taken over", 3, taken), ask("click", 4, click), ask("second click", 5, click)]
+  await assert.rejects(ask("refused", 6, later()), /busy with other tests/)
+  hurry(taken)
+  const answers = await Promise.all(asks)
+  assert.deepEqual(answers, [1, 2, 3, 4, 5].map(from => plain.slice(from)), "the order of tests changes no answer")
+  assert.equal(ended.at(-1), "waiting", "a click goes before a test nobody waits for: " + ended.join(", "))
+  assert.equal(testsWaiting(), false)
+  const broken = { dir: join(home, "taken"), background: false }
+  writeFileSync(broken.dir, "")
+  await assert.rejects(observeRules(probe, trials, broken))
+  rmSync(broken.dir)
+  assert.deepEqual(await observeRules(probe, trials, broken), plain, "a test that could not start is tried again")
+  assert.deepEqual(readdirSync(openBench(home)), [], "a new start keeps no answer")
+} finally { rmSync(home, { recursive: true, force: true }) }
 for (const test of [{ field: "customer.status", operator: "eq", value: "held" }, { field: "units", operator: "matches", value: "1" }, { field: "units", operator: "gt", value: "customer.limit", other: true }]) {
   const { same } = casesOf([{ field: "units", operator: "gt", value: "1" }, test], order.fields)
   assert.equal(new Set(samples.map(same)).size, samples.length, "a rule Studio cannot sort into cases is asked for every record")

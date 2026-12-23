@@ -6,7 +6,7 @@ import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
-import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
+import { livePastRecords, tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
 
 function freeKey(app: AppDesign, label: string) {
@@ -148,6 +148,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     keepCase(ctx, cases, seen, (actions.find(action => action.id === v["try.action"])?.label ?? "Test") + " · " + (ctx.people.find(person => person.id === cases.at(-1)!.user)?.name ?? ""))
     return { message: "" }
   }, "quiet")
+  f.early = () => livePastRecords(app, ctx.people, () => readPast(app.source))
   f.action("past", "Try on past records", async () => {
     const past = await tryPastRecords(app, ctx.people, await readPast(app.source), f.panel.stamp, (action, given, who) => inputs({
       "try.action": action, ...Object.fromEntries(Object.entries(given).map(([key, value]) => ["try.value." + key, value])),
