@@ -8,7 +8,7 @@ import { descending, utcDay } from "./record-history.ts"
 
 export type VersionField = { id: string; label: string; kind: string; value: string; state: "value" | "empty" | "unknown" | "hidden"; touched: number }
 export type VersionStop = {
-  position: number; version: number; at: string; by: string; step: string; from: string; to: string; source: string; commit: number
+  position: number; version: number; at: string; moment: string; by: string; step: string; from: string; to: string; source: string; commit: number
   fields: VersionField[]
 }
 export type VersionDay = { id: string; day: string; changed: string }
@@ -64,7 +64,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
     position: index + 1, version: row.version,
-    at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
+    at: times[index]!, moment: times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
     from: step && step.from !== step.to ? step.from : "", to: step?.to ?? "", source: row.source, commit: row.commit,
     fields: valued.map(field => field[index]!),
   }))
