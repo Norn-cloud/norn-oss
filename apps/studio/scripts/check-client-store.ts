@@ -76,7 +76,7 @@ async function checkReturn() {
     other: { answer: false, after: 0, reply: 100 }, offline: { answer: true, after: 60_000, reply: 100 }, down: { after: 0, reply: 100 } }
   for (const [name, { answer, after, reply }] of Object.entries(cases)) for (const way of ["back", "tab", "glance"] as const) {
     const page = new Map<string, Heard>(), tab = new Map<string, Heard>(), timers: { at: number; ring: () => void }[] = []
-    let clock = 0, reloads = 0, asked = 0, veiled = false, visibilityState = "visible", ready = Infinity, back = -1, notices = 0, focused = 0
+    let clock = 0, reloads = 0, asked = 0, veiled = false, visibilityState = "visible", ready = Infinity, back = -1, notices = 0, buttons = 0, press = () => {}, focused = 0
     const say = (text: string) => fault(`${way}, ${name}: ${text}`)
     const wait = (ms: number) => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) })
     const pass = async (ms: number) => {
@@ -96,11 +96,12 @@ async function checkReturn() {
       if (answer === undefined || clock < ready) throw Error("No answer")
       await wait(reply)
       return answer
-    }, () => "Checking", { document: { documentElement: { toggleAttribute: (_, force) => {
+    }, text => text, { document: { documentElement: { toggleAttribute: (_, force) => {
       if (veiled && !force) back = clock
       return veiled = force
     }, append: () => { notices++ } }, adoptedStyleSheets: [], activeElement: { focus: () => { focused++ } },
-      createElement: () => ({ textContent: "", setAttribute() {}, remove: () => { notices-- } }),
+      createElement: name => ({ textContent: "", setAttribute() {}, addEventListener: (_, act) => { press = act }, remove: () => { notices-- },
+        append: () => { if (name === "div") buttons++ } }),
       get visibilityState() { return visibilityState }, addEventListener: (event, act) => { tab.set(event, act) } },
       CSSStyleSheet: class { replaceSync() {} }, addEventListener: (event, act) => { page.set(event, act) }, location: { reload: () => { reloads++ } } },
       { now: () => clock, wait })
@@ -124,7 +125,17 @@ async function checkReturn() {
     if (notices) say("a quick check was announced")
     await pass(300)
     if (notices !== (veiled && !reloads ? 1 : 0)) say("a slow check was not announced")
-    await pass(120_000)
+    await pass(14_100)
+    if (buttons > 1) say("reloading was offered too soon")
+    await pass(300)
+    const waits = way !== "glance" && (answer === undefined || after > 15_000)
+    if (waits !== (buttons > 1)) say("reloading was not offered after 15 seconds")
+    if (answer === undefined && waits) {
+      press()
+      if (reloads !== 1) say("the button did not load the page again")
+      reloads = 0
+    }
+    await pass(105_600)
     if (way === "glance") {
       if (asked || veiled || reloads) say("a short look away was checked")
       continue
