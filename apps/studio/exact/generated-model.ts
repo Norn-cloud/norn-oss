@@ -324,12 +324,16 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
     terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries((dict(canonical) && Array.isArray(canonical.endings) ? canonical.endings : []).flatMap(item => dict(item) && text(item.state) ? [[text(item.state), text(item.outcome)]] : [])), transitions, labels: {} }
 }
 
-function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
+function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>, bindings: readonly GeneratedBinding[]) {
   const effects = new Set<WorkEffect>()
   const declared = dict(payload.uiEffects) ? payload.uiEffects : dict(action.uiEffects) ? action.uiEffects : {}
   const listed = (value: unknown) => Array.isArray(value) ? value : []
   if (listed(action.commands).length || listed(payload.commands).length) { effects.add("external"); effects.add("async") }
-  if (declared.destructive === true || [...listed(payload.writes), ...listed(action.writes)].some(write => dict(write) && write.change === "deleted"))
+  const made = new Set(bindings.filter(binding => binding.mode === "produce").map(binding => binding.name))
+  const rows = listed(action.ownedRows).filter(dict)
+  const onlyNew = (type: string) => rows.some(row => row.childType === type) && rows.every(row => row.childType !== type || made.has(text(row.binding))) &&
+    !bindings.some(binding => binding.mode === "consume" && binding.objectType === type)
+  if (declared.destructive === true || [...listed(payload.writes), ...listed(action.writes)].some(write => dict(write) && write.change === "deleted" && !onlyNew(text(write.entityKind))))
     effects.add("destructive")
   if (declared.irreversible === true) effects.add("irreversible")
   const money = strings(declared.money)
@@ -524,7 +528,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       needs, limits, reads: known?.reads ?? [], ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       opens: (known?.opens ?? []).filter(place => shownPlace(objects, bindings, place)), timezone: text(action.timezone) || "UTC",
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
-      ...effectsOf(payload, action), timers: timersOf(action),
+      ...effectsOf(payload, action, bindings), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   for (const action of actions) action.bindings.sort((a, b) => Number(vouches(action, a.name)) - Number(vouches(action, b.name)))
