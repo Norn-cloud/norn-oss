@@ -416,7 +416,25 @@ const nameMemory = (pin: string) => remembered.pin === pin ? remembered : rememb
 
 export async function workNames(pin: string, _shown: string) {
   if (remembered.pin === pin) await Promise.all(remembered.asked.values())
-  return { ready: true }
+  return { ready: true, mark: "" }
+}
+
+export const newsAsked = "changes:"
+
+export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
+  const ended = { ready: false, mark: heard }, over = (status: number) => status === 401 || status === 403 || status === 409
+  const me = await send("/api/me", readOptions)
+  if (over(me.status)) return ended
+  if (!me.ok) throw Error("Workspace unavailable")
+  const active = workSession(await me.json(), adapters)
+  if (active.pin !== pin) return ended
+  const response = await send("/api/work/changed?since=" + encodeURIComponent(heard),
+    { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+  if (over(response.status)) return ended
+  const answer: unknown = response.ok ? await response.json() : null
+  if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128)
+    throw Error("No news")
+  return { ready: true, mark: answer.mark }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,

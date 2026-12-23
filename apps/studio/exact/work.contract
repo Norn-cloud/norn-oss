@@ -244,6 +244,10 @@ shape WorkQueue
 
 shape NamesReady
   ready: bool
+  mark: string
+
+shape Sight
+  visibilityState: string
 
 shape FileRow
   detail: string
@@ -638,6 +642,7 @@ component WorkSpace
     visit: action
     switchSpace: action
     returnToList: action
+    recheck: action
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
@@ -652,6 +657,33 @@ component WorkSpace
   action recount
     if counting
       refresh tallies
+  resource sight = exactPage() as shape Sight
+  state heard = ""
+  state misses = 0
+  derive changed = heard == "" ? "" : heard + "/" + `${misses}`
+  resource news = workNames(pin, "changes:" + heard) when counting and apps.length > 0 and sight.visibilityState != "hidden" as shape NamesReady else empty()
+  action hear
+    if news.ready and news.mark != heard
+      heard = news.mark
+    else
+      refresh news
+  task listen when current(news) and !failed(news)
+    after(news.ready ? 50 : 5000, hear)
+  task loseTouch when current(news) and !failed(news) and !news.ready
+    after(1, recheck)
+  action askAgain
+    misses = misses + 1
+    refresh news
+  task reconnect when failed(news)
+    after(15000, askAgain)
+  state counted = changed
+  action countChange
+    let first = counted == ""
+    counted = changed
+    if !first
+      refresh tallies
+  task countChanges when changed != counted and current(tallies) and !pending(tallies)
+    after(150, countChange)
   action manageTest
     switchSpace("studio")
   task tally when !counting key=pin
@@ -714,7 +746,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(changed=changed, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -745,7 +777,7 @@ component WorkSpace
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(changed=changed, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -765,6 +797,7 @@ shape InboxGroup
 
 component WorkInbox
   props
+    changed: string
     pin: string
     compact: bool
     visit: action
@@ -808,6 +841,14 @@ component WorkInbox
     refresh inboxes
   task catchUp when current(inboxes) and behind
     after(300, askAgain)
+  state known = changed
+  action followChange
+    let first = known == ""
+    known = changed
+    if !first
+      refresh inboxes
+  task followChanges when changed != known and current(inboxes) and !behind
+    after(150, followChange)
   action takeFirst
     moving = false
     inspecting = firstGroup
@@ -889,7 +930,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(changed=changed, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1032,6 +1073,7 @@ component SourceReview
 
 component WorkBoard
   props
+    changed: string
     views: string
     person: string
     rememberView: action
@@ -1144,6 +1186,14 @@ component WorkBoard
     refresh board
   task catchUp when current(board) and board.behind
     after(board.incomplete ? 1000 : 300, reread)
+  state known = changed
+  action followChange
+    let first = known == ""
+    known = changed
+    if !first
+      refresh board
+  task followChanges when changed != known and current(board) and !board.behind
+    after(150, followChange)
   action afterImport(outcome: string)
     mode = "import"
     refresh board
@@ -1457,7 +1507,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(changed=changed, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1808,6 +1858,7 @@ component WorkSummary
 
 component WorkRecord
   props
+    changed: string
     page: string
     title: string
     pin: string
@@ -1865,6 +1916,15 @@ component WorkRecord
     refresh info
   task catchUp when current(info) and info.behind
     after(info.incomplete ? 1000 : 300, askAgain)
+  state known = changed
+  action followChange
+    let first = known == ""
+    known = changed
+    if !first
+      refresh info
+      refresh past
+  task followChanges when changed != known and current(info) and !info.behind
+    after(150, followChange)
   action askPast
     refresh past
   task catchUpPast when current(past) and past.behind

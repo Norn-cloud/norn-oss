@@ -13,7 +13,7 @@ import { shownInbox, prepareStep, shownQueue, submitStep, showProtected, queueIn
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workNames, workReturn } from "./work-session.ts"
+import { newsAsked, workNames, workNews, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -421,7 +421,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
+  if (name === "workNames" && typeof args[0] === "string" && typeof args[1] === "string")
+    return args[1].startsWith(newsAsked) ? workNews(workSend,adapters,args[0],args[1].slice(newsAsked.length)) : workNames(args[0],args[1])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
