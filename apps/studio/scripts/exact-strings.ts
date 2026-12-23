@@ -1008,6 +1008,7 @@ export const messages = {
   "Find an option": "ابحث عن خيار",
   "Search or type a value": "ابحث أو اكتب قيمة",
   "Clear the choice": "مسح الاختيار",
+  "Every choice is already on this list. Add a new one first.": "كل الخيارات مضافة إلى هذه القائمة بالفعل. أضف خيارًا جديدًا أولًا.",
   "Nothing to choose from": "لا توجد خيارات متاحة",
   "Selected for you: the rules allow only this one.": "تم اختياره لك: القواعد لا تسمح إلا بهذا الخيار.",
   "Filled in from": "مأخوذ من",
