@@ -175,6 +175,7 @@ export const AppletSpecSchema = Schema.Struct({
     entry: Schema.optionalKey(Schema.Struct({ field: Field, value: Label, labels: Schema.optionalKey(Schema.Record(Field, Text)) })),
     desk: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/))),
   }))),
+  roles: Schema.optionalKey(Schema.Record(Field, Text)),
   actions: Schema.optionalKey(Schema.Record(Name, Schema.Struct({ label: Schema.optionalKey(Text), inputs: Schema.optionalKey(Schema.Record(Field, Text)) }))),
   decisions: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,37}$/)),
@@ -395,6 +396,7 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
       ...object.label ? [["objectType:" + type, object.label] as [string, typeof object.label]] : [],
       ...object.plural ? [["plural:" + type, object.plural] as [string, typeof object.plural]] : [],
       ...Object.entries(object.entry?.labels ?? {}).map(([key, label]) => ["entry:" + type + "." + key, label] as [string, typeof label])]),
+    ...Object.entries(item.roles ?? {}).map(([id, label]) => ["role:" + id, label] as [string, typeof label]),
     ...Object.entries(item.actions ?? {}).flatMap(([id, action]) => [
       ...action.label ? [["action:" + id, action.label] as [string, typeof action.label]] : [],
       ...Object.entries(action.inputs ?? {}).map(([key, label]) => ["input:" + id + "." + key, label] as [string, typeof label])]),

@@ -8,7 +8,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { shownApps } from "../exact/work-generated.ts"
-import { sourceAccess } from "./source-access.ts"
+import { sourceView } from "./source-access.ts"
 import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { companyPlaces, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
@@ -379,7 +379,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
           const result = await runtime.handle(session,url,bodyBytes,sameAccount,installed ? companyPlaces(installed.artifacts,installed.applets,managed.modules) : undefined,
             installed ? roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules)) : undefined,
-            installed ? () => sourceAccess(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en") : undefined)
+            installed ? () => sourceView(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en") : undefined)
           if (!await sameAccount()) return json({status:"stale"},409)
           return json(result)
         } catch (error) {

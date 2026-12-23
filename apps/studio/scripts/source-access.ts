@@ -1,10 +1,29 @@
 import { projectModel, type AppletSpec } from "../exact/generated-model.ts"
 import { pickText } from "../exact/generated-labels.ts"
+import { logged } from "../exact/work-generated.ts"
 import type { AccessCondition } from "../exact/access-matrix.ts"
 import type { AccessAction, AccessObject } from "./studio-access-map.ts"
 
-export function sourceAccess(artifacts: readonly unknown[],applets: AppletSpec[],locale = "en"): AccessObject[] {
-  const {objects,actions,domains,access,words} = projectModel(artifacts,applets)
+export type SourceObject = { type: string; label: string; app: string; place: string }
+export type SourceView = { access: AccessObject[]; objects: SourceObject[]; roles: Readonly<Record<string,string>> }
+
+export function sourceView(artifacts: readonly unknown[],applets: AppletSpec[],locale = "en"): SourceView {
+  const model = projectModel(artifacts,applets)
+  const {words,apps,spaces} = model
+  const objects = model.objects.filter(object=>!logged(model,object.type)).flatMap((object): SourceObject[]=>{
+    const app = apps.find(item=>item.objects.includes(object.type)), space = app && spaces.find(item=>item.id===app.space)
+    const name = app ? pickText(words.get("app:"+app.id) ?? words.get("domain:"+app.domain),locale) ?? app.label : ""
+    const area = space ? pickText(words.get("space:"+space.id),locale) ?? space.label : ""
+    return app ? [{type:object.type,label:pickText(words.get("plural:"+object.type) ?? words.get("objectType:"+object.type),locale) ?? object.plural,app:name,place:area && area!==name ? area+" · "+name : name}] : []
+  })
+  const roles = Object.fromEntries([...words].flatMap(([key,copy])=>{
+    const name = key.startsWith("role:") ? pickText(copy,locale) : undefined
+    return name ? [[key.slice(5),name]] : []
+  }))
+  return {access:sourceAccess(model,locale),objects,roles}
+}
+
+function sourceAccess({objects,actions,domains,access,words}: ReturnType<typeof projectModel>,locale: string): AccessObject[] {
   const types = new Map(objects.map(object=>[object.type,object]))
   const groups = new Map<string,AccessObject>()
   const say = (label: string,key: string) => pickText(words.get(key),locale) ?? label

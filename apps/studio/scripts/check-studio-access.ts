@@ -7,7 +7,7 @@ import { access } from "./studio-access-page.ts"
 import { modelRoles } from "./studio-access.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { form, type Active } from "./studio-form.ts"
-import { sourceAccess } from "./source-access.ts"
+import { sourceView } from "./source-access.ts"
 import { bindNewObject, dutyOf, projectOf } from "./studio-ontology.ts"
 import { makeDesign } from "./studio-project.ts"
 
@@ -102,7 +102,7 @@ assert.throws(()=>togglePerson(till,till,directory,"u1","supervisor"),/different
 
 function companyPage(sample: Blueprint) {
   const compiled = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
-  const source = sourceAccess(compiled,[]), bare: Blueprint = {...sample,objects:[],apps:[]}
+  const source = sourceView(compiled,[]).access, bare: Blueprint = {...sample,objects:[],apps:[]}
   const page = form(panel("","access"))
   access(page,{dir:studio,project:bare,people:directory,editor:{id:"u1",publish:true,assign:true},financePolicy:readPolicy,source},bare)
   const shown = page.panel.access![0]!

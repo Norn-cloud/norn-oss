@@ -1271,7 +1271,7 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
 }
 
 
-function logged(model: MemberModel, type: string) {
+export function logged(model: MemberModel, type: string) {
   const object = model.objects.find(item => item.type === type)!
   if (object.group) return false
   const steps = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
