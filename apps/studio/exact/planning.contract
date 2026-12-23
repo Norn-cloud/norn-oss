@@ -157,6 +157,7 @@ shape ScheduleOption
 shape ScheduleUnplaced
   id: string
   name: string
+  person: string
   fits: bool
   way: string
   changes: number

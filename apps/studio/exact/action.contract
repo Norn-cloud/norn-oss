@@ -83,6 +83,7 @@ component ReceiptLine
 component ActionToast
   props
     status: string
+    title: string
     message: string
     code: string
     receipt: string
@@ -110,18 +111,20 @@ component ActionToast
             ReceiptLine(receipt=receipt, receiptTid=`${tid}-receipt`, tid=tid)
         else
           row align-items="flex-start" gap="space.sm" min-width=0
-            column flex=1 min-width=0
-              column gap="space.xs" min-width=0 role="alert" testId=tid
-                ActionStatus(status=status, label="", tid=`${tid}-status`)
+            row flex=1 min-width=0 gap="space.md" align-items="center" flex-wrap="wrap"
+              column gap="space.xs" min-width=0 flex="1 1 13rem" role="alert" testId=tid
+                @media (max-width: 819px)
+                  flex-basis="100%"
+                ActionStatus(status=status, label=title, tid=`${tid}-status`)
                 if message != ""
                   text message font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
                 if actionNext(status) != "" and (status != "stale" or message == "")
                   text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
                 if code != ""
                   text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId=`${tid}-code`
-            if actionRetry(status) != ""
-              button class=ActionTool press=again disabled=busy flex-shrink=0 testId=`${tid}-again`
-                text actionRetry(status) font="type.meta" color="ink.primary"
+              if actionRetry(status) != ""
+                button class=PillAction press=again disabled=busy flex-shrink=0 testId=`${tid}-again`
+                  text actionRetry(status)
             if closable
               button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
                 image glyph("close") class=IconMicro aria-hidden=true
