@@ -1273,6 +1273,7 @@ export const messages = {
   "No datasets": "لا توجد مجموعات بيانات",
   "Studio": "الاستوديو",
   "Change person": "تغيير الشخص",
+  "Staff pages": "صفحات الموظفين",
   "The rules changed. Check again.": "تغيّرت القواعد. افحص مرة أخرى.",
   "This record’s activity can’t be shown here.": "لا يمكن عرض نشاط هذا السجل هنا.",
   "The records changed. Check again.": "تغيّرت السجلات. افحص مرة أخرى.",

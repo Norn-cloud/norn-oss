@@ -108,6 +108,9 @@ shape OrganizationDirectory
   notice: string
   items: OrganizationOption[]
 
+shape StaffPages
+  open: bool
+
 shape SwitchResult
   confirmed: bool
   direct: bool
@@ -1455,6 +1458,7 @@ component OrganizationPicker
     accountEmail: string
     signedIn: bool
     sample: bool
+    staff: bool
     standalone: bool
     problem: string
     busy: bool
@@ -1581,6 +1585,11 @@ component OrganizationPicker
             button class=PillAction press=askSignOut autofocus
               text t("Cancel")
       else
+        if staff
+          row padding="space.sm"
+            link class=RailAction href="/company/" flex=1 min-width=0 testId="org-staff-pages"
+              image glyph("document") class=IconControl color="ink.muted" aria-hidden=true
+              text t("Staff pages") font="type.row"
         row align-items="center" gap=4 padding=6
           button class=RailAction press=settings padding="0 10px" testId="org-settings"
             image glyph("settings") class=IconControl color="ink.muted" aria-hidden=true

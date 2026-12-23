@@ -60,6 +60,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"profile",name:"profile",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:all,covers:[]},
   {id:"accounts",name:"accounts",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"organizationDirectory",name:"organizationDirectory",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
+  {id:"staffPages",name:"staffPages",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"selectOrganization",name:"selectOrganization",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"keepPage",name:"keepPage",effect:"action",arity:3,min_arity:3,arguments:[t,t,b],surfaces:preview,covers:[]},
