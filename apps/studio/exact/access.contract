@@ -217,7 +217,7 @@ component RoleGrid
               image glyph("dropdown") class=IconControl rotate=(risksOpen ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
       if risksOpen and page.risks.length > 0
         AccessRisks(risks=page.risks, jump=jump)
-      Grid(grid=grid, label=t("What each role can do"), height=height, selectable=false, emptyLabel=t("Add a role to see what it can do."), act=act, tid="access-grid")
+      Grid(grid=grid, label=t("What each role can do"), height=height, selectable=false, flush=false, emptyLabel=t("Add a role to see what it can do."), act=act, tid="access-grid")
 
 component PeopleGrid
   props
@@ -240,7 +240,7 @@ component PeopleGrid
   view
     column gap="space.lg" min-width=0
       ReviewSearch(query=query, update=search, label=t("Find a person"), placeholder=t("Find by name, role or group"), tid="access-people-search", busy=false)
-      Grid(grid=grid, label=t("People"), height=height, selectable=false, emptyLabel=t("No one matches"), act=act, tid="access-people")
+      Grid(grid=grid, label=t("People"), height=height, selectable=false, flush=false, emptyLabel=t("No one matches"), act=act, tid="access-people")
 
 component AccessRisks
   props
@@ -308,7 +308,7 @@ component PersonAccessView
       column gap="space.xs"
         text t("What {name} can do, by role and rule.", name=person.name) font="type.row" overflow-wrap="anywhere"
         text t("A specific record can still be refused by its own conditions.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        text (person.apps.length == 0 ? t("Sees no apps") : t("Sees these apps: {list}", list=person.apps.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text (person.apps.length == 0 ? t("Sees no apps made in Studio") : t("Sees these apps made in Studio: {list}", list=person.apps.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       column class=AccessBlock
         text t("Roles") font="type.strong" role="heading" aria-level=3
         for role in roles key=role.id

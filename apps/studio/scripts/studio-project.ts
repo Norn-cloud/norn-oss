@@ -66,6 +66,8 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
   return companyGrants(blueprint).filter(grant => grant.user===user).map(grant => grant.duty).sort()
 }
 
+export const assignedDuties = (blueprint: Blueprint) => companyGrants(blueprint).map(grant => grant.duty)
+
 export function assignedApps(install: Installation, user: string) {
   return appsForGrants(install,objectGrants(install.blueprint).filter(grant=>grant.user===user))
 }

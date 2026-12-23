@@ -1,12 +1,12 @@
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
 import { amountText, atScale, exactValue, numeric, type Measure } from "../exact/formula.ts"
 import { isRecordDate } from "../exact/record-model.ts"
-import { checkedPart, reviewRows, rowApplies, ruleBench, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
+import { checkedPart, reviewRows, rowApplies, ruleBench, ruleMessage, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
-import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, sourceLabels, type SourceObject, type SourceRow } from "./source-rules.ts"
+import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
-import { messageText } from "./studio-form-errors.ts"
+import { spokenMessage } from "./studio-form-errors.ts"
 import { observeRules, type RuleProbe } from "./studio-trace.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
@@ -136,6 +136,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.heading("Rules")
   for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
+  f.field("edit.arabic", "Refusal message in Arabic")
   const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
   const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
   const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]!.id
@@ -154,7 +155,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
-    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
+    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
@@ -176,9 +177,10 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const others = (key: string) => own.filter(edit => edit.object !== id || edit.key !== key)
   const save = (row: RuleRow, source: SourceTest | null, message = "") => {
     const test = rowTest(row), next = editOf(row.key)?.next, before = published.rows.find(entry => entry.key === row.key)
-    const untouched = source && sameTest(test, source) && readSourceRules(modules).find(entry => entry.id === id)?.rows.find(entry => entry.key === row.key)?.label === row.label
+    const first = readSourceRules(modules).find(entry => entry.id === id)?.rows.find(entry => entry.key === row.key)
+    const said = first?.label === row.label && (first.arabic ?? "") === (row.arabic ?? ""), untouched = source && sameTest(test, source) && said
     if (!untouched) {
-      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...test, ...(source ? { source } : {}), ...(source && next && !sameTest(next, source) ? { next } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
+      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...(said ? {} : { arabic: row.arabic ?? "" }), ...test, ...(source ? { source } : {}), ...(source && next && !sameTest(next, source) ? { next } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
       applySourceRules(modules, [...others(row.key).filter(entry => entry.object === id && !rows.find(item => item.key === entry.key)?.clash), edit])
       store([...others(row.key), edit])
     } else store(others(row.key))
@@ -204,17 +206,17 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
       case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes" }
       case "label":
-        return { ...row, label: sourceLabels(modules, id)[row.label] === value ? row.label : messageText(value) }
+        return { ...row, ...spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic")) }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
-    const label = messageText(fieldValue(v, "edit.label")), on = fieldValue(v, "edit.row"), base = stableKey(label)
+    const { label, arabic } = spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic")), on = fieldValue(v, "edit.row"), base = stableKey(label)
     if (!on.split("+").every(action => actions.some(entry => entry.id === action))) throw Error("Choose when this rule applies.")
     const taken = new Set([...rows, ...object.locked].map(entry => entry.key))
     let key = base
     for (let next = 2; taken.has(key); next++) key = base.slice(0, 21) + "_" + next
-    return { item: key, ...save({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: true, ...condition(v) }] }, null) }
+    return { item: key, ...save({ key, label, arabic, on, person: "", either: false, off: false, parts: [{ id: "new", need: true, ...condition(v) }] }, null) }
   })
   f.action("restore", "Go back to the original rule", v => {
     const row = target(v)

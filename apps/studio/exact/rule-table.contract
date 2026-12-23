@@ -21,6 +21,11 @@ shape RuleRow
   off: bool
   parts: RulePart[]
 
+shape RuleMessage
+  row: string
+  english: string
+  arabic: string
+
 shape RuleValueName
   id: string
   label: string
@@ -78,6 +83,7 @@ shape RuleSaved
 
 shape RuleSheet
   rows: RuleRow[]
+  messages: RuleMessage[]
   fields: RuleColumn[]
   measures: RuleColumn[]
   source: bool
@@ -282,13 +288,13 @@ component RuleEditor
     if values.length == fields.length
       forget()
       typed = fields.map(f => RuleTyped(key=f.key, value=(match values.at(f.index) { case some(v) => v, case none => f.value })))
-  action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string, other: string)
+  action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string, arabic: string, other: string)
     forget()
     sent = id
-    landing = open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
+    landing = open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : id == "set" and field == "label" ? "rule-name" : id == "set" and field == "live" ? "rule-more" : ""
     if id == "remove"
       open = ""
-    send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.key == "edit.other" ? other : f.value))
+    send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.key == "edit.arabic" ? arabic : f.key == "edit.other" ? other : f.value))
   action show(row: string, field: string)
     open = row
     column = field
@@ -321,18 +327,18 @@ component RuleEditor
         turn = 0
   action handle(e: GridEvent)
     if e.kind == "move"
-      command("move", e.row, "", "", "", e.value, "", "")
+      command("move", e.row, "", "", "", e.value, "", "", "")
     else if e.kind == "press"
       show(e.row, e.column == "add" ? "+" : e.column.slice(6))
     else if e.kind == "change" and e.column.startsWith("field/")
       let key = e.column.slice(6)
       let part = match first(sheet.rows.filter(r => r.key == e.row)) { case some(r) => (match first(r.parts.filter(p => p.field == key)) { case some(p) => p.id, case none => "" }), case none => "" }
       if e.value != "any"
-        command("cell", e.row, key, part, "eq", e.value, "", "")
+        command("cell", e.row, key, part, "eq", e.value, "", "", "")
       else if part != ""
-        command("clear", e.row, key, part, "", "", "", "")
+        command("clear", e.row, key, part, "", "", "", "", "")
     else if e.kind == "change"
-      command("set", e.row, e.column, "", "", e.value, "", "")
+      command("set", e.row, e.column, "", "", e.value, "", "", "")
   view
     row flex=1 min-width=0 min-height=0 align-items="stretch" flex-direction=(compact ? "column" : "row") testId="rule-editor"
       column flex=(compact ? "none" : "1") min-width=0 min-height=0
@@ -361,7 +367,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.locked.length > 0
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
                 button class=StudioLink press=toggleFixed aria-expanded=fixed align-self="flex-start" padding="space.xs 0px" testId="rule-locked-toggle"
@@ -398,8 +404,8 @@ component RuleEditor
                 for word in drawn.words.filter(w => w.row == r.key) key=word.row
                   RuleStory(word=word, busy=busy, command=command)
               if column == ""
-                for once in [`${r.key}/${r.label}`] key=once
-                  RuleName(rule=r, busy=busy, problem=(sent == "set" ? problem : ""), command=command)
+                for m in sheet.messages.filter(m => m.row == r.key) key=`${m.row}/${m.english}/${m.arabic}`
+                  RuleName(message=m, busy=busy, problem=(sent == "set" ? problem : ""), command=command)
               if column != "past"
                 RuleCard(rule=r, sheet=sheet, column=column, busy=busy, problem=(sent == "cell" ? problem : ""), command=command, fill=fill)
               if current(drawn) and !looking and drawn.own.title != ""
@@ -431,13 +437,13 @@ component RuleEditor
                   button class=StudioPress press=askAgain disabled=busy align-self="flex-start" testId="rule-ask-again"
                     text t("Try again")
           if !sheet.source
-            button class=StudioPress press=command("keep", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") align-self="flex-start" testId="rule-keep"
+            button class=StudioPress press=command("keep", "", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") align-self="flex-start" testId="rule-keep"
               text t("Save as test")
         if cases.length > 0
           column gap="space.sm" min-width=0 testId="rule-cases"
             row align-items="center" gap="space.md"
               text t("Saved tests") font="type.strong" role="heading" aria-level=2 flex=1
-              button class=StudioLink press=command("cases", "", "", "", "", "", "", "") disabled=busy testId="rule-run-cases"
+              button class=StudioLink press=command("cases", "", "", "", "", "", "", "", "") disabled=busy testId="rule-run-cases"
                 text t("Run all") font="type.row"
             for item in cases key=item.id
               button class=StudioLink press=fill(match first(sheet.saved.filter(s => s.id == item.id)) { case some(s) => s.values, case none => [] }) disabled=busy padding="space.md 0px" border-radius=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=("rule-" + item.id)
@@ -447,29 +453,54 @@ component RuleEditor
                 if item.tag != ""
                   text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
 
+component RuleSentences
+  props
+    english: string
+    arabic: string
+    wrong: bool
+    busy: bool
+    sayEnglish: action
+    sayArabic: action
+    enter: action
+    tid: string
+  derive unsaid = english.trim() == "" and arabic.trim() == ""
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      enter()
+  view
+    column gap="space.sm" min-width=0
+      text t("Refuse and say") font="type.row" color="ink.muted"
+      column gap="space.xs" min-width=0
+        input id=tid class=StudioText direction=labelDirection(english) value=english input=sayEnglish key=entered aria-invalid=wrong aria-label=t("Refuse and say, in English") placeholder=t("In English") disabled=busy testId=tid
+        if !unsaid and english.trim() == ""
+          text t("English is missing. People see the Arabic message.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=(tid + "-english-missing")
+      column gap="space.xs" min-width=0
+        input id=(tid + "-arabic") class=StudioText direction=labelDirection(arabic) value=arabic input=sayArabic key=entered aria-label=t("Refuse and say, in Arabic") placeholder=t("In Arabic") disabled=busy testId=(tid + "-arabic")
+        if !unsaid and arabic.trim() == ""
+          text t("Arabic is missing. People see the English message.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=(tid + "-arabic-missing")
+
 component RuleName
   props
-    rule: RuleRow
+    message: RuleMessage
     busy: bool
     problem: string
     command: action
-  state label = rule.label
-  action saying(next: string)
-    label = next
+  state english = message.english
+  state arabic = message.arabic
+  derive changed = english.trim() != message.english or arabic.trim() != message.arabic
+  action sayEnglish(next: string)
+    english = next
+  action sayArabic(next: string)
+    arabic = next
   action save
-    if !busy and label.trim() != rule.label
-      command("set", rule.key, "label", "", "", label.trim(), "", "")
-  action entered(k: string, e: KeyboardEvent)
-    if k == "Enter" and !e.isComposing
-      save()
+    if !busy and changed
+      command("set", message.row, "label", "", "", "", english.trim(), arabic.trim(), "")
   view
-    column gap="space.xs" min-width=0
-      text t("Refuse and say") font="type.row" color="ink.muted"
-      row gap="space.sm" align-items="center" min-width=0
-        input id="rule-name" class=StudioText direction=labelDirection(label) value=label input=saying key=entered aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy flex=1 min-width=0 testId="rule-name"
-        if label.trim() != rule.label
-          button class=StudioPress press=save disabled=busy flex-shrink=0 testId="rule-name-save"
-            text t("Save")
+    column gap="space.sm" min-width=0
+      RuleSentences(english=english, arabic=arabic, wrong=(problem != ""), busy=busy, sayEnglish=sayEnglish, sayArabic=sayArabic, enter=save, tid="rule-name")
+      if changed
+        button class=StudioPress press=save disabled=busy align-self="flex-start" testId="rule-name-save"
+          text t("Save")
       if problem != "" and !busy
         RuleMissing(text=problem, tid="rule-name")
 
@@ -488,9 +519,9 @@ component RuleCard
   derive needs = rule.parts.filter(p => p.need)
   action be(id: string)
     if id != rule.person
-      command("set", rule.key, "person", "", "", id, "", "")
+      command("set", rule.key, "person", "", "", id, "", "", "")
   action flip(on: bool)
-    command("set", rule.key, "either", "", "", on ? "yes" : "no", "", "")
+    command("set", rule.key, "either", "", "", on ? "yes" : "no", "", "", "")
   view
     column gap="space.md" min-width=0
       for part in rule.parts.filter(p => column == "+" or column == "" or p.field == column) key=`${part.id}/${part.field}/${part.operator}/${part.value}`
@@ -535,10 +566,10 @@ component RuleStory
         text word.money font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="rule-currency"
       if word.state == "changed" or word.state == "clash"
         row gap="space.md" align-items="center" flex-wrap="wrap"
-          button class=StudioPress press=command("restore", word.row, "", "", "", "", "", "") disabled=busy testId="rule-restore"
+          button class=StudioPress press=command("restore", word.row, "", "", "", "", "", "", "") disabled=busy testId="rule-restore"
             text t("Go back to the original rule")
           if word.state == "clash"
-            button class=StudioPress press=command("hold", word.row, "", "", "", "", "", "") disabled=busy testId="rule-hold"
+            button class=StudioPress press=command("hold", word.row, "", "", "", "", "", "", "") disabled=busy testId="rule-hold"
               text t("Keep my change")
 
 component RuleMeasure
@@ -598,17 +629,17 @@ component RuleMenu
       focus("rule-toggle")
   action flip
     hidePopover("rule-actions")
-    command("set", rule.key, "live", "", "", rule.off ? "true" : "false", "", "")
+    command("set", rule.key, "live", "", "", rule.off ? "true" : "false", "", "", "")
   action remove
     hidePopover("rule-actions")
-    command("remove", rule.key, "", "", "", "", "", "")
+    command("remove", rule.key, "", "", "", "", "", "", "")
   action keys(k: string, e: KeyboardEvent)
     if k == "ArrowDown" or k == "ArrowUp"
       preventDefault()
       focus(k == "ArrowDown" ? "rule-remove" : "rule-toggle")
   view
     column flex-shrink=0
-      button class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
+      button id="rule-more" class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
         image glyph("more") class=IconSmall color="ink.muted" aria-hidden=true
       column id="rule-actions" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-actions"
         button id="rule-toggle" class=StudioLink role="menuitem" press=flip disabled=busy width="100%" testId="rule-toggle"
@@ -703,7 +734,7 @@ component RuleLine
   action save
     tried = true
     if ready and !busy
-      command("cell", rule.key, field, part.id, sign, value.trim(), "", other ? "true" : "")
+      command("cell", rule.key, field, part.id, sign, value.trim(), "", "", other ? "true" : "")
   action entered(k: string, e: KeyboardEvent)
     if k == "Enter" and !e.isComposing
       save()
@@ -729,7 +760,7 @@ component RuleLine
           button class=StudioPress press=save disabled=(!ready or busy) background-color="action.fill" color="action.text" testId=("rule-line-save-" + part.id)
             text (part.id == "" ? t("Add condition") : t("Save condition"))
           if part.id != "" and (rule.parts.length > 1 or rule.person != "")
-            button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
+            button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
               text t("Remove") font="type.row" color="ink.muted"
 
 component RuleTurn
@@ -760,11 +791,13 @@ component RuleStart
   state sign = ""
   state value = ""
   state label = ""
+  state arabic = ""
   state other = false
   state tried = false
   derive kind = kindOf(sheet.measures, field)
   derive unvalued = field != "" and !wordless(sign) and value.trim() == ""
-  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (other ? "rule-start-other-trigger" : kind == "bool" ? "rule-start-value-trigger" : "rule-start-value") : label.trim() == "" ? "rule-start-label" : ""
+  derive unsaid = label.trim() == "" and arabic.trim() == ""
+  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (other ? "rule-start-other-trigger" : kind == "bool" ? "rule-start-value-trigger" : "rule-start-value") : unsaid ? "rule-start-label" : ""
   action chooseOn(id: string)
     on = id
   action chooseField(id: string)
@@ -781,16 +814,15 @@ component RuleStart
     value = ""
   action saying(next: string)
     label = next
+  action sayArabic(next: string)
+    arabic = next
   action save
     if !busy
       tried = missing != ""
       if missing == ""
-        command("add", on, field, "", sign, value.trim(), label.trim(), other ? "true" : "")
+        command("add", on, field, "", sign, value.trim(), label.trim(), arabic.trim(), other ? "true" : "")
       else
         focus(missing)
-  action entered(k: string, e: KeyboardEvent)
-    if k == "Enter" and !e.isComposing
-      save()
   view
     column gap="space.md" min-width=0 testId="rule-start"
       column gap="space.xs" min-width=0
@@ -814,9 +846,8 @@ component RuleStart
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")
       column gap="space.xs" min-width=0
-        text t("Refuse and say") font="type.row" color="ink.muted"
-        input id="rule-start-label" class=StudioText value=label input=saying key=entered aria-invalid=(tried and label.trim() == "") aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy testId="rule-start-label"
-        if tried and label.trim() == ""
+        RuleSentences(english=label, arabic=arabic, wrong=(tried and unsaid), busy=busy, sayEnglish=saying, sayArabic=sayArabic, enter=save, tid="rule-start-label")
+        if tried and unsaid
           RuleMissing(text=t("Write the message people will see."), tid="rule-start-label")
       if problem != "" and !busy
         RuleMissing(text=problem, tid="rule-start")

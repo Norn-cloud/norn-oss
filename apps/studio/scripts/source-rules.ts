@@ -7,7 +7,7 @@ import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
 
 export type SourceAction = { id: string; label: string; creates: boolean }
-export type SourceRow = RuleRow & { source: SourceTest | null; sourceLabel?: string | undefined; edited: boolean; clash: boolean }
+export type SourceRow = RuleRow & { source: SourceTest | null; sourceLabel?: string | undefined; sourceArabic?: string | undefined; edited: boolean; clash: boolean }
 export type SourceObject = {
   id: string; label: string; path: string; actions: SourceAction[]; fields: Measure[]
   rows: SourceRow[]; locked: { key: string; label: string; actions: string[] }[]
@@ -17,7 +17,7 @@ type Condition = SourceRule["conditions"][number]
 type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
 type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement }
-type Refusal = { name: string; code: string; label: string; status: string }
+type Refusal = { name: string; code: string; label: string; status: string; message: ts.Expression | undefined }
 type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
 type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
@@ -78,7 +78,7 @@ function read(module: SourceModule): Reading | undefined {
     if (!call || !spec || !ts.isObjectLiteralExpression(spec) || (!alone && path(call.args[0]!)?.join(".") !== domain)) continue
     if (call.name === "refusal") {
       const code = text(member(spec, "code"))
-      if (code) reading.refusals.set(name, { name, code, label: text(member(spec, "message")) ?? "", status: text(member(spec, "status")) ?? "precondition" })
+      if (code) reading.refusals.set(name, { name, code, label: text(member(spec, "message")) ?? "", status: text(member(spec, "status")) ?? "precondition", message: member(spec, "message") })
     }
     if (call.name === "object") {
       const type = text(member(spec, "name"))
@@ -240,38 +240,43 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
   const named = (key: string) => measure(key)?.label ?? formulaWords(parseFormula(key), words)
   const valued = (key: string, value: string) => {
     const field = measure(key)
-    return field ? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
+    return field ? field.values?.find(item => item.id === value)?.label ?? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
   }
   return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
+type Said = { label: string; arabic: string }
 export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], installed: readonly SourceObject[] = []): string[] {
   const objectOf = (rule: SourceRule) => installed.find(object => object.id === rule.object)
   const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
   const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
-  const place = (rule: SourceRule) => " in " + words(rule.object.slice(rule.object.indexOf(".") + 1)), title = (rule: SourceRule) => "rule " + rule.label + place(rule)
+  const place = (rule: SourceRule) => " in " + (objectOf(rule)?.label ?? words(rule.object.slice(rule.object.indexOf(".") + 1))), title = (rule: SourceRule) => "rule “" + rule.label + "”" + place(rule)
   const sourceLabel = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.sourceLabel ?? rule.label
-  const change = (rule: SourceRule, was: string, now: string, same: boolean, line: string) => [
-    ...was === now ? [] : ["Change the refusal message" + place(rule) + ": “" + was + "” → “" + now + "”."],
-    ...was !== now && same ? [] : [line],
+  const original = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)
+  const said = (rule: SourceRule) => ({ label: rule.label, arabic: rule.arabic ?? (rule.label === sourceLabel(rule) ? original(rule)?.sourceArabic ?? "" : "") })
+  const sourceSaid = (rule: SourceRule) => ({ label: sourceLabel(rule), arabic: original(rule)?.sourceArabic ?? "" })
+  const change = (rule: SourceRule, was: Said, now: Said, same: boolean, line: string) => [
+    ...was.label === now.label ? [] : ["Change the refusal message" + place(rule) + ": “" + was.label + "” → “" + now.label + "”."],
+    ...was.arabic === now.arabic ? [] : [!now.arabic ? "Remove the Arabic refusal message" + place(rule) + ": “" + was.arabic + "”." : was.arabic ? "Change the Arabic refusal message" + place(rule) + ": “" + was.arabic + "” → “" + now.arabic + "”." : "Add the Arabic refusal message" + place(rule) + ": “" + now.arabic + "”."],
+    ...(was.label !== now.label || was.arabic !== now.arabic) && same ? [] : [line],
   ]
   return [
     ...after.flatMap(rule => {
       const old = before.find(same(rule)), was = old ?? sourceOf(rule)
       if (!was) return ["Add " + title(rule) + " (refuses when " + told(rule) + ")."]
-      if (old && sameTest(old, rule) && old.label === rule.label) return []
-      return change(rule, old?.label ?? sourceLabel(rule), rule.label, sameTest(was, rule), "Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + ".")
+      if (old && sameTest(old, rule) && old.label === rule.label && said(old).arabic === said(rule).arabic) return []
+      return change(rule, old ? said(old) : sourceSaid(rule), said(rule), sameTest(was, rule), "Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + ".")
     }),
     ...before.filter(rule => !after.some(same(rule))).flatMap(rule => {
       const source = sourceOf(rule)
-      return source ? change(rule, rule.label, sourceLabel(rule), sameTest(rule, source), "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + ".") : ["Remove " + title(rule) + " (refuses when " + told(rule) + ")."]
+      return source ? change(rule, said(rule), sourceSaid(rule), sameTest(rule, source), "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + ".") : ["Remove " + title(rule) + " (refuses when " + told(rule) + ")."]
     }),
   ]
 }
 
 export function mergeSourceRules(base: readonly SourceRule[], live: readonly SourceRule[], draft: readonly SourceRule[]): { rules: SourceRule[]; conflicts: string[] } {
   const id = (rule: SourceRule) => rule.object + "/" + rule.key, find = (list: readonly SourceRule[], key: string) => list.find(rule => id(rule) === key)
-  const same = (left: SourceRule | undefined, right: SourceRule | undefined) => !left || !right ? left === right : sameTest(left, right) && left.label === right.label && JSON.stringify([left.source, left.next]) === JSON.stringify([right.source, right.next])
+  const same = (left: SourceRule | undefined, right: SourceRule | undefined) => !left || !right ? left === right : sameTest(left, right) && left.label === right.label && (left.arabic ?? "") === (right.arabic ?? "") && JSON.stringify([left.source, left.next]) === JSON.stringify([right.source, right.next])
   const conflicts: string[] = []
   const rules = [...new Set([...live, ...draft, ...base].map(id))].flatMap(key => {
     const before = find(base, key), current = find(live, key), proposal = find(draft, key)
@@ -304,7 +309,7 @@ function objectRules(reading: Reading, type: string) {
   for (const action of actions) for (const place of action.places) {
     const refusal = refusals.get(place.code)!, test = testOf(action, place.condition)
     const readable = test && test.conditions.every(item => [...formulaKeys(parseFormula(item.field)), ...(item.other ? formulaKeys(parseFormula(item.value)) : [])].every(key => known.has(key) && used.has(key)))
-    const label = refusal.label || reading.words.get("refusal/" + reading.namespace + "." + place.code) || words(place.code)
+    const label = refusal.label || reading.words.get("refusal/" + reading.namespace + "." + place.code) || words(place.code), arabic = reading.arabic.get("refusal/" + reading.namespace + "." + place.code) ?? ""
     if (!readable) {
       const item = locked.get(place.code) ?? { key: place.code, label, actions: [] }
       locked.set(place.code, { ...item, actions: [...new Set([...item.actions, action.id])] })
@@ -318,8 +323,8 @@ function objectRules(reading: Reading, type: string) {
       continue
     }
     const twins = found.filter(item => item.refusal.code === place.code).length
-    found.push({ was, refusal, places: [{ action, place }], row: { key: place.code + (twins ? "#" + (twins + 1) : ""), label, on: action.id, person: "", either: !!test.either && test.conditions.length > 1, off: false,
-      parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false, sourceLabel: label,
+    found.push({ was, refusal, places: [{ action, place }], row: { key: place.code + (twins ? "#" + (twins + 1) : ""), label, arabic, on: action.id, person: "", either: !!test.either && test.conditions.length > 1, off: false,
+      parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false, sourceLabel: label, sourceArabic: arabic,
       source: { on: [action.id], conditions: test.conditions, ...(test.either && test.conditions.length > 1 ? { either: true } : {}) } } })
   }
   return { id, type, actions, found, locked: [...locked.values()], fields: named(actions, known, used) }
@@ -364,7 +369,7 @@ export function readSourceRules(modules: readonly SourceModule[], edits: readonl
       const { id, actions, found, locked, fields } = objectRules(reading, object.name)
       const own = edits.filter(edit => edit.object === id), rows = found.map(({ row }) => {
         const edit = own.find(item => item.key === row.key)
-        return edit ? { ...editedRow(edit), source: row.source, sourceLabel: row.sourceLabel, clash: !settledWith(edit, row.source!) } : row
+        return edit ? { ...editedRow(edit), arabic: edit.arabic ?? (edit.label === row.label ? row.arabic ?? "" : ""), source: row.source, sourceLabel: row.sourceLabel, sourceArabic: row.sourceArabic, clash: !settledWith(edit, row.source!) } : row
       })
       const all = [...rows, ...own.filter(edit => !found.some(({ row }) => row.key === edit.key)).map(edit => ({ ...editedRow(edit), source: null, clash: !!edit.source }))]
       return { id, label: reading.words.get("objectType/" + id) ?? words(object.name), path: module.path, fields: settled(fields, all, creatingOf(actions)), rows: all, locked,
@@ -374,7 +379,7 @@ export function readSourceRules(modules: readonly SourceModule[], edits: readonl
 }
 
 export function editedRow(edit: SourceRule): SourceRow {
-  return { key: edit.key, label: edit.label, on: edit.on.join("+"), person: "", either: !!edit.either, off: !!edit.off, source: edit.source ?? null, edited: true, clash: false,
+  return { key: edit.key, label: edit.label, arabic: edit.arabic ?? "", on: edit.on.join("+"), person: "", either: !!edit.either, off: !!edit.off, source: edit.source ?? null, edited: true, clash: false,
     parts: edit.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })) }
 }
 
@@ -453,7 +458,7 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
       if (!listed) own.names.push(name)
       added.set(action, own)
     }
-    const declarations: { text: string; at: number }[] = [], named: { code: string; label: string }[] = []
+    const declarations: { text: string; at: number }[] = [], named = new Map<string, Sentence>(), messages = new Map<ts.Expression, string>()
     for (const edit of mine) {
       const type = edit.object.slice(reading.namespace.length + 1)
       if (![...reading.objects.values()].some(object => object.name === type)) throw Error("The source no longer has “" + words(type) + "”. Remove its rule “" + edit.label + "”.")
@@ -471,7 +476,11 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
         const match = found.find(item => item.row.key === edit.key)
         if (!match) throw Error("The source no longer has the rule “" + edit.label + "” that was changed here. Remove the change first.")
         if (!settledWith(edit, match.row.source!)) throw Error("The source has changed the rule “" + edit.label + "” since it was edited here. Open Rules and choose which one to keep.")
-        if (edit.label !== match.row.label && !edit.off) named.push({ code: match.refusal.code, label: edit.label })
+        if ((edit.label !== match.row.label || (edit.arabic !== undefined && edit.arabic !== match.row.arabic)) && !edit.off) {
+          named.set(match.refusal.code, { code: match.refusal.code, label: edit.label, arabic: edit.arabic })
+          const { message } = match.refusal
+          if (message && edit.arabic !== undefined) messages.set(message, edit.label)
+        }
         if (sameTest(edit, match.row.source!)) continue
         for (const { action, place } of match.places) {
           if (edit.off || !targets.includes(action)) patches.push(without(place.list, place.node))
@@ -485,11 +494,12 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
       if (edit.off) continue
       const name = "Rule_" + reading.namespace + "_" + edit.key
       if (!/^[a-z][a-z0-9_]{0,40}$/.test(edit.key) || reading.constants.has(name)) throw Error("Give the rule “" + edit.label + "” a different message.")
-      declarations.push({ at: Math.min(...targets.map(action => action.statement.getStart(reading.file))), text: "export const " + name + " = Norn.refusal(" + reading.domain + ", { code: " + quote(edit.key) + ", status: \"precondition\" })\n" })
-      named.push({ code: edit.key, label: edit.label })
+      declarations.push({ at: Math.min(...targets.map(action => action.statement.getStart(reading.file))), text: "export const " + name + " = Norn.refusal(" + reading.domain + ", { code: " + quote(edit.key) + ", status: \"precondition\"" + (edit.arabic === undefined ? "" : ", message: " + quote(edit.label)) + " })\n" })
+      named.set(edit.key, { code: edit.key, label: edit.label, arabic: edit.arabic })
       for (const action of targets) append(action, "Norn.refuseIf(" + source(action) + ", " + name + ")", name, false)
     }
-    if (named.length) patches.push(...relabelled(reading, named))
+    if (named.size) patches.push(...relabelled(reading, [...named.values()]))
+    for (const [node, label] of messages) patches.push({ from: node.getStart(reading.file), to: node.getEnd(), text: quote(label) })
     for (const { at, text } of declarations) patches.push({ from: at, to: at, text })
     for (const [action, { checks, names }] of added) {
       const list = action.places[0]?.list
@@ -503,9 +513,13 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
   return changed
 }
 
-function relabelled(reading: Reading, named: readonly { code: string; label: string }[]) {
-  const { lexicon } = reading, locales = lexicon?.locales.length ? lexicon.locales : ["en"]
-  const written = named.map(({ code, label }) => "{ target: { kind: \"refusal\", code: " + quote(reading.namespace + "." + code) + " }, label: { " + locales.map(locale => quote(locale) + ": " + quote(label)).join(", ") + " } }")
+type Sentence = { code: string; label: string; arabic: string | undefined }
+const isArabic = (locale: string) => locale.split("-")[0] === "ar"
+
+function relabelled(reading: Reading, named: readonly Sentence[]) {
+  const { lexicon } = reading, required = lexicon?.locales.length ? lexicon.locales : ["en"]
+  const localesFor = (arabic: string | undefined) => arabic && !required.some(isArabic) ? [...required, "ar"] : required
+  const written = named.map(({ code, label, arabic }) => "{ target: { kind: \"refusal\", code: " + quote(reading.namespace + "." + code) + " }, label: { " + localesFor(arabic).map(locale => quote(locale) + ": " + quote(isArabic(locale) && arabic || label)).join(", ") + " } }")
   if (!lexicon) return [{ from: reading.module.source.length, to: reading.module.source.length, text: labelList(reading, written.join(", ")) }]
   const fresh: string[] = [], patches: { from: number; to: number; text: string }[] = []
   for (const [at, { code }] of named.entries()) {

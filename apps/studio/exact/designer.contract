@@ -172,11 +172,19 @@ component TestBar
 
 component ReleaseClock
   props
+    pin: string
+    app: string
+    locale: string
     publishing: bool
     seconds: number
+  resource step = studioView(pin, app, "releases", "+step", locale) as shape StudioPanel else empty()
+  task follow when seconds > 0 key=seconds
+    after(1, look)
+  action look
+    refresh step
   view
     row gap="space.xs" align-items="baseline" testId="studio-release-clock"
-      text (publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
+      text (publishing and pending(step) and seconds > 0 ? t("Publishing…") : step.heading != "" ? step.heading : publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
       text t("{count} s", count=seconds) font="type.row" color="ink.muted" aria-hidden=true
 
 component NoAnswer
@@ -916,7 +924,7 @@ component Designer
                     if panel.stale
                       text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
                     if releasing and !counting
-                      ReleaseClock(publishing=(command == "publish"), seconds=seconds)
+                      ReleaseClock(pin=pin, app=panel.app, locale=locale, publishing=(command == "publish"), seconds=seconds)
                     else if busy and !counting
                       text (command == "discard" ? t("Discarding…") : command == "try" ? t("Running the real checks…") : command.startsWith("save") or command == "capture" or command == "create" ? t("Saving…") : t("Checking…")) font="type.row" role="status" color="ink.emerald"
                     else if notice != "" and !counting and !onField and !nearby
@@ -1240,7 +1248,7 @@ component Designer
                               button class=StudioLink press=reset disabled=busy
                                 text t("Reset form") color="ink.muted"
                           if counting
-                            ReleaseClock(publishing=(command == "publish"), seconds=seconds)
+                            ReleaseClock(pin=pin, app=panel.app, locale=locale, publishing=(command == "publish"), seconds=seconds)
                           if panel.section == "releases" and !doubted and actions.filter(c => c.id == "discard").length > 0
                             for field in values.filter(v => v.key == "discard").slice(0, 1) key=field.key
                               if discarding
