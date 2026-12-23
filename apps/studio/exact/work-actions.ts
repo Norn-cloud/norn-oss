@@ -14,7 +14,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentSession, cutOff, hideProtected, openWork, recentSession, RecordsMoved, revealField, StaleSelection, withGenerated, type ReadGroup, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -214,7 +214,9 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 }
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en") {
-  const snapshot = await currentWork(send,adapters,pin,{locale})
+  const session = recentSession(adapters,pin) ?? await currentSession(send,adapters,pin)
+  const snapshot = await withGenerated(send,session,{locale})
+  const group: ReadGroup = {reading:0}
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {plan:"",incoming:0,sourceTitle:"",sourceUnavailable:false}
@@ -224,17 +226,18 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
-  const view = sameLanguage(locale,"en") ? {snapshot} : {locale}
+  const view = async (id: string) => sameLanguage(locale,"en") ? {snapshot,group} :
+    {snapshot:await withGenerated(send,session,{locale,page:id}),locale,group}
   const leader = (index: number) => {
     const source = apps[index]!.design?.source
     return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
   }
-  const shared: ReadShare = new Map(), turns = [0,1,2,3].map(() => Promise.resolve())
+  const shared: ReadShare = new Map(), turns = [0,1,2,3,4,5,6,7].map(() => Promise.resolve())
   let turn = 0
   const open = (id: string) => {
     const read = async (turn?: Promise<void>) => {
       await turn
-      const work = await openWork(send,adapters,id,pin,{...view,...snapshot.generated.has(id) ? {shared} : {}})
+      const work = await openWork(send,adapters,id,pin,{...await view(id),...snapshot.generated.has(id) ? {shared} : {}})
       return {work,list:await work.adapter.load(work.context)}
     }
     if (!snapshot.generated.has(id)) return read()
@@ -249,7 +252,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
       if (shared && !shared.work.incomplete) {
-        const work = await openWork(send,adapters,id,pin,view)
+        const work = await openWork(send,adapters,id,pin,await view(id))
         const destination = !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")
         return {id,list:shared.list,destination,...(design?.feed?.inbox ? {entry:
           {...noSource,id,title:work.page.title,accent,space:work.active.say(space),available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
@@ -288,7 +291,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       if (target.incoming) target.sourceTitle = source.title + " · " + view.label
     } catch { target.sourceUnavailable = true }
   }
-  await currentWork(send,adapters,pin)
+  await (group.confirmed ?? currentSession(send,adapters,pin))
   return entries.sort((a,b) => Number(b.waiting + b.incoming > 0) - Number(a.waiting + a.incoming > 0))
 }
 

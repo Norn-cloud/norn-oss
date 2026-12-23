@@ -6,6 +6,7 @@ import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
+import { withWords } from "./behavior-locale.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
@@ -33,6 +34,7 @@ import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
+import { startingSend } from "./work-start.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
@@ -283,8 +285,10 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 let refusals = 0
+const direct: Send = (path, init) => fetch(studioOrigin + sampleRoot + path, init)
+const starting = startingSend(direct), reading = operationsOrigin === sampleOrigin ? starting.send : direct
 const heeded: Send = async (path, init) => {
-  const response = await fetch(studioOrigin + sampleRoot + path, init)
+  const response = await reading(path, init)
   if (await turnedAway(response)) refusals++
   return response
 }
@@ -327,6 +331,7 @@ async function enter(persisted: string, locale: string) {
 
 async function readSession(persisted: string, locale: string) {
   try {
+    if (locale) starting.speak(locale)
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
@@ -436,9 +441,9 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "drawGraph") return layoutGraph(...args as Parameters<typeof layoutGraph>)
-    if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
-    if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
-    if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
+    if (name === "ruleView") return withWords(args[0], () => ruleView(...args as Parameters<typeof ruleView>))
+    if (name === "ruleSheet") return withWords(args[0], () => ruleSheet(...args as Parameters<typeof ruleSheet>))
+    if (name === "ruleValue") return withWords(args[3], () => ruleValue(...args as Parameters<typeof ruleValue>))
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
@@ -465,7 +470,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
-  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0],args[1] === true)
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }

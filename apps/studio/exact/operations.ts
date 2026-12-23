@@ -4,7 +4,7 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, ModelUnread, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, ModelUnread, record, openedSession, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -33,16 +33,16 @@ export function mountedWork(send: Send): Send {
   }
 }
 
-export async function trySample(send: Send, id: unknown) {
+export async function trySample(send: Send, id: unknown, opening = false) {
   if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
-  const response = await send("/api/demo/actors/" + id, {
+  const response = await send("/api/demo/actors/" + id + (opening ? "?opening=1" : ""), {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: "{}",
   })
   if (!response.ok) throw Error("Sample unavailable")
   const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = me.ok ? await me.json() : null
-  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
+  if (!record(data) || data.operations !== true || !record(data.user) || (opening ? typeof data.user.id !== "string" || !data.user.id : data.user.id !== id) || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
   return { confirmed: true }
 }
@@ -129,7 +129,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
   if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],designer) }
   let unread = false
-  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(error => {
+  const active = await withGenerated(send,openedSession(data,adapters),{locale}).catch(error => {
     unread = error instanceof ModelUnread
     if (unread && known) throw error
     return workSession(data,adapters)
