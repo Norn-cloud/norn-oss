@@ -45,9 +45,12 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
     return value && (locale.startsWith("ar") && value.arabic || value.label)
   }
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
-  const written = (field: RuleField, part: RulePart) => !part.other && !part.value && (part.operator === "eq" || part.operator === "ne") ? say(signs[part.operator === "eq" ? "empty" : "present"]) : say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
+  const plainly = (part: RulePart): RulePart => part.other || part.value || (part.operator !== "eq" && part.operator !== "ne") ? part : { ...part, operator: part.operator === "eq" ? "empty" : "present" }
+  const signed = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : comma)
-  const allowed = (part: RulePart) => say((measured(part.field).kind === "date" && dateAllows[part.operator]) || allows[part.operator], { name: measured(part.field).label, value: against(measured(part.field), part) })
+  const written = (field: RuleField, part: RulePart) => signed(field, plainly(part))
+  const permitted = (part: RulePart) => say((measured(part.field).kind === "date" && dateAllows[part.operator]) || allows[part.operator], { name: measured(part.field).label, value: against(measured(part.field), part) })
+  const allowed = (part: RulePart) => permitted(plainly(part))
   const stated = (parts: RulePart[], either: boolean) => parts.length === 1 ? allowed(parts[0]!).replace(/\.$/, "") : spoken(parts, either)
   const firstly = (parts: RulePart[], either: boolean, field: string) => {
     const text = parts.length === 1 && parts[0]!.field === field ? written(measured(field), parts[0]!) : spoken(parts, either)

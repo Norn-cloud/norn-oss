@@ -5,7 +5,7 @@ import { pickText } from "../exact/generated-labels.ts"
 import { domainTitle, objectTitle, plainName } from "../exact/model-graph.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { ruleWords } from "../exact/rule-grid.ts"
-import { rowApplies, usedMeasures, type RulePart } from "../exact/rule-table.ts"
+import { rowApplies, usedMeasures } from "../exact/rule-table.ts"
 import type { AppMark } from "../exact/navigation.ts"
 import { iconOf } from "../exact/work-generated.ts"
 import { roleName, declarationName } from "./studio-action-overview.ts"
@@ -51,8 +51,6 @@ function inOrder(values: readonly string[], moves: GeneratedAction["moves"], fir
   return placed.length ? [...placed, ...values.filter(value => !placed.includes(value))] : values
 }
 
-const filled = (part: RulePart): RulePart => part.value || part.other || (part.operator !== "eq" && part.operator !== "ne") ? part : { ...part, operator: part.operator === "eq" ? "empty" : "present" }
-
 function rulesOf(own: readonly GeneratedAction[], fields: readonly GeneratedField[], hidden: ReadonlySet<string>, table: SourceObject | undefined, locale: string): ModelRule[] {
   const named = new Map(fields.map(field => [field.key, field]))
   const words = ruleWords(locale, (table?.fields ?? []).map(measure => {
@@ -66,7 +64,7 @@ function rulesOf(own: readonly GeneratedAction[], fields: readonly GeneratedFiel
   const rules = rows.flatMap((row): ModelRule[] => {
     const used = usedMeasures([row]), unread = locale === "ar" && used.some(key => !/[\u0600-\u06ff]/.test(words.measured(key).label))
     if (!row.parts.length || unread || used.some(key => hidden.has(key)) || (row.either && row.parts.some(part => !part.need))) return []
-    const needs = row.parts.map(part => words.allowed(filled(part)))
+    const needs = row.parts.map(words.allowed)
     return [{ id: row.key, label: row.either ? needs.join(" ") : needs.map(text => text.replace(/\.$/, "")).join(" " + words.say("or") + " ") + ".", refusal: false, note: told(row) }]
   })
   const shown = new Set(rules.map(rule => codeOf(rule.id))), open = new Set([...table?.locked ?? [], ...rows.filter(row => !rules.some(rule => rule.id === row.key))].map(item => codeOf(item.key)))
