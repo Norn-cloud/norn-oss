@@ -1,82 +1,166 @@
 name: Branch run
-run-name: one test ${{ inputs.package }} ${{ inputs.filter }} ${{ inputs.sha }}
+run-name: deep check ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full pushed commit to test
+        description: Full pushed commit to check
         type: string
         required: true
-      package:
-        description: Crate to test
-        type: string
-        default: norn-cell
-      target:
-        description: Test target of the crate, or lib for its unit tests
-        type: string
-        default: suites
-      filter:
-        description: Part of the test name, such as a module
-        type: string
-        required: true
-      features:
-        description: Cargo features to turn on, separated by commas
+      fix:
+        description: Commit whose changes to crates/norn-cell/src are added for the second capture, or empty
         type: string
         default: ""
 permissions: {}
 concurrency:
-  group: one-test-${{ inputs.sha }}-${{ inputs.package }}-${{ inputs.target }}-${{ inputs.filter }}-${{ inputs.features }}
+  group: deep-check-${{ inputs.sha }}
   cancel-in-progress: true
 jobs:
-  run:
-    name: one test
+  histories:
+    name: histories
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       contents: read # Check out the commit.
     env:
-      SHA: ${{ inputs.sha }}
-      PACKAGE: ${{ inputs.package }}
-      TARGET: ${{ inputs.target }}
-      FILTER: ${{ inputs.filter }}
-      FEATURES: ${{ inputs.features }}
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_TEST_TIER: heavy
+      NORN_TEST_PROFILE: nightly
+      HEGEL_TEST_CASES: "2000"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+      SHA: ${{ inputs.sha }}
+      FIX: ${{ inputs.fix }}
     steps:
       - name: Check the request
         run: |
           set -euo pipefail
           [[ $SHA =~ ^[0-9a-f]{40}$ ]]
-          [[ $PACKAGE =~ ^[a-z][a-z0-9-]*$ ]]
-          [[ $TARGET =~ ^[a-z][a-z0-9_-]*$ ]]
-          [[ $FILTER =~ ^[A-Za-z0-9_:]+$ ]]
-          [[ -z $FEATURES || $FEATURES =~ ^[a-z][a-z0-9,-]*$ ]]
+          [[ -z $FIX || $FIX =~ ^[0-9a-f]{40}$ ]]
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      - name: Lint, document and test the hosted cell crate
-        if: ${{ inputs.package == 'norn-cell-rivet' }}
-        working-directory: crates/norn-cell-rivet
-        env:
-          RUSTDOCFLAGS: -D warnings
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI and TS suites
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
+          fallback: none
+      - name: Install pinned Spock for native replay
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo doc --locked --no-deps
-          cargo test --locked
-      - name: Run the matching tests
-        if: ${{ inputs.package != 'norn-cell-rivet' }}
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.18.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+      - name: Write the capture script
+        run: |
+          cat > "$RUNNER_TEMP/histories.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          out="$RUNNER_TEMP/$1"
+          mkdir "$out"
+          cargo run --locked -p norn-cell --example commitment_trace > "$out/transfer.json"
+          cargo run --locked -p norn-cell --example commitment_trace | cmp "$out/transfer.json" -
+          for seed in 1 2; do
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
+          done
+          node formal/spock/native.mjs capture "$out" "$SHA" "$RUNNER_TEMP/spock/spock"
+          node formal/spock/native.mjs replay "$out" "$SHA" "$RUNNER_TEMP/spock/spock"
+          cargo build --locked -p norn-checker-wasm --example pack_admission
+          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
+          for mode in capture replay; do
+            node formal/spock/reconciliation.mjs "$mode" "$out" "$SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
+          done
+          SCRIPT
+      - name: Capture and replay the histories of the commit as it is
+        run: bash "$RUNNER_TEMP/histories.sh" as-is
+      - name: Capture and replay the histories with the fix added
+        if: ${{ !cancelled() && inputs.fix != '' }}
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          target=(--test "$TARGET")
-          if [[ $TARGET == lib ]]; then target=(--lib); fi
-          if [[ -n $FEATURES ]]; then target+=(--features "$FEATURES"); fi
-          cargo test --locked -p "$PACKAGE" "${target[@]}" -- "$FILTER" 2>&1 | tee "$RUNNER_TEMP/log"
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/log" || { echo "No test matches $FILTER"; exit 1; }
+          git fetch --no-tags --depth=2 origin "$FIX"
+          git diff "$FIX^" "$FIX" -- crates/norn-cell/src | git apply
+          git diff --stat
+          bash "$RUNNER_TEMP/histories.sh" with-fix
+  suites:
+    name: deep suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_TEST_TIER: heavy
+      NORN_TEST_PROFILE: nightly
+      HEGEL_TEST_CASES: "2000"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+      SHA: ${{ inputs.sha }}
+      FIX: ${{ inputs.fix }}
+    steps:
+      - name: Check the request
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ -z $FIX || $FIX =~ ^[0-9a-f]{40}$ ]]
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI and TS suites
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
+          fallback: none
+      - name: Run full-workspace high-budget property, Hegel, simulation, DST, and DPOR suites (lib, bin, and integration targets)
+        run: |
+          set -euo pipefail
+          bun scripts/ci/test-tiers.ts verify-parity
+          bun scripts/ci/rust-nextest.ts all
