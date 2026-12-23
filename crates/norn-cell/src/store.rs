@@ -317,6 +317,7 @@ impl MarkingReveal {
         tagged_event("marking.revealed", self)
     }
 
+    #[must_use]
     pub fn from_ledger_event(event: &Value) -> Option<Self> {
         let mut fields = event.as_object()?.clone();
         if fields.remove("type")?.as_str() != Some("marking.revealed") {
