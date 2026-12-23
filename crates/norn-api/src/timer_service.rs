@@ -149,7 +149,7 @@ impl TimerLoop {
         }
     }
 
-    fn heard(&self) -> Option<u64> {
+    pub(crate) fn heard(&self) -> Option<u64> {
         let state = self.state();
         (!state.stopping).then_some(state.rung)
     }

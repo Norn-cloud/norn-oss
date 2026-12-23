@@ -133,6 +133,11 @@ impl Alarm {
         Ok(self.row(ctx.sql()).await?.map(|row| row.at))
     }
 
+    #[doc = "`pub async fn is_set(&self) -> bool`"]
+    pub async fn is_set(&self) -> bool {
+        self.lock.lock().await.is_some()
+    }
+
     #[doc = "`pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32>`\n\n# Errors\n\n`Result<u32>`"]
     pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32> {
         let _held = self.lock.lock().await;

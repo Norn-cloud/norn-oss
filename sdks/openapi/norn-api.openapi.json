@@ -451,7 +451,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted. `refused` counts those that wait because they are not permitted.",
+            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted, among the 1,000 oldest. `refused` counts those that wait because they are not permitted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5238,7 +5238,8 @@
       "TimedActions": {
         "type": "object",
         "required": [
-          "actions"
+          "actions",
+          "partial"
         ],
         "properties": {
           "actions": {
@@ -5246,6 +5247,10 @@
             "items": {
               "$ref": "#/components/schemas/TimedAction"
             }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when more timed actions were overdue than one answer looks at. Only the oldest 1,000 were looked at."
           }
         }
       }

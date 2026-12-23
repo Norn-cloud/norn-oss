@@ -22,6 +22,8 @@ const REFUSED_NOTE: &str = "This timed action is not permitted. It is tried agai
 #[serde(rename_all = "camelCase")]
 pub struct TimedActions {
     actions: Vec<TimedAction>,
+    #[doc = " True when more timed actions were overdue than one answer looks at. Only the oldest 1,000 were looked at."]
+    partial: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -37,6 +39,7 @@ pub struct TimedAction {
     note: Option<&'static str>,
 }
 
+const LOOKED_AT: usize = 1_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 const WEEK_MS: u64 = 7 * DAY_MS;
 
@@ -53,7 +56,7 @@ const fn age(waited_ms: u64) -> &'static str {
 #[utoipa::path(get, path = "/v1/cell/timers", operation_id = "get_overdue_timers",
     params(ScopeQuery),
     responses(
-        (status = 200, description = "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted. `refused` counts those that wait because they are not permitted.", body = TimedActions),
+        (status = 200, description = "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted, among the 1,000 oldest. `refused` counts those that wait because they are not permitted.", body = TimedActions),
         (status = 403, description = "Scope or authority denied", body = Refusal)
     )
 )]
@@ -76,7 +79,8 @@ pub fn get_overdue_timers<E: SqlEngine>(
     }
     let mut reader = ChangeReader::open(host, actor, access)?;
     let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    for timer in overdue(host, now_ms)? {
+    let (timers, partial) = overdue(host, now_ms, LOOKED_AT)?;
+    for timer in timers {
         let mut readable = true;
         for (object_type, id) in &timer.records {
             readable = readable && reader.reads(object_type, id)?;
@@ -99,7 +103,7 @@ pub fn get_overdue_timers<E: SqlEngine>(
             note: (refused > 0).then_some(REFUSED_NOTE),
         })
         .collect();
-    Ok(TimedActions { actions })
+    Ok(TimedActions { actions, partial })
 }
 
 impl<E: SqlEngine> CellRuntime<E> {

@@ -203,19 +203,22 @@ pub(crate) struct OverdueRecords {
 pub(crate) fn overdue<E: SqlEngine>(
     host: &DevHost<E>,
     now: u64,
-) -> Result<Vec<OverdueRecords>, Refusal> {
+    limit: usize,
+) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
     let (cell, retained) = with_retained(host)?;
-    let found = cell
+    let mut found = cell
         .owner()
         .read()
-        .overdue_action_timers(now)
+        .overdue_action_timers(now, limit.saturating_add(1))
         .map_err(Refusal::host)?;
     drop(cell);
     if found.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
+    let partial = found.len() > limit;
+    found.truncate(limit);
     let retained = retained?;
-    Ok(found
+    let records = found
         .into_iter()
         .filter_map(|found| {
             let action = found.timer.pointer("/payload/action")?.as_str()?;
@@ -231,7 +234,8 @@ pub(crate) fn overdue<E: SqlEngine>(
                 held: found.held,
             })
         })
-        .collect())
+        .collect();
+    Ok((records, partial))
 }
 
 fn timed_records<'a>(
@@ -342,7 +346,7 @@ fn fire<E: SqlEngine>(
                 sample: now.as_millis(),
                 now: effective.as_millis(),
                 pauses: (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
-                fault: refusal.status >= StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                fault: is_technical(&refusal),
             },
         )
         .map_err(Refusal::host)?
@@ -354,6 +358,10 @@ fn fire<E: SqlEngine>(
     }
     work.failed.push((timer_id.clone(), refusal));
     Ok(())
+}
+
+const fn is_technical(refusal: &Refusal) -> bool {
+    refusal.status >= StatusCode::INTERNAL_SERVER_ERROR.as_u16()
 }
 
 fn head<E: SqlEngine>(cell: &ActionCell<E>) -> Result<u64, Refusal> {

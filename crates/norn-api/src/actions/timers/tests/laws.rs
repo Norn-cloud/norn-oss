@@ -6,7 +6,7 @@ use norn_kernel::{FactKey, FactMutation, FactWrite};
 use norn_testkit::hegel::generators as gs;
 
 use super::*;
-use crate::actions::timers::{HELD_APART_MS, HOLD_PAUSES, TimerNotice, outlook, run_due};
+use crate::actions::timers::{HELD_APART_MS, HOLD_PAUSES, TimerNotice, outlook, overdue, run_due};
 use crate::runtime::HttpRequest;
 use crate::timer_service::{
     CLOCK_JUMP_MS, SAFETY_CHECK_MS, SteadyClock, TimerHooks, refuse_timed_artifacts,
@@ -313,7 +313,7 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
         .map_err(refused)?
         .owner()
         .read()
-        .overdue_action_timers(now)?;
+        .overdue_action_timers(now, usize::MAX)?;
     assert_eq!(
         overdue
             .iter()
@@ -327,7 +327,13 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     settle(&host, now.saturating_add(HOLD_PAUSES.after_change_ms), 1)?;
     assert!(expired(&host, "p0")?);
     let cell = host.cell().map_err(refused)?;
-    assert_eq!(cell.owner().read().overdue_action_timers(now)?.len(), 0);
+    assert_eq!(
+        cell.owner()
+            .read()
+            .overdue_action_timers(now, usize::MAX)?
+            .len(),
+        0
+    );
     Ok(())
 }
 
@@ -357,6 +363,10 @@ fn held_crowd(
     let mut now = FIRST_DUE;
     for _ in 0..held {
         assert_eq!(turn(&host, now)?.failed.len(), 1);
+    }
+    for (limit, partial) in [(held, false), (held.saturating_sub(1), true)] {
+        let (timers, more) = overdue(&host, now, limit).map_err(refused)?;
+        assert_eq!((timers.len(), more), (limit, partial));
     }
     now = now.saturating_add(quiet);
     let mut last = None;
@@ -499,7 +509,13 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
         })
         .collect();
     assert_eq!(ended, ["timer.instance_missing"]);
-    assert_eq!(cell.owner().read().overdue_action_timers(now)?.len(), 0);
+    assert_eq!(
+        cell.owner()
+            .read()
+            .overdue_action_timers(now, usize::MAX)?
+            .len(),
+        0
+    );
     Ok(())
 }
 
@@ -538,6 +554,14 @@ fn only_a_missing_permission_is_held(tc: hegel::TestCase) {
             category,
             RefusalCategory::Permission | RefusalCategory::Visibility
         )
+    );
+    let waits = super::super::action_refusal_to_host(ActionRefusal::V2Domain {
+        category,
+        refusal: Box::new(norn_kernel::Refusal::new(code, category, "waits")),
+    });
+    assert_eq!(
+        super::super::is_technical(&waits),
+        category == RefusalCategory::Internal
     );
     assert!(!held(ActionRefusal::Decision(DecisionRefusal::Host(
         norn_cell::CellError::UniqueConflict
@@ -825,27 +849,28 @@ fn commit_wakes(declares: bool) -> Checked {
         documents.iter_mut().for_each(without_timers);
     }
     let (_dir, runtime) = runtime(&documents)?;
-    let turns = AtomicUsize::new(0);
+    let (turned, turns) = std::sync::mpsc::channel();
+    let hang = Duration::from_secs(120);
     std::thread::scope(|scope| {
         let _running = runtime.timers().open();
         let _driver = scope.spawn(|| {
             runtime.drive_timers(&TimerHooks {
                 wall: &|| {
-                    let _turn = turns.fetch_add(1, Ordering::AcqRel);
+                    let _heard = turned.send(());
                     Some(ISSUED)
                 },
                 committed: &|| {},
                 log: &|_| {},
             });
         });
-        std::thread::sleep(Duration::from_millis(500));
-        let before = turns.load(Ordering::Acquire);
+        turns.recv_timeout(hang)?;
+        runtime.timers().ring();
+        turns.recv_timeout(hang)?;
+        let before = runtime.timers().heard();
         runtime.wake_timers();
-        std::thread::sleep(Duration::from_millis(500));
-        let after = turns.load(Ordering::Acquire);
-        assert_eq!(after > before, declares);
-    });
-    Ok(())
+        assert_eq!(runtime.timers().heard() != before, declares);
+        Ok(())
+    })
 }
 
 #[hegel::test(crate::hegel_cases(12))]

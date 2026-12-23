@@ -11,7 +11,6 @@ use crate::system::TIMER;
 pub(crate) const ACTION_TIMER: &str = "_norn_action_timer";
 pub(crate) const REFUSED_EVENT_TYPE: &str = "norn.action.timer.refused/v1";
 pub(crate) const HELD_EVENT_TYPE: &str = "norn.action.timer.held/v1";
-const ATTEMPTS_BEFORE_FAULT: u32 = 3;
 const QUANTITY_PREFIX: &str = "norn.quantity.expiry/";
 
 pub(crate) const DDL: [&str; 3] = [
@@ -301,7 +300,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 seen: failure.head,
                 tried: failure.now,
                 attempts,
-                fault: failure.fault || attempts >= ATTEMPTS_BEFORE_FAULT,
+                fault: failure.fault,
             },
         )?;
         Ok(Some(DueRetry {
@@ -350,14 +349,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(())
     }
 
-    pub fn overdue_action_timers(&self, now: u64) -> Result<Vec<OverdueTimer>, CellError> {
+    pub fn overdue_action_timers(
+        &self,
+        now: u64,
+        limit: usize,
+    ) -> Result<Vec<OverdueTimer>, CellError> {
         self.check_live()?;
         let until = crate::timer_hold_core::stored_time(now);
         let rows = self.conn.query(
             &format!(
-                r#"SELECT t."timer",t."due",a."held" FROM "{ACTION_TIMER}" AS a JOIN "{TIMER}" AS t ON t."timer_id"=a."timer_id" AND t."commit_seq"=a."incarnation" WHERE t."due"<=?1 ORDER BY t."due",t."timer_id""#
+                r#"SELECT t."timer",t."due",a."held" FROM "{ACTION_TIMER}" AS a JOIN "{TIMER}" AS t ON t."timer_id"=a."timer_id" AND t."commit_seq"=a."incarnation" WHERE t."due"<=?1 ORDER BY t."due",t."timer_id" LIMIT ?2"#
             ),
-            params![to_i64(until, "timer time")?],
+            params![
+                to_i64(until, "timer time")?,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
         )?;
         rows.into_iter()
             .map(|values| {
@@ -373,7 +379,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 
     pub fn has_action_timers(&self) -> Result<bool, CellError> {
-        Ok(!self.overdue_action_timers(u64::MAX)?.is_empty())
+        Ok(!self.overdue_action_timers(u64::MAX, 1)?.is_empty())
     }
 }
 

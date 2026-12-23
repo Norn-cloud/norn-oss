@@ -161,16 +161,16 @@ impl Handler<WakeNow> for CellActor {
                 .saturating_add(u32::from(fired.is_err())),
         };
         self.failed_wakes.store(failed, Ordering::Release);
-        if failed > 0 {
-            let _told = self
-                .cell
-                .call(move |slot| {
-                    if let Some(runtime) = &slot.runtime {
-                        runtime.timers().resume(failed);
-                    }
-                })
-                .await;
-        }
+        let armed = fired.is_ok() || self.alarm.is_set().await;
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().resume(failed);
+                    runtime.timers().alarm_set(armed);
+                }
+            })
+            .await;
         fired
     }
 }
