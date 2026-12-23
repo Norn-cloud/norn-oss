@@ -712,7 +712,7 @@ component WorkSpace
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
   derive mine = shelf.split("|").filter(e => e.startsWith(person + "/")).map(e => e.slice(person.length + 1)).join("|")
   state opened = heldText(shelf, person + "/" + page + "/" + selected)
-  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) when opened != "" as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
   state away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])

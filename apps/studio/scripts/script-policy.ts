@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { designTokens, firstPaint } from "./first-paint.ts"
 
 const policyFile = "script-policy.json"
 const digest = /^sha256-[A-Za-z0-9+/]{43}=$/
@@ -37,9 +38,12 @@ export function builtScripts(dist: string) {
 if (import.meta.main) {
   const dist = process.argv[2]
   if (!dist) throw Error("Pass the built client directory")
+  const files = readdirSync(dist), sheets = files.filter(name => /^style-.*\.css$/.test(name))
+  if (sheets.length !== 1) throw Error("Expected one built stylesheet")
+  const sheet = { name: sheets[0]!, text: readFileSync(join(dist,sheets[0]!),"utf8") }
   for (const name of ["index.html","shell.html"]) {
     const page = join(dist,name)
-    writeFileSync(page,signedInManifest(readFileSync(page,"utf8")))
+    writeFileSync(page,firstPaint(signedInManifest(readFileSync(page,"utf8")),sheet,designTokens(),files,process.argv[3] === "sample"))
   }
   const hashes = admitScripts(inlineScripts(readFileSync(join(dist,"index.html"),"utf8")))
   writeFileSync(join(dist,policyFile),JSON.stringify(hashes) + "\n")

@@ -18,6 +18,9 @@ import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { membershipReader, type Membership, type Standing } from "./workspace-membership.ts"
+import { startPath } from "../exact/work-start.ts"
+import { workStart } from "./work-start.ts"
+import { acceptsBrotli, packedName } from "./pack-text.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -26,7 +29,8 @@ import { homedir } from "node:os"
 
 const audience = "norn-cell"
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", ...headers } })
+  Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff", ...headers } })
+const earlyLimit = 7_000
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
 const safeSegment = (value: string, limit = 64) =>
   typeof value === "string" && value.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes("..")
@@ -345,12 +349,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     }
     return entry.catch(() => null)
   }
+  const start = workStart()
   const server = Bun.serve({
     hostname: host,
     port,
     idleTimeout: 60,
     maxRequestBodySize: 1_048_576,
-    fetch: request => admitted(async enter => {
+    fetch: (request): Promise<Response> => admitted(async enter => {
       const url = new URL(request.url)
       const requestHost = request.headers.get("host")
       const browserOrigin = studio?.origin ?? (origins ? origins.find(origin => new URL(origin).host === requestHost) : issuer)
@@ -378,6 +383,19 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const signOutPath = signOut?.origin === browserOrigin ? signOut.pathname : ""
       const local = sample?.handle(request, path, browserOrigin.startsWith("https:"), signOutPath)
       if (local) return local
+      if (sample && path === startPath && request.method === "GET") {
+        const locale = url.searchParams.get("locale") ?? "en"
+        if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
+        const early = await Promise.race([Bun.sleep(earlyLimit), start(async (inner, init) => {
+          const headers = new Headers(init.headers)
+          for (const name of ["host", "cookie", "sec-fetch-site"]) {
+            const value = request.headers.get(name)
+            if (value !== null) headers.set(name, value)
+          }
+          return server.fetch(new Request(url.origin + mount.slice(0, -1) + inner, { headers }))
+        }, locale)])
+        return early ? json(early) : json({ status: "unavailable" }, 503)
+      }
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
@@ -661,6 +679,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           }
           const resultHeaders = new Headers(response.headers)
           resultHeaders.set("cache-control", "no-store")
+          resultHeaders.set("x-content-type-options", "nosniff")
           resultHeaders.delete("set-cookie")
           return new Response(response.body, { status: response.status, headers: resultHeaders })
         } finally { done?.(); release?.() }
@@ -675,7 +694,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
-      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      const packable = found ? packedName(path) : ""
+      const packed = packable && acceptsBrotli(request.headers.get("accept-encoding")) ? await fileBody(packable, assets) : null
+      return new Response(request.method === "HEAD" ? null : packed ?? body, { headers: { ...packed ? { "content-encoding": "br" } : {}, ...packable ? { vary: "Accept-Encoding" } : {}, "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     }),
   })
 
