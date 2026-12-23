@@ -4,7 +4,7 @@ decls! {
     "red_team.admission.analysis_incomplete", T3, Error, "RED-TEAM-1 compulsory safety analysis did not complete: {reason}", "0.2.0";
     "red_team.admission.invalid_waiver", T3, Error, "Invalid norn.red_team/1 acknowledge waiver: {reason}", "0.2.0";
     "red_team.admission.missing_read_policy", T3, Error, "Governed or sensitive object type `{objectType}` omits an explicit `norn.read` policy ({reasons})", "0.2.0";
-    "red_team.admission.missing_write_policy", T3, Error, "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})", "0.2.0";
+    "red_team.admission.missing_write_policy", T3, Error, "No role can run action `{actionId}` yet: no access policy covers it, and it writes governed or sensitive object type `{objectType}` ({reasons})", "0.2.0";
     "red_team.admission.scope_confinement", T3, Error, "Scoped role `{role}` holds unscoped grant `{ruleId}` for `{actionId}` on `{resourceType}` without `{missingAttribute}`", "0.2.0";
     "red_team.admission.self_ratifiable_transition", T3, Error, "Role `{role}` can both create `{objectType}` and fire sensitive transition `{transitionId}` via `{actionId}` without separation of duties", "0.2.0";
     "red_team.admission.unauthenticated_settlement", T3, Error, "External settlement transition `{objectType}.{transitionId}` fired by `{actionId}` lacks an `acceptReceipt` contract", "0.2.0";

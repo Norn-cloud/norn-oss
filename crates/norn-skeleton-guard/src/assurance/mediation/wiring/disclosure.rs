@@ -602,7 +602,7 @@ mod tests {
         for (old, new) in [
             (
                 "check(self, DisclosureRole::Read)",
-                "check(self, DisclosureRole::Mirror)",
+                "check(self, DisclosureRole::Declassify)",
             ),
             ("reveals: Some(reveals)", "reveals: None"),
             (

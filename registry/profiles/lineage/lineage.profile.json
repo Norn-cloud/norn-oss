@@ -116,30 +116,6 @@
       "version": "0.1.0"
     },
     {
-      "artifactId": "data.quality_case.acknowledge.action",
-      "kind": "action",
-      "required": false,
-      "version": "0.1.0"
-    },
-    {
-      "artifactId": "data.quality_case.open.action",
-      "kind": "action",
-      "required": false,
-      "version": "0.1.0"
-    },
-    {
-      "artifactId": "data.quality_case.quarantine.action",
-      "kind": "action",
-      "required": false,
-      "version": "0.1.0"
-    },
-    {
-      "artifactId": "data.quality_case.resolve.action",
-      "kind": "action",
-      "required": false,
-      "version": "0.1.0"
-    },
-    {
       "artifactId": "data.snapshot_record.record.action",
       "kind": "action",
       "required": false,
@@ -167,7 +143,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "8d05dd7c7dd86b7ea7555d20b987398909c10a83e3fb8c060b75f309ad6c8fdd",
+        "digest": "23cd6adbc6f5be3659e814b21d9c2f95e66a4d9c2114b10e24d552a26faae3b7",
         "laws": [
           "data.Derivation.distinct_snapshots",
           "data.Derivation.input_known_before_activity_end",
@@ -274,26 +250,6 @@
           {
             "artifactId": "data.pipeline_run.record.action",
             "digest": "48ea25a879aad2f4a0436194c0e9fea1a5228842594ac7299603844afc2085d5",
-            "version": "0.1.0"
-          },
-          {
-            "artifactId": "data.quality_case.acknowledge.action",
-            "digest": "5b5958e8257339e33aae6a2a7e92d924efe16bc4bbffb6762af15b6a057cb15c",
-            "version": "0.1.0"
-          },
-          {
-            "artifactId": "data.quality_case.open.action",
-            "digest": "725aba2d3098047c3ebb18b315c98546c90516f369fca318e6a8b312cadb36dc",
-            "version": "0.1.0"
-          },
-          {
-            "artifactId": "data.quality_case.quarantine.action",
-            "digest": "dd61b613509a0f361d9b21cfcb3e73dc97c9cd515ba35b3c9c0a15c6788c91c9",
-            "version": "0.1.0"
-          },
-          {
-            "artifactId": "data.quality_case.resolve.action",
-            "digest": "a0bb008d048696a71a1db71981f2ec617711d1a333879475f0fc09212b7ee203",
             "version": "0.1.0"
           },
           {

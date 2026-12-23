@@ -1554,6 +1554,18 @@
         "kind": "entity",
         "required": true,
         "version": "1.0.0"
+      },
+      {
+        "artifactId": "work.TimeEntry.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      },
+      {
+        "artifactId": "work.Payslip.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
       }
     ],
     "irVersion": "0.1",

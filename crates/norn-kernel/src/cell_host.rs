@@ -475,11 +475,8 @@ pub enum CommitError<X> {
     },
     #[error("{parent} has no required link {link}")]
     LinkRequired { parent: FactKey, link: String },
-    #[error("{key} is live as {}; write it as that type", concrete.as_str())]
-    TypeMismatch {
-        key: FactKey,
-        concrete: ObjectTypeName,
-    },
+    #[error("{key} cannot be written as this type")]
+    TypeMismatch { key: FactKey },
     #[error("{key}: effective object values were refused: {reason}")]
     EffectiveValues { key: FactKey, reason: String },
     #[error("{key}: {reason}")]

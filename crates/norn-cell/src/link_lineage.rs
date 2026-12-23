@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::CellError;
 use crate::engine::{SqlEngine, params};
+use crate::marking_evidence::EvidenceKey;
 use crate::read::HostReader;
 use crate::store::{FactWriteRow, LinkChange};
 use crate::system::LINK_MARKINGS;
@@ -305,5 +306,40 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<BTreeSet<String>, CellError> {
         let (_, table) = self.model().link(source_type, link)?;
         read_link_table_markings(self.conn, world, &table.table, source, target)
+    }
+
+    pub fn stores_link_markings(
+        &self,
+        world: &str,
+        source_type: &str,
+        link: &str,
+    ) -> Result<bool, CellError> {
+        let (_, table) = self.model().link(source_type, link)?;
+        let found: Option<(String, String)> = self.conn.query_optional(
+            &format!(
+                "SELECT \"world\",\"link_table\" FROM \"{LINK_MARKINGS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 LIMIT 1"
+            ),
+            params![world, table.table],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Some((stored_world, stored_table)) = found else {
+            return Ok(false);
+        };
+        let kept = |world, object_type| EvidenceKey {
+            world,
+            object_type,
+            id: link,
+            version: 1,
+        };
+        if crate::marking_evidence::same_fact(
+            kept(world, &table.table),
+            kept(&stored_world, &stored_table),
+        ) {
+            Ok(true)
+        } else {
+            Err(CellError::HistoricalValueUnproven(
+                "stored link markings do not match the link".to_owned(),
+            ))
+        }
     }
 }

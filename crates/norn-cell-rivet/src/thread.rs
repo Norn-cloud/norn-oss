@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use norn_api::CellRuntime;
+use norn_api::http_server::PrincipalResolver;
 use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
@@ -177,14 +178,16 @@ pub struct CellThread {
     pending: Arc<Semaphore>,
     proving: Arc<AtomicBool>,
     prove: Arc<Notify>,
+    resolver: Arc<PrincipalResolver>,
 }
 
 impl CellThread {
-    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
+    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>, resolver: Arc<PrincipalResolver>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
         checkpoint_key: Option<norn_cell::CheckpointKey>,
+        resolver: Arc<PrincipalResolver>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             slot: Arc::new(Mutex::new(Slot {
@@ -196,6 +199,7 @@ impl CellThread {
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
             proving: Arc::default(),
             prove: Arc::default(),
+            resolver,
         })
     }
 
@@ -219,6 +223,7 @@ impl CellThread {
             Arc::clone(&self.proving),
             Arc::clone(&self.prove),
         );
+        let resolver = Arc::clone(&self.resolver);
         tokio::task::spawn_blocking(move || {
             let opening = slot.runtime.is_none();
             let result =
@@ -227,12 +232,13 @@ impl CellThread {
                     CellGone::Panicked
                 });
             if opening && let Some(runtime) = &slot.runtime {
-                let ignored = runtime.ignored_read_rules().into_iter().map(|rule| {
+                let ignored = runtime.ignored_rules().into_iter().map(|rule| {
                     format!(
-                        "ignored an installed rule on a built-in type; remove it from the policy and install the policy again: {rule}"
+                        "an installed rule has no effect; correct the policy and install it again: {rule}"
                     )
                 });
-                for line in ignored.chain(runtime.access_refusals(false)) {
+                let unverified = resolver.accepts_unverified_callers(runtime.scope());
+                for line in ignored.chain(runtime.access_refusals(unverified)) {
                     if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
                         tracing::warn!("{line}");
                     }

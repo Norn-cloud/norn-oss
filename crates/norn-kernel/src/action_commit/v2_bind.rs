@@ -49,6 +49,25 @@ const CLAIM_PREFIX: &str = "$claim/";
 const ID_UNAVAILABLE: &str = "action.id_unavailable";
 const ID_UNAVAILABLE_MESSAGE: &str = "This ID is not available. Use a different ID.";
 
+pub(super) fn unused_ids<X>(bound: &[Bound], reads: &[ClaimRead]) -> Result<(), Refused<X>> {
+    let taken = bound.iter().zip(reads).any(|(row, read)| {
+        row.mode == BindingMode::Produce
+            && (read.state != ClaimSnapshotState::Absent || read.version != 0)
+    });
+    if taken {
+        return Err(typed(
+            ID_UNAVAILABLE,
+            RefusalCategory::Conflict,
+            ID_UNAVAILABLE_MESSAGE,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn is_unavailable<X>(refused: &Refused<X>) -> bool {
+    matches!(refused, ActionRefusal::V2Domain { refusal, .. } if refusal.code == ID_UNAVAILABLE)
+}
+
 pub(super) struct Gate<'a> {
     call: &'a ActionCall<'a>,
     authorizer: &'a dyn ActionAuthorizer,
@@ -115,14 +134,10 @@ impl<'a> Gate<'a> {
     }
 
     fn admit_bound<X>(&self, row: &Bound) -> Result<(), Refused<X>> {
-        if row.mode == BindingMode::Produce && (!row.state.exists() || self.conceals(row)) {
+        if row.mode == BindingMode::Produce {
             return Ok(());
         }
         self.admit(&row.name, &row.key, row.state.values.as_ref())
-    }
-
-    fn conceals(&self, row: &Bound) -> bool {
-        row.mode == BindingMode::Produce && self.authorizer.conceals_ids(&row.key.object_type)
     }
 
     pub(super) fn admit_created<'b, X>(
@@ -131,7 +146,7 @@ impl<'a> Gate<'a> {
     ) -> Result<(), Refused<X>> {
         bound
             .into_iter()
-            .filter(|row| row.state.exists() && self.conceals(row))
+            .filter(|row| row.state.exists() && row.mode == BindingMode::Produce)
             .try_for_each(|row| self.admit(&row.name, &row.key, row.state.values.as_ref()))
     }
 
@@ -141,26 +156,6 @@ impl<'a> Gate<'a> {
             && let Err(ActionDenial::Forbidden { reason }) = self.authorizer.authorize(&request)
         {
             return Err(ActionRefusal::PermissionDenied { reason });
-        }
-        Ok(())
-    }
-
-    pub(super) fn unused_ids<X>(
-        &self,
-        bound: &[Bound],
-        reads: &[ClaimRead],
-    ) -> Result<(), Refused<X>> {
-        for (row, read) in bound.iter().zip(reads) {
-            if !self.conceals(row) {
-                continue;
-            }
-            if read.state != ClaimSnapshotState::Absent || read.version != 0 {
-                return Err(typed(
-                    ID_UNAVAILABLE,
-                    RefusalCategory::Conflict,
-                    ID_UNAVAILABLE_MESSAGE,
-                ));
-            }
         }
         Ok(())
     }
@@ -1282,5 +1277,44 @@ mod tests {
         );
         assert_eq!(admitted, Ok(Some("pay-1".to_owned())));
         Ok(())
+    }
+
+    #[test]
+    fn creation_errors_are_uniform() {
+        use super::{
+            ClaimRead, ClaimSnapshotState as State, ID_UNAVAILABLE, ID_UNAVAILABLE_MESSAGE,
+        };
+        let key = FactKey::new("acme.Order", "o1");
+        for mode in BindingMode::PRIMARY_ORDER {
+            for state in [State::Absent, State::Live, State::Pinned, State::Consumed] {
+                for version in 0..3 {
+                    let row = super::Bound {
+                        name: "order".to_owned(),
+                        mode,
+                        key: key.clone(),
+                        state: FactState::default(),
+                    };
+                    let read = ClaimRead {
+                        claim: norn_ir::v2::claims::ClaimRef {
+                            object_type: key.object_type.clone(),
+                            object_id: key.key.clone(),
+                        },
+                        state,
+                        version,
+                    };
+                    let free = state == State::Absent && version == 0;
+                    let expected = if mode == BindingMode::Produce && !free {
+                        Err(super::typed::<E>(
+                            ID_UNAVAILABLE,
+                            super::RefusalCategory::Conflict,
+                            ID_UNAVAILABLE_MESSAGE,
+                        ))
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(super::unused_ids::<E>(&[row], &[read]), expected);
+                }
+            }
+        }
     }
 }
