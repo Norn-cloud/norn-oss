@@ -346,11 +346,11 @@ component RuleEditor
   view
     row flex=1 min-width=0 min-height=0 align-items="stretch" flex-direction=(compact ? "column" : "row") testId="rule-editor"
       column flex=(compact ? "none" : "1") min-width=0 min-height=0
-        row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
+        row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 flex-wrap=(compact and drawn.unruled != "" ? "wrap" : "nowrap") padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
           if drawn.unruled != ""
-            text drawn.unruled font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId="rule-unruled"
+            text drawn.unruled font="type.row" color="ink.muted" flex=(compact ? "none" : "1") width=(compact ? "100%" : "auto") min-width=0 overflow-wrap="anywhere" testId="rule-unruled"
           button class=StudioPress press=tryPast display=(sheet.actions.length == 0 ? "none" : "flex") disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
             text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
