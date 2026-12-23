@@ -398,6 +398,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
+      if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
       const managed = runtime && session ? runtime.context(session) : null
       const userRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
         ? activeUser.workspaceRoles[workspace.id] ?? [] : [])

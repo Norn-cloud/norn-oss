@@ -103,6 +103,42 @@ export async function checkOpenTabs(context:BrowserContext) {
   await Promise.all([cleared(first,20000),cleared(second,20000)])
 }
 
+type AccountAnswer = {roles:"same"|"fewer"|"offline";hold:number}
+
+async function answerAccount(page: Page,answer: AccountAnswer) {
+  await page.route("**/api/me",async route => {
+    if (answer.roles === "offline") return route.abort()
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({response})
+    const body = await response.json()
+    if (answer.hold) await new Promise(done => setTimeout(done,answer.hold))
+    await route.fulfill({response,json:answer.roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
+  })
+}
+
+export async function checkAccess(context:BrowserContext) {
+  const page = await context.newPage(), queue = page.getByTestId("work-more").filter({visible:true}), stopped = page.getByTestId("access-inactive").filter({visible:true})
+  const answer: AccountAnswer = {roles:"same",hold:0}
+  page.setDefaultTimeout(12000)
+  await answerAccount(page,answer)
+  await enterWork(page)
+  await page.goto(sample+"/apps/receivables")
+  await queue.waitFor()
+  answer.roles = "offline"
+  await page.waitForTimeout(12000)
+  assert(await queue.isVisible() && !await stopped.isVisible(),"A lost connection was shown as stopped access")
+  answer.roles = "fewer"
+  await stopped.waitFor()
+  await queue.waitFor({state:"detached"})
+  answer.roles = "same"
+  await queue.waitFor()
+  await page.route("**/api/**",route => new URL(route.request().url()).pathname.endsWith("/api/me") ? route.fallback() : route.fulfill({status:403,json:{status:"inactive"}}))
+  answer.roles = "fewer"
+  await queue.click()
+  await page.getByTestId("work-refresh").filter({visible:true}).click()
+  await stopped.waitFor({timeout:4500})
+}
+
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-more")).filter({visible:true}).first().waitFor()
