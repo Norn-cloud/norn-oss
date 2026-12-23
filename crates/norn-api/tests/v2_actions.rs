@@ -2458,7 +2458,7 @@ mod confidential_outcome {
         );
         let link = |present: bool| {
             let (object_type, link) = ("treasury.Vault".to_owned(), "ledger".to_owned());
-            let (source, target) = ("other".to_owned(), "l1".to_owned());
+            let (source, target) = ("other".to_owned(), "l2".to_owned());
             let target_type = Some("treasury.Ledger".to_owned());
             if present {
                 norn_cell::LinkChange::Add {
@@ -2482,6 +2482,7 @@ mod confidential_outcome {
         let rows = vec![
             labelled("treasury.Vault", "till", 3),
             labelled("treasury.Safe", "spare", 8),
+            put_row("treasury.Ledger", "l2", [("note", "new".into())]),
             call_by_kim(&store, "treasury.Vault", "spare"),
         ];
         let gone = norn_cell::FactWriteRow::Delete {
@@ -2499,12 +2500,19 @@ mod confidential_outcome {
             if wanted {
                 let mut batch = writes("org_demo/dev".into(), day.saturating_mul(DAY_MS), rows);
                 batch.links = links;
-                store.commit(&batch).unwrap();
+                let marks =
+                    [("treasury.Vault", "other"), ("treasury.Ledger", "l2")].map(|(ty, id)| {
+                        let read = store.read();
+                        let kept = read.fact_occurrence_markings("main", ty, id, None).unwrap();
+                        (id, kept)
+                    });
+                let done = store.commit(&batch);
+                assert!(done.is_ok(), "day {day}: {:?} {marks:?}", done.err());
             }
         }
         if held {
             let (source, target) = if here {
-                ("other", "l1")
+                ("other", "l2")
             } else {
                 ("elsewhere", "l9")
             };
