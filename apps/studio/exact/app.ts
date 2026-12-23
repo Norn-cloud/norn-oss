@@ -311,6 +311,13 @@ export function organizationDirectory(pin: string): Promise<OrganizationDirector
   return tab.directory(pin)
 }
 
+export async function staffPages() {
+  const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return { open: false }
+  const told: unknown = await response.json()
+  return { open: !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1 }
+}
+
 export function selectOrganization(pin: string, key: string) {
   return tab.select(pin, key)
 }
@@ -427,6 +434,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return accounts(args[0])
   if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return organizationDirectory(args[0])
+  if (!preview && name === "staffPages" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
+    return staffPages()
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")

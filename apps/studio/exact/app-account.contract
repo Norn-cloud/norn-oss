@@ -1,5 +1,5 @@
 use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
+use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, StaffPages, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -166,6 +166,7 @@ component OrganizationSwitcher
     settings: action
     signOut: action
   resource directory = organizationDirectory(pin) when pin != "" as shape OrganizationDirectory else empty()
+  resource pages = staffPages(pin) when pin != "" and sample and signedIn as shape StaffPages else empty()
   action again
     retry()
     if pin != ""
@@ -185,7 +186,7 @@ component OrganizationSwitcher
   task evictRevoked when !standalone and current(directory) and !pending(directory) and !failed(directory) and directory.notice != ""
     after(1, runEvict)
   view
-    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
+    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, staff=(current(pages) and !failed(pages) and pages.open), standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
 
 fn personNote(note: string): string = match note { case "build" => t("Build apps and workflows in Studio"), case "record" => t("Enter records and submit work for review"), case "review" => t("Review requests and confirm payments"), else => note }
 
