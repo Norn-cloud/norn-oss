@@ -112,7 +112,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     title: tried ? told(refused, checked) : "", left,
     shown: records.map(item => ({ id: item.id, title: item.title === item.id ? item.id : item.id + " · " + item.title, detail: factOf(item), values: item.values })),
     more: count > records.length ? say("Showing the first {count} of {total}.", { count: records.length, total: amount(count) }) : "",
-    change: !tried || !past.compared ? "" : past.added || past.freed ? say("Compared with the published rules: {added} newly refused, {freed} no longer refused.", { added: amount(past.added), freed: amount(past.freed) }) : say("The published rules give the same result for every one of them."),
+    change: !tried || !past.compared ? "" : past.added || past.freed ? say("Compared with the published rules: {added} newly refused, {freed} no longer refused.", { added: amount(past.added), freed: amount(past.freed) }) : checked ? say("The published rules give the same result for every one of them.") : "",
     source: !tried ? "" : past.place === "test" ? say("Records in the open test that {name} can read. Other records are not checked or counted.", { name: past.person }) : say("Published records you can read, with the values they have now. Records you cannot read are not checked or counted."),
   })
   const mine = past.rows.find(item => item.key === at.row), chosen = sheet.rows.find(row => row.key === at.row)

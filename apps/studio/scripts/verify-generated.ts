@@ -11,6 +11,7 @@ import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { openWork, type Send } from "../exact/work-session.ts"
+import { installedAction } from "../exact/installed.ts"
 
 const namespace = "generated-lab"
 const environment = "dev"
@@ -114,9 +115,16 @@ async function verify() {
       "Trying the same attempt again did not return its own receipt: " + JSON.stringify(again))
     journey.push("try again: the same attempt returned its original receipt and says it was already recorded")
     const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "2,600.00" })
-    assert(conflict.check.status === "invalid" && conflict.check.message === "This number or name is already in use, or was used before. Enter a new one.", "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
-    assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)
-    journey.push("refusal: " + conflict.check.message)
+    const usedNumber = (check: typeof conflict.check) => check.status === "invalid" && check.problem.rule === "used" && check.problem.cell === "order_ref" && !check.proof
+    assert(usedNumber(conflict.check), "Reopening a recorded receivable with other values was not refused at its number: " + JSON.stringify(conflict))
+    assert(!conflict.check.message, "The refusal shows engine wording: " + conflict.check.message)
+    journey.push("refusal: the number is already used, said at its field")
+    const lane = await openWork(collector, adapters, page, pin), elsewhere = "ORD-2010"
+    const kept = await installedAction(lane.request, "receivables.open_receivable", { receivable: "imported-2010" }, { ...opened, order_ref: elsewhere, amount_minor: 250000 }, crypto.randomUUID())
+    assert(kept.kind === "committed", "A receivable stored under another id was not recorded: " + JSON.stringify(kept))
+    const reused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: elsewhere })
+    assert(usedNumber(reused.check), "The check accepted a number that a record stored under another id already uses: " + JSON.stringify(reused))
+    journey.push("check: a number used by a record stored under another id is refused at its field")
 
     const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
     const detail = record.detail[0]

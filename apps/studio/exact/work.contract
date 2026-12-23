@@ -366,6 +366,7 @@ fn limitTold(l: LimitText): bool = l.kind != "" and (l.ask != "" or limitWay(l) 
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + choiceText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? (r.limit.said == "" ? limitText(r.limit) : limitSaid(r.limit)) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
+fn boxText(r: WorkResult): string = r.problem.rule == "used" ? "" : resultText(r)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("Nothing here yet.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, near="", time="", receipt=""))
@@ -478,7 +479,7 @@ component WorkProblem
     fixes: string
     busy: bool
     again: action
-  derive after = told ? "" : status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : fixes != "" ? t("Change {names}, then check again.", names=fixes) : actionNext(status)
+  derive after = told or (status == "offline" and message != "") ? "" : status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : fixes != "" ? t("Change {names}, then check again.", names=fixes) : actionNext(status)
   view
     if status == "expired"
       WorkSessionEnded(gate=status, kept=false, unsaved=false)
@@ -548,7 +549,7 @@ component WorkNotice
               if about != ""
                 text about font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-notice-about"
               if receipt != ""
-                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" testId="work-notice-details"
+                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" margin-inline=-8 testId="work-notice-details"
                   text (detailed ? t("Hide details") : t("Details")) font="type.meta" color="ink.primary"
                 if detailed
                   ReceiptLine(receipt=receipt, receiptTid="work-receipt", tid="work-notice")
@@ -1725,7 +1726,7 @@ component WorkBoard
   task remember when current(board) key=(holder + "|" + app.id)
     change(markSeen)
   action positionRecord
-    if compact and selected != ""
+    if compact and selected != "" and last != ""
       focus("work-back")
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
       focus("work-item-" + last)
@@ -2610,7 +2611,7 @@ component WorkRecord
       column class=WorkCanvas id="work-top"
         if compact
           row align-items="center" gap=10
-            button id="work-back" class=WorkLink press=back aria-label=(t("Back to") + " " + title) testId="back-to-list" min-height="segment.compact"
+            button id="work-back" class=WorkLink border-radius="radius.pill" press=back aria-label=(t("Back to") + " " + title) testId="back-to-list" min-height="segment.compact"
               image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
               text title overflow-wrap="anywhere"
             view flex=1
@@ -2871,6 +2872,7 @@ component WorkSteps
   derive unedited = openTry != "" and openTry.slice(36, 37) != "~"
   derive reworded = attempt.map(a => WorkFormAnswer(key=a.key, value=(unedited ? a.value.slice(0, 36) + "~" + a.value.slice(36) : a.value)))
   derive tracing = openTry != "" and !busy and !ready and !ended and match applied { case some(r) => false, case none => true }
+  derive told = busy or ready ? [] : (match prepared { case some(r) => [r], case none => [] }).concat(match applied { case some(r) => [r], case none => [] })
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
   derive filled = match prepared { case some(r) => r.filled, case none => [] }
   derive stated = filled.filter(item => item.stated)
@@ -3095,7 +3097,7 @@ component WorkSteps
             prepared = none
             remember([])
             shelfDraft()
-            focus("work-check")
+            focus(result.problem.cell == "" ? "work-check" : `step-${result.problem.cell}-trigger`)
             doubt()
           else
             shelve(page + "/" + recordId, "")
@@ -3180,7 +3182,7 @@ component WorkSteps
                 column flex=1 min-width=0
                   @media (max-width: 1039px)
                     flex="none"
-                  WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem="", edit=editField)
+                  WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem=told.filter(r => r.problem.cell == arg.key).map(r => resultText(r)).join(" "), edit=editField)
                   for start in step.adds.filter(a => a.key == arg.key and answerOf(answers, arg.key, arg.value) == "") key=start.step
                     button class=WorkLink press=startNew(arg.key, start.page, start.step) disabled=busy align-self="flex-start" testId=`step-${arg.key}-add`
                       image glyph("plus") class=IconSmall aria-hidden=true
@@ -3211,12 +3213,12 @@ component WorkSteps
         else if !ready
           match prepared
             case some(r)
-              WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
+              WorkProblem(status=problemStatus(r), message=boxText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
             case none
               if unsent
                 match applied
                   case some(r)
-                    WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
+                    WorkProblem(status=problemStatus(r), message=boxText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
                   case none
                     view height=0
               else if note != "" and (dropped.length == 0 or answerOf(draft, "@rules", "") == "" or answerOf(draft, "@unsure", "") != "")

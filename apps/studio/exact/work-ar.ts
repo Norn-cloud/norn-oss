@@ -101,6 +101,7 @@ export const messages = {
   "Last updated by": "آخر من حدّثه",
   "Revision": "المراجعة",
   "Unknown": "غير معروف",
+  "Name unavailable": "الاسم غير متاح",
   "Optional actions are available.": "تتوفر إجراءات اختيارية.",
   "Waiting for the next person.": "بانتظار الشخص التالي.",
   "Optional actions may be available to another person.": "قد تتوفر إجراءات اختيارية لشخص آخر.",
