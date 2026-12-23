@@ -109,7 +109,9 @@ export async function checkReturn(context:BrowserContext) {
   let roles:"same"|"fewer"|"offline" = "same", hold = 0
   await page.route("**/api/me",async route => {
     if (roles === "offline") return route.abort()
-    const response = await route.fetch(), body = await response.json()
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({response})
+    const body = await response.json()
     if (hold) await new Promise(done => setTimeout(done,hold))
     await route.fulfill({response,json:roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
   })
