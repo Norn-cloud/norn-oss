@@ -428,6 +428,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+const namesWait = 1_000
 export type ReadGroup = { reading: number; confirmed?: Promise<unknown> | undefined }
 
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
@@ -500,7 +501,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
     if (!asked.length) return settleNames()
     if (group) {
-      await Promise.all(asked)
+      await Promise.race([Promise.all(asked), new Promise(resolve => setTimeout(resolve, namesWait))])
       return settleNames()
     }
     if (reading && !settled) return
@@ -536,12 +537,15 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       shared?.set(type,pages)
       reading++
       if (group) group.reading++
-      const data = await pages.finally(() => {
+      let data: Awaited<ReturnType<typeof readRows>>
+      try { data = await pages }
+      finally {
         reading--
-        if (!group || --group.reading) return
-        group.confirmed ??= currentSession(send, adapters, expected)
-        group.confirmed.catch(() => {})
-      })
+        if (group && !--group.reading) {
+          group.confirmed ??= currentSession(send, adapters, expected)
+          group.confirmed.catch(() => {})
+        }
+      }
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {
