@@ -1759,7 +1759,7 @@ export const messages = {
   "The address {id} belongs to a different app in release {count}. Choose another page address.": "العنوان {id} يخص تطبيقًا آخر في الإصدار {count}. اختر عنوان صفحة آخر.",
   "{count} visible record in the current workspace.": "سجل واحد ظاهر في مساحة العمل الحالية ({count}).",
   "{count} visible records in the current workspace.": "السجلات الظاهرة في مساحة العمل الحالية: {count}.",
-  "{app} needs a second person with a role. Nobody can review their own work.": "يحتاج {app} إلى شخص ثانٍ له دور. لا أحد يراجع عمله بنفسه.",
+  "{app} needs a second person with a role. Nobody can review their own work.": "يلزم شخص ثانٍ له دور في {app}. لا يمكن لأحد مراجعة عمله بنفسه.",
   "Nobody has the {role} role in {app} yet.": "لا أحد لديه الدور {role} في {app} بعد.",
   "Nobody has the {role} role in {app} yet, so nobody can do this: {details}.": "لا أحد لديه الدور {role} في {app} بعد، لذلك لا يستطيع أحد تنفيذ: {details}.",
   "Saved tests of {app} that give a different result now: {count}.": "اختبارات {app} المحفوظة التي تعطي نتيجة مختلفة الآن: {count}.",
