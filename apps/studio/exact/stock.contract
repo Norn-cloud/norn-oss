@@ -86,7 +86,7 @@ component StockList
   action hearChange
     known = changed
     refresh base
-  task followNews when changed != known and ready and current(base)
+  task followNews when changed != known and ready and (current(base) or failed(base)) and !pending(base)
     after(1, hearChange)
   task follow when turn != seen
     after(1, catchUp)
