@@ -463,8 +463,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (path === "/api/work/changed") {
           const since=url.searchParams.get("since") ?? "", reader=managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
           if (!/^[A-Za-z0-9_.-]{0,64}$/.test(since)) return denied(400)
+          const standing=() => runtime ? runtime.standing(session) : String(releaseCurrent()), entered=standing()
+          if (!releaseCurrent()) return json({status:"stale"},409)
+          const person=JSON.stringify([origin,workspace.id,workspace.environmentId,reader.user.id])
           const answer=await signals.wait({
-            key:JSON.stringify([origin,workspace.id,reader.user.id,currentRevision,currentRoles,session.pin]),origin,
+            person,session:session.pin,key:JSON.stringify([person,session.pin,currentRevision,currentRoles]),origin,
             scope:new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString(),
             types:async () => {
               const found=await installedModel(workspace,session,currentRevision,origin)
@@ -472,9 +475,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
               return member(found).objects.map(object => object.type).filter(type => !managed || managed.allowed("/v1/objects/"+type))
             },
             bearer:() => signJwt(privateKey,issuer,workspace,reader,userRoles,tokenLifetime),
-          },since,request.signal,releaseCurrent,sameAccount)
-          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark})
-          return answer.status===409 ? json({status:"stale"},409) : denied(answer.status)
+          },since,request.signal,{steady:() => standing()===entered,confirm:async () => await sameAccount() && releaseCurrent()})
+          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark,whole:answer.whole})
+          if (answer.status===409) return json({status:"stale"},409)
+          return new Response(null,{status:answer.status,headers:{"cache-control":"no-store","retry-after":answer.status===429 ? "20" : "15"}})
         }
         const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
