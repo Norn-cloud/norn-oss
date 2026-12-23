@@ -71,6 +71,8 @@ shape MappingSample
   steps: ReviewReading[]
 
 shape StudioPanel
+  held: bool
+  away: bool
   actionOverview: option<ActionOverview>
   path: option<GraphInput>
   sheet: option<RuleSheet>
@@ -117,6 +119,7 @@ shape StudioCommand
 
 shape StudioAsked
   at: string
+  stamp: string
   change: StudioCommand
 
 shape StudioResult
@@ -144,11 +147,13 @@ component TestBar
     leave: action
     manage: action
   resource writing = exactPage() as shape Writing
-  resource panel = studioView(pin, page, "test", "", writing.lang) as shape StudioPanel else empty()
+  resource panel = studioView(pin, page, "test", "", writing.lang, "live") as shape StudioPanel else empty()
   mutation stopped as shape StudioResult then settle
+  derive fresh = current(panel) and !panel.held
   derive failing = failed(panel) or failed(stopped) or (match stopped { case some(r) => !r.ok, case none => false })
   action stop
-    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review, locale=writing.lang))
+    if fresh
+      send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review, locale=writing.lang))
   action settle
     match stopped
       case some(r)
@@ -163,7 +168,7 @@ component TestBar
         text (t("Testing as") + " " + person + " · " + t("Separate data")) font="type.row" color="ink.primary" flex=1 min-width=160 overflow-wrap="anywhere"
         button class=StudioPress press=manage testId="test-manage"
           text t("Manage test")
-        button class=StudioPress press=stop disabled=(!current(panel) or panel.stamp == "" or pending(stopped)) testId="test-stop"
+        button class=StudioPress press=stop disabled=(!fresh or panel.stamp == "" or pending(stopped)) testId="test-stop"
           text t("Stop testing")
       if failing
         text t("Couldn’t stop the test. Open Manage test and try again.") role="alert" font="type.row" color="ink.amber" padding-inline="space.lg" padding-bottom="space.lg" overflow-wrap="anywhere"
@@ -224,6 +229,7 @@ component Designer
   state heldApp = ""
   state heldSection = ""
   state heldItem = ""
+  state heldStamp = ""
   state settled = ""
   state sending = false
   resource pageLocale = exactPage() as shape DesignerLanguage
@@ -285,16 +291,28 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item, locale) as shape StudioPanel else empty()
+  state restingPanel = false
+  resource panel = studioView(pin, app, tool, item, locale, "show") when !restingPanel as shape StudioPanel else empty()
+  action renewPanel
+    refresh panel
+  task catchUpPanel when current(panel) and panel.held and !panel.away and !pending(panel) and !failed(panel)
+    after(1, renewPanel)
+  action restPanel
+    restingPanel = true
+  task letGoPanel when current(panel) and !pending(panel) and (panel.away or (failed(panel) and panel.held))
+    after(1, restPanel)
+  action wakePanel
+    restingPanel = false
+  task returnPanel when restingPanel
+    after(1, wakePanel)
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
-  state asked = StudioAsked(at="", change=StudioCommand(locale="", command="", values=[], digest=""))
+  state asked = StudioAsked(at="", stamp="", change=StudioCommand(locale="", command="", values=[], digest=""))
   derive command = asked.change.command
   derive here = `${panel.app}/${panel.section}/${panel.item}`
   derive missed = failed(answer) and !busy and asked.at == here
   derive lost = missed and command == "publish"
-  state askedStamp = ""
   state probes = 0
   mutation verdict as shape StudioResult then applyVerdict
   task settleHold when sending and failed(answer) and !busy
@@ -305,7 +323,8 @@ component Designer
     after(pending(verdict) ? 20000 : probes == 0 ? 500 : 2000, checkPublished)
   action checkPublished
     probes = probes + 1
-    send verdict = studioEdit(pin, panel.app, panel.section, panel.item, askedStamp, StudioCommand(locale=locale, command="published", values=[], digest=asked.change.digest))
+    if fresh
+      send verdict = studioEdit(pin, panel.app, panel.section, panel.item, asked.stamp, StudioCommand(locale=locale, command="published", values=[], digest=asked.change.digest))
   action applyVerdict
     match verdict
       case some(result)
@@ -313,7 +332,7 @@ component Designer
           error = result.outcome != "published"
           outcome = result.outcome
           notice = publishNotice(result)
-          asked = StudioAsked(at="", change=StudioCommand(locale=locale, command="", values=[], digest=""))
+          asked = StudioAsked(at="", stamp="", change=StudioCommand(locale=locale, command="", values=[], digest=""))
           if result.outcome == "published"
             edited = []
             settled = `${panel.app}/releases/${result.item}`
@@ -346,12 +365,14 @@ component Designer
   action tryAgain
     late = false
     tries = tries + 1
-    if busy or missed
+    if fresh and (busy or missed)
       hold()
       sending = true
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, asked.change)
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, asked.stamp, asked.change)
     else
       refresh panel
+  derive fresh = current(panel) and !panel.held
+  derive locked = busy or (current(panel) and !fresh)
   state diagram = false
   derive lifecycle = panel.section == "declarations" and panel.graphs.length > 0
   derive charted = match panel.path { case some(_) => true, case none => false }
@@ -367,7 +388,7 @@ component Designer
   state pastProblem = ""
   mutation searched as shape StudioResult then acceptPast
   action lookBack(inputs: string[])
-    if current(panel)
+    if fresh
       pastProblem = ""
       send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest="", locale=locale))
   action acceptPast
@@ -386,10 +407,11 @@ component Designer
     proofProblem = ""
     proofStamp = ""
   action proveRule(inputs: string[])
-    proofStamp = panel.stamp + inputs.join("\u0001")
-    proof = noProof()
-    proofProblem = ""
-    send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest="", locale=locale))
+    if fresh
+      proofStamp = panel.stamp + inputs.join("\u0001")
+      proof = noProof()
+      proofProblem = ""
+      send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest="", locale=locale))
   action acceptProof
     match trialled
       case some(result)
@@ -399,13 +421,13 @@ component Designer
       case none
         proofProblem = t("Couldn’t run this test. Try again.")
   action sendSheet(id: string, inputs: string[])
-    if !busy and current(panel)
+    if fresh and !busy
       hold()
       sending = true
       checks = []
       notice = ""
       let request = StudioCommand(locale=locale, command=id, values=inputs, digest="")
-      asked = StudioAsked(at=here, change=request)
+      asked = StudioAsked(at=here, stamp=panel.stamp, change=request)
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
   derive relating = modelling and !listing
   derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing or piping or relating
@@ -518,7 +540,7 @@ component Designer
   derive said = !ruling or (ruleText.trim() != "" and (inputText(values, "refusal") != "+" or inputText(values, "message").trim() != ""))
   state settingsOpen = false
   state landing = false
-  task landFocus when landing and current(panel) and panel.item == item key=panel.item
+  task landFocus when landing and fresh and panel.item == item key=panel.item
     after(60, land)
   action land
     landing = false
@@ -620,12 +642,13 @@ component Designer
   state sentRevision = -1
   state expressionFailure = ""
   mutation admission as shape StudioResult then acceptAdmission
-  derive canValidate = current(panel) and panel.section == "declarations" and panel.controls.filter(c => c.id == "validate").length > 0 and modified and current(sentence) and displayed.filter(v => v.hint.startsWith("!")).length == 0 and said
+  derive canValidate = fresh and panel.section == "declarations" and panel.controls.filter(c => c.id == "validate").length > 0 and modified and current(sentence) and displayed.filter(v => v.hint.startsWith("!")).length == 0 and said
   task checkExpression when canValidate and !pending(admission) and !busy and expressionRevision != sentRevision key=expressionRevision
     after(600, checkDraftValue)
   action checkDraftValue
-    sentRevision = expressionRevision
-    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command="validate", values=values.map(v => v.value), digest=""))
+    if fresh
+      sentRevision = expressionRevision
+      send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command="validate", values=values.map(v => v.value), digest=""))
   action acceptAdmission
     match admission
       case some(result)
@@ -638,6 +661,7 @@ component Designer
       heldApp = atApp
       heldSection = atSection
       heldItem = atItem
+      heldStamp = panel.stamp
   state kept = false
   action keepDraft
     reset()
@@ -654,23 +678,24 @@ component Designer
       case none
         run(id)
   action changeValue(index: number, value: string)
-    hold()
-    if values.filter(v => v.index == index and v.key.startsWith("try.")).length == 0
-      expressionRevision = expressionRevision + 1
-      expressionFailure = ""
-    let oldNamespace = inputText(values, "namespace")
-    let follow = editingModel and panel.item == "+" and index == 0 and (oldNamespace == "" or oldNamespace == domainKey(inputText(values, "name")))
-    let changed = values.filter(v => v.index == index and v.value != value).map(v => v.key)
-    let updates = values.map(v => StudioInput(v, value=(v.index == index ? value : follow and v.key == "namespace" ? domainKey(value) : editingModel and ((changed.includes("of") and (v.key == "order" or v.key == "rowId")) or (changed.includes("currencyLinks") and v.key == "currencyProperty")) ? "" : v.value)))
-    edited = updates.filter(field => field.value != priorValue(panel.fields.at(field.index))).length > 0 ? updates : []
-    samples = []
-    checks = []
-    outcome = ""
-    stopped = ""
-    error = false
-    notice = ""
-    output = []
-    leaving = false
+    if fresh
+      hold()
+      if values.filter(v => v.index == index and v.key.startsWith("try.")).length == 0
+        expressionRevision = expressionRevision + 1
+        expressionFailure = ""
+      let oldNamespace = inputText(values, "namespace")
+      let follow = editingModel and panel.item == "+" and index == 0 and (oldNamespace == "" or oldNamespace == domainKey(inputText(values, "name")))
+      let changed = values.filter(v => v.index == index and v.value != value).map(v => v.key)
+      let updates = values.map(v => StudioInput(v, value=(v.index == index ? value : follow and v.key == "namespace" ? domainKey(value) : editingModel and ((changed.includes("of") and (v.key == "order" or v.key == "rowId")) or (changed.includes("currencyLinks") and v.key == "currencyProperty")) ? "" : v.value)))
+      edited = updates.filter(field => field.value != priorValue(panel.fields.at(field.index))).length > 0 ? updates : []
+      samples = []
+      checks = []
+      outcome = ""
+      stopped = ""
+      error = false
+      notice = ""
+      output = []
+      leaving = false
   action reset
     expressionRevision = expressionRevision + 1
     expressionFailure = ""
@@ -752,7 +777,8 @@ component Designer
         reset()
         refresh panel
   action run(id: string)
-    if !busy and current(panel)
+    if fresh and !busy
+      let stamp = holding ? heldStamp : panel.stamp
       hold()
       sending = true
       showPipeline = panel.section != "data" or (id != "check" and id != "run")
@@ -764,16 +790,15 @@ component Designer
       output = []
       leaving = false
       let request = StudioCommand(locale=locale, command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review))
-      asked = StudioAsked(at=here, change=request)
-      askedStamp = panel.stamp
+      asked = StudioAsked(at=here, stamp=stamp, change=request)
       probes = 0
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, stamp, request)
   action sendAccess(id: string, value: string)
-    if !busy and current(panel)
+    if fresh and !busy
       hold()
       sending = true
       notice = ""
-      asked = StudioAsked(at=here, change=StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
+      asked = StudioAsked(at=here, stamp=panel.stamp, change=StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
   action changeAccess(value: string)
     sendAccess("change", value)
@@ -956,7 +981,7 @@ component Designer
                     row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       match panel.sheet
                         case some(sheet)
-                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=RuleProof(proof, past=(past.app == panel.app ? past : noPast()), looking=pending(searched)), proving=pending(trialled), proofProblem=proofProblem, pastProblem=pastProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof, look=lookBack)
+                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=locked, problem=(error ? notice : ""), proof=RuleProof(proof, past=(past.app == panel.app ? past : noPast()), looking=pending(searched)), proving=pending(trialled), proofProblem=proofProblem, pastProblem=pastProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof, look=lookBack)
                         case none
                           view display="none"
                       if canvas
@@ -1000,7 +1025,7 @@ component Designer
                                     if !compact
                                       text t("Workflow") font="type.strong" flex=1 min-width=0
                                     OptionControl(options=Options(items=[Choice(id="edit", label=t("Edit"), owner="", short="", tone="", icon=""), Choice(id="runs", label=t("Runs"), owner="", short="", tone="", icon="")], pills=true), selected=flowMode, label=t("Workflow view"), pick=pickMode, tabs=true, tid="flow-mode")
-                                    button class=StudioPress press=testNow disabled=busy testId="flow-test"
+                                    button class=StudioPress press=testNow disabled=locked testId="flow-test"
                                       image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                                       text t("Test run")
                                   Graph(input=flowWords(graph), selected=(running ? runStep : panel.item), marks=(running ? traceMarks(trace) : []), editable=(!running and !busy), stacked=compact, room=max(200, editorWidth - inspectorWidth - 2), tall=max(200, graphHeight - 52), pick=pickGraph)
@@ -1064,7 +1089,7 @@ component Designer
                         column flex=1 min-width=0 min-height=0 overflow="auto"
                           match panel.actionOverview
                             case some(info)
-                              RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=busy, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
+                              RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=locked, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
                             case none
                               ModelDeclarations(items=panel.starters, selected=panel.item, busy=busy, pick=pickItem)
                         StudioDivider()
@@ -1090,7 +1115,7 @@ component Designer
                         else if ontology and !wideModel and panel.starters.length > 0 and (!compact or modelPane == "members")
                           match panel.actionOverview
                             case some(info)
-                              RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=busy, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
+                              RuleBoard(overview=info, groups=panel.starters.filter(m => m.tag == "section").map(m => m.id.split("/").slice(3, 4).join("")), selected=panel.item, fields=displayed, rules=ruled.rules, problem=wordValue.error, typeWord=typeWord, failure=expressionFailure, editing=ruling, outcome=outcome, stopped=stopped, busy=locked, canSave=(said and current(sentence) and expressionFailure == ""), modified=modified, pick=pickPart, cancel=cancelRule, visit=openCheck, run=run, changeValue=changeValue, locale=locale)
                             case none
                               ModelDeclarations(items=panel.starters, selected=panel.item, busy=busy, pick=pickItem)
                         if relating ? formOpen or panel.starters.length == 0 : !ontology or !compact or modelPane == "inspector" or panel.starters.length == 0
@@ -1099,7 +1124,7 @@ component Designer
                           match panel.actionOverview
                             case some(info)
                               if trying
-                                TryPanel(overview=info, fields=values.filter(v => v.key.startsWith("try.")), used=sampled, outcome=outcome, stopped=stopped, detail=output.join(" "), problem=(error and command == "try" ? notice : ""), primary=!ruling, enabled=(said and (!ruling or !ruleBroken)), busy=busy, running=(busy and command == "try"), run=run, changeValue=changeValue, locale=locale)
+                                TryPanel(overview=info, fields=values.filter(v => v.key.startsWith("try.")), used=sampled, outcome=outcome, stopped=stopped, detail=output.join(" "), problem=(error and command == "try" ? notice : ""), primary=!ruling, enabled=(said and (!ruling or !ruleBroken)), busy=locked, running=(busy and command == "try"), run=run, changeValue=changeValue, locale=locale)
                                 if !ruling
                                   button class=StudioLink press=toggleSettings aria-expanded=settingsOpen testId="action-settings" align-self="flex-start"
                                     image glyph("dropdown") class=IconControl rotate=(settingsOpen ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
@@ -1114,7 +1139,7 @@ component Designer
                                   image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
                                   text originName font="type.row" color="ink.muted"
                           if running
-                            RunPanel(fields=values.filter(v => v.key.startsWith("try.")), trace=trace, cases=flowCases, selected=runStep, running=(busy and command == "trace"), busy=busy, canKeep=(!modified and panel.controls.filter(c => c.id == "keep").length > 0), changeValue=changeValue, run=run, openCase=openCase, pickStep=pickGraph)
+                            RunPanel(fields=values.filter(v => v.key.startsWith("try.")), trace=trace, cases=flowCases, selected=runStep, running=(busy and command == "trace"), busy=locked, canKeep=(!modified and panel.controls.filter(c => c.id == "keep").length > 0), changeValue=changeValue, run=run, openCase=openCase, pickStep=pickGraph)
                           column gap=5 display=(trying or running ? "none" : "flex")
                             if panel.section == "page" and canvas
                               row role="heading" aria-level=(fullHeight ? 1 : 2) align-self="flex-start" min-width=0
@@ -1139,12 +1164,12 @@ component Designer
                             if failed(sentence)
                               text t("Couldn’t load the sentence. Reload this editor.") role="alert" font="type.row" color="ink.rose"
                             else if panel.section == "rules"
-                              RulePhrase(intent=sentence, problem=(onField ? notice : ""), changeValue=changeValue, busy=busy, locale=locale)
+                              RulePhrase(intent=sentence, problem=(onField ? notice : ""), changeValue=changeValue, busy=locked, locale=locale)
                             else if sentence.label != ""
-                              IntentLine(intent=sentence, small=(compact or splitCanvas or editorWidth < 1040), locale=locale, setLanguage=language, changeValue=changeValue, busy=busy)
+                              IntentLine(intent=sentence, small=(compact or splitCanvas or editorWidth < 1040), locale=locale, setLanguage=language, changeValue=changeValue, busy=locked)
                           if hasIntent and panel.controls.filter(c => c.id == "check").length > 0
                             row gap=12 flex-wrap="wrap" align-items="center"
-                              button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
+                              button class=StudioPress press=run("check") disabled=(locked or !current(sentence)) testId="studio-action-check"
                                 text (panel.section == "workflow" ? t("Test this path") : separate ? t("Test separation") : t("Test examples")) color="ink.primary"
                               text (panel.section == "workflow" ? t("Follow this branch with the people assigned in the draft.") : amountRule ? t("Test amounts on either side of the limit in isolation. Use Test as to check assignments.") : separate ? t("Compare two people with all roles. Use Test this path in Workflow to check assignments.") : t("Test the rule with all roles. Use Workflow to check a real assignment.")) font="type.meta" color="ink.muted" flex=1 min-width=164
                           if checks.length > 0 and panel.section == "scenarios" and panel.item.startsWith("case/")
@@ -1182,7 +1207,7 @@ component Designer
                           for told in panel.stories.filter(s => s.locale == locale) key=told.locale
                             ReleaseReview(story=told, open=goTo, busy=(busy or lost), compact=compact)
                           if flowing and !running
-                            StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
+                            StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=locked)
                           if flowing and !running and panel.notes.length > 0
                             text panel.notes.join("\n") font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
                           else if panel.notes.length > 0 and !running
@@ -1190,7 +1215,7 @@ component Designer
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
-                              ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
+                              ImportApp(field=pickedField, changeValue=changeValue, busy=locked, locale=locale)
                             case none
                               view display="none"
                           for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (v.key != "discard" and v.key != "anyway")) and placeAsked(v, panel.terms, inputText(values, "place"), inputText(values, "app"))) key=field.key
@@ -1202,17 +1227,17 @@ component Designer
                                   image glyph("dropdown") class=IconControl rotate=(packsOpen ? "180deg" : "0deg") aria-hidden=true
                                   text t("Packs") font="type.strong"
                               if (packsOpen or !["pack", "revision", "requires"].includes(field.key)) and (field.key != "newProperty" or inputText(values, "property") == "__new__") and (field.key != "newMarking" or inputText(values, "marking") == "__new__")
-                                ModelField(field=field, fields=values, terms=panel.terms, busy=busy, changeValue=changeValue, locale=locale)
+                                ModelField(field=field, fields=values, terms=panel.terms, busy=locked, changeValue=changeValue, locale=locale)
                             else if field.multiline and field.options.length > 0
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
-                                RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
+                                RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=locked, locale=locale)
                             else
                               if field.key == moreFirst
                                 button id="studio-more" class=StudioLink press=toggleMore aria-expanded=moreOpen testId="studio-more" align-self="flex-start" padding="5px 0"
                                   image glyph("dropdown") class=IconControl rotate=(moreOpen ? "180deg" : "0deg") aria-hidden=true
                                   text t("More options") font="type.strong"
                               if moreOpen or !moreKeys.includes(field.key)
-                                StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
+                                StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=locked, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           if nearby
                             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
                               text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
@@ -1222,10 +1247,10 @@ component Designer
                           if lost
                             text t("Connection lost. Checking whether it was published…") font="type.row" color="ink.amber" role="status" overflow-wrap="anywhere" testId="release-settling"
                           if doubted
-                            ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=(busy or lost), keep=keepDraft, publish=run("publish"))
+                            ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=(locked or lost), keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
                             for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
-                              button class=StudioPress press=press(ctl.id) disabled=(busy or releasing or lost or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
+                              button class=StudioPress press=press(ctl.id) disabled=(locked or releasing or lost or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
                                 color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") id=("studio-do-" + ctl.id) testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"
                             if modified and !leaving and !strayed and !discarding and !doubted and (!trying or settingsOpen) and !ruling
@@ -1242,10 +1267,10 @@ component Designer
                                   row gap=9 align-items="center" flex-wrap="wrap"
                                     button class=StudioPress press=reset disabled=busy
                                       text t("Keep changes")
-                                    button class=StudioPress press=run("discard") disabled=(busy or lost) testId="studio-action-discard" color="ink.rose"
+                                    button class=StudioPress press=run("discard") disabled=(locked or lost) testId="studio-action-discard" color="ink.rose"
                                       text t("Discard all changes")
                               else
-                                button class=StudioLink press=changeValue(field.index, "confirm") align-self="flex-start" disabled=(busy or lost) testId="studio-request-discard" padding="5px 0"
+                                button class=StudioLink press=changeValue(field.index, "confirm") align-self="flex-start" disabled=(locked or lost) testId="studio-request-discard" padding="5px 0"
                                   text t("Discard draft…") color="ink.muted" font="type.meta"
                           if panel.releaseGroups.length > 0
                             ReleaseDetails(groups=panel.releaseGroups, compact=compact)

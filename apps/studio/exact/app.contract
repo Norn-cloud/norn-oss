@@ -48,6 +48,8 @@ shape Attention
   visibilityState: string
 
 shape StudioAccess
+  held: bool
+  away: bool
   requested: string
   index: OntologyIndex
   datasets: Dataset[]
@@ -114,6 +116,7 @@ component App
   state rechecking = false
   state watching = false
   state judged = ""
+  state judgedAccess = ""
   state overheard = false
   state followed = ""
   state slept = false
@@ -183,6 +186,11 @@ component App
     judged = ""
   task followAgreement when presenceKnown and agreed and judged != ""
     after(1, forgetLoss)
+  action renewAccount
+    judgedAccess = presence.access
+    refresh identity
+  task followAccess when presenceKnown and agreed and presence.access != "" and presence.access != identity.access and presence.access != judgedAccess
+    after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
     every(15000, askAccount)
@@ -194,10 +202,43 @@ component App
     slept = false
     if standing == "out"
       refresh identity
-    else if guarded
+    else if guarded and !away
       askAccount()
   task wake when awake and slept
     after(1, wakeAccount)
+  state away = false
+  state asked = false
+  state slow = false
+  state stuck = false
+  derive returned = away and awake and !slept
+  derive vouched = asked and presenceKnown and agreed and (presence.access == "" or presence.access == identity.access)
+  derive harmless = !pending(identity) and !noticePending and !rechecking and (failed(identity) or (current(identity) and identity.signedOut))
+  action goAway
+    away = true
+    asked = false
+    slow = false
+    stuck = false
+  task leave when !awake and guarded and !away
+    after(20000, goAway)
+  action askReturn
+    asked = true
+    askAccount()
+  task greet when returned and guarded and !asked
+    after(1, askReturn)
+  task greetAgain when returned and guarded and asked and failed(presence)
+    after(1000, askAccount)
+  action comeBack
+    away = false
+  task welcome when returned and (vouched or harmless)
+    after(1, comeBack)
+  action tellSlow
+    slow = true
+  task slowReturn when returned and !slow
+    after(600, tellSlow)
+  action tellStuck
+    stuck = true
+  task stuckReturn when returned and !stuck
+    after(15000, tellStuck)
   action markMounted
     mounted = true
   task firstPaint when identityShown and !mounted
@@ -393,7 +434,20 @@ component App
   derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
-  resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
+  state restingAccess = false
+  resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady and !restingAccess as shape StudioAccess else empty()
+  action renewAccess
+    refresh access
+  task catchUpAccess when current(access) and access.held and !access.away and !pending(access) and !failed(access)
+    after(1, renewAccess)
+  action restAccess
+    restingAccess = true
+  task letGoAccess when current(access) and !pending(access) and (access.away or (failed(access) and access.held))
+    after(1, restAccess)
+  action wakeAccess
+    restingAccess = false
+  task returnAccess when restingAccess
+    after(1, wakeAccess)
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -479,7 +533,20 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, locale.lang) when showingViews as shape InstalledPage[] else empty()
+  state restingReadings = false
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, locale.lang, "show") when showingViews and !restingReadings as shape InstalledPage[] else empty()
+  action renewReadings
+    refresh readings
+  task catchUpReadings when current(readings) and (match first(readings) { case some(item) => item.held, case none => false }) and !(match first(readings) { case some(item) => item.away, case none => false }) and !pending(readings) and !failed(readings)
+    after(1, renewReadings)
+  action restReadings
+    restingReadings = true
+  task letGoReadings when current(readings) and !pending(readings) and ((match first(readings) { case some(item) => item.away, case none => false }) or (failed(readings) and (match first(readings) { case some(item) => item.held, case none => false })))
+    after(1, restReadings)
+  action wakeReadings
+    restingReadings = false
+  task returnReadings when restingReadings
+    after(1, wakeReadings)
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -588,7 +655,20 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin, locale.lang) when showingSaved as shape SavedPage[] else empty()
+  state restingPages = false
+  resource pages = saved(chosenDashboard, identity.workspacePin, locale.lang, "show") when showingSaved and !restingPages as shape SavedPage[] else empty()
+  action renewPages
+    refresh pages
+  task catchUpPages when current(pages) and (match first(pages) { case some(item) => item.held, case none => false }) and !(match first(pages) { case some(item) => item.away, case none => false }) and !pending(pages) and !failed(pages)
+    after(1, renewPages)
+  action restPages
+    restingPages = true
+  task letGoPages when current(pages) and !pending(pages) and ((match first(pages) { case some(item) => item.away, case none => false }) or (failed(pages) and (match first(pages) { case some(item) => item.held, case none => false })))
+    after(1, restPages)
+  action wakePages
+    restingPages = false
+  task returnPages when restingPages
+    after(1, wakePages)
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
@@ -728,7 +808,13 @@ component App
     send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
-      display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      display="flex" flex-direction="column" position="relative" visibility=(away ? "hidden" : "visible") color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      if returned and slow
+        row position="absolute" inset=0 align-items="center" justify-content="center" gap="space.lg" visibility="visible" testId="account-checking"
+          text t("Checking your account…") role="status" font="type.row" color="ink.primary"
+          if stuck
+            button class=PillAction press=restartSession testId="account-checking-reload"
+              text t("Reload")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)
