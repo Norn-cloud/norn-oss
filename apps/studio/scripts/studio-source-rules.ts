@@ -7,7 +7,7 @@ import type { SourceModule } from "./source-modules.ts"
 import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
-import { observeRules, type RuleProbe } from "./studio-trace.ts"
+import { casesOf, observeRules, onceEach, type RuleProbe } from "./studio-trace.ts"
 import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
@@ -23,16 +23,16 @@ const asked = (object: SourceObject) => object.fields.filter(field => !field.for
 const inForce = (rows: readonly RuleRow[]) => rows.filter(row => !row.off)
 const tested = (row: RuleRow) => ({ ...rowTest(row), label: row.label })
 
-function probeOf(object: SourceObject, rows: readonly RuleRow[]) {
+export function probeOf(object: SourceObject, rows: readonly RuleRow[], side = "") {
   const active = inForce(rows), groups = new Map<string, { id: string; rows: RuleRow[]; actions: string[] }>()
   for (const action of object.actions) {
     const own = active.filter(row => rowApplies(row, action.id)), same = own.map(row => row.key).join("\u0001")
     if (!own.length) continue
-    const group = groups.get(same) ?? { id: "check_" + groups.size, rows: own, actions: [] }
+    const group = groups.get(same) ?? { id: side + "check_" + groups.size, rows: own, actions: [] }
     group.actions.push(action.id)
     groups.set(same, group)
   }
-  const list = [...groups.values()], code = (row: RuleRow) => "r" + active.indexOf(row)
+  const list = [...groups.values()], code = (row: RuleRow) => side + "r" + active.indexOf(row)
   const probe: RuleProbe = { fields: asked(object), actions: list.map(group => ({ id: group.id, rules: group.rows.map(row => ({ code: code(row), condition: conditionSource(rowTest(row), object.fields, key => "ctx.input." + key) })) })) }
   return { probe, groups: list, keyOf: (answer: string) => active.find(row => "probe." + code(row) === answer)?.key ?? "" }
 }
@@ -47,7 +47,7 @@ function savedText(field: Measure, value: unknown): string | undefined {
 }
 
 export async function tryPast(object: SourceObject, live: SourceObject, source: SourcePast, stamp: string, app: string, fill: (action: string, values: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
-  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows), bench = ruleBench(object.fields)
+  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows, "live_"), bench = ruleBench(object.fields)
   let missing = 0, broken = source.broken
   const known = source.rows.flatMap(row => {
     const values: Record<string, string> = {}
@@ -63,20 +63,20 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
     return [{ row, values }]
   }).sort((left, right) => String(right.row.values.updated_at).localeCompare(String(left.row.values.updated_at)))
   const records = known.slice(0, Math.floor(workload / Math.max(1, now.groups.length + then.groups.length)))
-  const ask = async ({ probe, groups, keyOf }: ReturnType<typeof probeOf>) => {
-    const codes = await observeRules(probe, records.flatMap(({ values }) => groups.map(group => ({ action: group.id, values }))))
-    return records.map((_, index) => groups.map((group, at) => {
-      const code = codes[index * groups.length + at]
-      return { group, code, key: code ? keyOf(code) : "" }
-    }))
-  }
   const same = JSON.stringify(inForce(rows).map(tested)) === JSON.stringify(inForce(live.rows).map(tested))
-  const [answers, before] = await Promise.all([ask(now), same ? undefined : ask(then)])
+  const sides = same ? [now] : [now, then], groups = sides.flatMap(side => side.groups.map(group => ({ group, keyOf: side.keyOf })))
+  const { read, same: caseOf } = casesOf([...inForce(rows), ...inForce(live.rows)].flatMap(row => row.parts), object.fields)
+  const probe: RuleProbe = { fields: now.probe.fields.filter(field => read.includes(field.key)), actions: sides.flatMap(side => side.probe.actions) }
+  const codes = await onceEach(records.flatMap(({ values }) => groups.map(({ group }) => ({ action: group.id, values }))), ({ action, values }) => action + caseOf(values), trials => observeRules(probe, trials))
+  const said = records.map((_, index) => groups.map(({ group, keyOf }, at) => {
+    const code = codes[index * groups.length + at]
+    return { group, code, key: code ? keyOf(code) : "" }
+  }))
   const counts = new Map(inForce(rows).map(row => [row.key, { key: row.key, refused: 0, checked: 0, waiting: 0, elsewhere: 0 }]))
   const shown: PastRecord[] = []
   let refused = 0, checked = 0, added = 0, freed = 0
   for (const [index, { row, values }] of records.entries()) {
-    const own = answers[index]!, old = before?.[index] ?? own
+    const own = said[index]!.slice(0, now.groups.length), old = same ? own : said[index]!.slice(now.groups.length)
     if ([...own, ...old].some(answer => answer.code === undefined)) continue
     checked++
     const hits = own.filter(answer => answer.key), gone = old.filter(answer => answer.key)

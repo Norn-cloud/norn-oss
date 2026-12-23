@@ -6,7 +6,7 @@ import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { modelFieldType, modelSource, checkModel } from "./model-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
-import type { Measure } from "../exact/formula.ts"
+import { compareExact, exactValue, formulaKeys, numeric, parseFormula, type Measure } from "../exact/formula.ts"
 
 export type PastTrial = { action: string; actor: string; creator: string; updater: string; values: Record<string, string> }
 export type Observed = { outcome: "allowed" | "refused" | "waiting"; code: string }
@@ -53,6 +53,45 @@ export function observeCases(design: AppDesign, cases: ScenarioAction[][], peopl
 
 const placing = "studio_place"
 const places = 4
+const shard = 150
+
+export type CaseTest = { field: string; operator: string; value: string; other?: boolean | undefined }
+
+export function casesOf(tests: readonly CaseTest[], fields: readonly Measure[]) {
+  const known = new Map(fields.map(field => [field.key, field]))
+  const base = (key: string): string[] => formulaKeys(parseFormula(known.get(key)?.formula || key)).flatMap(part => part === key ? [part] : base(part))
+  const whole = new Set<string>(), bounds = new Map<string, Set<string>>(), spaces = new Set<string>(), pairs: [string, string][] = []
+  const plain = (key: string) => known.has(key) && !known.get(key)!.formula
+  for (const { field, operator, value, other } of tests) {
+    const measure = known.get(field)
+    if (other && plain(field) && plain(value)) pairs.push([field, value])
+    else if (other || !measure || measure.formula || measure.kind === "bool") for (const key of [field, ...(other ? [value] : [])].flatMap(base)) whole.add(key)
+    else if (operator === "present" || operator === "empty") spaces.add(field)
+    else bounds.set(field, (bounds.get(field) ?? new Set()).add(value))
+  }
+  const read = [...new Set([...whole, ...bounds.keys(), ...spaces, ...pairs.flat()])]
+  const against = (key: string, value: string, bound: string) => {
+    const left = exactValue(value), right = exactValue(bound)
+    return !numeric(known.get(key)!.kind) ? value === bound ? 0 : value < bound ? -1 : 1 : left && right ? compareExact(left, right) : value
+  }
+  const same = (values: Record<string, string>) => JSON.stringify([pairs.map(([left, right]) => against(left, values[left]!, values[right]!)), read.map(key => {
+    const value = values[key]!
+    return whole.has(key) ? [value] : [[...bounds.get(key) ?? []].map(bound => against(key, value, bound)), known.get(key)!.kind === "text" && Buffer.byteLength(value) > 256,
+      spaces.has(key) ? /[^\p{White_Space}\uFEFF]/u.test(value) || [value] : ""]
+  })])
+  return { read, same }
+}
+
+export async function onceEach<Trial>(trials: readonly Trial[], keyOf: (trial: Trial) => string, ask: (trials: Trial[]) => Promise<(string | undefined)[]>) {
+  const places = new Map<string, number>(), distinct: Trial[] = []
+  const at = trials.map(trial => {
+    const key = keyOf(trial), place = places.get(key) ?? distinct.length
+    if (place === distinct.length) { places.set(key, place); distinct.push(trial) }
+    return place
+  })
+  const answers = await ask(distinct)
+  return at.map(place => answers[place])
+}
 
 function placeSource(app: AppDesign) {
   const namespace = modelNamespace(app), prefix = namespace + "__", { fields } = app.model
@@ -99,7 +138,7 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
 }
 
 type Shard = { steps: object[]; owners: [number, boolean][] }
-const shardsFor = (count: number) => Array.from({ length: Math.min(places, count) }, (): Shard => ({ steps: [], owners: [] }))
+const shardsFor = (count: number) => Array.from({ length: Math.min(places, Math.ceil(count / shard)) }, (): Shard => ({ steps: [], owners: [] }))
 
 async function askEngine(source: string, shards: readonly Shard[], count: number): Promise<(string | undefined)[]> {
   const codes: (string | undefined)[] = Array.from({ length: count }, () => undefined)
@@ -111,7 +150,7 @@ async function askEngine(source: string, shards: readonly Shard[], count: number
       writeFileSync(file, JSON.stringify({ name: "past-" + index, org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps }), { mode: 0o600, flag: "wx" })
       return file
     })
-    const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--jobs", String(places), ...files], { cwd: staging, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+    const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--jobs", String(shards.length), ...files], { cwd: staging, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
     const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
     const clean = (text: string) => text.replaceAll(staging, "draft").trim().slice(0, 600)
     let report: { scenarios?: { name?: string; steps?: { passed?: boolean; error?: string }[]; startupError?: string }[] }

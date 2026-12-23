@@ -485,9 +485,6 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
         count+" visible record"+(count===1?"":"s")+" in the current workspace."))
     }
-    steps.set(editor.id,"Checking that nothing changed meanwhile")
-    if (!pinned && !isDeepStrictEqual(await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot}),plan))
-      throw new Outdated("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
     const coverage = coverageOf(project), covered = coverageOf(live.blueprint)

@@ -6,7 +6,7 @@ import { compared, fieldMeasures } from "../exact/formula.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { Person } from "./studio-project.ts"
 import { controls } from "./studio-scenario.ts"
-import { observePast, type PastTrial } from "./studio-trace.ts"
+import { casesOf, observePast, onceEach, type PastTrial } from "./studio-trace.ts"
 
 export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel }
 export type ReadPast = (source: string) => Promise<PastSource>
@@ -84,7 +84,9 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     return { action, values, creator, actor: action === "create" ? creator : done ? masked(done.actor) : nobody, updater: done ? masked(done.updater) : masked(String(row.values.updated_by)) }
   }))
   const unchanged = JSON.stringify(rows) === JSON.stringify(before)
-  const [codes, live] = await Promise.all([observePast(app, trials), earlier && !unchanged ? observePast(earlier, trials) : undefined])
+  const { same } = casesOf(tests, fieldMeasures(app.model.fields)), who = ({ actor, creator, updater }: PastTrial) => personal ? [actor === creator, actor === updater, actor === nobody] : [actor === nobody]
+  const ask = (design: AppDesign) => onceEach(trials, trial => JSON.stringify([trial.action, who(trial), same(trial.values)]), distinct => observePast(design, distinct))
+  const [codes, live] = await Promise.all([ask(app), earlier && !unchanged ? ask(earlier) : undefined])
   const prefix = modelNamespace(app) + "."
   const stops = (found: (string | undefined)[], known: RuleRow[], index: number) => actions.map((_, at) => {
     const code = found[index * actions.length + at] ?? "", key = code.startsWith(prefix) ? code.slice(prefix.length) : ""

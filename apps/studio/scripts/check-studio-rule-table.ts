@@ -11,6 +11,8 @@ import { makeDesign } from "./studio-project.ts"
 import { applySourceRules, readSourceRules, rowTest } from "./source-rules.ts"
 import type { PastSource } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
+import { probeOf } from "./studio-source-rules.ts"
+import { casesOf, observeRules, onceEach } from "./studio-trace.ts"
 
 const app = makeDesign("records", "Site requests", "People", "site-requests")
 app.model = starterModel()
@@ -198,4 +200,27 @@ for (const value of ["0.01", "25000.00", "45000.00", "999999999.99"]) {
   const read = readSourceRules([edited!]).find(item => item.id === order.id)!
   assert.deepEqual(read.rows.map(row => [row.key, rowTest(row)]), order.rows.map(row => [row.key, row === limit ? { ...rowTest(row), conditions: [{ ...cap, value }] } : rowTest(row)]), "one edit changes one rule, everywhere it applies")
 }
-console.log("Rule table checks passed: past records, rules turned off, " + proved + " examples agree with the engine, " + agreed + " calculated or compared ones too, source rules, edits, order, overlaps and saved tests.")
+let seed = 7
+const pick = <T>(items: readonly T[]) => items[(seed = (seed * 48271) % 2147483647) % items.length]!
+const near = (key: string) => order.rows.flatMap(row => row.parts).filter(part => part.field === key && !part.other && /^-?\d+(\.\d+)?$/.test(part.value)).map(part => Number(part.value))
+const samples = Array.from({ length: 200 }, () => Object.fromEntries(order.fields.filter(field => !field.formula).map(field => {
+  if (field.kind === "bool") return [field.key, pick(["true", "false"])]
+  if (field.kind === "date") return [field.key, "2026-0" + pick([1, 2, 3]) + "-1" + pick([0, 1, 2])]
+  if (field.kind === "text") return [field.key, pick(["", " ", "EGP", "USD", "egp", "x"])]
+  const bound = pick([1, 100, ...near(field.key)]), step = field.scale ? 0.01 : 1
+  return [field.key, Math.max(0, bound + pick([-step, 0, step, 5])).toFixed(field.scale)]
+})))
+let asked = 0, answered = 0
+for (const rows of [order.rows, order.rows.filter(row => row.key !== "over_limit")]) {
+  const { probe, groups } = probeOf(order, rows), { read, same } = casesOf(rows.flatMap(row => row.parts), order.fields)
+  const trials = samples.flatMap(values => groups.map(group => ({ action: group.id, values })))
+  const shared = await onceEach(trials, ({ action, values }) => action + same(values), distinct => {
+    asked += distinct.length
+    return observeRules({ ...probe, fields: probe.fields.filter(field => read.includes(field.key)) }, distinct)
+  })
+  assert.deepEqual(shared, await observeRules(probe, trials), "records the rules cannot tell apart get the same answer from the engine")
+  assert.ok(new Set(shared).size > 2, "the shared answers cover allowed and refused records")
+  answered += trials.length
+}
+assert.ok(asked < answered, "fewer questions than records")
+console.log("Rule table checks passed: " + answered + " records answered with " + asked + " questions, past records, rules turned off, " + proved + " examples agree with the engine, " + agreed + " calculated or compared ones too, source rules, edits, order, overlaps and saved tests.")
