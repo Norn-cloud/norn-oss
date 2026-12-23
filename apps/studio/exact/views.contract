@@ -125,6 +125,7 @@ shape InstalledRow
 
 shape InstalledPage
   held: bool
+  away: bool
   id: string
   pin: string
   version: string

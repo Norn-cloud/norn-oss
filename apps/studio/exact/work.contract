@@ -184,6 +184,7 @@ shape WorkBlock
 
 shape WorkQueue
   held: bool
+  away: bool
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
@@ -696,6 +697,7 @@ component WorkSpace
 
 shape InboxGroup
   held: bool
+  away: bool
   id: string
   plan: string
   available: bool
@@ -722,11 +724,20 @@ component WorkInbox
     recount: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
-  resource inboxes = workInbox(pin, writing.lang, "show") as shape InboxGroup[] else empty()
+  state restingInboxes = false
+  resource inboxes = workInbox(pin, writing.lang, "show") when !restingInboxes as shape InboxGroup[] else empty()
   action renewInboxes
     refresh inboxes
-  task catchUpInboxes when current(inboxes) and (match first(inboxes) { case some(item) => item.held, case none => false }) and !pending(inboxes) and !failed(inboxes)
+  task catchUpInboxes when current(inboxes) and (match first(inboxes) { case some(item) => item.held, case none => false }) and !(match first(inboxes) { case some(item) => item.away, case none => false }) and !pending(inboxes) and !failed(inboxes)
     after(1, renewInboxes)
+  action restInboxes
+    restingInboxes = true
+  task letGoInboxes when current(inboxes) and !pending(inboxes) and ((match first(inboxes) { case some(item) => item.away, case none => false }) or (failed(inboxes) and (match first(inboxes) { case some(item) => item.held, case none => false })))
+    after(1, restInboxes)
+  action wakeInboxes
+    restingInboxes = false
+  task returnInboxes when restingInboxes
+    after(1, wakeInboxes)
   state inspecting = ""
   state selected = ""
   state reviewing = ""
@@ -1055,11 +1066,21 @@ component WorkBoard
   state sortColumn = ""
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
-  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") as shape WorkQueue else empty()
+  state restingBoard = false
+  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when !restingBoard as shape WorkQueue else empty()
   action renewBoard
     refresh board
-  task catchUpBoard when current(board) and board.held and !pending(board) and !failed(board)
+  task catchUpBoard when current(board) and board.held and !board.away and !pending(board) and !failed(board)
     after(1, renewBoard)
+  action restBoard
+    restingBoard = true
+    seen = ""
+  task letGoBoard when current(board) and !pending(board) and (board.away or (failed(board) and board.held))
+    after(1, restBoard)
+  action wakeBoard
+    restingBoard = false
+  task returnBoard when restingBoard
+    after(1, wakeBoard)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
@@ -1781,11 +1802,20 @@ component WorkRecord
   state chosenBasis = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
-  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when recordId != "" as shape WorkQueue else empty()
+  state restingInfo = false
+  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when recordId != "" and !restingInfo as shape WorkQueue else empty()
   action renewInfo
     refresh info
-  task catchUpInfo when current(info) and info.held and !pending(info) and !failed(info)
+  task catchUpInfo when current(info) and info.held and !info.away and !pending(info) and !failed(info)
     after(1, renewInfo)
+  action restInfo
+    restingInfo = true
+  task letGoInfo when current(info) and !pending(info) and (info.away or (failed(info) and info.held))
+    after(1, restInfo)
+  action wakeInfo
+    restingInfo = false
+  task returnInfo when restingInfo
+    after(1, wakeInfo)
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true), "live") when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
   derive typing = (importing and followed == page + ":" + recordId) or (offer != "" and draftOf != "")

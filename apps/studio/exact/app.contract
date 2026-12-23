@@ -49,6 +49,7 @@ shape Attention
 
 shape StudioAccess
   held: bool
+  away: bool
   requested: string
   index: OntologyIndex
   datasets: Dataset[]
@@ -381,11 +382,20 @@ component App
   derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
-  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  state restingAccess = false
+  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady and !restingAccess as shape StudioAccess else empty()
   action renewAccess
     refresh access
-  task catchUpAccess when current(access) and access.held and !pending(access) and !failed(access)
+  task catchUpAccess when current(access) and access.held and !access.away and !pending(access) and !failed(access)
     after(1, renewAccess)
+  action restAccess
+    restingAccess = true
+  task letGoAccess when current(access) and !pending(access) and (access.away or (failed(access) and access.held))
+    after(1, restAccess)
+  action wakeAccess
+    restingAccess = false
+  task returnAccess when restingAccess
+    after(1, wakeAccess)
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -471,11 +481,20 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, "show") when showingViews as shape InstalledPage[] else empty()
+  state restingReadings = false
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, "show") when showingViews and !restingReadings as shape InstalledPage[] else empty()
   action renewReadings
     refresh readings
-  task catchUpReadings when current(readings) and (match first(readings) { case some(item) => item.held, case none => false }) and !pending(readings) and !failed(readings)
+  task catchUpReadings when current(readings) and (match first(readings) { case some(item) => item.held, case none => false }) and !(match first(readings) { case some(item) => item.away, case none => false }) and !pending(readings) and !failed(readings)
     after(1, renewReadings)
+  action restReadings
+    restingReadings = true
+  task letGoReadings when current(readings) and !pending(readings) and ((match first(readings) { case some(item) => item.away, case none => false }) or (failed(readings) and (match first(readings) { case some(item) => item.held, case none => false })))
+    after(1, restReadings)
+  action wakeReadings
+    restingReadings = false
+  task returnReadings when restingReadings
+    after(1, wakeReadings)
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -584,11 +603,20 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin, "show") when showingSaved as shape SavedPage[] else empty()
+  state restingPages = false
+  resource pages = saved(chosenDashboard, identity.workspacePin, "show") when showingSaved and !restingPages as shape SavedPage[] else empty()
   action renewPages
     refresh pages
-  task catchUpPages when current(pages) and (match first(pages) { case some(item) => item.held, case none => false }) and !pending(pages) and !failed(pages)
+  task catchUpPages when current(pages) and (match first(pages) { case some(item) => item.held, case none => false }) and !(match first(pages) { case some(item) => item.away, case none => false }) and !pending(pages) and !failed(pages)
     after(1, renewPages)
+  action restPages
+    restingPages = true
+  task letGoPages when current(pages) and !pending(pages) and ((match first(pages) { case some(item) => item.away, case none => false }) or (failed(pages) and (match first(pages) { case some(item) => item.held, case none => false })))
+    after(1, restPages)
+  action wakePages
+    restingPages = false
+  task returnPages when restingPages
+    after(1, wakePages)
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
