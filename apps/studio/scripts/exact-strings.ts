@@ -1909,7 +1909,7 @@ export const messages = {
   "Customer": "العميل",
   "Order value": "قيمة الطلب",
   "Trace": "تتبّع",
-  "Limit": "الحد",
+  "Company limit": "حد الشركة",
   "Shown to you": "معروض لك",
   "Dates": "التواريخ",
   "All details": "كل التفاصيل",
