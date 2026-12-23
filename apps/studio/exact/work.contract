@@ -780,6 +780,9 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
+  state typedOn = ""
+  action typeOn(place: string)
+    typedOn = place
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -862,7 +865,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1050,15 +1053,26 @@ component WorkBoard
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
+  state pinnedOn = ""
+  state pinnedTo = ""
+  state pinnedIn = WorkWindow(term="", start=0, filter="", locale="", versions=false)
+  derive pinned = pinnedOn == app.id ? pinnedTo : ""
+  derive at = selected != "" ? selected : pinned
+  derive activeId = mode != "" ? "" : at != "" ? at : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
+  state typedOn = ""
+  derive typingRecord = activeId != "" and typedOn == app.id + ":" + activeId
+  derive around = pinned != "" and pinned == activeId ? pinnedIn : WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+  derive filling = mode == "create" or mode == "import" or typingRecord
+  action typeOn(place: string)
+    typedOn = place
   derive offline = failed(board) or (current(board) and !board.available)
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
-  derive shownView = selected == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
+  derive shownView = at == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1097,7 +1111,11 @@ component WorkBoard
     clearMode()
     refresh board
   action refreshList(id: string)
-    refreshWork()
+    if filling
+      dismiss()
+      reread()
+    else
+      refreshWork()
   action reread
     refresh board
   action afterImport(outcome: string)
@@ -1105,7 +1123,9 @@ component WorkBoard
     refresh board
     recount()
   action seeQueue
-    chooseFilter(openingFilter(board.waiting))
+    list()
+    last = ""
+    showFilter(openingFilter(board.waiting))
   action switchPage
     finding = false
     query = ""
@@ -1113,6 +1133,7 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
+    pinnedTo = ""
     if arriving != app.id
       dismiss()
     arriving = ""
@@ -1147,34 +1168,46 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
+    pinnedTo = ""
     clearMode()
     dismiss()
     if selected != id
       visit(app.id, id)
   action moveRecord(id: string, position: number)
-    start = position
+    if pinned == ""
+      start = position
     openRecord(id)
   action list
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       returnToList(app.id)
     if !compact and chosenView == "list-detail"
       mode = "overview"
+  action listAround
+    if !filling
+      list()
+    else if typingRecord
+      if pinned != activeId
+        pinnedIn = WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+        pinnedOn = app.id
+        pinnedTo = activeId
   action showFilter(name: string)
     requestedFilter = name
     term = ""
     query = ""
     start = 0
   action chooseFilter(name: string)
-    list()
+    listAround()
     last = ""
     showFilter(name)
   action showLanded
@@ -1183,19 +1216,19 @@ component WorkBoard
   task keepLanded when landed.length > 0 and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
     after(1, showLanded)
   action pageAt(position: number)
-    list()
+    listAround()
     last = ""
     start = position
   action typeSearch(value: string)
     query = value
   action search
     if query.trim().length <= 200
-      list()
+      listAround()
       last = ""
       term = query.trim()
       start = 0
   action clearSearch
-    list()
+    listAround()
     query = ""
     last = ""
     term = ""
@@ -1218,7 +1251,7 @@ component WorkBoard
     rememberView(app.id, view)
     dismiss()
     if view != "list-detail"
-      list()
+      listAround()
   action sortTable(column: string)
     sortDown = sortColumn == column and !sortDown
     sortColumn = column
@@ -1398,7 +1431,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1764,6 +1797,7 @@ component WorkRecord
     visit: action
     resume: HeldDraft
     resumed: action
+    typeOn: action
     shelf: string
     shelve: action
     explain: action
@@ -1801,6 +1835,7 @@ component WorkRecord
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
+    typeOn(page + ":" + recordId)
     focus("work-form")
     resumed()
   task findForm when current(info) and info.available and followed == page + ":" + recordId and resume.step != "" and resume.page == page and resume.record == recordId key=resume.step
@@ -1812,6 +1847,7 @@ component WorkRecord
       importing = false
       offer = ""
       chosenAt = ""
+      typeOn("")
       scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
@@ -1827,6 +1863,7 @@ component WorkRecord
     change(followStamp)
   action refreshWork
     offer = ""
+    typeOn("")
     refresh info
     refresh past
   action reread
@@ -1847,12 +1884,14 @@ component WorkRecord
   action keep(of: string, values: WorkFormAnswer[])
     draftOf = of
     draft = values
+    typeOn(of == "" ? "" : page + ":" + recordId)
   action choose(id: string)
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
     offer = id
     draftOf = ""
+    typeOn("")
     focus("work-form")
   action reveal(field: string)
     choose(info.detail.map(r => r.reveals).flat().filter(r => r.id == field).map(r => r.value).join(""))
@@ -1860,8 +1899,10 @@ component WorkRecord
     offer = ""
     draftOf = ""
     importing = false
+    typeOn("")
   action intake
     importing = true
+    typeOn(page + ":" + recordId)
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
