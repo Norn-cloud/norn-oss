@@ -33,7 +33,8 @@ type FilterChoice = { id: string; label: string; owner: string; short: string; t
 
 type Refused = { code: string; message: string; explanation: string }
 
-const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
+const ended = (text: string) => { const trimmed = text.trim(); return trimmed + (/[.!?؟…:][)\]"'’”»]*$/.test(trimmed) ? "" : ".") }
+const sentence = (text: string) => { const whole = ended(text); return whole.charAt(0).toUpperCase() + whole.slice(1) }
 
 const generic: [RegExp, string, string][] = [
   [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one.", "withheld"],
@@ -68,7 +69,7 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
   const found = offer.limit?.(result.code, answers, command.input)
   if (!found) return { ...answer, fixes }
   const { written, ...limit } = found
-  return { ...answer, limit: { ...limit, said: written ? answer.message : "" }, fixes }
+  return { ...answer, limit: { ...limit, said: written ? ended(answer.message) : "" }, fixes }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
