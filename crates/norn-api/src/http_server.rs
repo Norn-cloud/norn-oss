@@ -601,7 +601,7 @@ impl PrincipalResolver {
             raw.strip_prefix("Bearer ")
                 .or_else(|| raw.strip_prefix("bearer "))
         });
-        let presented = bearer.or(req.header("x-norn-dev-token"));
+        let presented = bearer.or_else(|| req.header("x-norn-dev-token"));
         if let Some(secret) = &self.dev_token {
             return match presented {
                 Some(token) if constant_time_eq(secret.as_bytes(), token.as_bytes()) => {
@@ -1099,7 +1099,7 @@ mod tests {
                 HOST_AUDIENCE.to_owned(),
             )?),
         )?;
-        let parts = ["", "x", ":", "user:", "service:", "User:", " "];
+        let parts = &["", "x", ":", "user:", "service:", "User:", " "];
         for name in parts.iter().flat_map(|a| {
             parts
                 .iter()

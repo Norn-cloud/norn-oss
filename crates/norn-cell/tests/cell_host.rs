@@ -30,7 +30,7 @@ use norn_kernel::{
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CellOp, Delivery, Dispatching,
     FaultKind, FaultPlan, FaultTarget, Faulted, LAW_OWNER, LawCommand, LawCommit, LawEvent,
-    LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host, law_command, law_key,
+    LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host, law_alias, law_command, law_key,
     law_link_key, law_observed, law_responder, law_values, run_cell_host, run_cell_host_sequence,
 };
 use norn_testkit::hegel::TestCase;
