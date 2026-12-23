@@ -12,8 +12,8 @@ use base64::{
 use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, SNAPSHOTS_PROTOCOL,
-    TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, QUIET_MS,
+    SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -32,6 +32,7 @@ const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const PULSE: Duration = Duration::from_millis(PULSE_MS);
+const QUIET: Duration = Duration::from_millis(QUIET_MS);
 const SIGNED_OUT: (u16, &str) = (4401, "token expired");
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -485,6 +486,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
     let mut pulsed = Instant::now();
     let mut fragmented: Option<Vec<u8>> = None;
     let mut settle: Option<Instant> = None;
+    let mut looked = Instant::now();
     let mut kept_up = Instant::now();
 
     loop {
@@ -507,7 +509,8 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
         let pulse = now.duration_since(pulsed) >= PULSE;
         let committed = current_epoch != seen_epoch;
         let settled = settle.is_some_and(|at| at <= now);
-        if (committed || pulse || settled) && socket.session.keeps_up() {
+        let quiet = socket.session.behind() && now.duration_since(looked) >= QUIET;
+        if (committed || pulse || settled || quiet) && socket.session.keeps_up() {
             socket.advance_clock();
             let reads = &runtime.hub.reads;
             let out = if pulse {
@@ -515,6 +518,8 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 socket.session.pulse(reads, runtime.cell)
             } else if committed {
                 socket.session.refresh_likely(reads, runtime.cell)
+            } else if quiet {
+                socket.session.refresh_behind(reads, runtime.cell)
             } else {
                 socket.session.refresh_oldest(reads, runtime.cell)
             };
@@ -524,11 +529,20 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 .or_else(|| Instant::now().checked_add(wait))
                 .filter(|_| socket.session.overdue(reads));
             seen_epoch = current_epoch;
+            if committed || pulse || quiet {
+                looked = Instant::now();
+            }
             if !send_live_messages(&mut Open { socket, stream }, out) {
                 break;
             }
         }
+        let retry = looked
+            .checked_add(QUIET)
+            .filter(|_| socket.session.behind());
         let longest = settle
+            .into_iter()
+            .chain(retry)
+            .min()
             .filter(|_| socket.session.keeps_up())
             .map_or(STOP_CHECK, |at| {
                 at.saturating_duration_since(Instant::now())

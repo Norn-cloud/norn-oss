@@ -11,7 +11,9 @@ export type LiveGrant = {
 }
 type Link = { renewAt: number; confirmedAt: number; timer: ReturnType<typeof setInterval>; asked: Promise<void>; answers: Array<string | ArrayBuffer>; busy: boolean }
 type Frame = string | ArrayBuffer
-export type LiveConnection = LiveGrant & { upstream: WebSocket; early: Frame[]; link?: Link }
+type Ending = { code: number; reason: string }
+type Early = { frames: Frame[]; bytes: number; ended?: Ending }
+export type LiveConnection = LiveGrant & { upstream: WebSocket; early: Early; link?: Link }
 type Browser = ServerWebSocket<LiveConnection>
 
 export const livePath = "/v1/subscribe"
@@ -19,6 +21,8 @@ const protocols = ["norn.live.v2", "norn.live.v1"]
 const confirmedForMs = 1_000
 const checkEveryMs = 10_000
 const ended = { code: 4401, reason: "session changed" }
+export const earlyLimitBytes = 65_536
+const sizeOf = (frame: Frame) => typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength
 
 export async function connectLive(grant: LiveGrant, header: string | null) {
   const offered = header?.split(",").map(value => value.trim()) ?? []
@@ -27,12 +31,23 @@ export async function connectLive(grant: LiveGrant, header: string | null) {
     protocols: protocols.filter(protocol => offered.includes(protocol)),
   } as unknown as string[])
   upstream.binaryType = "arraybuffer"
-  const early: Frame[] = []
-  upstream.onmessage = ({ data }) => early.push(data as Frame)
+  const early: Early = { frames: [], bytes: 0 }
+  upstream.onmessage = ({ data }) => {
+    if (early.ended) return
+    early.bytes += sizeOf(data as Frame)
+    if (early.bytes <= earlyLimitBytes) return void early.frames.push(data as Frame)
+    early.frames.length = 0
+    early.ended = { code: 1009, reason: "too much before the page was ready" }
+    upstream.close(1000)
+  }
   const opened = await new Promise<boolean>(done => {
-    upstream.onopen = () => done(true)
-    upstream.onclose = () => done(false)
-    setTimeout(() => done(false), 10_000)
+    const late = setTimeout(() => done(false), 10_000)
+    const settle = (open: boolean) => { clearTimeout(late); done(open) }
+    upstream.onopen = () => settle(true)
+    upstream.onclose = ({ code, reason }) => {
+      early.ended ??= { code, reason }
+      settle(false)
+    }
   })
   if (opened) return { upstream, early }
   upstream.close()
@@ -45,6 +60,10 @@ async function stillAllowed(browser: Browser, link: Link) {
     link.confirmedAt = Date.now()
   }
   return browser.data.current()
+}
+
+function finish(browser: Browser, { code, reason }: Ending) {
+  browser.close(code === 1000 || code === 1001 || code === 1009 || code >= 4000 ? code : 1011, reason.slice(0, 120))
 }
 
 function answer(browser: Browser, link: Link, data: string | ArrayBuffer) {
@@ -102,11 +121,9 @@ export const liveGateway: WebSocketHandler<LiveConnection> = {
     const link: Link = { renewAt: Date.now() + renewEvery, confirmedAt: Date.now(), timer, asked: Promise.resolve(), answers: [], busy: false }
     grant.link = link
     upstream.onmessage = ({ data }) => answer(browser, link, data as Frame)
-    for (const held of grant.early.splice(0)) answer(browser, link, held)
-    upstream.onclose = ({ code, reason }) => {
-      browser.close(code === 1000 || code === 1001 || code === 1009 || code >= 4000 ? code : 1011, reason.slice(0, 120))
-    }
-    if (upstream.readyState !== WebSocket.OPEN) browser.close(1011, "the cell closed the connection")
+    upstream.onclose = ending => finish(browser, ending)
+    for (const held of grant.early.frames.splice(0)) answer(browser, link, held)
+    if (grant.early.ended) finish(browser, grant.early.ended)
   },
   message(browser, data) {
     const link = browser.data.link

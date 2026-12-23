@@ -22,6 +22,7 @@ pub const SNAPSHOTS_PROTOCOL: &str = "norn.live.v1";
 pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 pub const PULSE_MS: u64 = 10_000;
+pub const QUIET_MS: u64 = 15;
 pub const TOO_SLOW_MS: u64 = 60_000;
 pub const TOO_SLOW: (u16, &str) = (4408, "reader too slow");
 
@@ -29,6 +30,8 @@ const MAX_PATH: usize = 512;
 const MAX_FIELDS: usize = 128;
 const SHARED_FOR_MS: u64 = 250;
 const MOVED_RETRIES: usize = 8;
+const MAX_SKIPPED_COMMITS: u64 = 8;
+const TELL_BEHIND_AFTER_MS: u64 = 1_000;
 const MAX_LINES: usize = 1_024;
 const MAX_HELD_ANSWERS: usize = 64;
 const MAX_LINE_BYTES: usize = 512 * 1_024;
@@ -54,6 +57,18 @@ pub struct Question {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+}
+
+impl Reply {
+    fn moved(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Refused {
+            code: String,
+        }
+        self.status == 409
+            && serde_json::from_str::<Refused>(&self.body)
+                .is_ok_and(|refused| refused.code == "object.snapshot_moved")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -195,9 +210,22 @@ impl Difference {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Missed {
+    next: u64,
+    skip: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Now,
+    WhenDue,
+}
+
 #[derive(Default)]
 struct Held {
     read: Option<Read>,
+    missed: Option<Missed>,
     answers: VecDeque<Arc<Answer>>,
     differences: VecDeque<Difference>,
 }
@@ -447,13 +475,13 @@ impl LiveReads {
         line
     }
 
-    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, Option<u64>) {
-        let answer = self.read(line, cell);
+    fn answer(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
+        let answer = self.read(line, cell, ask);
         self.stay_within_limit();
         answer
     }
 
-    fn read(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, Option<u64>) {
+    fn read(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -462,22 +490,33 @@ impl LiveReads {
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
         {
-            return (Arc::clone(latest), Some(read.seq));
+            return Some((Arc::clone(latest), read.seq));
+        }
+        if ask == Ask::WhenDue && held.missed.is_some_and(|missed| self.epoch() < missed.next) {
+            return None;
         }
         let mut retries = MOVED_RETRIES;
         loop {
             let epoch = self.epoch();
             let seq = cell.head();
             let reply = cell.ask(&line.question);
-            if reply.status == 409 && retries > 0 && cell.head() != seq {
-                retries = retries.saturating_sub(1);
-                continue;
+            if reply.moved() && cell.head() != seq {
+                if retries > 0 {
+                    retries = retries.saturating_sub(1);
+                    continue;
+                }
+                let skip = held
+                    .missed
+                    .map_or(1, |missed| missed.skip.saturating_mul(2))
+                    .min(MAX_SKIPPED_COMMITS);
+                held.missed = Some(Missed {
+                    next: self.epoch().saturating_add(skip),
+                    skip,
+                });
+                return None;
             }
-            let moving = reply.status == 409 && cell.head() != seq;
             let answer = Arc::new(Answer::new(reply, &line.question, now));
-            if moving {
-                return (answer, None);
-            }
+            held.missed = None;
             held.read = Some(Read {
                 epoch,
                 seq,
@@ -487,11 +526,11 @@ impl LiveReads {
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
             {
-                return (Arc::clone(latest), Some(seq));
+                return Some((Arc::clone(latest), seq));
             }
             held.keep(&answer);
             self.weigh(line, &held);
-            return (answer, Some(seq));
+            return Some((answer, seq));
         }
     }
 }
@@ -563,12 +602,18 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Behind {
+    since: u64,
+    told: bool,
+}
+
 struct Subscription {
     line: Arc<Line>,
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,
-    moving: bool,
+    behind: Option<Behind>,
 }
 
 pub struct LiveSession {
@@ -840,20 +885,22 @@ impl LiveSession {
         let seen = reads.epoch();
         let line = reads.line(question, cell.now_ms());
         let sent = request.since.filter(|_| self.changes).and_then(|digest| {
-            line.since(&digest)
-                .or_else(|| Some(reads.answer(&line, cell).0).filter(|now| now.digest == digest))
+            line.since(&digest).or_else(|| {
+                let (now, _) = reads.answer(&line, cell, Ask::Now)?;
+                Some(now).filter(|now| now.digest == digest)
+            })
         });
         let mut subscription = Subscription {
             line,
             sent,
             seen,
             covers: None,
-            moving: false,
+            behind: None,
         };
         let resumed = subscription.sent.is_some();
-        let mut out = self.update(reads, cell, &id, &mut subscription);
+        let mut out = self.update((reads, cell), &id, &mut subscription, Ask::Now);
         if resumed
-            && !subscription.moving
+            && subscription.behind.is_none()
             && out.is_empty()
             && let Some(held) = &subscription.sent
         {
@@ -865,23 +912,31 @@ impl LiveSession {
 
     fn update(
         &self,
-        reads: &LiveReads,
-        cell: &dyn LiveCell,
+        (reads, cell): (&LiveReads, &dyn LiveCell),
         id: &str,
         subscription: &mut Subscription,
+        ask: Ask,
     ) -> Vec<Outgoing> {
-        let (answer, covers) = reads.answer(&subscription.line, cell);
-        subscription.moving = covers.is_none();
-        if subscription.moving {
+        let Some((answer, covers)) = reads.answer(&subscription.line, cell, ask) else {
+            subscription.behind.get_or_insert_with(|| Behind {
+                since: cell.now_ms(),
+                told: false,
+            });
             return Vec::new();
-        }
-        subscription.covers = covers;
+        };
+        subscription.covers = Some(covers);
+        let told = subscription.behind.take().is_some_and(|behind| behind.told);
         if answer.status == 401 {
             return vec![EXPIRED];
         }
         let sent = subscription.sent.replace(Arc::clone(&answer));
         let ops = match &sent {
-            Some(held) if held.digest == answer.digest => return Vec::new(),
+            Some(held) if held.digest == answer.digest => {
+                if !told {
+                    return Vec::new();
+                }
+                Some(answer.change(id, &held.digest, "[]"))
+            }
             Some(held) if self.changes => reads
                 .difference(&subscription.line, held, &answer)
                 .map(|ops| answer.change(id, &held.digest, &ops)),
@@ -897,21 +952,66 @@ impl LiveSession {
         self.glanced = recent
             .as_ref()
             .map_or_else(|| cell.head(), |(head, _)| *head);
-        self.refresh_where(reads, cell, |held| {
-            recent
-                .as_ref()
-                .is_none_or(|(_, written)| held.line.question.likely_changed_by(written))
-        })
+        let mut out = self.update_where((reads, cell), Ask::WhenDue, |held| {
+            held.behind.is_some()
+                || recent
+                    .as_ref()
+                    .is_none_or(|(_, written)| held.line.question.likely_changed_by(written))
+        });
+        self.tell_behind(cell, false, &mut out);
+        out
     }
 
     pub fn refresh(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         self.refresh_where(reads, cell, |_| true)
     }
 
+    #[must_use]
+    pub fn behind(&self) -> bool {
+        self.subscriptions
+            .values()
+            .any(|held| held.behind.is_some())
+    }
+
+    pub fn refresh_behind(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        self.refresh_where(reads, cell, |held| held.behind.is_some())
+    }
+
+    fn tell_behind(&mut self, cell: &dyn LiveCell, again: bool, out: &mut Vec<Outgoing>) {
+        if !self.changes || out.last() == Some(&EXPIRED) {
+            return;
+        }
+        let now = cell.now_ms();
+        for (id, subscription) in &mut self.subscriptions {
+            let Some(behind) = &mut subscription.behind else {
+                continue;
+            };
+            let long = now.saturating_sub(behind.since) >= TELL_BEHIND_AFTER_MS;
+            if again || (long && !behind.told) {
+                behind.told = true;
+                let (id, since) = (quoted(id), behind.since);
+                out.push(Outgoing::Message(format!(
+                    r#"{{"type":"behind","id":{id},"since":{since}}}"#
+                )));
+            }
+        }
+    }
+
     fn refresh_where(
         &mut self,
         reads: &LiveReads,
         cell: &dyn LiveCell,
+        wanted: impl Fn(&Subscription) -> bool,
+    ) -> Vec<Outgoing> {
+        let mut out = self.update_where((reads, cell), Ask::Now, wanted);
+        self.tell_behind(cell, false, &mut out);
+        out
+    }
+
+    fn update_where(
+        &mut self,
+        (reads, cell): (&LiveReads, &dyn LiveCell),
+        ask: Ask,
         wanted: impl Fn(&Subscription) -> bool,
     ) -> Vec<Outgoing> {
         let epoch = reads.epoch();
@@ -929,7 +1029,7 @@ impl LiveSession {
                 continue;
             }
             subscription.seen = epoch;
-            out.extend(self.update(reads, cell, id, subscription));
+            out.extend(self.update((reads, cell), id, subscription, ask));
             if out.last() == Some(&EXPIRED) {
                 break;
             }
@@ -966,17 +1066,18 @@ impl LiveSession {
             return Vec::new();
         };
         subscription.seen = epoch;
-        let out = self.update(reads, cell, &id, &mut subscription);
+        let mut out = self.update((reads, cell), &id, &mut subscription, Ask::WhenDue);
         drop(turn);
         self.subscriptions.insert(id, subscription);
+        self.tell_behind(cell, false, &mut out);
         out
     }
 
     pub fn pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         let at = cell.now_ms();
-        let mut out = self.refresh(reads, cell);
-        let moving = self.subscriptions.values().any(|held| held.moving);
-        if self.changes && !moving && out.last() != Some(&EXPIRED) {
+        let mut out = self.update_where((reads, cell), Ask::Now, |_| true);
+        self.tell_behind(cell, true, &mut out);
+        if self.changes && !self.behind() && out.last() != Some(&EXPIRED) {
             out.push(Outgoing::Message(format!(
                 r#"{{"type":"current","at":{at}}}"#
             )));

@@ -20,6 +20,7 @@ tasks:
     command: "bun scripts/ci/sdk-tests.ts"
     inputs:
       - "group://typescript"
+      - "/apps/studio/scripts/live-gateway.ts"
       - "/scripts/ci/sdk-tests.ts"
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
