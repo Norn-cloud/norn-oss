@@ -260,7 +260,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
+  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {}}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))

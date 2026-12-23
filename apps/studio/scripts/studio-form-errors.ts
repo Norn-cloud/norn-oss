@@ -1,4 +1,4 @@
-import type { Input, StudioPanel } from "../exact/studio-view.ts"
+import type { Entry, Input, StudioPanel } from "../exact/studio-view.ts"
 
 export class FormRefusal extends Error {
   constructor(message: string, readonly field: string, cause?: unknown) { super(message, { cause }) }
@@ -42,8 +42,12 @@ export class Unpublished extends Error {
   constructor(readonly outcome: keyof typeof unpublished) { super(unpublished[outcome]) }
 }
 
+export class Stopped extends Error {
+  constructor(message: string, readonly open: Entry | undefined, cause?: unknown) { super(message, { cause }) }
+}
+
 export function formRefusal(error: unknown, panel: StudioPanel, input: unknown): Error {
-  if (error instanceof FormRefusal || error instanceof Unpublished) return error
+  if (error instanceof FormRefusal || error instanceof Unpublished || error instanceof Stopped) return error
   const text = error instanceof Error ? error.message : ""
   const values = (input as { values?: unknown[] } | null)?.values
   const typed = (field: Input) => String(Array.isArray(values) ? values[field.index] ?? "" : field.value).trim()

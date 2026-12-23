@@ -10,7 +10,7 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { Outdated, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -30,7 +30,7 @@ import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
 import { isModelHome, type ModelReader, type Published } from "./studio-models.ts"
 import { limitsFor } from "./value-limits.ts"
-import { Unpublished } from "./studio-form-errors.ts"
+import { Stopped, Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 import { told } from "./studio-told.ts"
@@ -53,10 +53,16 @@ type Trial = Installation & {
 }
 
 export async function readCatalog(origin:string,target:Target,bearer:string):Promise<InstalledCatalog> {
-  const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
+  const data=await readVersion(origin,target,bearer)
+  if (!data) throw Error("Could not read the installed cell definitions.")
+  return data
+}
+async function readVersion(origin:string,target:Target,bearer:string,version?:number):Promise<InstalledCatalog|undefined> {
+  const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId,...(version===undefined ? {} : {version:String(version)})})
   const result=await fetch(origin + "/v1/definitions?" + query,{
     method:"GET",headers:{authorization:"Bearer "+bearer},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
   })
+  if (version!==undefined && result.status===404) return undefined
   if (!result.ok) throw Error("Could not read the installed cell definitions.")
   const data:InstalledCatalog=await result.json()
   admittedCatalog(data,target.id,target.environmentId)
@@ -74,7 +80,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles,version=>readVersion(origin,target,sign(null),version))
   let defined:{digest:string;published:Published}|undefined
   async function publishedModel() {
     const {revision,digest}=store.active(), key=revision+"-"+digest
@@ -105,7 +111,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (data.code === "defs.live_data_refused")
           throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
         if (data.code === "defs.migration_refused")
-          throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
+          throw new Unmovable()
         if (data.code === "defs.stale")
           throw new Outdated("The installed definitions, records or access changed. Review the draft again.")
         if (review)
@@ -383,6 +389,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       try { return await work() }
       catch (error) {
         if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+        if (speak && error instanceof Stopped && error.open) error.open.label = refusalText(error.open.label,words())
         throw error
       }
     }

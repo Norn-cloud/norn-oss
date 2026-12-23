@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel, storedValue } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -39,7 +39,7 @@ function modelFields(app: AppDesign) {
 
 function fieldInputs(fields: AppField[], values: Record<string, unknown> = {}) {
   return fields.map(field => ({ key: field.key, label: field.label, kind: field.kind, required: field.required,
-    value: Object.hasOwn(values, field.key) ? fieldValue(field, values[field.key]) : blankValue(field) }))
+    value: Object.hasOwn(values, field.key) ? fieldValue(field, storedValue(field, values[field.key])) : blankValue(field) }))
 }
 
 function inputRecord(fields: AppField[], answers: Record<string, string>) {

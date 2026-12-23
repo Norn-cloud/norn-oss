@@ -7,7 +7,7 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 export function objectPolicy(object:CompanyObject) {
   const {source,kind,history,bindings,model}=object
   return [source,kind,history,bindings,model.roles,model.initial,
-    model.fields.map(field=>[field.key,field.kind,field.required]),
+    model.fields.map(field=>[field.key,field.kind,field.required,...(field.nullable ? ["nullable"] : [])]),
     model.rules.map(rule=>[rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value,...(rule.other ? ["other"] : []),...(rule.off ? ["off"] : [])]),
     model.steps.map(step=>[step.key,step.from,step.to,step.role,step.independent,step.when,step.task!==false]),
   ]

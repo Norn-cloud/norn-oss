@@ -43,7 +43,7 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool,nullable:Schema.optionalKey(Schema.Literal(true))})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>

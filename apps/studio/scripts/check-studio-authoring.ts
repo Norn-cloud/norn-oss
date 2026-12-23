@@ -640,7 +640,7 @@ async function setup(host: Host) {
   const headers = {...sam.pin,"x-norn-revision":revision}
   assert.equal((await sam.send(protectedEndpoint,{method:"POST",headers,body:"{}"})).status,404)
   assert.equal((await sam.send("/api/host/v2/actions/company_expenses.approve"+scope,{method:"POST",headers,body:"{}"})).status,403)
-  await alex.run("model","+","save",{label:"Required destination",kind:"text"})
+  await alex.run("model","+","save",{label:"Required destination",kind:"text",required:"yes"})
   await assert.rejects(alex.run("releases","@","review"),/declined|incompatible|required|stored/i)
   assert.equal((await alex.get("releases")).review,"")
   assert.equal((await kim.queue("E-3")).blocks[0]?.value,"35")

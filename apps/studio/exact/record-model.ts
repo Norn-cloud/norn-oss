@@ -111,6 +111,9 @@ export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
 
+const blanks = { text: "", int: 0, bool: false, date: null }
+export const storedValue = (field: AppField, value: unknown) => value === null && field.nullable ? blanks[field.kind] : value
+
 export function fieldValue(field: AppField, value: unknown): string {
   if (field.kind === "bool") return value === true ? "true" : "false"
   if (field.kind === "int") return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : ""
@@ -222,7 +225,7 @@ function appField(value: AppField, path: string): AppField {
   const key = name(value.key, `${path}.key`)
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
-  if (value.kind === "date" && value.required !== true) fail(`${path}.required`, "date fields must be required")
+  if (value.kind === "date" && (value.required !== true || value.nullable)) fail(`${path}.required`, "date fields must be required")
   return value
 }
 
@@ -257,15 +260,16 @@ export const plainComparison = (condition: Pick<Comparison, "field" | "operator"
 
 export function comparisonHolds(values: Readonly<Record<string, unknown>>, fields: readonly AppField[], condition: Comparison) {
   const field = plainComparison(condition, fields)
-  if (field) return conditionMatches(values[field.key], field, condition)
+  if (field) return conditionMatches(storedValue(field, values[field.key]), field, condition)
+  const own = (key: string) => { const field = fields.find(item => item.key === key); return field ? storedValue(field, values[key]) : values[key] }
   const read = (text: string) => {
     const tree = parseFormula(text)
-    return typeof tree === "string" ? values[tree] : calculate(tree, key => values[key])
+    return typeof tree === "string" ? own(tree) : calculate(tree, own)
   }
-  const own = read(condition.field), against = condition.other ? read(condition.value) : condition.value
-  if (own === undefined || own === null || against === undefined || against === null) return false
-  const left = fields.find(item => item.key === condition.field)?.kind === "date" ? undefined : exactValue(own), right = left && exactValue(against)
-  const order = left && right ? compareExact(left, right) : String(own) === String(against) ? 0 : String(own) < String(against) ? -1 : 1
+  const found = read(condition.field), against = condition.other ? read(condition.value) : condition.value
+  if (found === undefined || found === null || against === undefined || against === null) return false
+  const left = fields.find(item => item.key === condition.field)?.kind === "date" ? undefined : exactValue(found), right = left && exactValue(against)
+  const order = left && right ? compareExact(left, right) : String(found) === String(against) ? 0 : String(found) < String(against) ? -1 : 1
   return { eq: order === 0, ne: order !== 0, gt: order > 0, ge: order >= 0, lt: order < 0, le: order <= 0, present: false }[condition.operator]
 }
 

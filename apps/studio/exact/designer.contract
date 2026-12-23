@@ -1171,7 +1171,7 @@ component Designer
                                       text (t("Allowed:") + " " + check.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=("allowed-" + check.label)
                                   button class=StudioPress press=pickItem(check.id) disabled=busy aria-label=((check.tag == "Change" ? t("Change") : t("Add")) + " " + check.label) testId=("missing-" + check.label)
                                     text (check.tag == "Change" ? t("Change") : t("Add"))
-                          else if checks.length > 0 and !trial and !trying and !flowing
+                          else if checks.length > 0 and !trial and !trying and !flowing and panel.section != "releases"
                             column gap=9 role="status"
                               for check in checks key=check.id
                                 button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=softColor(entryTone(check.tone, "amber")) disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
@@ -1217,12 +1217,17 @@ component Designer
                             else if field.multiline and field.options.length > 0
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
+                            else if panel.section == "model" and field.key == "required" and inputText(values, "kind") == "date"
+                              text t("Dates are always required here for now.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="studio-date-required"
                             else
                               StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           if nearby
                             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
                               text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
-                              if outcome == ""
+                              for place in checks key=place.id
+                                button class=StudioPress press=goTo(place.tag, place.detail, place.id) testId="release-open"
+                                  text t("Open {name}", name=place.label)
+                              if outcome == "" and checks.length == 0
                                 button class=StudioPress press=reloadDraft
                                   text t("Reload draft")
                           if lost
@@ -1230,7 +1235,7 @@ component Designer
                           if doubted
                             ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=(busy or lost), keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
-                            for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
+                            for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (c.id != "discard" and (c.id != "review" or !nearby or checks.length == 0)))) key=ctl.id
                               button class=StudioPress press=press(ctl.id) disabled=(busy or releasing or lost or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
                                 color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") id=("studio-do-" + ctl.id) testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"
