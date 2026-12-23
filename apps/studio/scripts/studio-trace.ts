@@ -111,7 +111,7 @@ async function askEngine(source: string, shards: readonly Shard[], count: number
       writeFileSync(file, JSON.stringify({ name: "past-" + index, org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps }), { mode: 0o600, flag: "wx" })
       return file
     })
-    const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--jobs", String(places), ...files], { cwd: staging, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+    const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--jobs", String(places), ...files], { cwd: staging, env: { ...process.env, MALLOC_ARENA_MAX: undefined }, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
     const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
     const clean = (text: string) => text.replaceAll(staging, "draft").trim().slice(0, 600)
     let report: { scenarios?: { name?: string; steps?: { passed?: boolean; error?: string }[]; startupError?: string }[] }
