@@ -86,7 +86,7 @@ async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: str
     return { id, state: total || !rows.length ? "ready" : "mixed", count: total || number(rows.length), points: [] }
   }
   const counts = new Map<string, number>(), tones = new Map(rows.map(row => [row.status, row.tone]))
-  for (const lane of list.lanes ?? []) counts.set(lane.label, 0)
+  for (const item of list.lanes ?? list.metrics.filter(metric => metric.id.startsWith("state:"))) counts.set(item.label, 0)
   for (const row of rows) if (row.status) counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
   const peak = Math.max(0, ...counts.values())
   const points = [...counts].filter(([, value]) => value > 0).map(([label, value]) => ({ id: label, label, value, display: number(value), tone: tones.get(label) ?? "neutral", share: value / peak * 100 }))

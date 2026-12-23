@@ -47,6 +47,10 @@ export function phrase(labels: readonly string[], locale = "en", article: "a" | 
   return new Intl.ListFormat(locale, { type: "conjunction" }).format(words)
 }
 const statusKey = (object: GeneratedObject) => object.lifecycle?.property ?? stateField(object)
+function declaredStates(object: GeneratedObject) {
+  const field = object.fields.find(item => item.key === statusKey(object)), type = field && inner(field.type)
+  return type?.kind === "enum" ? type.values : []
+}
 const stateWord = (object: GeneratedObject, state: string) => object.lifecycle?.labels[state] ??
   object.fields.find(field => field.key === statusKey(object))?.values[state] ?? humanize(state)
 
@@ -912,7 +916,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
-      const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
+      const seen = new Set(rows.map(row => stateOf(object, row)).filter(Boolean)), states = object.lifecycle?.states ?? [...new Set([...declaredStates(object).filter(state => seen.has(state)), ...seen])]
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
       const offers = listActions.map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
