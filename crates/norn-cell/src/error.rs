@@ -70,6 +70,7 @@ define_cell_error! {
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
     #[error("action.write.unique_conflict")]
     UniqueConflict,
+    #[error("action.write.table_rule: the stored table refuses `{owner}.{property}` without a value")] TableRuleRefused { owner: String, property: String },
     #[error("`{owner}.{property}` needs a value")] MissingValue { owner: String, property: String },
     #[error("`{owner}.{property}` expects {expected}")] ValueType { owner: String, property: String, expected: &'static str },
     #[error("`{object_type}` declares no transition `{transition}` of lifecycle `{lifecycle}`")] UnknownTransition { object_type: String, lifecycle: String, transition: String },
@@ -115,7 +116,33 @@ impl CellError {
         ) {
             return Self::UniqueConflict;
         }
-        self
+        self.table_rule_refused()
+    }
+
+    pub(crate) fn table_rule_refused(self) -> Self {
+        let stored = matches!(&self, Self::Engine(_));
+        #[cfg(feature = "native")]
+        let stored = stored || matches!(&self, Self::Sqlite(_));
+        if !stored {
+            return self;
+        }
+        let said = self.to_string();
+        let refused = said.split_once("NOT NULL constraint failed: ");
+        let field = refused.and_then(|(_, column)| {
+            let field = column
+                .strip_prefix("o:")
+                .or_else(|| column.strip_prefix("l:"))?;
+            let (table, rest) = field.split_once(".p:")?;
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let owner = table.split_once('/').map_or(table, |(owner, _)| owner);
+            Some((owner.to_owned(), rest.get(..end)?.to_owned()))
+        });
+        match field {
+            Some((owner, property)) => Self::TableRuleRefused { owner, property },
+            None => self,
+        }
     }
 
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {

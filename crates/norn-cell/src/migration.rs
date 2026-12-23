@@ -1,3 +1,4 @@
+pub(crate) mod table_rules;
 pub(crate) mod v2_laws;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +45,7 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
 pub(crate) struct MigrationPlan {
     pub(crate) candidate_catalog: Arc<EffectiveCatalog>,
     pub(crate) law_checked: u64,
+    pub(crate) retained: bool,
 }
 
 pub(crate) struct InvariantScanCursor {
@@ -270,7 +272,9 @@ fn check_or_apply_columns(
         {
             return Err(missing_required(ty, name));
         }
-        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
+        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical)
+            && !table_rules::has_column(engine, table, column_name)?
+        {
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
@@ -605,6 +609,8 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     }
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
+        table_rules::refuse_link_columns(engine, previous, candidate)?;
+        table_rules::refuse_repeats(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {
         Some(at) => v2_laws::validate_candidate_v2_laws(
@@ -620,6 +626,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     Ok(MigrationPlan {
         candidate_catalog,
         law_checked,
+        retained: retained.is_some(),
     })
 }
 
@@ -650,9 +657,13 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             drop_tbl(&t.table)?;
         }
     }
+    table_rules::follow_definitions(engine, Some(previous), candidate)?;
     for t in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(t.object_type.as_str()) {
-            if !prev.has_overflow && t.has_overflow {
+            if !prev.has_overflow
+                && t.has_overflow
+                && !table_rules::has_column(engine, &t.table, OVERFLOW_COLUMN)?
+            {
                 engine.execute_batch(&format!(
                     "ALTER TABLE {} ADD COLUMN {} TEXT",
                     quote_identifier(&t.table),
@@ -679,6 +690,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             engine.execute_batch(create)?;
         }
     }
+    table_rules::add_link_columns(engine, previous, candidate)?;
     for stmt in candidate
         .schema()
         .object_tables
@@ -692,9 +704,11 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .flat_map(|t| t.statements.iter().skip(1)),
         )
     {
-        engine.execute_batch(stmt)?;
+        engine
+            .execute_batch(stmt)
+            .map_err(table_rules::repeated_value)?;
     }
-    Ok(())
+    table_rules::fill_derived_keys(engine, candidate, plan.retained)
 }
 
 pub(crate) fn query_invariant_object_page<E: SqlEngine>(

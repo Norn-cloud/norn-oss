@@ -469,6 +469,15 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Conflict);
         }
+        if let norn_cell::CellError::TableRuleRefused { owner, property } = error {
+            return Self::new(
+                StatusCode::CONFLICT,
+                "action.write.table_rule",
+                format!("`{owner}.{property}` was left without a value, and the stored table requires one"),
+                "nothing was committed; give the field a value and save again",
+            )
+            .with_category(RefusalCategory::Conflict);
+        }
         if let Some(refusal) = Self::cell_availability_refusal(error) {
             return refusal;
         }
@@ -508,7 +517,10 @@ impl Refusal {
         else {
             return None;
         };
-        if matches!(host_error, norn_cell::CellError::UniqueConflict) {
+        if matches!(
+            host_error,
+            norn_cell::CellError::UniqueConflict | norn_cell::CellError::TableRuleRefused { .. }
+        ) {
             return Some(Self::from_cell_error(host_error));
         }
         if let norn_cell::CellError::Quantity(reason) = host_error {
