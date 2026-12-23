@@ -26,7 +26,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: [] as string[], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: "", ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -57,11 +57,13 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
+const either = (names: readonly string[], locale = "en") => new Intl.ListFormat(/^en(-US)?$/i.test(locale) ? "en-GB" : locale, { type: "disjunction" }).format(names)
+
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
   if (answer.status !== "refused") return answer
   const limit = offer.limit?.(result.code, answers, command.input)
-  return { ...answer, ...limit ? { limit } : {}, fixes: offer.fixes?.(result.code, answers, command.input) ?? [] }
+  return { ...answer, ...limit ? { limit } : {}, fixes: either(offer.fixes?.(result.code, answers, command.input) ?? [], locale) }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
