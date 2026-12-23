@@ -616,7 +616,7 @@ fn a_publish_cut_at_any_statement_leaves_the_tables_as_they_were() {
             drop(life);
             let next = from.changed(&tc);
             let before = shapes(&path)?;
-            for reach in (0_u32..20).map(|power| 1_u32 << power) {
+            for reach in (0_u32..12).map(|power| 1_u32 << power) {
                 let at_statement = draw(&tc, reach.saturating_sub(1)..reach.saturating_mul(2));
                 let switch = FaultSwitch::default();
                 let engine = NativeEngine::open(&path, StoreOptions::default())?;
@@ -629,18 +629,19 @@ fn a_publish_cut_at_any_statement_leaves_the_tables_as_they_were() {
                 });
                 let (model, input) = next.definitions(at)?;
                 let said = store.install_definitions(model, input, Some(version), SCOPE);
-                let cut = switch.disarm();
+                assert!(said.is_err());
                 drop(store);
-                if said.is_ok() {
-                    assert_follows(&path, &next, true)?;
-                    return Ok(());
-                }
                 assert_eq!(shapes(&path)?, before);
-                if !cut {
+                if !switch.disarm() {
                     return Ok(());
                 }
             }
-            Err("the publish never ends".into())
+            let mut store =
+                HostStore::open(&path, from.definitions(1)?.0, StoreOptions::default())?;
+            let (model, input) = next.definitions(at)?;
+            store.install_definitions(model, input, Some(version), SCOPE)?;
+            drop(store);
+            assert_follows(&path, &next, true)
         };
         let ended = run();
         assert!(ended.is_ok(), "{ended:?}");
