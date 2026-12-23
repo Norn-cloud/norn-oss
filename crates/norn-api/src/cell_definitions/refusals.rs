@@ -247,3 +247,187 @@ fn held_back(findings: &[RefusalDiagnostic]) -> Option<Refusal> {
     refusal.diagnostics = errors;
     Some(refusal)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{MAIN_WORLD, Refusal, StoredMisfits, misfit_refusal, readable_misfits};
+    use crate::objects::NornObjectRecord;
+    use crate::privacy::{DisclosedObject, NornMaskMode, NornMaskedProperty};
+    use hegel::generators as gs;
+    use norn_cell::error::{RepeatedKey, RepeatedRecord, StoredMisfit, TypeMisfits};
+    use std::collections::BTreeMap;
+
+    const TYPE: &str = "demo.Item";
+    const NAMES: [&str; 2] = ["left", "right"];
+
+    struct Field {
+        name: &'static str,
+        value: u8,
+        masked: bool,
+        fails: bool,
+    }
+
+    struct Held {
+        id: String,
+        readable: bool,
+        world: &'static str,
+        shown_version: u64,
+        fields: [Field; 2],
+        added: bool,
+    }
+
+    impl Held {
+        fn draw(tc: &hegel::TestCase, at: usize) -> Self {
+            let flag = || tc.draw(gs::booleans());
+            Self {
+                id: format!("item-{at}"),
+                readable: flag(),
+                world: if flag() || flag() {
+                    MAIN_WORLD
+                } else {
+                    "trial"
+                },
+                shown_version: if flag() || flag() { 1 } else { 2 },
+                fields: NAMES.map(|name| Field {
+                    name,
+                    value: tc.draw(crate::ints(0_u8, 1)),
+                    masked: flag(),
+                    fails: flag(),
+                }),
+                added: flag(),
+            }
+        }
+
+        fn row(&self) -> Option<DisclosedObject> {
+            let mask = |_field: &Field| NornMaskedProperty {
+                mode: NornMaskMode::Pseudonym,
+                markings: vec!["demo.private".to_owned()],
+                revealable: true,
+            };
+            let text = |field: &Field| {
+                let kind = if field.masked { "secret" } else { "open" };
+                format!("{kind}-{}", field.value).as_str().into()
+            };
+            self.readable.then(|| {
+                DisclosedObject::as_projected(NornObjectRecord {
+                    object_type: TYPE.to_owned(),
+                    id: self.id.clone(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: self.shown_version,
+                    values: self
+                        .fields
+                        .iter()
+                        .map(|field| (field.name.to_owned(), text(field)))
+                        .collect(),
+                    masked: self
+                        .fields
+                        .iter()
+                        .filter(|field| field.masked)
+                        .map(|field| (field.name.to_owned(), mask(field)))
+                        .collect(),
+                })
+            })
+        }
+
+        fn current(&self) -> bool {
+            self.readable && self.world == MAIN_WORLD && self.shown_version == 1
+        }
+
+        fn misfit(&self, visible_only: bool) -> Option<StoredMisfit> {
+            if visible_only && !self.current() {
+                return None;
+            }
+            let fields: Vec<String> = self
+                .fields
+                .iter()
+                .filter(|field| field.fails && !(visible_only && field.masked))
+                .map(|field| field.name.to_owned())
+                .collect();
+            let added: Vec<String> = self.added.then(|| "fresh".to_owned()).into_iter().collect();
+            (!fields.is_empty() || !added.is_empty()).then(|| StoredMisfit {
+                world: self.world.to_owned(),
+                id: self.id.clone(),
+                version: 1,
+                fields,
+                added,
+                links: Vec::new(),
+            })
+        }
+    }
+
+    fn misfits(
+        held: &[Held],
+        key: usize,
+        complete: bool,
+        visible_only: bool,
+    ) -> (StoredMisfits, usize) {
+        let records: Vec<StoredMisfit> = held
+            .iter()
+            .filter_map(|item| item.misfit(visible_only))
+            .collect();
+        let mut groups = BTreeMap::<Vec<u8>, Vec<RepeatedRecord>>::new();
+        for item in held {
+            let mut keyed = item.fields.iter().take(key);
+            if visible_only && (!item.current() || keyed.any(|field| field.masked)) {
+                continue;
+            }
+            let value = item.fields.iter().take(key).map(|field| field.value);
+            groups
+                .entry(value.collect())
+                .or_default()
+                .push(RepeatedRecord {
+                    world: item.world.to_owned(),
+                    id: item.id.clone(),
+                    version: 1,
+                });
+        }
+        let groups: Vec<_> = groups.into_values().filter(|all| all.len() > 1).collect();
+        let repeated: usize = groups.iter().map(Vec::len).sum();
+        let count = repeated.saturating_add(records.len());
+        let types = vec![TypeMisfits {
+            object_type: TYPE.to_owned(),
+            members: NAMES.map(str::to_owned).to_vec(),
+            records,
+            complete,
+        }];
+        let repeats = vec![RepeatedKey {
+            object_type: TYPE.to_owned(),
+            fields: NAMES
+                .iter()
+                .take(key)
+                .map(|&name| name.to_owned())
+                .collect(),
+            groups,
+            complete: true,
+        }];
+        (StoredMisfits { types, repeats }, count)
+    }
+
+    fn told(held: &[Held], misfits: StoredMisfits) -> Refusal {
+        readable_misfits(misfit_refusal(misfits), |object_type, id| {
+            held.iter()
+                .find(|item| object_type == TYPE && item.id == id)
+                .and_then(Held::row)
+        })
+    }
+
+    #[hegel::test(crate::hegel_cases(256))]
+    fn a_refusal_tells_only_what_the_caller_may_see_in_each_field(tc: hegel::TestCase) {
+        let size = tc.draw(crate::ints(0_usize, 7));
+        let held: Vec<Held> = (0..size).map(|at| Held::draw(&tc, at)).collect();
+        let key = tc.draw(crate::ints(1_usize, 2));
+        let complete = tc.draw(gs::booleans());
+        let (visible, count) = misfits(&held, key, complete, true);
+        let found = told(&held, misfits(&held, key, complete, false).0);
+        assert_eq!(found, told(&held, visible));
+        let text = format!("{found:?}");
+        assert!(!text.contains("secret"), "{text}");
+        let start = if complete { "" } else { "At least " };
+        let counted = format!("Nothing was changed. {start}{count} of the records");
+        assert_eq!(found.explanation.contains(&counted), count > 0, "{text}");
+        assert_eq!(
+            found.explanation.contains("of the records you can read"),
+            count > 0
+        );
+    }
+}
