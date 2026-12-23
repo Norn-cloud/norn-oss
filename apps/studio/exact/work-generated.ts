@@ -143,12 +143,16 @@ function stateOf(object: GeneratedObject, row: CellRow) {
 const hintTones: Record<string, Tone> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo", neutral: "neutral" }
 const endingTones: Record<string, Tone> = { completed: "emerald", compensated: "amber", resting: "neutral", cancelled: "rose", breached_visible: "rose" }
 
+const setAside = (object: GeneratedObject, state: string) => !!object.path && !onMainPath(object.path, state) &&
+  object.path.moves.some(move => move.from === state && roundOf(object.path, move.to) === "resting")
+
 function toneOf(model: MemberModel, object: GeneratedObject, state: string): Tone {
   const told = object.type.endsWith(".StepEvent") ? model.objects.find(item => object.links.some(link => link.name === "record" && link.target === item.type)) : undefined
   if (told) return toneOf(model, told, state)
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
   const known = hintTones[hint ?? ""] ?? endingTones[object.lifecycle?.endings[state] ?? ""]
   if (known) return known
+  if (setAside(object, state)) return "neutral"
   if (roundOf(object.path, state) === "resting") return "emerald"
   if (object.lifecycle?.terminal.includes(state)) return object.lifecycle.terminal.length > 1 && object.path && !onMainPath(object.path, state) ? "rose" : "emerald"
   if (!state) return "neutral"
@@ -412,7 +416,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...late > 0 ? [object.detail.late!.done] : [], ...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row), source)
   const fresh = choose(used), facts = fresh.length ? fresh : choose(drawnKeys)
   const incoming = linesOf(model, object, row, held, today, locale)
-  const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
+  const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
@@ -957,6 +961,7 @@ function advances(object: GeneratedObject, action: GeneratedAction, state: strin
   const standing = object.standing.includes(state)
   const aimed = action.saved.flatMap(item => item.binding === own && item.property === statusKey(object) && typeof item.value === "string" ? [item.value] : [])
   if (!targets.length && path && aimed.length && roundOf(path, state) && aimed.every(to => !onMainPath(path, to))) return false
+  if (setAside(object, state)) return false
   if (!targets.length || !path) return !standing && targets.every(to => outcomes[to] !== "cancelled")
   if (!goalTold(outcomes) && standing && endsOnly(action)) return false
   return targets.some(to => outcomes[to] !== "cancelled" && (approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))

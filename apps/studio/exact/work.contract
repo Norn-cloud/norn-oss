@@ -1850,7 +1850,7 @@ component WorkRecord
   derive offline = failed(info) or (current(info) and !info.available)
   derive quiet = tab == "overview" and current(info) and info.detail.map(d => d.layers.length > 0).includes(true)
   derive acting = offer != "" and chosenAt == info.stamp and !importing
-  derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 1 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
+  derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 0 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
   derive working = ladder.length > 0 and !importing
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action resumeForm
