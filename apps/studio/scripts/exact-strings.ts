@@ -1952,7 +1952,6 @@ export const messages = {
   "Some apps are unavailable": "بعض التطبيقات غير متاحة",
   "New source records": "سجلات مصدر جديدة",
   "Choose a source to review the records before importing them.": "اختر مصدرًا لمراجعة السجلات قبل استيرادها.",
-  "You’re caught up": "أنجزت كل شيء",
   "Open an app to create a record or check previous work.": "افتح تطبيقًا لإنشاء سجل أو مراجعة عمل سابق.",
   "1 new record to review": "سجل جديد واحد للمراجعة",
   "new records to review": "سجلات جديدة للمراجعة",

@@ -138,7 +138,7 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
   return route.map((id, i) => {
     const reached = i <= at ? events.filter(item => item.to === id) : [], event = reached.find(item => item.at.includes("T")) ?? reached[0]
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
-      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? (event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale)).replaceAll(" ", "\u00a0") : "" }
+      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? (event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale)).replaceAll(" ", "\u00a0").replace(/([,،·])\u00a0/g, "$1 ") : "" }
   })
 }
 

@@ -888,7 +888,7 @@ component WorkInbox
                       else
                         row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                           image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                        text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                        text t("Nothing is waiting for you.") font="type.stat" role="status" text-align="center"
                         text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
 
 component InboxNotice
@@ -1655,9 +1655,9 @@ component WorkListLabel
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
             text status class=WorkMuted testId=`state-${reference}` flex="1 1 auto" white-space="normal" overflow-wrap="anywhere"
           if reference != ""
-            text reference class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere" direction="ltr"
+            text reference class=WorkMuted flex="0 0 auto" max-width="48%" white-space="normal" overflow-wrap="anywhere" direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere"
+            text aside class=WorkMuted flex="0 0 auto" max-width="48%" white-space="normal" overflow-wrap="anywhere"
 
 component WorkRecordLabel
   props
