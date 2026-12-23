@@ -161,7 +161,7 @@ fn run_count_loop(cell: &LocalCell, live_hub: &LiveHub, ended: &mpsc::Receiver<(
     loop {
         let pause = match cell.prove_next_records() {
             Ok(ProofStep::Counted) => {
-                live_hub.notify_commit();
+                live_hub.notify_counted();
                 Duration::ZERO
             }
             Ok(ProofStep::More) => Duration::ZERO,

@@ -151,6 +151,14 @@ impl LiveHub {
         }
     }
 
+    pub(super) fn notify_counted(&self) {
+        self.reads.counted();
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, mailbox) in sockets.open.values() {
+            mailbox.wake();
+        }
+    }
+
     fn try_acquire(self: &Arc<Self>, person: Option<String>) -> Option<SocketPermit> {
         let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         if sockets.open.len() >= MAX_LIVE_SOCKETS {

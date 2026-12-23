@@ -471,7 +471,9 @@ impl<E: SqlEngine> HostStore<E> {
         batch: &CommitBatch,
         commit: u64,
     ) -> Option<Before> {
-        if self.fork.is_some() {
+        let nothing_kept =
+            self.conn.checkpoint_key().is_none() && self.kept_counts.borrow().roots.is_empty();
+        if self.fork.is_some() || nothing_kept {
             return None;
         }
         self.groups_of_targets(reader, batch, commit)

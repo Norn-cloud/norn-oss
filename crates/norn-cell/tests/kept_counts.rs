@@ -29,10 +29,11 @@ const MEMO: &str = "desk.Memo";
 const SOURCE: &str = "desk.Source";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
-const SCOPES: [&str; 2] = ["example/a", "example/b"];
+const SCOPE: &str = "example/a";
+const READER_SCOPES: [&str; 2] = [SCOPE, "example/b"];
 const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
 const SEEDED: usize = 300;
-const RECORDS_PER_SCOPE: usize = 160;
+const RECORDS: usize = 320;
 const STEPS_TO_FINISH: usize = 64;
 
 fn marking(id: &str) -> Json {
@@ -90,16 +91,11 @@ impl Desk {
             last: None,
         };
         desk.install()?;
-        for scope in 0..SCOPES.len() {
-            let key = format!("source-{scope}");
-            let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
-            let batch = desk.batch(scope, vec![put_row(SOURCE, key, BTreeMap::from(fields))])?;
-            let _written = desk.store()?.commit(&batch)?;
-            let rows = (0..SEEDED)
-                .filter(|record| record.checked_rem(SCOPES.len()) == Some(scope))
-                .map(|record| Self::record(record, "seed"))
-                .collect();
-            let batch = desk.batch(scope, rows)?;
+        let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
+        let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
+        let seeds = (0..SEEDED).map(|record| Self::record(record, "seed"));
+        for rows in [vec![source], seeds.collect()] {
+            let batch = desk.batch(rows);
             let _written = desk.store()?.commit(&batch)?;
         }
         Ok(desk)
@@ -124,12 +120,11 @@ impl Desk {
         put_row(Self::kind(record), format!("r{record:04}"), values)
     }
 
-    fn batch(&mut self, scope: usize, writes: Vec<FactWriteRow>) -> Outcome<CommitBatch> {
+    fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
         self.clock = self.clock.saturating_add(1);
-        let scope = SCOPES.get(scope).ok_or("scope")?;
-        let mut batch = writes_batch(*scope, self.clock, writes);
+        let mut batch = writes_batch(SCOPE, self.clock, writes);
         batch.idempotency_key = Some(format!("write-{}", self.clock));
-        Ok(batch)
+        batch
     }
 
     fn install(&mut self) -> Outcome<()> {
@@ -151,9 +146,8 @@ impl Desk {
         let candidate = model(self.added)?;
         let store = self.store()?;
         let live = store.read().active_definitions_version()?;
-        let [scope, _] = SCOPES;
         let _installed =
-            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), scope)?;
+            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), SCOPE)?;
         Ok(())
     }
 
@@ -168,12 +162,9 @@ impl Desk {
     }
 
     fn drawn_write(&mut self, tc: &TestCase) -> Outcome<CommitBatch> {
-        let scope = draw(tc, 0..SCOPES.len());
         let mut rows = BTreeMap::new();
         for _ in 0..draw(tc, 1..5_usize) {
-            let record = draw(tc, 0..RECORDS_PER_SCOPE)
-                .saturating_mul(SCOPES.len())
-                .saturating_add(scope);
+            let record = draw(tc, 0..RECORDS);
             let key = format!("r{record:04}");
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
             let row = if live && draw(tc, 0..3_u8) == 0 {
@@ -183,7 +174,7 @@ impl Desk {
             };
             rows.insert(record, row);
         }
-        let mut batch = self.batch(scope, rows.into_values().collect())?;
+        let mut batch = self.batch(rows.into_values().collect());
         let read = (0..MARKS.len())
             .filter(|_| draw(tc, 0..3_u8) == 0)
             .filter_map(|mark| ["first", "second"].get(mark))
@@ -191,7 +182,7 @@ impl Desk {
             .collect::<Vec<_>>();
         if !read.is_empty() {
             let source = FactExpectation {
-                key: FactKey::new(SOURCE, format!("source-{scope}")),
+                key: FactKey::new(SOURCE, "source"),
                 expected: FactVersion(1),
             };
             batch.marking_property_reads = vec![(source, read)];
@@ -299,7 +290,7 @@ impl Desk {
                 .iter()
                 .map(|marking| marking.id.as_str().to_owned())
                 .collect::<Vec<_>>();
-            for scope in SCOPES {
+            for scope in READER_SCOPES {
                 let roles =
                     BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.to_owned()]))]);
                 let authority = store.issue_caller_authority(AuthorityGrants {
@@ -365,7 +356,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.finish_counting()?;
     let questions = SHOWN
         .len()
-        .saturating_mul(SCOPES.len())
+        .saturating_mul(READER_SCOPES.len())
         .saturating_mul(3)
         .saturating_mul(TYPES.len());
     assert_eq!(desk.same_as_full_count()?, questions);
