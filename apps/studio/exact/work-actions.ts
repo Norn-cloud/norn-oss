@@ -309,23 +309,15 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
   !move.available || opened.has(move.id) ? move : { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
 
 export function unavailableQueue() {
-  return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { available: false, behind: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
-const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
-
 export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const key = JSON.stringify(args)
-  try {
-    const queue = await loadQueue(send, adapters, ...args)
-    lastRead.delete(key)
-    if (!queue.hideAfter) lastRead.set(key, queue)
-    for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
-    return queue
-  } catch (error) {
-    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
-    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+  try { return await loadQueue(send, adapters, ...args) }
+  catch (error) {
+    if (error instanceof RecordsMoved) throw error
+    return unavailableQueue()
   }
 }
 
@@ -400,7 +392,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
+  return { ...result, available: true, behind: false, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"

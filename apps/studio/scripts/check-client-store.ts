@@ -146,7 +146,9 @@ async function checkReturn() {
   }
 }
 
-type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean }
+type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean; behind?: boolean }
+
+class Moved extends Error {}
 
 function random(seed: number) {
   let state = seed >>> 0
@@ -159,8 +161,8 @@ function random(seed: number) {
 async function run(seed: number, steps: number) {
   const pick = random(seed), waiting: (() => void)[] = []
   const tagged = pick(4) !== 0, guarded = pick(3) === 0
-  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, usable = true
-  let cleared = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
+  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, moving = 0, target = "", calm = 0, usable = true
+  let cleared = 0, sends = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
   const versions = [1, 1, 1], seen = new Map<string, { version: number; era: number; since: number; landed: number }>()
   const pin = () => `${person}:${release}:${session}`
   const say = (text: string) => fault(`run ${seed}, step ${tick}: ${text}`)
@@ -169,26 +171,37 @@ async function run(seed: number, steps: number) {
   const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
   const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
   const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
-  let vouched = -Infinity, replied = -Infinity
+  let vouched = -Infinity, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
     wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
   const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
-  const eras = [0, 0, 0], lags = [2, 2, 2]
+  const eras = [0, 0, 0], lags = [2, 2, 2], carried = [0, 0, 0]
   const versionOf = (record: number) => versions[record]! - (lags[record]! > 0 && pick(4) === 0 && lags[record]!-- ? 1 : 0)
   const change = (record: number, version: number) => {
     versions[record] = version
-    lags[record] = 2
+    lags[record] = Math.max(0, 2 - carried[record]!)
   }
   const transport: Send = async (path, init) => {
     if (++requests > steps * 40) throw Error("Too many requests")
     if (path.endsWith("/lineage")) return Response.json({}, { status: 403 })
     const early = pick(2) === 0
     if (!early) await pause()
+    if (moving && mode === 200 && init.method === undefined && path !== "/api/me" && path.startsWith(target)) {
+      moving--
+      const refused = Response.json({ code: "object.snapshot_moved", pin: pin() }, { status: 409, headers: tagged ? { [accountTag]: pin() } : {} })
+      if (early) await pause()
+      return refused
+    }
     const status = mode, headers: Record<string, string> = tagged && path !== "/api/me" ? { [accountTag]: pin() } : {}, sent = tick
     const body = path === "/api/me" ? { pin: pin(), ...tagged ? { accountTag: pin() } : {} }
       : { pin: pin(), record: path.slice(6), version: versionOf(Number(path.slice(6))), era: eras[Number(path.slice(6))]!, sent, usable }
     if ((init.method ?? "GET") !== "GET" && status === 200) change(Number(path.slice(6)), versions[Number(path.slice(6))]! + 1)
-    if (early) await pause()
+    if (early) {
+      const reads = path === "/api/me" ? undefined : Number(path.slice(6))
+      if (reads !== undefined) carried[reads]!++
+      await pause()
+      if (reads !== undefined) carried[reads]!--
+    }
     return Response.json(status === 200 ? body : {}, { status, headers })
   }
   const ageOf = (tag: string) => {
@@ -205,9 +218,10 @@ async function run(seed: number, steps: number) {
   const other = async (path: string, init: RequestInit) => {
     const reading = init.method === undefined
     if (!reading) wrote = tick
-    const { status } = await fromPeer(path, init)
+    const response = await fromPeer(path, init), { status } = response
+    const moved = status === 409 && "code" in await response.clone().json() as boolean
     if (!reading) wrote = tick
-    if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading)) required = tick
+    if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading && !moved)) required = tick
     peerLast.set(path, status)
   }
   const send: Send = async (path, init) => {
@@ -215,9 +229,15 @@ async function run(seed: number, steps: number) {
     const reading = (init.method ?? "GET") === "GET", me = path === "/api/me"
     if (me) asked++
     if (!reading) wrote = tick
-    const response = await watched(path, init)
+    const order = ++sends, response = await watched(path, init)
     if (!reading) wrote = tick
-    if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading))) required = tick
+    const refusal = reading && response.status === 409 ? await response.clone().json() as { code?: string; pin: string } : {}, moved = "code" in refusal
+    if (moved) {
+      movedAt = ++sends
+      movedAge = Math.max(movedAge, ageOf(refusal.pin!))
+    }
+    if (me && response.ok) provenAt = Math.max(provenAt, order)
+    if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading && !moved))) required = tick
     last.set(path, response.status)
     replied = clock
     learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
@@ -246,6 +266,10 @@ async function run(seed: number, steps: number) {
     }
     await confirm(true)
     const response = await noted("/data/" + record, {})
+    if (response.status === 409 && "code" in await response.clone().json()) {
+      await confirm(false)
+      throw new Moved()
+    }
     if (!response.ok) throw Error("Read unavailable")
     const fact = await response.json() as Fact
     if (guarded) await noted(`/api/host/v1/objects/sample.Order/${record}/lineage`, {})
@@ -255,9 +279,9 @@ async function run(seed: number, steps: number) {
     return { ...fact, landed: clock }
   }
   const ask = (owner: string, record: number) => ({ key: [record], owner, load: () => load(owner, record)().catch(error => {
-    seen.delete(owner + "/" + record)
+    if (!(error instanceof Moved)) seen.delete(owner + "/" + record)
     throw error
-  }), mark: (value: Fact, kept: boolean, away: boolean) => ({ ...value, held: kept, away }),
+  }), unsettled: (error: unknown) => error instanceof Moved, mark: (value: Fact, kept: boolean, away: boolean, behind: boolean) => ({ ...value, held: kept, away, behind }),
     keeps: (value: Fact) => value.usable, versions: (value: Fact) => ({ [value.record]: value.version }) })
   const inspect = (owner: string, record: number, from: number, value: Fact) => {
     if (value.away) return
@@ -267,6 +291,9 @@ async function run(seed: number, steps: number) {
     if (value.sent < bound && (value.held || bound < tick)) say(`an answer from step ${value.sent} outlived the clearing at step ${bound}`)
     if (value.held) {
       held++
+      if (ageOf(value.pin) < movedAge) say(`an answer for ${value.pin} was kept after the rights or definitions changed`)
+      if (value.behind && movedAt > provenAt) say("an old answer stayed before the account answered again")
+      if (value.behind) behinds++
       if (value.sent < wrote) say(`an answer from step ${value.sent} was kept over the change at step ${wrote}`)
       if (clock - value.landed >= 300_000) say("an answer was kept for more than five minutes")
       if (ageOf(value.pin) < known.age) say(`an answer for ${value.pin} was kept after ${known.pin} was known`)
@@ -283,7 +310,7 @@ async function run(seed: number, steps: number) {
   for (tick = 1; tick <= steps; tick++) {
     clock += 1 + (pick(12) === 0 ? pick(pick(4) === 0 ? 90_000 : 8_000) : pick(40))
     for (const alarm of alarms.splice(0).filter(item => item.at > clock || void item.ring())) alarms.push(alarm)
-    const event = storm && tick > 20 ? [42, 99, 60, 60][pick(4)]! : pick(100), record = pick(versions.length), old = pick(6), owner = old === 0 && known.pin ? known.pin : old === 1 && past ? past : pin(), from = Math.max(cleared, required, wrote)
+    const event = calm > 0 ? 60 + (calm-- & 1) : storm && tick > 20 ? [42, 99, 60, 60][pick(4)]! : pick(100), record = pick(versions.length), old = pick(6), owner = old === 0 && known.pin ? known.pin : old === 1 && past ? past : pin(), from = Math.max(cleared, required, wrote)
     if (event < 34) {
       const shown = store.show(ask(owner, record))
       if (shown instanceof Promise) all.push(shown.then(value => inspect(owner, record, from, value), () => {}))
@@ -291,12 +318,17 @@ async function run(seed: number, steps: number) {
         inspect(owner, record, from, shown)
         if (shown.held && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
         if (shown.held) {
+          if (pick(2)) {
+            moving = 1
+            target = "/data/" + record
+            calm = pick(2) * 20
+          }
           const owe = { from: clock, done: false }, again = store.show(ask(owner, record)), reading = newestLoad.get(JSON.stringify([owner, record]))
           owing.push(owe)
           if (again instanceof Promise) all.push(again.then(value => {
             owe.done = true
             if (!value.away) {
-              if (value.held || value.landed === shown.landed) say("a kept answer came back as a fresh one")
+              if (value.behind ? !value.held || value.landed < shown.landed : value.held || value.landed === shown.landed) say("a kept answer came back as a fresh one")
               return inspect(owner, record, from, value)
             }
             overdue.add(JSON.stringify([owner, record, shown.landed]))
@@ -318,6 +350,11 @@ async function run(seed: number, steps: number) {
     else if (event === 44) release++
     else if (event === 45) { person = 1 - person; session++; required = tick; far.postMessage("drop") }
     else if (event === 46) mode = ([401, 403, 409] as const)[pick(3)]!
+    else if (event === 47) {
+      moving = 1 + pick(4)
+      target = ""
+      if (pick(2)) release++
+    }
     else if (event < 52) mode = 200
     else if (event === 56) usable = !usable
     else if (event === 52) all.push(other("/data/" + record, { method: "POST" }).catch(() => {}))
@@ -339,7 +376,7 @@ async function run(seed: number, steps: number) {
   await Promise.all(all)
   if (requests > steps * 40) say("the same answers were read again without end")
   if (store.size > 60) say(`${store.size} answers are kept`)
-  return { held, landed, drops }
+  return { held, landed, drops, behinds }
 }
 
 type Slow = { reply: number; stops: number; stage: number; account: boolean; behind?: number; away: number; fresh: number }
@@ -435,15 +472,48 @@ async function checkReset() {
 }
 
 async function checkMoved() {
-  for (const code of ["object.snapshot_moved", "definitions.changed"]) {
-    let moves = 0
-    const store = createClientStore({ now: () => 1, wait: () => new Promise(() => {}) }), send = store.watch(async path => path === "/api/me" ? Response.json({}) : Response.json({ code }, { status: moves-- > 0 ? 409 : 200 }))
-    const ask = { key: ["page"], owner: "a", load: async () => { await store.reader(send, true)("/api/me", {}); return { held: false } }, mark: (_: { held: boolean }, held: boolean) => ({ held }) }
-    await store.show(ask)
-    moves = 1
-    await send("/api/host/v1/objects/sample.Order", {})
-    const kept = store.show(ask)
-    if ((kept instanceof Promise) === (code === "object.snapshot_moved")) fault(`${code} ${kept instanceof Promise ? "clears" : "keeps"} the kept answers`)
+  for (const change of ["none", "roles", "revision", "unanswered", "changed", "broken"]) for (const tagged of [true, false]) {
+    let moving = false, clock = 1, version = 1
+    const say = (text: string) => fault(`records moved, ${change}${tagged ? ", tagged" : ""}: ${text}`), given = () => ({ roles: moving && change === "roles" ? ["clerk"] : ["owner"], revision: moving && change === "revision" ? 2 : 1, ...(tagged ? { accountTag: "a" } : {}) })
+    const store = createClientStore({ now: () => clock, wait: () => new Promise(() => {}) }), send = store.watch(async path => {
+      if (path === "/api/me") return moving && change === "unanswered" ? Response.json({}, { status: 503 }) : Response.json(given())
+      return Response.json({ code: change === "changed" ? "definitions.changed" : "object.snapshot_moved" }, { status: !moving ? 200 : change === "broken" ? 500 : 409, headers: tagged ? { [accountTag]: "a" } : {} })
+    })
+    type Page = { version: number; held: boolean; behind: boolean }
+    const ask = (name: string) => ({ key: [name], owner: "a", load: async () => {
+      const read = store.reader(send)
+      await read("/api/me", {})
+      const { ok, status } = await read("/data/" + name, {})
+      await read("/api/me", {})
+      if (!ok) throw Error(status === 409 ? "moved" : "broken")
+      return { version, held: false, behind: false }
+    }, mark: ({ version }: Page, held: boolean, _: boolean, behind: boolean) => ({ version, held, behind }), unsettled: (error: unknown) => error instanceof Error && error.message === "moved" })
+    await store.show(ask("page"))
+    await store.show(ask("other"))
+    moving = true
+    version = 2
+    const kept = store.show(ask("page"))
+    if (kept instanceof Promise || !kept.held || kept.behind) say("nothing was kept")
+    for (let turn = 0; turn < 3; turn++) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      clock += 1_000
+      const next = await Promise.resolve(store.show(ask("page"))).catch(() => undefined)
+      if (change !== "none") {
+        if (next) say("an old answer stayed without the same rights and definitions")
+        break
+      }
+      if (!next?.held || !next.behind || next.version !== 1) say("the old answer was not marked as behind")
+      const again = store.show(ask("page"))
+      if (again instanceof Promise || !again.held) say("the old answer was not read again")
+    }
+    const other = store.show(ask("other"))
+    if (!(other instanceof Promise)) { if (change !== "broken") say("another page kept its answer") }
+    else await other.catch(() => {})
+    moving = false
+    if (change !== "none") continue
+    for (let turn = 0; turn < 2; turn++) await store.show(ask("page"))
+    const last = await store.show(ask("page"))
+    if (last.version !== 2 || last.behind) say("the new answer did not replace the old one")
   }
 }
 
@@ -467,14 +537,15 @@ await checkSlow({ reply: 6_000, stops: 99, stage: 2, account: true, away: 5_000,
 for (const stops of [0, 1, 2]) await checkSlow({ reply: 2_000, stops, stage: 2, account: true, away: stops * 2_000 + 5_000, fresh: 0 })
 await checkSlow({ reply: 2_000, stops: 99, stage: 12, account: false, away: 19_000, fresh: 24_000 })
 await checkSlow({ reply: 2_000, stops: 99, stage: 2, account: true, behind: 2, away: 0, fresh: 18_000 })
-const total = { held: 0, landed: 0, drops: 0 }, runs = 1000
+const total = { held: 0, landed: 0, drops: 0, behinds: 0 }, runs = 1000
 for (let seed = 1; seed <= runs && !faults.length; seed++) {
   const seen = await run(seed, 160)
   total.held += seen.held
   total.landed += seen.landed
   total.drops += seen.drops
+  total.behinds += seen.behinds
 }
-if (!faults.length && (total.held < runs || total.landed < runs || total.drops < runs)) fault("the runs did not reach enough kept answers and clearings")
+if (!faults.length && (total.held < runs || total.landed < runs || total.drops < runs || total.behinds < runs / 20)) fault(`the runs did not reach enough kept answers and clearings: ${JSON.stringify(total)}`)
 for (const text of faults) console.error("client store: " + text)
 if (faults.length) process.exit(1)
-console.log(`client store: ${runs} random runs, ${total.held} kept and ${total.landed} fresh answers, ${total.drops} clearings; ${hostBindings.length} bindings sorted`)
+console.log(`client store: ${runs} random runs, ${total.held} kept and ${total.landed} fresh answers, ${total.behinds} behind, ${total.drops} clearings; ${hostBindings.length} bindings sorted`)

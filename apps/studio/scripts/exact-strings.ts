@@ -2037,6 +2037,7 @@ export const messages = {
   "Source records unavailable.": "سجلات المصدر غير متاحة.",
   "Review source records for": "مراجعة سجلات المصدر لـ",
   "Couldn’t load this queue.": "تعذّر تحميل قائمة العمل هذه.",
+  "These records keep changing, so this may not be up to date. It is being read again.": "هذه السجلات تتغيّر باستمرار، لذا قد لا يكون المعروض محدّثًا. تجري قراءتها من جديد.",
   "Some records are unavailable.": "بعض السجلات غير متاحة.",
   "Some records are unavailable. Totals and changes are paused until the workspace can be read in full.": "بعض السجلات غير متاحة. الإجماليات والتغييرات متوقفة حتى تمكن قراءة مساحة العمل بالكامل.",
   "Queue overview": "نظرة عامة على قائمة العمل",

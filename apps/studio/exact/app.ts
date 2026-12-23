@@ -9,11 +9,11 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput, unavailableQueue } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { hideProtected, workNames, workReturn } from "./work-session.ts"
+import { hideProtected, RecordsMoved, workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -307,8 +307,16 @@ guardReturn(async restored => {
 }, text => behaviorText(text, language))
 type Kept = Record<string, unknown> & { held?: boolean }
 
-function shown<T>(value: T, held: boolean, away: boolean): T {
-  return (Array.isArray(value) ? value.map((item: Kept) => ({ ...item, held, away })) : { ...value, held, away }) as T
+function shown<T>(value: T, held: boolean, away: boolean, behind: boolean): T {
+  const marks = (item: Kept) => ({ ...item, held, away, ...("behind" in item ? { behind } : {}) })
+  return (Array.isArray(value) ? value.map(marks) : marks(value as Kept)) as T
+}
+
+const unsettled = (error: unknown) => error instanceof RecordsMoved
+
+function unread(error: unknown) {
+  if (unsettled(error)) return shown(unavailableQueue(), false, false, false)
+  throw error
 }
 
 function lasting(value: unknown) {
@@ -402,10 +410,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   const asked = kept.purpose ? args.slice(0, -1) : args, purpose = kept.purpose ? args.at(-1) : "show", owner = asked[kept.owner]
   if (purpose !== "show" && purpose !== "ahead" && purpose !== "live") throw Error("Unknown read purpose")
   const load = async () => told(name, asked, storage)
-  if (purpose === "live") return load().then(value => shown(value, false, false))
+  if (purpose === "live") return load().then(value => shown(value, false, false, false)).catch(unread)
   const ask: Ask<Awaited<ReturnType<typeof respond>>> = { key: [name, ...asked], owner: typeof owner === "string" ? owner : "", load,
-    mark: shown, keeps: lasting, versions: shownVersions }
-  return purpose === "ahead" ? store.ahead(ask) : store.show(ask)
+    mark: shown, unsettled, keeps: lasting, versions: shownVersions }
+  if (purpose === "ahead") return store.ahead(ask)
+  const found = store.show(ask)
+  return found instanceof Promise ? found.catch(unread) : found
 }
 
 function told(name: string, args: readonly unknown[], storage: Storage): ReturnType<typeof respond> {

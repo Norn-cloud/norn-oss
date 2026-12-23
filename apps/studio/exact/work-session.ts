@@ -441,7 +441,11 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    return readText(await request(path, {}), Error("Read unavailable"))
+    try { return await readText(await request(path, {}), Error("Read unavailable")) }
+    catch (error) {
+      if (error instanceof RecordsMoved && await workGate(send, expected)) throw Error("Workspace changed")
+      throw error
+    }
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)
