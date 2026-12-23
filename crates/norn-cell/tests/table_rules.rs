@@ -547,7 +547,7 @@ fn records(store: &HostStore) -> Outcome<Vec<BTreeMap<String, RuntimeValue>>> {
 
 #[test]
 fn tables_left_from_earlier_definitions_never_stand_for_what_a_publish_adds() {
-    assert_hegel(256, |tc| {
+    assert_hegel(4096, |tc| {
         let run = || -> Outcome<()> {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("yard.db");
