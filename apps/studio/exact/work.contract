@@ -1010,7 +1010,7 @@ component ArtifactPage
           text t("Some parts of this dashboard are no longer available.") font="type.row" color="ink.muted" role="status" overflow-wrap="anywhere" testId="artifact-partial"
         if item.reach == "part"
           text t("Others don’t see every part of this. Parts with your search text or a protected filter show only to you.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="artifact-reach-part"
-        row class=Panel gap="space.xl" flex-wrap="wrap" align-items="flex-start"
+        row class=Panel gap="space.xl" row-gap=24 padding="space.xl" flex-wrap="wrap" align-items="stretch"
           for tile in tiles key=tile.id
             ArtifactReading(tile=tile, figures=shelf.figures, alone=(item.kind == "chart"), loading=(!current(shelf)), unavailable=failed(shelf), again=again, open=open)
 
