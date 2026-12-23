@@ -8,8 +8,8 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
+import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -458,6 +458,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "checkStep" && args[0] === "") return countItems(args[4])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -465,7 +466,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
-  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0],args[1] === true)
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }
@@ -479,7 +480,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return switchAccount(args[0], args[1])
+    return operationsOrigin === sampleOrigin && args[1].startsWith("/") ? signOutAt((path, init) => fetch(studioOrigin + path, init), args[1])
+      : switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",

@@ -164,9 +164,9 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
 }
 
 export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {
-  const today = now.slice(0, 10)
-  const ahead = dates.filter(date => date.at && date.at.slice(0, 10) >= today).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
-  const begun = started.filter(date => date.at && date.at.slice(0, 10) <= today).sort((a, b) => a.at! < b.at! ? -1 : 1).slice(0, 1)
+  const today = localDayOf(now)
+  const ahead = dates.filter(date => date.at && localDayOf(date.at) >= today).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
+  const begun = started.filter(date => date.at && localDayOf(date.at) <= today).sort((a, b) => a.at! < b.at! ? -1 : 1).slice(0, 1)
   return ahead ? dateLine({ dates: [...begun, ...dates], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 

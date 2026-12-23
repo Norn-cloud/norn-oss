@@ -7,6 +7,7 @@ const cookieFor = (request: Request) => "norn_sample_" + (new URL(request.url).p
 const token = () => randomBytes(32).toString("base64url")
 const stored = (id: string) => createHash("sha256").update(id).digest("hex")
 const lifetime = 8 * 60 * 60
+const settling = 60_000
 const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = false, root = "/") => Response.json(value, {
   status, headers: {
     "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
@@ -35,15 +36,22 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
   const inside = (item: OperationsWorkspace | undefined) => item
     ? { organization: { id: item.id, name: item.name, role: "member" }, environmentId: item.environmentId }
     : { organization: null, environmentId: null }
-  function handle(request: Request, path: string, secure: boolean) {
+  const replaced = new Map<string, number>()
+  const replace = (old: string) => {
+    for (const [id, until] of replaced) if (until <= Date.now()) replaced.delete(id)
+    if (sessions.delete(old)) replaced.set(old, Date.now() + settling)
+  }
+  const chosen = (request: Request) => !!read(request) || (replaced.get(key(request)) ?? 0) > Date.now()
+  function handle(request: Request, path: string, secure: boolean, signOutPath = "") {
     const post = request.method === "POST"
     if (request.method === "GET" && path === "/api/demo/actors")
-      return reply({ people: [...users.values()].map(({ id, name, note = "", noteArabic, opens }) => ({ id, name, note, ...noteArabic ? { noteArabic } : {}, ...opens ? { opens } : {} })) })
+      return reply({ people: [...users.values()].map(({ id, name, note = "", noteArabic, opens }) => ({ id, name, note, ...noteArabic ? { noteArabic } : {}, ...opens ? { opens } : {} })), ...signOutPath ? { signOutPath } : {} })
     const enter = /^\/api\/demo\/actors\/([a-z0-9-]+)$/.exec(path)
     if (enter && post) {
       const person = users.get(enter[1]!)
       if (!person || request.headers.get("content-type") !== "application/json") return reply({}, 404)
-      sessions.delete(key(request))
+      if (new URL(request.url).searchParams.has("opening") && chosen(request)) return reply({ success: true })
+      replace(key(request))
       for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
       if (sessions.size >= 128) return reply({}, 429)
       const id = token(), own = assignedTo(person)

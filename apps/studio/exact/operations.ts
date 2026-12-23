@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; noteArabic: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", access: "", inactive: false, unread: false, asked: 0, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", access: "", inactive: false, unread: false, asked: 0, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -33,28 +33,40 @@ export function mountedWork(send: Send): Send {
   }
 }
 
-export async function trySample(send: Send, id: unknown) {
+export async function trySample(send: Send, id: unknown, opening = false) {
   if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
-  const response = await send("/api/demo/actors/" + id, {
+  const response = await send("/api/demo/actors/" + id + (opening ? "?opening=1" : ""), {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: "{}",
   })
   if (!response.ok) throw Error("Sample unavailable")
   const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = me.ok ? await me.json() : null
-  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
+  if (!record(data) || data.operations !== true || !record(data.user) || (opening ? typeof data.user.id !== "string" || !data.user.id : data.user.id !== id) || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
   return { confirmed: true }
 }
 
-async function samplePeople(send: Send): Promise<SamplePerson[]> {
+const leavingPath = (path: unknown) => typeof path === "string" && /^\/[a-z][a-z0-9/-]*$/.test(path) ? path : ""
+
+export async function signOutAt(send: Send, path: string) {
+  if (!leavingPath(path)) throw Error("No sign-out address")
+  const response = await send(path, { cache: "no-store", credentials: "same-origin", redirect: "manual" })
+  if (response.type === "opaqueredirect") return { confirmed: true }
+  const people = response.status === 200 ? await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "manual" }) : null
+  if (people?.status !== 401) throw Error("Sign out unconfirmed")
+  return { confirmed: true }
+}
+
+async function samplePeople(send: Send): Promise<{ people: SamplePerson[]; signOutPath: string }> {
   const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = response.ok ? await response.json() : null
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
-  return data.people.map((person: unknown) => {
+  const people = data.people.map((person: unknown) => {
     if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
     return { id: person.id, name: person.name, note: person.note, noteArabic: typeof person.noteArabic === "string" ? person.noteArabic : "", mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
   })
+  return { people, signOutPath: leavingPath(data.signOutPath) }
 }
 
 async function readProfile(send: Send, locale: string, sample = false) {
@@ -123,7 +135,7 @@ async function mountedAccess(send: Send, expected: string) {
 }
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string, known: boolean) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin, access:rolesOf(data) }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin, access:rolesOf(data) }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
@@ -183,7 +195,7 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin), known = entered !== "" && entered === profile.pin + workspacePin
   const entry = { ...profile, ...ordinary, access: rolesOf(data), owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
+  if (profile.signedOut && sample) return { ...entry, ...await samplePeople(send) }
   const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
   if (profile.signedOut || !locale && !mounted) return entry
   if (!locale) return { ...entry, access: await mountedAccess(send, scope(data)) }

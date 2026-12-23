@@ -68,6 +68,7 @@ function reset(folder: WorkspaceFolder, given: string) {
 
 async function serve(folder: WorkspaceFolder, assets: string, data: string, port: number, origins: string[]) {
   const { base } = JSON.parse(readFileSync(join(assets, "routes.json"), "utf8")) as { base?: string }
+  const signOut = process.env.NORN_SIGN_OUT
   const wait = process.env.NORN_PUBLISH_WAIT_SECONDS, publish = wait === undefined ? {} : { publishWaitSeconds: Number(wait) }
   mkdirSync(data, { recursive: true, mode: 0o700 })
   const { home, seeded, filledBy } = kept(realpathSync(data)), sample = join(folder.root, "sample/seed.ts"), version = versionOf(folder)
@@ -99,7 +100,7 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
     host = undefined
     writeFileSync(seeded, `${new Date().toISOString()} ${summary}\n`, { flag: "wx" })
   }
-  host = await openWorkspace(folder, { home, assets, port, ...publish, ...origins.length ? { origins } : {}, ...base ? { root: base } : {} })
+  host = await openWorkspace(folder, { home, assets, port, ...publish, ...origins.length ? { origins } : {}, ...signOut ? { signOut } : {}, ...base ? { root: base } : {} })
   console.log(access(folder).said)
   console.log("ready", host.url + (base ?? "/"))
   void host.ended.then(() => { if (!stopping) { console.error("The engine stopped"); void stop(1) } })

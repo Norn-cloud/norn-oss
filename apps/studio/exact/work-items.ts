@@ -5,6 +5,7 @@ import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, FoundLimit } from "./rule-limits.ts"
+import type { ItemView } from "./item-rows.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -113,8 +114,10 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json" | "money"
+  "currency" | "quantity" | "reference" | "json" | "money" | "rows"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
+export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: WorkFieldOption[] }
 
 export type WorkFormField = {
   key: string
@@ -129,15 +132,20 @@ export type WorkFormField = {
   code?: string
   detail?: string
   options?: WorkFieldOption[]
+  columns?: WorkColumn[]
+  summed?: string
+  most?: number
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change" | "return"; value: string; detail: string }
 
 export type FieldStart = { key: string; page: string; label: string }
-export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean; silent: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
+
+export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
 
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding
@@ -149,17 +157,18 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
-  blocked?: boolean
   primary?: boolean
   recovery?: boolean
   once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
-  supplied?: string[]
+  numbered?: boolean
   adds?: FieldStart[]
   elsewhere?: boolean
   lands?: { page: string; binding: string }
+  recall?: (commits: Commits) => Promise<Record<string, string | undefined>>
+  items?: { type: string; view: (commits: Commits, rows?: readonly CellRow[]) => Promise<ItemView> }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
@@ -179,6 +188,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
+export type StepStamp = { at: string; time: number; signed: string; holds: string[]; by: string; label: string; state: string; to: string }
 export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
@@ -188,6 +198,7 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone
@@ -214,6 +225,7 @@ export type WorkItem = {
   amountField?: string
   stateField?: string
   steps?: RecordSteps
+  stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
@@ -250,7 +262,7 @@ export type WorkAdapter = {
   roles: readonly string[]
   actions: readonly string[]
   reads?: readonly string[]
-  stepNames?: readonly { id: string; label: string }[]
+  stepNames?: readonly { id: string; label: string; done?: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
