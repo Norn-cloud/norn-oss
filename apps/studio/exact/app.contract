@@ -771,7 +771,7 @@ component App
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
       display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
-      dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
+      dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" margin-top="10vh" margin-bottom="auto" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)
             text t("Loading…") role="status" padding=24 font="type.row"

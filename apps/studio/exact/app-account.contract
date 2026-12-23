@@ -238,8 +238,8 @@ component AccountEntry
       column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
     else
       scroll flex=1 min-height=0 background-color="surface.ground"
-        column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-          column class=NoticeCard width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
+        column min-height="100%" align-items="center" padding=18 box-sizing="border-box"
+          column class=NoticeCard width=510 max-width="100%" margin-top="18vh" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
             @media (max-width: 499px)
               padding=18 gap=16
             row align-items="center" gap=12
