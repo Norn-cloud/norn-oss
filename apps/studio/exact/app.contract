@@ -48,6 +48,9 @@ routes nav
 shape Attention
   visibilityState: string
 
+shape AccountRefusals
+  count: number
+
 shape StudioAccess
   requested: string
   index: OntologyIndex
@@ -203,6 +206,17 @@ component App
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
     every(15000, askAccount)
+  state heardRefusals = 0
+  resource refusals = accountRefusals() when guarded as shape AccountRefusals else empty()
+  action countRefusals
+    refresh refusals
+  task watchRefusals when awake and guarded
+    every(2000, countRefusals)
+  action hearRefusal
+    heardRefusals = refusals.count
+    askAccount()
+  task followRefusal when guarded and !away and current(refusals) and refusals.count != heardRefusals
+    after(1, hearRefusal)
   action sleepAccount
     slept = true
   task sleep when !awake and !slept

@@ -156,6 +156,11 @@ export async function checkReturn(context:BrowserContext) {
   await page.getByTestId("access-inactive").filter({visible:true}).waitFor()
   roles = "same"
   await queue.waitFor({timeout:20000})
+  await page.route("**/api/**",route => new URL(route.request().url()).pathname.endsWith("/api/me") ? route.fallback() : route.fulfill({status:403,json:{status:"inactive"}}))
+  roles = "fewer"
+  await queue.click()
+  await page.getByTestId("work-refresh").filter({visible:true}).click()
+  await page.getByTestId("access-inactive").filter({visible:true}).waitFor({timeout:6000})
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
