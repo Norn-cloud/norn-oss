@@ -521,7 +521,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (path === "/api/work/labels") {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
-          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas(),places))
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas(),places,managed?.modules))
         }
         if (path === "/api/work/people") {
           if (managed && !managed.modules.length && !(url.searchParams.has("id") && managed.pages.length)) return denied(404)
@@ -545,7 +545,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places),areas())
+        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places),areas(),managed?.modules)
         return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 

@@ -184,10 +184,11 @@ async function lawfulAreas(client: Awaited<ReturnType<typeof login>>) {
   const pages = me.operationPages, areas = new Set([...me.sourceModules ?? [],...pages.map(page => page.source.split(".")[0])])
   const response = await client.send("/api/work/model",{headers:{"x-norn-session":me.sessionPin,"x-norn-revision":me.revision}})
   if (!response.ok) return assert(!pages.length,"a person with pages gets their model")
-  const model: {objects:{type:string}[];actions:{id:string;bindings:{objectType:string}[]}[];domains:{id:string}[]} = await response.json()
+  const model: {objects:{type:string;fields:{marking:string;revealable:boolean}[]}[];actions:{id:string;bindings:{objectType:string}[]}[];domains:{id:string}[]} = await response.json()
   const bound = new Set(model.actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
   const own = (id: string) => areas.has(id.split(".")[0]!)
   assert(model.actions.every(action => own(action.id)) && model.domains.every(domain => own(domain.id)) && model.objects.every(object => own(object.type) || bound.has(object.type)),"a person's model covers their own pages")
+  assert(model.objects.every(object => !own(object.type) || me.sourceModules?.includes(object.type.split(".")[0]!) || object.fields.every(field => !field.marking || field.revealable)),"a page made in Studio names only the fields its reader can open")
 }
 
 async function openEveryPage(client: Awaited<ReturnType<typeof login>>) {
