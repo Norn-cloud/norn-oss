@@ -316,7 +316,11 @@ component RecordSteps
             column flex=1 min-width=0 padding-bottom="space.md"
               text step.label font=(step.state == "upcoming" ? "type.row" : "type.strong") color=(step.state == "upcoming" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
               if step.by != "" or step.at != ""
-                text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
+                  if step.by != ""
+                    text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  if step.at != ""
+                    text step.at font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component RecordFigure
   props
