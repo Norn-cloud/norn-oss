@@ -183,7 +183,8 @@ component OrganizationSwitcher
     evict: action
     settings: action
     signOut: action
-  resource directory = organizationDirectory(pin) when pin != "" as shape OrganizationDirectory else empty()
+  resource language = exactPage() as shape Language
+  resource directory = organizationDirectory(pin, language.lang) when pin != "" as shape OrganizationDirectory else empty()
   action again
     retry()
     if pin != ""
