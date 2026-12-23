@@ -234,7 +234,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
 
-export function impact(live: Blueprint, draft: Blueprint): string[] {
+export function impact(live: Blueprint, draft: Blueprint, limit = 100): string[] {
   const items = (value: Blueprint) => new Map(resolveApps(value).map(a => [a.id,a]))
   const old = items(live), next = items(draft)
   const changes: string[] = []
@@ -258,7 +258,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     return before.filter(item => retained.has(item.key)).map(item => item.key).join("/") !==
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
-  const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
+  const add = (value: string) => { if (changes.length < limit) changes.push(value); else if (changes.length === limit) changes[limit - 1] = "Additional release changes omitted." }
   for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [])) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
@@ -285,6 +285,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const prior=live.duties.find(d=>d.id===before.bindings[role.key])
       add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned") + " (" + app.bindings[role.key] + ")")
     }
+    if ((before.nativeLabel ?? "")!==(app.nativeLabel ?? "")) add("Change the record name of "+title+" from "+text(before.nativeLabel ?? "none")+" to "+text(app.nativeLabel ?? "none")+".")
     const start=changes.length
     for (const [label,left,right] of [
       ["fields",before.model.fields,app.model.fields],["roles",before.model.roles,app.model.roles],
@@ -413,6 +414,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       }
       if (hash(before.destinations) !== hash(app.destinations)) add("Change action destinations in " + title + ".")
       if (moved(before.pipeline?.steps ?? [],app.pipeline?.steps ?? [])) add("Change the order of import steps in " + title + ".")
+      if (moved((before.pipeline?.fields ?? []).map(({field})=>({key:field})),(app.pipeline?.fields ?? []).map(({field})=>({key:field})))) add("Change the order of import columns in " + title + ".")
       if (hash(before.views ?? []) !== hash(app.views ?? [])) add("Change saved queue views in " + title + ".")
       if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
       if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")

@@ -244,7 +244,9 @@ component GraphBox
         button press=pick(node.press) aria-pressed=chosen aria-label=(listed ? node.title + (node.tag == "" ? "" : " · " + node.tag) : nodeName(node)) width="100%" flex=(listed ? "none" : 1) min-height=0 box-sizing="border-box" display="flex" flex-direction="column" align-items="stretch" justify-content="flex-start" text-align="start" padding=0 border-width=0 border-radius="radius.well" background-color="transparent" cursor="pointer" testId=("graph-node-" + node.id)
           :focus-visible
             outline="2px solid rail.focus" outline-offset=2
-          row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) min-height=42 padding-inline="space.lg" box-sizing="border-box" min-width=0
+          @media (max-width: 819px)
+            min-height=44
+          row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) flex=(stacked ? "1 0 auto" : "none") padding-inline="space.lg" box-sizing="border-box" min-width=0
             if markIcon(marks, node.id) == ""
               view width=8 height=8 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(node.tone) aria-hidden=true
             else

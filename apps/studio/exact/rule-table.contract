@@ -265,7 +265,7 @@ component RuleEditor
   action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string, other: string)
     forget()
     sent = id
-    landing = open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
+    landing = id == "remove" ? "rule-port" : id == "set" and field == "live" ? "rule-more" : open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
     if id == "remove"
       open = ""
     send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.key == "edit.other" ? other : f.value))
@@ -548,7 +548,7 @@ component RuleMenu
       focus(k == "ArrowDown" ? "rule-remove" : "rule-toggle")
   view
     column flex-shrink=0
-      button class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
+      button id="rule-more" class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
         image glyph("more") class=IconSmall color="ink.muted" aria-hidden=true
       column id="rule-actions" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-actions"
         button id="rule-toggle" class=StudioLink role="menuitem" press=flip disabled=busy width="100%" testId="rule-toggle"
