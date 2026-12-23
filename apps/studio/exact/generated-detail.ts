@@ -132,11 +132,9 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
   return told.some(event => event.to === state) ? told : [{ id: traces.length + ":v" + entry.version, title: word, by: entry.by ? person(entry.by) : "", at: entry.recordedAt, to: state }, ...told]
 }
 
-export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string): DetailStep[] {
+export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string, stopped: boolean): DetailStep[] {
   const route = walked(object.path, state), at = route.indexOf(state)
   if (at < 0) return []
-  const tones = object.fields.find(field => field.key === object.path?.property)?.tones ?? {}
-  const stopped = tones[state] === "critical"
   return route.map((id, i) => {
     const reached = i <= at ? events.filter(item => item.to === id) : [], event = reached.find(item => item.at.includes("T")) ?? reached[0]
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",

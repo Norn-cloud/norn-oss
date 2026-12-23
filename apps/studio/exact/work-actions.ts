@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -309,6 +309,22 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
 export function unavailableQueue() {
   return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+}
+
+const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
+
+export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
+  const key = JSON.stringify(args)
+  try {
+    const queue = await loadQueue(send, adapters, ...args)
+    lastRead.delete(key)
+    if (!queue.hideAfter) lastRead.set(key, queue)
+    for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
+    return queue
+  } catch (error) {
+    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
+    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+  }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {

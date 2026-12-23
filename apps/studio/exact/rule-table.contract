@@ -537,10 +537,10 @@ component RuleMenu
     if shown
       focus("rule-toggle")
   action flip
-    hidePopover("rule-menu")
+    hidePopover("rule-actions")
     command("set", rule.key, "live", "", "", rule.off ? "true" : "false", "", "")
   action remove
-    hidePopover("rule-menu")
+    hidePopover("rule-actions")
     command("remove", rule.key, "", "", "", "", "", "")
   action keys(k: string, e: KeyboardEvent)
     if k == "ArrowDown" or k == "ArrowUp"
@@ -548,9 +548,9 @@ component RuleMenu
       focus(k == "ArrowDown" ? "rule-remove" : "rule-toggle")
   view
     column flex-shrink=0
-      button class=StudioLink popovertarget="rule-menu" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
+      button class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
         image glyph("more") class=IconSmall color="ink.muted" aria-hidden=true
-      column id="rule-menu" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-menu"
+      column id="rule-actions" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-actions"
         button id="rule-toggle" class=StudioLink role="menuitem" press=flip disabled=busy width="100%" testId="rule-toggle"
           text (rule.off ? t("Turn on") : t("Turn off")) font="type.row"
         if !source or state == "added"
