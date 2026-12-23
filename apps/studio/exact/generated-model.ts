@@ -603,11 +603,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const listed = [...objects.values()].filter(object => !hidden.has(object.type))
   const chats = (spec ?? []).flatMap(item => item.chats ? [projectChats(item.chats, item.space ?? "", objects, actions)] : [])
   const spoken = new Set(chats.flatMap(item => [item.chat, item.message]))
-  const placed = listed.filter(object => !spoken.has(object.type))
+  const inApps = listed.filter(object => !spoken.has(object.type))
   const grouped = (spec ?? []).flatMap(item => item.groups ?? [])
-  const domainIds = [...new Set(placed.map(object => object.domain))].sort()
+  const domainIds = [...new Set(inApps.map(object => object.domain))].sort()
   const domains = domainIds.map(id => {
-    const own = placed.filter(object => object.domain === id)
+    const own = inApps.filter(object => object.domain === id)
     const order = grouped.flatMap(group => group.objects)
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
@@ -615,7 +615,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const appOf = (object: GeneratedObject) => object.group || object.domain
   const placed = new Set([...grouped.flatMap(group => group.objects), ...domains.flatMap(domain => domain.objects)])
   const tinted = [...new Set([...placed].flatMap(type => listed.filter(object => object.type === type).map(appOf)))]
-  for (const object of listed) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
+  for (const object of inApps) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
   const places = appPlaces(spec ?? [], domains)
