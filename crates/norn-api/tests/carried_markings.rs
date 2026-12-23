@@ -138,6 +138,7 @@ fn documents(
             let object = &mut vault["objectType"];
             mark(object, &whole);
             mark(&mut object["properties"][1], &field);
+            object["identity"] = json!([{"name": "named", "properties": ["label"]}]);
             let extension = &mut vault["extensions"][EXTENSION];
             extension["views"] = json!([
                 view("treasury.all", &["label", "balance"]),
@@ -448,7 +449,7 @@ fn unanswered(answers: &Answers, asked: &[Question]) -> Vec<String> {
             let question = format!("auditor {route} ");
             answers.iter().any(|((known, _), (status, told))| {
                 known.starts_with(&question)
-                    && (*status == 400 || told["code"] == json!("route not found"))
+                    && ([400, 501].contains(status) || told["code"] == json!("route not found"))
             })
         })
         .collect()
