@@ -883,14 +883,21 @@ impl World {
     }
 
     fn unmarked(&self, reader: &str, read: &[(&ObjectTypeName, &str)]) -> Result<(), Unfit> {
-        for (ty, name) in read {
-            let ty = ty.as_str();
-            if !self.row_markings(ty).is_empty() || !self.property_markings(ty, name).is_empty() {
-                let needs = format!("{reader} needs unmarked values and {ty}.{name} is marked");
-                return Err(Unfit::Marked(needs));
-            }
+        let marked: BTreeSet<String> = read
+            .iter()
+            .map(|(ty, name)| (ty.as_str(), name))
+            .filter(|(ty, name)| {
+                !self.row_markings(ty).is_empty() || !self.property_markings(ty, name).is_empty()
+            })
+            .map(|(ty, name)| format!("{ty}.{name}"))
+            .collect();
+        if marked.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let marked = marked.into_iter().collect::<Vec<_>>().join(", ");
+        Err(Unfit::Marked(format!(
+            "{reader} needs unmarked values, but these are marked: {marked}"
+        )))
     }
 
     fn row(&self, object_type: &str) -> Result<LabelSet, String> {

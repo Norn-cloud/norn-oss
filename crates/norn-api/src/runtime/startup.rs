@@ -109,7 +109,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::v2_ext::codes::DEFINITION_UNREADABLE;
+    use norn_checker::v2_ext::codes::{DECISION_MARKED, DEFINITION_UNREADABLE};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -565,6 +565,95 @@ mod tests {
         )
     }
 
+    fn unexpected(
+        runtime: &CellRuntime<norn_cell::engine::NativeEngine>,
+        marked: [bool; 4],
+        all: bool,
+    ) -> Test<String> {
+        let none = json!({});
+        let mut wrong = Vec::new();
+        for ((_, _, _, path), marked) in FLOWS.into_iter().zip(marked) {
+            if !(all || marked) {
+                continue;
+            }
+            let served = if path.starts_with("/v1/") && !cfg!(feature = "datafusion") {
+                501
+            } else if marked {
+                403
+            } else {
+                200
+            };
+            let action = path.strip_prefix("/v2/actions/depot.");
+            let on = if action == Some("close") {
+                "three"
+            } else {
+                "one"
+            };
+            let refusal = if action == Some("arm") {
+                "ifc.v2.uncleared"
+            } else {
+                "ifc.v2.flow"
+            };
+            for role in ["clerk", "auditor"] {
+                if role == "auditor" && !marked {
+                    continue;
+                }
+                let body =
+                    action.map_or(Value::Null, |action| call(role, on, action, &none, role).1);
+                let (status, told) = asked(runtime, role, path, &body)?;
+                let code = |place| told.pointer(place).and_then(Value::as_str);
+                let expected = if role == "auditor" && path.starts_with("/v1/") {
+                    status != 500
+                } else if status == 403 && path.starts_with("/v1/") {
+                    served == 403 && code("/code") == Some("view.withheld")
+                } else if status == 403 {
+                    served == 403 && code("/refusal/code") == Some(refusal)
+                } else {
+                    status == served
+                };
+                if !expected {
+                    wrong.push(format!("{role} {path} {status} {told}"));
+                }
+            }
+        }
+        Ok(wrong.join("\n"))
+    }
+
+    fn refuses_one_more_marked_field(
+        directory: &tempfile::TempDir,
+        mut pack: Vec<Value>,
+        decision: bool,
+    ) -> Test {
+        let mandate = "depot.Mandate.entity";
+        *found(&mut pack, mandate, "/version")? = json!("1.0.3");
+        found(
+            &mut pack,
+            mandate,
+            &format!("{OBJECT_FORM}/object/properties/principal_id"),
+        )?
+        .as_object_mut()
+        .ok_or("no principal")?
+        .insert("markings".to_owned(), json!(["depot.private"]));
+        let fields = if decision {
+            "these are marked: depot.Mandate.company_id, depot.Mandate.principal_id"
+        } else {
+            "these are marked: depot.Mandate.principal_id"
+        };
+        let Err(refusal) = opened(directory, &pack)? else {
+            return Err("one more marked field was accepted".into());
+        };
+        assert!(
+            refusal
+                .diagnostics
+                .iter()
+                .any(|told| told.severity == "error"
+                    && told.code == DECISION_MARKED
+                    && told.message.ends_with(fields)),
+            "{refusal:?}"
+        );
+        Ok(())
+    }
+
     fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
@@ -605,49 +694,26 @@ mod tests {
             assert_eq!(told.len(), count, "{told:?}");
         }
         let runtime = said(opened(&directory, &with_another)?)?;
-        let mut wrong = Vec::new();
         for (role, (path, body)) in &accepted {
             let (status, told) = asked(&runtime, role, path, body)?;
             assert_eq!(status, 200, "{path} {told}");
         }
-        for ((_, _, _, path), marked) in FLOWS.into_iter().zip(marked) {
-            let served = if path.starts_with("/v1/") && !cfg!(feature = "datafusion") {
-                501
-            } else if marked {
-                403
-            } else {
-                200
-            };
-            let action = path.strip_prefix("/v2/actions/depot.");
-            let on = if action == Some("close") {
-                "three"
-            } else {
-                "one"
-            };
-            for role in ["clerk", "auditor"] {
-                if role == "auditor" && !marked {
-                    continue;
-                }
-                let body =
-                    action.map_or(Value::Null, |action| call(role, on, action, &none, role).1);
-                let (status, told) = asked(&runtime, role, path, &body)?;
-                let code = |place| told.pointer(place).and_then(Value::as_str);
-                let expected = if role == "auditor" && path.starts_with("/v1/") {
-                    status != 500
-                } else if status == 403 && path.starts_with("/v1/") {
-                    served == 403 && code("/code") == Some("view.withheld")
-                } else if status == 403 {
-                    served == 403 && code("/refusal/code") == Some("ifc.v2.flow")
-                } else {
-                    status == served
-                };
-                if !expected {
-                    wrong.push(format!("{role} {path} {status} {told}"));
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(unexpected(&runtime, marked, true)?, "");
+        let told = BTreeSet::from_iter(runtime.marked_parts());
+        let [.., decision] = marked;
+        assert_eq!(
+            told.iter().any(|line| line.contains("depot.close")),
+            decision,
+            "{told:?}"
+        );
         drop(runtime);
+        let mut only_the_type = stored.clone();
+        *found(&mut only_the_type, "depot.Mandate.entity", "/version")? = json!("1.0.2");
+        let runtime = said(opened(&directory, &only_the_type)?)?;
+        assert_eq!(BTreeSet::from_iter(runtime.marked_parts()), told);
+        assert_eq!(unexpected(&runtime, marked, false)?, "");
+        drop(runtime);
+        refuses_one_more_marked_field(&directory, only_the_type, decision)?;
         let changed = opened(&directory, &depot("1.0.2", marked)?)?;
         assert_eq!(changed.is_err(), any);
         if let Err(refusal) = changed {
