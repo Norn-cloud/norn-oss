@@ -1,0 +1,62 @@
+name: Branch run
+run-name: one test ${{ inputs.package }} ${{ inputs.filter }} ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full pushed commit to test
+        type: string
+        required: true
+      package:
+        description: Crate to test
+        type: string
+        default: norn-cell
+      target:
+        description: Test target of the crate, or lib for its unit tests
+        type: string
+        default: suites
+      filter:
+        description: Part of the test name, such as a module
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: one-test-${{ inputs.sha }}-${{ inputs.package }}-${{ inputs.target }}-${{ inputs.filter }}
+  cancel-in-progress: true
+jobs:
+  run:
+    name: one test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      SHA: ${{ inputs.sha }}
+      PACKAGE: ${{ inputs.package }}
+      TARGET: ${{ inputs.target }}
+      FILTER: ${{ inputs.filter }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check the request
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $PACKAGE =~ ^[a-z][a-z0-9-]*$ ]]
+          [[ $TARGET =~ ^[a-z][a-z0-9_-]*$ ]]
+          [[ $FILTER =~ ^[A-Za-z0-9_:]+$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Run the matching tests
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          target=(--test "$TARGET")
+          if [[ $TARGET == lib ]]; then target=(--lib); fi
+          cargo test --locked -p "$PACKAGE" "${target[@]}" -- "$FILTER" 2>&1 | tee "$RUNNER_TEMP/log"
+          grep -qE '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/log" || { echo "No test matches $FILTER"; exit 1; }
