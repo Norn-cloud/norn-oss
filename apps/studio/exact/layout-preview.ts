@@ -14,7 +14,7 @@ export type LayoutRow = { id:string; title:string; initials:string; status:strin
 export type LayoutFact = { id:string; label:string; value:string }
 export type LayoutAction = { id:string; target:string; label:string }
 export type LayoutQuickAdd = { id:string; label:string }
-export type LayoutPreview = { title:string; icon:string; accent:string; space:string; size:number; titleField:string; summaryField:string; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string }
+export type LayoutPreview = { title:string; icon:string; accent:string; space:string; size:number; titleField:string; summaryField:string; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string; words:LayoutDatum[] }
 export type LayoutScreen = { title:string; icon:string; accent:string; space:string; size:number; blocks:LayoutBlock[]; rows:LayoutRow[]; facts:LayoutFact[]; highlights:LayoutFact[]; progress:WorkProgress[]; actions:LayoutAction[]; start:number; previous:string; next:string }
 
 function comparisons(app:AppDesign,field:string) {
@@ -59,8 +59,10 @@ function sampleValue(field:AppField,index:number,app:AppDesign):unknown {
 const quickKinds = ["field","total","count","list","instruction"] as const
 const labelFor = (kind:string) => ({field:"Field value",total:"Whole-number total",count:"Record count",list:"Field values",instruction:"Instruction"}[kind] ?? "Page block")
 
+const progressStages = (app:AppDesign) => [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])]
+
 function previewRows(app:AppDesign): BlockRow[] {
-  const stages = [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])]
+  const stages = progressStages(app)
   return Array.from({length:3},(_,index) => {
     const values:Record<string,unknown> = {stage:stages[index % stages.length] ?? app.model.initial}
     for (const field of app.model.fields) values[field.key] = sampleValue(field,index,app)
@@ -116,7 +118,7 @@ export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
   const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,target:modelNamespace(app)+"."+step.key,label:step.label,from:step.from,to:step.to,
     when:(step.when ?? []).map(condition => ({field:condition.field,operator:condition.operator,value:condition.value}))}))
   const definitions=[...configured,...(ghost ? [ghost] : [])]
-  const baseLayout={...previewIdentity(app),initial:app.model.initial,fields,steps,rows:[],blocks:[],quickAdds:[],selected:item,ghost:"",subtitle:""}
+  const baseLayout={...previewIdentity(app),initial:app.model.initial,fields,steps,rows:[],blocks:[],quickAdds:[],selected:item,ghost:"",subtitle:"",words:[]}
   const preview=recordBlocks(minimalDesign(baseLayout,configured),rows,false,rows[0]?.id ?? "")
   const ghostValues=ghost ? recordBlocks(minimalDesign(baseLayout,[ghost]),rows,false,rows[0]?.id ?? "") : []
   const blocks:LayoutBlock[]=[...preview,...ghostValues].map(value => {
@@ -131,7 +133,8 @@ export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
   const quickAdds:LayoutQuickAdd[]=quickKinds.filter(kind => kind !== "total" || app.model.fields.some(field => field.kind === "int"))
     .map(kind => ({id:"+"+kind,label:labelFor(kind)}))
   return {...previewIdentity(app),subtitle:"Values generated from field types",selected:item,initial:app.model.initial,fields,steps,blocks,rows:sampleRows,
-    quickAdds,ghost:ghost?.kind ?? ""}
+    quickAdds,ghost:ghost?.kind ?? "",words:[...new Set(["Stage",...progressStages(app).map(stageLabel),...[...fields,...steps].map(item => item.label),
+      ...app.model.fields.filter(field => field.kind === "text").flatMap(field => samples(field,app).map(String))])].map(word => ({id:word,value:word}))}
 }
 
 export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string):LayoutScreen {
@@ -188,6 +191,13 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
   const space=values.get("space")?.trim() || layout.space
   const icon=values.get("icon") ?? layout.icon
   const accent=values.get("accent") ?? layout.accent
-  return {title,icon,accent,space,size,blocks,start,previous:rows[start-size]?.id ?? "",next:rows[start+size]?.id ?? "",
-    rows:layout.rows.slice(start,start+size).map((row,index) => ({...row,...changed[start+index],selected:row.id === recordKey})),facts,highlights,progress,actions}
+  const words=new Map(layout.words.map(word => [word.id,word.value]))
+  const say=(text:string) => words.get(text) ?? text
+  const fact=(item:LayoutFact):LayoutFact => ({...item,label:say(item.label),value:say(item.value)})
+  return {title,icon,accent,space,size,start,blocks:blocks.map(block => ({...block,value:say(block.value),detail:block.detail.split(" · ").map(say).join(" · ")})),previous:rows[start-size]?.id ?? "",next:rows[start+size]?.id ?? "",
+    rows:layout.rows.slice(start,start+size).map((row,index) => {
+      const shown={...row,...changed[start+index]},name=say(shown.title)
+      return {...shown,title:name,initials:recordInitials(name),status:say(shown.status),amount:say(shown.amount),amountLabel:say(shown.amountLabel),selected:row.id === recordKey}
+    }),
+    facts:facts.map(fact),highlights:highlights.map(fact),progress:progress.map(phase => ({...phase,label:say(phase.label)})),actions:actions.map(action => ({...action,label:say(action.label)}))}
 }
