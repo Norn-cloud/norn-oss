@@ -665,8 +665,12 @@ pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outg
             Outgoing::Message(_) => SIGNED_OUT,
             Outgoing::Close { code, reason } => (code, reason),
             Outgoing::Renew { token, .. } => match connection.renew(&token) {
-                Some(out) if send_live_messages(connection, out) => continue,
-                Some(_) => return false,
+                Some(out) => {
+                    if send_live_messages(connection, out) {
+                        continue;
+                    }
+                    return false;
+                }
                 None => SIGNED_OUT,
             },
         };
