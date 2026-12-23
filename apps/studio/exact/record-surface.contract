@@ -434,7 +434,7 @@ component RecordFigure
     explain: action
   view
     if layers.visual == "limit"
-      LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
+      LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Company limit"), tid="record-figure")
     else if layers.visual == "part"
       PartsBar(data=layers.parts, label=layers.label, restLabel=t("Remaining"), tid="record-figure")
     else if layers.visual == "pair"
@@ -687,8 +687,9 @@ component RecordOverview
               text t("See all")
               image glyphDir("forward", dir) class=IconSmall aria-hidden=true
           if layers.events.count > 0
-            Timeline(data=layers.events, label=t("Recent activity"), selected="", against="", follow=false, fit=true, act=opened, tid="record-events")
-              view height=0
+            column min-width=0 margin-inline=-8
+              Timeline(data=layers.events, label=t("Recent activity"), selected="", against="", follow=false, fit=true, act=opened, tid="record-events")
+                view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
       RecordLines(lines=layers.others, openLink=openLink, tid="record-lines")
