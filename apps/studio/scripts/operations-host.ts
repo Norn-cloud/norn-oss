@@ -379,7 +379,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
           const result = await runtime.handle(session,url,bodyBytes,sameAccount,installed ? companyPlaces(installed.artifacts,installed.applets,managed.modules) : undefined,
             installed ? roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules)) : undefined,
-            installed ? () => sourceAccess(installed.artifacts,installed.applets) : undefined)
+            installed ? () => sourceAccess(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en") : undefined)
           if (!await sameAccount()) return json({status:"stale"},409)
           return json(result)
         } catch (error) {
