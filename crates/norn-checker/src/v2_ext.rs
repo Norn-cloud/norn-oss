@@ -1273,6 +1273,48 @@ const REFUSAL_CATEGORIES: [&str; 7] = [
 ];
 const REFUSAL_FIELDS: [&str; 4] = ["code", "category", "message", "payload"];
 
+fn refusal_code<'a>(
+    site: &mut Site<'_>,
+    item: &'a Value,
+    base: &str,
+    artifact: &ArtifactEnvelope,
+    seen: &mut BTreeSet<&'a str>,
+    owners: &mut BTreeMap<(crate::entity_scopes::ScopeKey, &'a str), &'a Value>,
+) {
+    match item.get("code").and_then(Value::as_str) {
+        Some(norn_ir::v2::refusal::SEEN_CHANGED) => site.push(
+            codes::CORE_ADMIT,
+            &format!("{base}/code"),
+            format!(
+                "refusal code {:?} is reserved",
+                norn_ir::v2::refusal::SEEN_CHANGED
+            ),
+        ),
+        Some(code) if !code.trim().is_empty() && code.trim() == code => {
+            let key = (crate::entity_scopes::scope_key(&artifact.scope), code);
+            if owners.insert(key, item).is_some_and(|prior| prior != item) {
+                site.push(
+                    codes::CORE_ADMIT,
+                    base,
+                    format!("conflicting refusal declarations for {code}"),
+                );
+            }
+            if !seen.insert(code) {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{base}/code"),
+                    format!("duplicate refusal declaration {code:?}"),
+                );
+            }
+        }
+        Some(_) | None => site.push(
+            codes::CORE_ADMIT,
+            &format!("{base}/code"),
+            "refusal code must be a non-empty string without outer whitespace".to_owned(),
+        ),
+    }
+}
+
 fn check_refusals<'a>(
     site: &mut Site<'_>,
     ext: &'a Value,
@@ -1311,38 +1353,7 @@ fn check_refusals<'a>(
                 );
             }
         }
-        match object.get("code").and_then(Value::as_str) {
-            Some(norn_ir::v2::refusal::SEEN_CHANGED) => site.push(
-                codes::CORE_ADMIT,
-                &format!("{base}/code"),
-                format!(
-                    "refusal code {:?} is reserved",
-                    norn_ir::v2::refusal::SEEN_CHANGED
-                ),
-            ),
-            Some(code) if !code.trim().is_empty() && code.trim() == code => {
-                let key = (crate::entity_scopes::scope_key(&artifact.scope), code);
-                if owners.insert(key, item).is_some_and(|prior| prior != item) {
-                    site.push(
-                        codes::CORE_ADMIT,
-                        &base,
-                        format!("conflicting refusal declarations for {code}"),
-                    );
-                }
-                if !seen.insert(code) {
-                    site.push(
-                        codes::CORE_ADMIT,
-                        &format!("{base}/code"),
-                        format!("duplicate refusal declaration {code:?}"),
-                    );
-                }
-            }
-            Some(_) | None => site.push(
-                codes::CORE_ADMIT,
-                &format!("{base}/code"),
-                "refusal code must be a non-empty string without outer whitespace".to_owned(),
-            ),
-        }
+        refusal_code(site, item, &base, artifact, &mut seen, owners);
         match object.get("category").and_then(Value::as_str) {
             Some(category) if REFUSAL_CATEGORIES.contains(&category) => {}
             Some(_) | None => site.push(
