@@ -202,7 +202,9 @@ fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kin
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
-fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
+fn waitingText(step: string, why: string): string = why != "" ? why : t("Someone else must {step}.", step=step)
+
+fn moveReason(code: string): string = code == "separation" ? t("Someone else must take this step.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
 fn claimWord(mode: string): string = mode == "pinned" ? t("Pinned") : mode == "single-use" ? t("Single use") : t("Consumed")
@@ -396,7 +398,7 @@ component RecordSteps
               StepRow(step=step, last=(index == steps.length - 1), explain=explain)
                 view height=0
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? (step == "" ? t("Waiting for someone else.") : t("Someone else must {step}.", step=step)) : turn == "later" ? t("The next step is possible from {date}.", date=step) : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else.") : turn == "later" ? t("The next step is possible from {date}.", date=step) : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props

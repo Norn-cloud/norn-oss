@@ -2204,7 +2204,7 @@ export const messages = {
   "Workflow stages": "مراحل سير العمل",
   "With": "لدى",
   "Record details": "تفاصيل السجل",
-  "Needs a different person.": "يتطلب شخصًا آخر.",
+  "Someone else must take this step.": "يجب أن ينفّذ هذه الخطوة شخص آخر.",
   "Recent activity": "النشاط الأخير",
   "View all": "عرض الكل",
   "Back to": "العودة إلى",

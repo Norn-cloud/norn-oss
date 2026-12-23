@@ -8,10 +8,11 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean; any?: string[] }
+export type ApartPlace = Place & { code?: string }
 export type Mine = Place & { refusal: string }
 export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -29,6 +30,13 @@ function anyOf(id: unknown, program: Program): (Place & { any: string[] }) | nul
   const left = program.slot(op.lhs), right = program.slot(op.rhs), field = left?.kind === "field" ? left : right?.kind === "field" ? right : null
   const value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
   return op.fun === "ne" && field && typeof value === "string" ? { binding: field.binding, property: field.property, any: [value] } : null
+}
+
+function personal(program: Program, id: unknown): boolean {
+  const op = program.ops.get(id as number)
+  if (op?.kind !== "bin") return false
+  if (op.fun === "or") return personal(program, op.lhs) && personal(program, op.rhs)
+  return op.fun === "eq" && [op.lhs, op.rhs].some(side => program.slot(side)?.kind === "actor")
 }
 
 const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
@@ -79,7 +87,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
         const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
-        if (op.fun === "eq" && actor) found.apart.push(actor)
+        if (op.fun === "eq" && actor) found.apart.push(personal(program, program.result) ? { ...actor, code: text(condition.refusal) } : actor)
         if (op.fun === "ne" && actor) found.mine.push({ ...actor, refusal: text(condition.refusal) })
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))

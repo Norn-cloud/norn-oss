@@ -423,7 +423,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
-    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "",
+    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
