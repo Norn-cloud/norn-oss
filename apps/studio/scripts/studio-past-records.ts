@@ -6,9 +6,9 @@ import { compared, fieldMeasures } from "../exact/formula.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { Person } from "./studio-project.ts"
 import { controls } from "./studio-scenario.ts"
-import { casesOf, observePast, onceEach, type PastTrial } from "./studio-trace.ts"
+import { casesOf, inBackground, observePast, onceEach, type Bench, type PastTrial } from "./studio-trace.ts"
 
-export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel; bench?: string }
+export type PastSource = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; events: CellRow[]; unclear: string[]; model: RecordModel; bench?: Bench }
 export type ReadPast = (source: string) => Promise<PastSource>
 
 const workload = 6000
@@ -47,7 +47,7 @@ function history(events: CellRow[]) {
 }
 
 export async function livePastRecords(app: AppDesign, people: Person[], read: () => Promise<PastSource>) {
-  const source = await read(), live = comparable(app, enforcedRules(source.model))
+  const source = inBackground(await read()), live = comparable(app, enforcedRules(source.model))
   if (live?.model.rules.length) await tryPastRecords(live, people, source, "", () => [])
 }
 

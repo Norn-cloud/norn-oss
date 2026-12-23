@@ -8,10 +8,10 @@ import { followLimit } from "../exact/rule-message.ts"
 import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
-import { casesOf, observeRules, onceEach, type RuleProbe } from "./studio-trace.ts"
+import { casesOf, inBackground, observeRules, onceEach, type Bench, type RuleProbe } from "./studio-trace.ts"
 import { told } from "./studio-told.ts"
 
-export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; bench?: string }
+export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; bench?: Bench }
 export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
 
 const listed = 50
@@ -257,6 +257,6 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     if (code === undefined) throw Error("The engine gave no answer for this record.")
     return { readOnly: true, message: "", outcome: code ? "refused" : "allowed", stopped: code ? keyOf(code) : "", observed: action }
   }, "quiet")
-  if (inForce(published.rows).length) f.early = async () => tryPast(published, published, await readPast(id), "", f.panel.app, () => [])
+  if (inForce(published.rows).length) f.early = async () => tryPast(published, published, inBackground(await readPast(id)), "", f.panel.app, () => [])
   f.action("past", "Try on past records", async () => ({ readOnly: true, message: "", past: await tryPast(object, published, await readPast(id), f.panel.stamp, f.panel.app, fill) }), "quiet")
 }

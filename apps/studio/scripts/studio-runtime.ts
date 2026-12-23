@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
-import { openBench } from "./studio-trace.ts"
+import { hurry, openBench, testsWaiting, type Bench } from "./studio-trace.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -271,7 +271,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         const {person,read}=await reader()
         const {rows,unreadable}=await read(type)
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
-        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length,bench}
+        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length,bench:{dir:bench,background:false}}
       },
       past:async source=>{
         const {blueprint,person,roles,read}=await reader()
@@ -282,7 +282,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
         return {place:active ? "test" : "published",person:person.name,rows:records.rows,broken:records.unreadable.length,events:events?.rows ?? [],
-          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model,bench}
+          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model,bench:{dir:bench,background:false}}
       },
       person:active?.person.id ?? "",stamp:active?.stamp ?? "",
       stop:() => stop(pin),
@@ -404,9 +404,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const leftOut = body ? [] : await store.leftOut()
     const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(reader ? {reader} : {})},
       {app:param("app"),section:param("section"),item:param("item")}))
-    if (!body && view.early && !test.person && !closing) {
+    if (!body && view.early && !test.person && !closing && !testsWaiting()) {
       const {revision,digest} = store.active(), key = hash([editor.id,param("app"),revision,digest])
       if (Date.now()-(asked.get(key) ?? 0) > askAgain) {
+        for (const [old,at] of asked) if (Date.now()-at > askAgain) asked.delete(old)
         asked.set(key,Date.now())
         view.early().catch(() => undefined)
       }
@@ -417,7 +418,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const answer = attempt(async () => {
       const outcome = await view.submit(stamp,input), next = store.draft(editor.id)
       if (!next.saved || test.person || closing) store.halt(editor.id)
-      else if (next.stamp!==stamp) store.ahead(editor,next.stamp,admitted,test.impact,test,current)
+      else if (next.stamp!==stamp) {
+        const later:Bench = {dir:bench,background:true}
+        store.ahead(editor,next.stamp,admitted,test.impact,{
+          past:async source=>({...await test.past(source),bench:later}),pastOf:async type=>({...await test.pastOf(type),bench:later}),hurry:() => hurry(later),
+        },current)
+      }
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)
