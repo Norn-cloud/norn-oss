@@ -121,3 +121,7 @@ style RangeControl
   height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="rail.focus" border-radius="radius.pill"
   @media (max-width: 819px)
     height="size.row"
+
+fn idLetter(letter: string, place: number): number = ("a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9".split(" ").indexOf(letter) + 1) * (place % 2 + 1)
+fn idSum(id: string): number = sum([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(place => idLetter(id.slice(place, place + 1), place)))
+fn personTone(id: string): string = id == "" ? "neutral" : idSum(id.toLowerCase().slice(max(0, id.length - 12))) % 3 == 0 ? "indigo" : idSum(id.toLowerCase().slice(max(0, id.length - 12))) % 3 == 1 ? "sky" : "violet"

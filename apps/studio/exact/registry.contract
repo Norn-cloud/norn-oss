@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, Rule, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, personTone, PillAction, PrimaryAction, RowChevron, Rule, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -537,6 +537,7 @@ component WorkspaceFrame
     pick: action
     switchSpace: action
     account: string
+    accountId: string
     sample: bool
     readOnly: bool
     workspaceLabel: string
@@ -758,6 +759,7 @@ component FrameRail
     openOrganizations: action
     settings: action
     account: string
+    accountId: string
     tint: string
     toggleRail: action
     dark: bool
@@ -821,7 +823,7 @@ component FrameRail
         if !ready
           view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
         else
-          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=foldRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, readOnly=readOnly, sample=sample, items=items, pins=pins, counts=counts, artifacts=artifacts, chats=chats, beside=aside, showBeside=showBeside, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openPlace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
+          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, accountId=accountId, narrow=narrow, tint=tint, toggleRail=foldRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, readOnly=readOnly, sample=sample, items=items, pins=pins, counts=counts, artifacts=artifacts, chats=chats, beside=aside, showBeside=showBeside, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openPlace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
           if aside
             column id=`beside-${space}` tabindex=-1 outline="none" position="absolute" inset-inline-start="rail.slim" margin-inline="space.sm" top="space.md" width="rail.wide" max-height="90%" box-sizing="border-box" padding="space.md" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay" testId=`beside-${space}`
@@ -1167,6 +1169,7 @@ component SpaceRail
     toggleRail: action
     settings: action
     accountName: string
+    accountId: string
     toggleTheme: action
     dark: bool
     query: string
@@ -1327,7 +1330,7 @@ component SpaceRail
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
           if !narrow
             button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=40 gap=8 padding="0 5px" min-width=0
-              PersonFace(name=accountName, size=28)
+              PersonFace(name=accountName, id=accountId, size=28)
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and readOnly and !sample)
@@ -1356,20 +1359,19 @@ style OrgChoice
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
 
-fn letterAt(mark: string): number = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z ا ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي أ إ آ".split(" ").indexOf(mark) + 1
-fn personTone(initials: string): string = (letterAt(initials.slice(0, 1)) + letterAt(initials.slice(1, 2)) * 2) % 3 == 0 ? "indigo" : (letterAt(initials.slice(0, 1)) + letterAt(initials.slice(1, 2)) * 2) % 3 == 1 ? "sky" : "violet"
 fn nameMark(word: string): string = (word.startsWith("ال") and word.length > 3 ? word.slice(2) : word).slice(0, 1)
 fn personInitials(name: string): string = name.trim().split(" ").filter(word => word != "").slice(0, 2).map(word => nameMark(word)).join("").toUpperCase()
 
 component PersonFace
   props
     name: string
+    id: string
     size: number
   view
     if name.trim() == ""
       image glyph("person") class=IconControl color="ink.muted" aria-hidden=true
     else
-      OrgMark(initials=personInitials(name), logo="", tone=personTone(personInitials(name)), size=size)
+      OrgMark(initials=personInitials(name), logo="", tone=personTone(id), size=size)
 
 component OrgMark
   props
@@ -1467,6 +1469,7 @@ component OrganizationPicker
     loading: bool
     unavailable: bool
     accountName: string
+    accountId: string
     accountEmail: string
     signedIn: bool
     sample: bool
@@ -1520,7 +1523,7 @@ component OrganizationPicker
             text t("Choose an organization") role="heading" aria-level=1 font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text (accountEmail != "" ? accountEmail : accountName != "" ? accountName : t("Choose an organization for this tab.")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         else
-          PersonFace(name=accountName, size=32)
+          PersonFace(name=accountName, id=accountId, size=32)
           column flex=1 min-width=0 gap=1
             text (accountName != "" ? accountName : t("Account")) font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if accountEmail != ""
@@ -1631,7 +1634,7 @@ component EntryOption
   props
     title: string
     note: string
-    mark: string
+    person: bool
     icon: string
     item: string
     tid: string
@@ -1642,10 +1645,10 @@ component EntryOption
   resource writing = exactPage() as shape Writing
   view
     button id=`${tid}-entry` class=WorkLink padding="13px 10px" gap=14 press=choose(item) key=keyed(tid) autofocus=lead aria-disabled=busy opacity=(busy ? 0.5 : 1) testId=tid min-height=68 position="relative" border-radius="radius.well"
-      row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
-        if mark != ""
-          text mark color="ink.primary" font="type.strong"
-        else
+      if person
+        PersonFace(name=title, id=item, size=38)
+      else
+        row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
           image iconSource(icon) class=IconAction color="ink.primary"
       column flex=1 min-width=0 gap=2
         text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -1657,7 +1660,7 @@ shape EntryItem
   id: string
   title: string
   note: string
-  mark: string
+  person: bool
   icon: string
   tid: string
 
@@ -1697,7 +1700,7 @@ component EntryList
     column role="group" aria-label=label
       for o in items key=o.id
         view class=Rule
-        EntryOption(title=o.title, note=o.note, mark=o.mark, icon=o.icon, item=o.id, tid=o.tid, busy=busy, lead=(items.map(x => x.id).indexOf(o.id) == 0), choose=enter, keyed=keyed)
+        EntryOption(title=o.title, note=o.note, person=o.person, icon=o.icon, item=o.id, tid=o.tid, busy=busy, lead=(items.map(x => x.id).indexOf(o.id) == 0), choose=enter, keyed=keyed)
 
 component HairlineTable
   slot
