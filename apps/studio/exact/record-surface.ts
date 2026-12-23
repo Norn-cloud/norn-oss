@@ -1,4 +1,4 @@
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant, signedText } from "./record-model.ts"
 import { isCurrency, money, timestamp } from "./work-items.ts"
 
 export type RecordValueKind = "text" | "number" | "money" | "date" | "instant" | "bool" | "enum" | "reference" | "json"
@@ -79,8 +79,8 @@ function numberText(value: unknown): string {
 
 export function displayText(kind: RecordValueKind, value: unknown, options: readonly FieldOption[] = [], locale = "en"): string {
   if (isBlank(value)) return ""
-  if (kind === "number") return numberText(value)
-  if (kind === "money") return moneyText(value)
+  if (kind === "number") return signedText(numberText(value), locale)
+  if (kind === "money") return signedText(moneyText(value), locale)
   if (kind === "date") return localDate(scalar(value), locale)
   if (kind === "instant") return /^en(-|$)/i.test(locale) ? timestamp(scalar(value)) : localInstant(scalar(value), locale)
   if (kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : scalar(value)
@@ -187,7 +187,7 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
+    const changed = row.version > 1 && row.changed?.length ? row.changed.slice(0, 12).map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
@@ -213,7 +213,7 @@ export function historyRows(doc: unknown, type: string, id: string): HistoryRow[
         (version.changedProperties !== undefined && !Array.isArray(version.changedProperties))) throw Error("Invalid history")
     const reported = dict(version.reportedSource) && dict(version.reportedSource.sourceRecordRef) ? version.reportedSource.sourceRecordRef : undefined
     const source = reported && scalar(reported.system) && scalar(reported.record) ? scalar(reported.system) + " · " + scalar(reported.record) : ""
-    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string").slice(0, 12)
+    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string")
     return { version: Number(version.version), commit: Number(version.commit), recordedAt: new Date(Number(version.logicalTime)).toISOString(),
       writer: reported ? "Mapped from source" : "Updated", source, changed }
   })
@@ -276,7 +276,7 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
   statusColumn = "status", locale = "en"): TableRow[] {
   const columns = tableColumns(fields)
   const ranks = new Map(fields.map(item => [item.key, new Map(sorted(fields, records, item.key, false).map((record, index) => [record, index]))]))
-  const decimals = (value: string) => /[.](\d+)$/.exec(value)?.[1]!.length ?? 0
+  const decimals = (value: string) => /[.](\d+)\u2069?$/.exec(value)?.[1]!.length ?? 0
   const rows = sorted(fields, records, sortColumn, descending).map(record => ({
     id: record.id, tone: record.tone ?? "", status: record.status ?? "",
     cells: fields.map((item, index) => {

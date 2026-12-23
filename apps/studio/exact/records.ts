@@ -1,9 +1,9 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
-import type { LimitText } from "./rule-limits.ts"
+import type { FoundLimit } from "./rule-limits.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -82,13 +82,20 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
 const edges: Partial<Record<Comparison["operator"], { kind: "most" | "least"; shift: number }>> =
   { le: { kind: "most", shift: 0 }, lt: { kind: "most", shift: -1 }, ge: { kind: "least", shift: 0 }, gt: { kind: "least", shift: 1 } }
 
-function brokenRule(app: AppDesign, code: string, input: Command["input"]): LimitText | undefined {
+function brokenRule(app: AppDesign, code: string, input: Command["input"]): FoundLimit | undefined {
   const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
   const field = rule && app.model.fields.find(item => item.key === rule.field), edge = rule && edges[rule.operator]
-  if (!rule || !edge || field?.kind !== "int" || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
+  if (!rule || !edge || field?.kind !== "int" || rule.other || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
   const value = input[field.key], bound = Number(rule.value) + edge.shift
   if (typeof value !== "number" || (edge.kind === "most" ? value <= bound : value >= bound)) return undefined
-  return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
+  return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", written: true }
+}
+
+function ruleFields(app: AppDesign, code: string): string[] {
+  const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
+  if (!rule || (rule.kind && rule.kind !== "condition")) return []
+  const keys = new Set([rule, ...rule.conditions ?? []].flatMap(test => test.other ? [test.field, test.value] : [test.field]))
+  return [...new Set(app.model.fields.filter(field => keys.has(field.key)).map(field => field.label))]
 }
 
 function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
@@ -101,6 +108,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")
@@ -119,6 +127,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
     optional:true,
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
       before: displayValue(field, row.values[field.key]), after: displayValue(field, input[field.key]) })).filter(item => item.before !== item.after) }),
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
@@ -126,8 +135,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
 }
 
 export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  const field = fields.find(f => f.key === test.field)
-  return !!field && conditionMatches(values[test.field],field,test)
+  return comparisonHolds(values,fields,test)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {
@@ -208,7 +216,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     history: [
       { label: "Created", value: actor(row.values.created_by) || "Unknown" },
       { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +
-        (typeof row.values.updated_at === "string" ? " · " + formatInstant(row.values.updated_at) : "") },
+        (typeof row.values.updated_at === "string" ? " · " + localInstant(row.values.updated_at, context.locale) : "") },
     ], offers,
   }
 }
@@ -220,10 +228,10 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
     id: app.id, namespace, roles, actions,
-    refusalMessage: code => {
+    refusalMessage: (code, language) => {
       if (code === namespace + ".route_condition") return "This action no longer matches the record. Refresh to see the available steps."
       const rule = app.model.rules.find(item => code === namespace + "." + item.key)
-      return rule?.label
+      return language?.startsWith("ar") && rule?.arabic || rule?.label
     },
     async load(context) {
       const [rows] = await Promise.all([context.read(namespace + ".Record")])

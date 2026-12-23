@@ -5,13 +5,14 @@ import { atScale, calculate, comparableMeasures, compareExact, exactText, exactV
 export type CellOperator = Comparison["operator"] | "empty"
 export type RulePart = { id: string; field: string; operator: CellOperator; value: string; need: boolean; other: boolean }
 export type RulePerson = "" | "creator" | "updater" | "both"
-export type RuleRow = { key: string; label: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
+export type RuleRow = { key: string; label: string; arabic?: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
 export type RulePeople = { creator: boolean; updater: boolean }
 export type RuleRecord = Record<string, string | number | boolean>
+export type RuleMessage = { row: string; english: string; arabic: string }
+export const ruleMessage = ({ key, label, arabic = "" }: Pick<RuleRow, "key" | "label" | "arabic">): RuleMessage => ({ row: key, english: label === arabic ? "" : label, arabic })
 export type RuleFinding = { key: string; kind: "never" | "covered" | "partial"; by: string[] }
 export type RuleExample = { action: string; record: RuleRecord; people: RulePeople }
-export type RuleGap = { action: string; field: string; from: string; to: string; above: string; below: string }
-export type RuleReport = { complete: boolean; gaps: RuleGap[]; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
+export type RuleReport = { complete: boolean; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
 
 const opposite: Record<CellOperator, CellOperator> = { eq: "ne", ne: "eq", gt: "le", le: "gt", ge: "lt", lt: "ge", present: "empty", empty: "present" }
 const needLimit = 8
@@ -23,7 +24,7 @@ const person = (rule: AppRule): RulePerson => plain(rule) ? "" : rule.kind!.slic
 export function ruleRow(rule: AppRule): RuleRow {
   const needs: Comparison[] = plain(rule) ? [rule, ...rule.conditions ?? []] : []
   return {
-    key: rule.key, label: rule.label, on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any", off: !!rule.off,
+    key: rule.key, label: rule.label, ...(rule.arabic ? { arabic: rule.arabic } : {}), on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any", off: !!rule.off,
     parts: [
       ...needs.map((item, i) => ({ id: "need" + i, field: item.field, operator: opposite[item.operator], value: item.value, need: true, other: !!item.other })),
       ...(rule.when ?? []).map((item, i) => ({ id: "when" + i, field: item.field, operator: item.operator, value: item.value, need: false, other: !!item.other })),
@@ -32,7 +33,7 @@ export function ruleRow(rule: AppRule): RuleRow {
 }
 
 export function rowRule(row: RuleRow): AppRule {
-  const { key, label, on } = row, own = { key, label, on, ...(row.off ? { off: true } : {}) }
+  const { key, label, arabic, on } = row, own = { key, label, ...(arabic ? { arabic } : {}), on, ...(row.off ? { off: true } : {}) }
   const written = (part: RulePart, turn: boolean): Comparison => {
     const operator = turn ? opposite[part.operator] : part.operator
     return { field: part.field, operator: operator as Comparison["operator"], value: operator === "present" ? "" : part.value, ...(part.other ? { other: true } : {}) }
@@ -125,7 +126,7 @@ export function decideRow(rows: readonly RuleRow[], bench: RuleBench, action: st
   return rows.find(row => !row.off && rowApplies(row, action) && rowRefuses(row, bench, record, people))?.key ?? ""
 }
 
-const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
+export const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
 export const operatorsFor = (kind: string): CellOperator[] => kind === "text" ? ["eq", "ne", "empty", "present"] : kind === "bool" ? ["eq", "ne"] : [...ordered, "eq", "ne"]
 
 export function checkedPart(fields: readonly Measure[], typed: { field: string; operator: string; value: string; other: boolean }): Omit<RulePart, "id" | "need"> {
@@ -193,44 +194,16 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
     const beside = [...known].flatMap(value => [-86_400_000, 86_400_000].map(step => new Date(Date.parse(value) + step).toISOString().slice(0, 10)))
     return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside])]
   }
+  if (field.values?.length) {
+    const listed = field.values.map(value => value.id), other = listed.find(value => !known.has(value))
+    return [...(other === undefined ? [] : [other]), ...listed.filter(value => known.has(value)), ...(field.required ? [] : [""])]
+  }
   let sample = "Sample"
   for (let next = 2; known.has(sample); next++) sample = "Sample " + next
   return [sample, ...known, ...(field.required ? [] : [""])]
 }
 
-type Span = { from: bigint; to: bigint; row: string }
-
-function spans(row: RuleRow, field: Measure): Span[] {
-  const { low, high } = limitsOf(field)
-  const own = row.parts.filter(part => part.field === field.key)
-  if (own.some(part => part.other)) return []
-  const ranges = own.map(({ operator, value: text }): [bigint, bigint][] => {
-    const exact = exactValue(text), value = exact && atScale(exact, field.scale)
-    if (value === undefined) return []
-    return operator === "eq" ? [[value, value]] : operator === "ne" ? [[low, value - 1n], [value + 1n, high]] : operator === "gt" ? [[value + 1n, high]]
-      : operator === "ge" ? [[value, high]] : operator === "lt" ? [[low, value - 1n]] : [[low, value]]
-  })
-  const later = (a: bigint, b: bigint) => a > b ? a : b, sooner = (a: bigint, b: bigint) => a < b ? a : b
-  const joined = row.either ? ranges.flat() : ranges.reduce<[bigint, bigint][]>((left, right) =>
-    left.flatMap(([from, to]) => right.map(([start, end]): [bigint, bigint] => [later(from, start), sooner(to, end)])), [[low, high]])
-  return joined.filter(([from, to]) => from <= to).map(([from, to]) => ({ from, to, row: row.key }))
-}
-
 export const usedMeasures = (rows: readonly RuleRow[]) => [...new Set(rows.flatMap(row => row.parts.flatMap(part => part.other ? [part.field, part.value] : [part.field])))]
-
-export function ruleGaps(rows: readonly RuleRow[], fields: readonly Measure[], actions: readonly string[]): RuleGap[] {
-  const gaps: RuleGap[] = [], bench = ruleBench(fields)
-  for (const field of usedMeasures(rows).map(bench.measure)) if (numeric(field.kind)) for (const action of actions) {
-    const covered = rows.filter(row => rowApplies(row, action) && row.parts.some(part => part.field === field.key)).flatMap(row => spans(row, field)).sort((left, right) => left.from < right.from ? -1 : left.from > right.from ? 1 : 0)
-    const text = (units: bigint) => exactText({ units, scale: field.scale })
-    let last = covered[0]
-    for (const next of covered.slice(1)) {
-      if (next.from > last!.to + 1n && next.row !== last!.row) gaps.push({ action, field: field.key, from: text(last!.to + 1n), to: text(next.from - 1n), above: last!.row, below: next.row })
-      if (next.to > last!.to) last = next
-    }
-  }
-  return gaps.filter((gap, at) => gaps.findIndex(other => other.field === gap.field && other.from === gap.from && other.to === gap.to && other.above === gap.above && other.below === gap.below) === at)
-}
 
 type Axis = { key: string; values: (string | number | boolean)[] }
 type Seen = (action: string, record: RuleRecord, people: RulePeople, hits: RuleRow[], active: RuleRow[]) => void
@@ -282,7 +255,7 @@ function measureAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
 
 const sampleOf = (field: Measure) => numeric(field.kind) ? "100" : field.kind === "date" ? "2026-01-15" : field.kind === "bool" ? "true" : "Sample"
 
-function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
+export function turningPoints(parts: readonly Pick<RulePart, "field" | "operator" | "value" | "other">[], bench: RuleBench) {
   const points = new Map<string, string[]>()
   const reach = (tree: Formula, target: string | undefined) => {
     if (typeof tree === "string") {
@@ -295,13 +268,15 @@ function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
     reach(tree.left, target === undefined ? undefined : tree.op === "sub" ? target : still)
     reach(tree.right, target === undefined ? undefined : tree.op === "sub" ? still : target)
   }
-  for (const part of rows.flatMap(row => row.parts)) {
+  for (const part of parts) {
     const wordless = part.operator === "present" || part.operator === "empty"
     reach(parseFormula(part.field), wordless ? undefined : part.other ? sampleOf(bench.measure(part.field)) : part.value)
     if (part.other) reach(parseFormula(part.value), sampleOf(bench.measure(part.value)))
   }
-  return [...points].map(([key, values]) => ({ key, values: boundaryValues(bench.measure(key), values) }))
+  return points
 }
+
+const fieldAxes = (rows: readonly RuleRow[], bench: RuleBench): Axis[] => [...turningPoints(rows.flatMap(row => row.parts), bench)].map(([key, values]) => ({ key, values: boundaryValues(bench.measure(key), values) }))
 
 function related(rows: readonly RuleRow[], bench: RuleBench): RuleRow[][] {
   const groups: { rows: RuleRow[]; keys: Set<string> }[] = []
@@ -315,7 +290,7 @@ function related(rows: readonly RuleRow[], bench: RuleBench): RuleRow[][] {
 }
 
 export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[], actions: readonly string[]): RuleReport {
-  const rows = table.filter(row => !row.off), bench = ruleBench(fields), gaps = ruleGaps(rows, fields, actions), groups = related(rows, bench)
+  const rows = table.filter(row => !row.off), bench = ruleBench(fields), groups = related(rows, bench)
   const matched = new Set<string>(), decided = new Set<string>(), loose = new Set(rows.filter(row => row.parts.some(part => part.other)).map(row => row.key))
   const before = new Map(rows.map(row => [row.key, new Set<string>()])), overlapped = new Map(rows.map(row => [row.key, new Set<string>()]))
   const own: RuleReport["refused"] = {}, blocked = new Set<string>(), easy = groups.map(() => new Map<string, RuleRecord>())
@@ -336,7 +311,7 @@ export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[]
         else own[row.key] ??= { action, record, people }
       })
     })
-    if (!every || !some) return { complete: false, gaps, findings: [], blocked: [], refused: {}, passed: {} }
+    if (!every || !some) return { complete: false, findings: [], blocked: [], refused: {}, passed: {} }
     for (const action of actions) if (!reached.has(action) && !group.some(row => rowApplies(row, action) && loose.has(row.key))) blocked.add(action)
   }
   const joined = (action: string, but = -1): RuleRecord | undefined => {
@@ -357,13 +332,14 @@ export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[]
     if (!loose.has(row.key) && !by.some(key => loose.has(key)) && !decided.has(row.key)) return [{ key: row.key, kind: "covered", by }]
     return shared.length ? [{ key: row.key, kind: "partial", by: shared }] : []
   })
-  return { complete: true, gaps, findings, blocked: [...blocked], refused, passed }
+  return { complete: true, findings, blocked: [...blocked], refused, passed }
 }
 
 export type RuleField = Measure
 export type RuleOrigin = { row: string; state: "source" | "changed" | "clash" | "added"; person: string; at: string; source: RulePart[]; before: RulePart[] }
 export type RuleSheet = {
-  rows: RuleRow[]
+  rows: Omit<RuleRow, "arabic">[]
+  messages: RuleMessage[]
   fields: RuleField[]
   measures: RuleField[]
   source: boolean
@@ -373,7 +349,6 @@ export type RuleSheet = {
   paths: { action: string; steps: string[] }[]
   complete: boolean
   findings: RuleFinding[]
-  gaps: RuleGap[]
   blocked: string[]
   samples: { row: string; refused: string[]; passed: string[] }[]
   saved: { id: string; values: string[] }[]

@@ -48,7 +48,7 @@ export async function openPerson(url: string, id: string, workspace: string) {
     },
     async explain(step: Step, values: Record<string, string>) {
       const { limit, message } = await prepare(step, values)
-      return limit.name ? `${limit.kind.endsWith("-held") ? message + " " : ""}${limit.name} ${limit.kind.endsWith("-held") ? "is" : "would be"} ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : message
+      return limit.name ? `${limit.said ? limit.said + " " : ""}${limit.name} ${/(?<!-sum)-held$/.test(limit.kind) ? "is" : "would be"} ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : message
     },
     async records(type: string) {
       const rows: Record<string, unknown>[] = []

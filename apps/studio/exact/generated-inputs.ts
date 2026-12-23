@@ -8,7 +8,9 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type RuleReads = { code: string; inputs: string[]; bindings: string[] }
+export type ApartPlace = Place & { code?: string }
+export type ActionEvidence = { reads: RuleReads[]; needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -35,11 +37,14 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { reads: [], needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
       if (!program) continue
+      const slots = [...program.ops.keys()].map(program.slot)
+      found.reads.push({ code: text(condition.refusal), inputs: [...new Set(slots.flatMap(slot => slot?.kind === "input" ? [slot.key] : []))],
+        bindings: [...new Set([...program.ops.values()].flatMap(op => op.kind === "read" && dict(op.path) && types.has(text(op.path.alias)) ? [text(op.path.alias)] : []))] })
       const pending = [program.result], seen = new Set<unknown>()
       while (pending.length) {
         const step = pending.pop()!
@@ -51,7 +56,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
         const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
-        if (op.fun === "eq" && actor) found.apart.push(actor)
+        if (op.fun === "eq" && actor) found.apart.push(step === program.result ? { ...actor, code: text(condition.refusal) } : actor)
         if (op.fun === "ne" && actor) found.mine.push(actor)
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))

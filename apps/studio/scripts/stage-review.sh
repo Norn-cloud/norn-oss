@@ -11,9 +11,10 @@ elif [[ $# -lt 2 || $2 != --studio || ! -f $1/app.json ]]; then
 fi
 cd "$1"
 mkdir -p assets
-for family in geist geist-mono manrope; do
+for face in cairo-arabic geist-latin geist-mono-latin manrope-latin; do
+  family="${face%-*}"
   package="$studio/node_modules/@fontsource-variable/$family"
-  cp "$package/files/$family-latin-wght-normal.woff2" "assets/$family.woff2"
+  cp "$package/files/$face-wght-normal.woff2" "assets/$family.woff2"
   cp "$package/LICENSE" "assets/$family-LICENSE.txt"
 done
 cp "$studio/public/favicon-48.png" assets/norn.png

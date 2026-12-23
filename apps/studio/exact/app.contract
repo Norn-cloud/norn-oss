@@ -104,6 +104,7 @@ component App
   state workDraft = "" persist window
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
   state routeOwner = "" persist window
+  state shownAddress = "" persist window
   derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
   derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
   state mounted = false
@@ -114,6 +115,8 @@ component App
   state rechecking = false
   state watching = false
   state judged = ""
+  state overheard = false
+  state followed = ""
   state slept = false
   state leaving = false
   state restarting = false
@@ -143,6 +146,9 @@ component App
       watching = true
   action hearNotice
     noticed = sessionNotice
+    overheard = true
+    if sessionNotice % 2 == 1
+      choosing = true
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -164,9 +170,11 @@ component App
     after(1, tellSession)
   action loseAccess
     judged = presenceMark
+    overheard = true
     announce(presence.signedOut)
     if presence.signedOut
       tabSession = "out"
+      choosing = true
     rechecking = true
     refresh identity
   task followLoss when presenceKnown and !agreed and presenceMark != judged
@@ -195,13 +203,25 @@ component App
   task firstPaint when identityShown and !mounted
     after(1, markMounted)
   action claimRoute
+    let address = top(nav).url
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
       workDraft = ""
+      if address != shownAddress
+        nav = open(nav, address)
+      if overheard
+        followed = identity.owner
+    overheard = false
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
     after(1, claimRoute)
+  action dismissFollowed
+    followed = ""
+  action noteAddress
+    shownAddress = top(nav).url
+  task followAddress when ownerKnown and routeOwner == identity.owner and shownAddress != top(nav).url
+    after(1, noteAddress)
   action shelveDraft(value: string)
     workDraft = value
   state workViews = "" persist
@@ -715,6 +735,11 @@ component App
           width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
         if organizationsOpen
           OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, standalone=false, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=organizationSettings, signOut=signOutEverywhere)
+      if painted and ownerKnown and followed == identity.owner
+        row role="status" align-items="center" gap="space.lg" flex-shrink=0 min-width=0 padding="space.lg" background-color="space.gold" testId="person-followed"
+          text t("The person was changed in another tab. You are now {name}.", name=identity.name) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+          button class=PillAction press=dismissFollowed testId="person-followed-close"
+            text t("Close")
       if !painted and !failed(identity)
         ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)

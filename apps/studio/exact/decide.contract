@@ -105,6 +105,7 @@ shape PlanResult
   receipt: string
   code: string
   message: string
+  attempt: string
 
 fn goalName(goal: string): string = goal == "@cost" ? t("Lowest cost") : goal == "@served" ? t("Serves the most") : goal == "@changes" ? t("Fewest changes") : ""
 fn optionName(option: PlanOption): string = option.named.length > 0 ? option.named.map(goal => goalName(goal)).join(" · ") : option.current ? t("Current schedule") : option.fits ? t("Your pick") : t("Nearest plan")
@@ -224,6 +225,7 @@ component DecidePage
   state receipt = ""
   state message = ""
   state code = ""
+  state attempt = ""
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -314,7 +316,7 @@ component DecidePage
     refresh base
   action apply
     if ready and fresh and !busy
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof)
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, attempt)
   action settle
     match applied
       case some(r)
@@ -322,6 +324,7 @@ component DecidePage
         receipt = r.receipt
         message = r.message
         code = r.code
+        attempt = r.attempt
         if r.status == "confirmed"
           chosen = ""
           refresh base

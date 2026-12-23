@@ -307,8 +307,16 @@ export function accounts(pin: string) {
   return tab.accounts(pin)
 }
 
-export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
-  return tab.directory(pin)
+export async function organizationDirectory(pin: string): Promise<OrganizationDirectory & { staff: boolean }> {
+  const found = await tab.directory(pin)
+  return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
+}
+
+async function staffPages() {
+  const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return false
+  const told: unknown = await response.json()
+  return !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1
 }
 
 export function selectOrganization(pin: string, key: string) {
@@ -353,11 +361,11 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
 export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   const locale = pageLocale(name,args)
-  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage, locale)
   return isArabic(locale) ? spokenAnswer(name,locale,found) : found
 }
 
-function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage, locale: string) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
@@ -409,8 +417,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
-  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -521,7 +529,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return viewPage(send, args[0], args[1], args[2])
+    return viewPage(send, args[0], args[1], args[2], locale)
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])

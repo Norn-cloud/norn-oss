@@ -1,11 +1,11 @@
-import { formatInstant } from "./record-model.ts"
+import { localInstant } from "./record-model.ts"
 import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { ChangeText, FoundLimit } from "./rule-limits.ts"
+import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -21,7 +21,7 @@ const monthName = (index: number, language: string) => (isArabic(language) ? ara
 export function timestamp(iso: string, language = "en") {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
-  if (new Date(instant).getTimezoneOffset() !== 0) return formatInstant(new Date(instant).toISOString())
+  if (new Date(instant).getTimezoneOffset() !== 0) return localInstant(new Date(instant).toISOString(), language)
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
   return rightToLeft(utc.getUTCDate() + " " + monthName(utc.getUTCMonth(), language) + " " + utc.getUTCFullYear() + (isArabic(language) ? "، " : ", ") +
     pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC", language)
@@ -151,6 +151,7 @@ export type Offer = {
   blocked?: boolean
   primary?: boolean
   recovery?: boolean
+  once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
@@ -159,10 +160,11 @@ export type Offer = {
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
-  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
+  supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
-  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
+  fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
@@ -190,6 +192,7 @@ export type WorkItem = {
   owner: string
   reason: string
   waiting?: string
+  waitingWhy?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -210,7 +213,7 @@ export type WorkItem = {
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
-  layers?: () => Promise<DetailLayers>
+  layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
   running?: boolean
   history: WorkEvent[]
   offers: Offer[]
@@ -249,7 +252,6 @@ export type WorkAdapter = {
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
-  refusalWritten?: (code: string) => boolean | Promise<boolean>
   refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
   bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding

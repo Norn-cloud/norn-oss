@@ -24,10 +24,10 @@ export function arabicDate(text: string): string | undefined {
 
 const apart = (text: string, separator: string) => text.split(RegExp(separator + "(?![^“”]*”)"))
 
-export function phraseBook(table: Table) {
+export function phraseBook(table: Table, told: (text: string, say: (text: string) => string, label: (name: string) => string) => string | undefined = () => undefined) {
   const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
     .map(key => ({ key, weight: key.replace(slot, "").length,
-      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
+      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$|^time$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
     .sort((a, b) => b.weight - a.weight)
 
   function word(text: string, { names, labels, ours }: Words) {
@@ -61,6 +61,8 @@ export function phraseBook(table: Table) {
   return say
 
   function say(text: string, words: Words = noWords): string {
+    const known = told(text, part => detail(part, words), name => !words.names.has(name) && Object.hasOwn(words.labels, name) ? words.labels[name]! : name)
+    if (known !== undefined) return known
     if (!text || (!words.ours && words.names.has(text))) return text
     for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)
     const exact = word(text, words)
@@ -80,10 +82,10 @@ export function phraseBook(table: Table) {
 
   function shaped(text: string, whole: Words) {
     const words = { ...whole, ours: false }
-    const several = /\. (?=[A-Z“])/.test(text)
+    const several = /\. (?=[A-Z“])/.test(text.replace(/“[^”]*”/g, "“”"))
     for (const { key, form } of patterns) {
       const slots = (key.endsWith("}") && text.endsWith(".")) || (several && !/\. |\{details\}/.test(key)) ? undefined : form.exec(text)?.groups
-      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
+      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => word(part, words) ?? list(part, words)).join(" · ")])), isolate)
     }
     return undefined
   }
