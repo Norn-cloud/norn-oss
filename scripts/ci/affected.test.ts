@@ -182,6 +182,7 @@ describe("SelectionCorrectness", () => {
             changedMask: between(0, (1 << CRATE_IDS.length) - 1),
             fixtureMask: between(0, (1 << CRATE_IDS.length) - 1),
             shard1Mask: between(0, (1 << CRATE_IDS.length) - 1),
+            untestedMask: between(0, (1 << CRATE_IDS.length) - 1),
             taskMask: between(0, (1 << ALL_TASKS.length) - 1),
             testOwnerIdx: between(-1, CRATE_IDS.length - 1),
           }),
@@ -215,8 +216,10 @@ describe("SelectionCorrectness", () => {
                   const fixedSet = new Set(fixed)
                   const empty = new Set<string>()
                   if (crates !== null) {
-                    if (!crates.some(c => shard1.has(c))) empty.add("rust:tests-1")
-                    if (!crates.some(c => !shard1.has(c))) empty.add("rust:tests-2")
+                    const untested = new Set(subsetFromMask(CRATE_IDS, input.untestedMask).map(id => `pkg-${id}`))
+                    const tested = crates.filter(crate => !untested.has(crate))
+                    if (!tested.some(c => shard1.has(c))) empty.add("rust:tests-1")
+                    if (!tested.some(c => !shard1.has(c))) empty.add("rust:tests-2")
                   }
                   return [
                     ...fixed,
@@ -248,6 +251,7 @@ describe("SelectionCorrectness", () => {
                 const plan = new Plan(tasks, projects, input.full ? null : affectedTasks, input.full ? null : reached, {
                   root,
                   shard1Crates,
+                  untested: new Set(subsetFromMask(CRATE_IDS, input.untestedMask).map(id => `pkg-${id}`)),
                   testOwner: input.testOwnerIdx >= 0 ? CRATE_IDS[input.testOwnerIdx]! : null,
                 })
                 assert(Result.isFailure(yield* Effect.result(plan.targets("unknown-group"))))

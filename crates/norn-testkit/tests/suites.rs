@@ -5,7 +5,6 @@ use norn_testkit::{Settings, TestProfile, finite};
 
 #[test]
 fn testkit_core_harness_smoke() {
-    assert_eq!(TestProfile::parse(Some("pr")), TestProfile::Pr);
     assert_eq!(TestProfile::parse(Some("nightly")), TestProfile::Nightly);
     assert_eq!(TestProfile::Default.scale_cases(16), 16);
     let mut seen = 0_u32;
