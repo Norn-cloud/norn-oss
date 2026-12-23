@@ -516,7 +516,7 @@ const startsOf = (model: MemberModel, type: string, from: string, roles: readonl
   entryPoints(model).filter(point => point.object === type && point.scope === "list" && point.action !== from).flatMap(point => {
     const start = model.actions.find(action => action.id === point.action)!
     const own = start.bindings.filter(binding => binding.mode !== "produce")
-    return own.length && own.every(binding => vouches(start, binding.name)) && start.roles.some(role => roles.includes(role)) ? [{ page: point.page, label: model.objects.find(object => object.type === type)!.plural }] : []
+    return own.length && own.every(binding => vouches(start, binding.name)) && start.roles.some(role => roles.includes(role)) ? [{ page: point.page, label: start.label }] : []
   }).slice(0, 1)
 
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
@@ -565,10 +565,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""), ...why ? { hint: why } : {},
       ...usable.length === 1 && (tied(binding) || action.mine.some(place => place.binding === binding.name)) ? { code: "own" } : spent ? { code: "none-left" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
-  const adds = fields.filter(field => field.code === "none-left").flatMap(field => {
-    const type = action.bindings.find(binding => refKey(binding.name) === field.key)!.objectType
-    return startsOf(model, type, action.id, scope.context.roles).map(start => ({ key: field.key, ...start }))
-  })
+  const adds = bound.filter(binding => !vouches(action, binding.name) && !tied(binding)).flatMap(binding =>
+    startsOf(model, binding.objectType, action.id, scope.context.roles).map(start => ({ key: refKey(binding.name), ...start })))
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
     const prior = row && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&

@@ -2404,7 +2404,7 @@ component WorkSteps
               @media (max-width: 1039px)
                 flex="none"
               WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, edit=editField)
-              for start in step.adds.filter(a => a.key == arg.key) key=start.page
+              for start in step.adds.filter(a => a.key == arg.key and answerOf(answers, arg.key, arg.value) == "") key=start.page
                 button class=WorkLink press=visit(start.page, "") align-self="flex-start" testId=`step-${arg.key}-add`
                   text start.label font="type.meta" overflow-wrap="anywhere"
                   image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
