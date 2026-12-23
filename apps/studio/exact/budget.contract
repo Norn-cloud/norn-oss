@@ -26,6 +26,7 @@ component BudgetSlide
     editable: bool
     still: bool
     change: action
+    typing: action
   state draft = ""
   state draftOf = ""
   derive drafting = draftOf != "" and draftOf == version
@@ -38,6 +39,7 @@ component BudgetSlide
   action write(value: string)
     draft = value
     draftOf = version
+    typing(version)
   action commit
     if drafting
       draftOf = ""
@@ -73,6 +75,7 @@ component BudgetPage
   state against = ""
   state line = ""
   state changes: BudgetChange[] = []
+  state unfinished = ""
   state asking = false
   state aboutLine = ""
   state aboutMonth = ""
@@ -115,10 +118,14 @@ component BudgetPage
     against = id == "@budget" ? "" : id
   action look(id: string)
     line = id
+  action begin(of: string)
+    unfinished = page + "/" + of
   action change(of: string, id: string, text: string)
+    unfinished = ""
     changes = changes.filter(c => c.page != page or c.version != of or c.line != id).concat([BudgetChange(page=page, version=of, line=id, text=text)])
     clearOutcome()
   action undo
+    unfinished = ""
     changes = changes.filter(c => c.page != page or c.version != plan.version)
     clearOutcome()
   action write(value: string)
@@ -240,7 +247,7 @@ component BudgetPage
                   text t("What do you expect?") font="type.section" role="heading" aria-level=2
                   text (plan.open == 1 ? t("Change from the budget for the 1 month still to come") : t("Change from the budget for the {count} months still to come", count=plan.open)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 for s in plan.sliders key=s.line
-                  BudgetSlide(version=plan.version, slider=s, editable=plan.canSet, still=plan.still, change=change)
+                  BudgetSlide(version=plan.version, slider=s, editable=plan.canSet, still=plan.still, change=change, typing=begin)
                 if plan.canSet or plan.still
                   view class=Rule
                 if plan.canSet
@@ -248,7 +255,7 @@ component BudgetPage
                     @media (max-width: 819px)
                       min-height="segment.compact"
                     button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
-                      text (busy and step == "set" ? t("Saving…") : plan.bad and plan.dirty == 0 ? t("Not saved") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
+                      text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 and (plan.bad or unfinished == page + "/" + plan.version) ? t("Not saved") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
                     if plan.dirty > 0 or plan.bad
                       button class=PillAction press=undo disabled=busy testId="budget-undo"
                         text t("Undo")
