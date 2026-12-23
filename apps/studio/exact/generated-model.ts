@@ -845,6 +845,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     for (const link of object.links) add("property:" + object.type + "." + link.name)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
   }
+  for (const start of model.actions) if (start.bindings.some(binding => binding.mode === "produce" && mentioned.has(binding.objectType))) add("action:" + start.id)
   for (const action of actions) {
     add("action:" + action.id)
     for (const input of action.input) {
