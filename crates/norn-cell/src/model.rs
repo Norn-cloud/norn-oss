@@ -4,7 +4,7 @@ use std::sync::Arc;
 use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
 use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
-    effective_object_types,
+    effective_object_types, effective_object_types_as_saved,
 };
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, MarkingId, ObjectTypeDef,
@@ -388,62 +388,79 @@ impl StatedMarkings {
         )?)
     }
 
-    fn apply(&self, object: &mut EffectiveObjectType, applied: &mut AppliedMarkings) {
-        self.carry(object, applied);
+    fn apply(
+        &self,
+        object: &mut EffectiveObjectType,
+        saved: &EffectiveObjectType,
+        applied: &mut AppliedMarkings,
+    ) {
+        let name = object.name.as_str().to_owned();
+        let none = CarriedMarkings::default();
+        let carried = self.carried.get(&name).unwrap_or(&none);
+        let proven = self
+            .carried
+            .contains_key(&name)
+            .then(|| self.proven.get(&name).unwrap_or(&none));
+        let saved_properties: BTreeMap<&str, &[MarkingId]> = saved
+            .properties
+            .iter()
+            .map(|property| (property.id.as_str(), property.markings.as_slice()))
+            .collect();
+        for property in &mut object.properties {
+            let id = property.id.as_str().to_owned();
+            let held = saved_properties.get(id.as_str()).copied().unwrap_or(&[]);
+            let more = carried.whole.iter().chain(carried.property(&id));
+            let gained = add_markings(&mut property.markings, more, held);
+            let known = |marking: &MarkingId| {
+                proven.is_none_or(|proven| {
+                    proven.whole.contains(marking)
+                        || proven.property(&id).any(|known| known == marking)
+                })
+            };
+            applied.note(&name, &id, &gained, known);
+        }
+        let gained = add_markings(&mut object.markings, carried.whole.iter(), &saved.markings);
+        let known = |marking: &MarkingId| proven.is_none_or(|p| p.whole.contains(marking));
+        applied.note(&name, crate::system::MARKING_OCCURRENCE, &gained, known);
         applied.any |= !object.markings.is_empty()
             || object
                 .properties
                 .iter()
                 .any(|held| !held.markings.is_empty());
     }
+}
 
-    fn carry(&self, object: &mut EffectiveObjectType, applied: &mut AppliedMarkings) {
-        fn add(
-            held: &mut Vec<MarkingId>,
-            whole: &BTreeSet<MarkingId>,
-            carried: &BTreeSet<MarkingId>,
-            proven: &BTreeSet<MarkingId>,
-        ) -> (bool, BTreeSet<String>) {
-            let known: BTreeSet<MarkingId> = held.drain(..).collect();
-            let gained: BTreeSet<&MarkingId> = carried.difference(&known).collect();
-            let gains = gained.iter().any(|id| !whole.contains(*id));
-            let unproven = gained
-                .iter()
-                .filter(|id| !proven.contains(**id))
-                .map(|id| id.as_str().to_owned())
-                .collect();
-            held.extend(known.union(carried).cloned());
-            (gains, unproven)
-        }
-        let name = object.name.as_str().to_owned();
-        let Some(carried) = self.carried.get(&name) else {
-            return;
-        };
-        let none = CarriedMarkings::default();
-        let proven = self.proven.get(&name).unwrap_or(&none);
-        let whole: BTreeSet<MarkingId> = object.markings.iter().cloned().collect();
-        let AppliedMarkings { gained, loose, .. } = applied;
-        for property in &mut object.properties {
-            let id = property.id.as_str().to_owned();
-            let of = |from: &CarriedMarkings| -> BTreeSet<MarkingId> {
-                from.whole
-                    .iter()
-                    .chain(from.property(&id))
-                    .cloned()
-                    .collect()
-            };
-            let (added, unproven) = add(&mut property.markings, &whole, &of(carried), &of(proven));
-            *gained |= added;
-            if !unproven.is_empty() {
-                loose.entry(name.clone()).or_default().insert(id, unproven);
-            }
-        }
-        let (added, unproven) = add(&mut object.markings, &whole, &carried.whole, &proven.whole);
+fn add_markings<'a>(
+    held: &mut Vec<MarkingId>,
+    more: impl Iterator<Item = &'a MarkingId>,
+    saved: &[MarkingId],
+) -> BTreeSet<MarkingId> {
+    let mut gained: BTreeSet<MarkingId> = held.drain(..).chain(more.cloned()).collect();
+    held.extend(gained.iter().cloned());
+    gained.retain(|marking| !saved.contains(marking));
+    gained
+}
+
+impl AppliedMarkings {
+    fn note(
+        &mut self,
+        object_type: &str,
+        place: &str,
+        gained: &BTreeSet<MarkingId>,
+        known: impl Fn(&MarkingId) -> bool,
+    ) {
+        self.gained |= !gained.is_empty();
+        let unproven: BTreeSet<String> = gained
+            .iter()
+            .filter(|marking| !known(marking))
+            .map(|marking| marking.as_str().to_owned())
+            .collect();
         if !unproven.is_empty() {
-            let place = crate::system::MARKING_OCCURRENCE.to_owned();
-            loose.entry(name).or_default().insert(place, unproven);
+            self.loose
+                .entry(object_type.to_owned())
+                .or_default()
+                .insert(place.to_owned(), unproven);
         }
-        *gained |= added;
     }
 }
 
@@ -550,10 +567,14 @@ impl Model {
         };
         let (mut effective_objects, mut effective_links) = (BTreeMap::new(), BTreeMap::new());
         let mut applied_markings = AppliedMarkings::default();
-        for (mut obj, links) in
-            effective_object_types(&entity_model, &entity_context)?.into_values()
-        {
-            stated_markings.apply(&mut obj, &mut applied_markings);
+        let saved = effective_object_types_as_saved(&entity_model, &entity_context)?;
+        let served = if stated_markings.as_saved {
+            saved.clone()
+        } else {
+            effective_object_types(&entity_model, &entity_context)?
+        };
+        for ((mut obj, links), (before, _)) in served.into_values().zip(saved.values()) {
+            stated_markings.apply(&mut obj, before, &mut applied_markings);
             let name = obj.name.as_str().to_owned();
             effective_objects.insert(name.clone(), obj);
             effective_links.insert(name, links);

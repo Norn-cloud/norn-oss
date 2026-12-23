@@ -179,6 +179,15 @@ pub fn effective_object_types(
     Ok(state.effective_objects(false))
 }
 
+pub fn effective_object_types_as_saved(
+    model: &EntityModel<'_>,
+    context: &EntityContext<'_>,
+) -> Result<EffectiveObjects, EffectiveViewRefused> {
+    let mut state = State::new(model, context, &Roots::DOCUMENT);
+    state.prepare()?;
+    Ok(state.objects_with(None, false))
+}
+
 fn check_with_effective_objects_in(
     model: &EntityModel<'_>,
     context: &EntityContext<'_>,
@@ -512,16 +521,24 @@ impl<'a, 'r> State<'a, 'r> {
     }
 
     fn effective_objects(&mut self, check_interfaces: bool) -> EffectiveObjects {
+        let contracts = self.marking_contracts();
+        self.objects_with(Some(&contracts), check_interfaces)
+    }
+
+    fn objects_with(
+        &mut self,
+        contracts: Option<&MarkingContracts>,
+        check_interfaces: bool,
+    ) -> EffectiveObjects {
         let mut out = BTreeMap::new();
         let definitions = self.model.object_types;
-        let contracts = self.marking_contracts();
         for (idx, def) in definitions.iter().enumerate() {
             if self
                 .types
                 .get(&def.name)
                 .is_some_and(|e| e.local == Some(idx))
             {
-                let (object, properties) = self.effective(def, &contracts);
+                let (object, properties) = self.effective(def, contracts);
                 if check_interfaces && !object.interfaces.is_empty() {
                     self.check_interface_properties(idx, &object, &properties);
                 }
@@ -546,10 +563,23 @@ impl<'a, 'r> State<'a, 'r> {
         contracts
     }
 
+    fn whole_markings(&self, lineage: &[&ObjectTypeDef]) -> CarriedMarkings {
+        let own = lineage.iter().flat_map(|owner| &owner.markings);
+        let interfaces = lineage
+            .iter()
+            .flat_map(|owner| &owner.implements)
+            .filter_map(|name| self.interfaces.get(name))
+            .flat_map(|entry| &entry.def.markings);
+        CarriedMarkings {
+            whole: own.chain(interfaces).cloned().collect(),
+            ..CarriedMarkings::default()
+        }
+    }
+
     fn effective(
         &self,
         def: &'a ObjectTypeDef,
-        contracts: &MarkingContracts,
+        contracts: Option<&MarkingContracts>,
     ) -> (EffectiveObjectType, Properties<'a>) {
         let lineage: Vec<&'a ObjectTypeName> = std::iter::once(&def.name)
             .chain(self.ancestors(&def.name))
@@ -571,7 +601,10 @@ impl<'a, 'r> State<'a, 'r> {
                 }
             }
         }
-        let carried = contracts.carried_by(def.name.as_str());
+        let carried = contracts.map_or_else(
+            || self.whole_markings(&lineage_defs),
+            |contracts| contracts.carried_by(def.name.as_str()),
+        );
         let mut iface_names = BTreeSet::new();
         let mut has_iface_invariants = false;
         for owner in &lineage_defs {
