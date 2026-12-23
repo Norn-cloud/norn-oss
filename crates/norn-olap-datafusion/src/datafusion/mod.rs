@@ -21,10 +21,10 @@ use crate::shared_runtime::{self, MemoryAdmission};
 use catalog::Catalog;
 use norn_cell::analytics::backend::{AnalyticalEngineId, EngineCapabilities, StoreBody};
 use norn_cell::analytics::{
-    EngineRefusal, EvaluateRequest, EvaluateResponse, ExportRequest, FrontierRequest,
-    FrontierResponse, LandRequest, LandResponse, LineageRequest, LineageResponse, LoadRequest,
-    LoadResponse, MembersRequest, MembersResponse, PageRequest, PageResponse, ProfileRequest,
-    ProfileResponse, SettleRequest, StoreRequest, SyncRequest, TenantId,
+    EngineRefusal, EvaluateRequest, EvaluateResponse, FrontierRequest, FrontierResponse,
+    LandRequest, LandResponse, LineageRequest, LineageResponse, LoadRequest, LoadResponse,
+    MembersRequest, MembersResponse, PageRequest, PageResponse, ProfileRequest, ProfileResponse,
+    SettleRequest, StoreRequest, SyncRequest, TenantId,
 };
 use storage::Tenant;
 
@@ -35,7 +35,6 @@ pub type Outcome<T> = Result<T, EngineRefusal>;
 
 pub const ENGINE_ID: AnalyticalEngineId = AnalyticalEngineId::DataFusion;
 pub const MAX_PAGE_ROWS: u32 = 200;
-pub const EXPORT_RESERVED: [&str; 2] = ["id", "version"];
 pub const DATASET_COLD: &str = "analytics.dataset_cold";
 
 const STALE: &str = "core.compute.stale_input";
@@ -180,12 +179,6 @@ impl Engine {
         })
     }
 
-    pub fn scratch(&self, tenant: &TenantId) -> std::io::Result<PathBuf> {
-        let path = self.settings.root.join("tmp").join(tenant.as_str());
-        std::fs::create_dir_all(&path)?;
-        Ok(path)
-    }
-
     fn private(&self, tenant: &TenantId) -> Outcome<PathBuf> {
         let dir = self.settings.root.join("t").join(tenant.as_str());
         for sub in ["scratch", "objects", "spill", "staging"] {
@@ -304,14 +297,6 @@ impl Engine {
     pub fn profile(&self, request: &ProfileRequest) -> Outcome<ProfileResponse> {
         self.with(&request.tenant, |t| query::profile(self, t, request))
     }
-    pub fn export(&self, request: &ExportRequest) -> Outcome<PathBuf> {
-        let scratch = self
-            .scratch(&request.tenant)
-            .map_err(|e| engine_error(e.to_string()))?;
-        self.with(&request.tenant, |t| {
-            page::export(self, t, request, &scratch)
-        })
-    }
 }
 
 impl norn_cell::analytics::AnalyticalEngine for Engine {
@@ -355,9 +340,6 @@ impl norn_cell::analytics::AnalyticalEngine for Engine {
     }
     fn profile_objects(&self, r: &ProfileRequest) -> Outcome<ProfileResponse> {
         self.profile(r)
-    }
-    fn export_dataset(&self, r: &ExportRequest) -> Outcome<PathBuf> {
-        self.export(r)
     }
 }
 

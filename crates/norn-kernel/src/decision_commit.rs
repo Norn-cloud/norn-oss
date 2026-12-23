@@ -734,12 +734,10 @@ impl<X> DecisionRefusal<X> {
             | CommitError::InvalidPredicateRead { .. }
             | CommitError::DanglingLink { .. }
             | CommitError::LinkTarget { .. }
+            | CommitError::TypeMismatch { .. }
             | CommitError::LinkCardinality { .. }
             | CommitError::LinkRequired { .. }) => Self::InvalidOutput {
                 reason: read_set.to_string(),
-            },
-            CommitError::TypeMismatch { key, concrete } => Self::InvalidOutput {
-                reason: format!("{key} is live as {}", concrete.as_str()),
             },
             CommitError::AccountingPosting { key, reason } => {
                 Self::AccountingPosting { key, reason }

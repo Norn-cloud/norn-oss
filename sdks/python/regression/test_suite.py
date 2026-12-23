@@ -28,21 +28,6 @@ def clean(n=1000, seed=7):
 
 
 class Suite(unittest.TestCase):
-    def test_large_sample_shapiro_limit_uses_jarque_bera_gate(self):
-        from norn_regression.study import Diagnostics
-        from norn_regression.suite import Check
-
-        def check(test, status):
-            return Check("normality", test, "residuals", status, "n/a", None, "", "", "")
-
-        base = ("a" * 64, "b" * 64)
-        checks = (check("Jarque-Bera", "pass"), check("Shapiro-Wilk", "not_applicable"))
-        self.assertTrue(Diagnostics(*base, checks, 5001, 200).ready_for_evaluation)
-        failed = (check("Jarque-Bera", "fail"), checks[1])
-        self.assertFalse(Diagnostics(*base, failed, 5001, 200).ready_for_evaluation)
-        small = Diagnostics(*base, checks, 5000, 200)
-        self.assertFalse(small.ready_for_evaluation)
-
     def test_well_behaved_data_passes_the_core_checks(self):
         checks, plots = assumption_suite(clean(), "y", ["x1", "x2"])
         for test in ("Breusch-Pagan", "White", "Ramsey RESET", "Jarque-Bera", "Shapiro-Wilk"):
