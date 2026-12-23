@@ -20,7 +20,7 @@ export type RosterView = {
 }
 export const blankRoster = (): RosterView => ({ state: "missing", site: "", weeks: [], week: "", title: "", past: false, sources: [], source: "", days: [], lines: [], total: 0, noRide: false, until: "" })
 
-const lastWeek = 56, empty = "empty"
+const lastWeek = 56, pastWeeks = 12, empty = "empty"
 const today = () => new Date().toISOString().slice(0, 10)
 const span = (monday: string, locale: string) => {
   const say = (date: string) => date.slice(0, 4) === today().slice(0, 4) ? localShortDate(date, locale) : localDate(date, locale)
@@ -32,7 +32,8 @@ function mondays(site: Site) {
 }
 
 function chooseWeek({ site, weeks }: { site: Site; weeks: readonly Week[] }, ask: Ask) {
-  const taken = new Set(weeks.map(week => week.firstDay)), free = mondays(site).filter(item => !taken.has(item.number * 7)), now = today()
+  const taken = new Set(weeks.map(week => week.firstDay)), now = today(), all = mondays(site), over = all.filter(item => dateAfter(item.monday, 6) < now).length
+  const free = all.slice(Math.max(0, over - pastWeeks)).filter(item => !taken.has(item.number * 7))
   const chosen = free.find(item => String(item.number) === ask.week) ?? free.find(item => dateAfter(item.monday, 6) >= now) ?? free.at(-1)
   const held = [...weeks].sort((a, b) => a.firstDay - b.firstDay).filter(week => week.places.length)
   const source = ask.source === empty ? undefined : held.find(week => week.id === ask.source) ?? (chosen ? held.findLast(week => week.firstDay < chosen.number * 7) : undefined) ?? held.at(-1)

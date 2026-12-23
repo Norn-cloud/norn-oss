@@ -50,7 +50,7 @@ component OpenWeekPanel
   derive busy = pending(opened)
   derive ready = form.state == "ready"
   derive first = narrow ? 128 : 220
-  derive day = narrow ? 56 : 72
+  derive day = narrow ? 64 : 80
   derive heads = [planHead("shift", t("Shift and skill"), first, false)].concat(form.days.map((name, at) => planHead(`d${at}`, name, day, true)))
   derive rows = form.lines.map(l => gridRow(l.id, lineLabel(l), [planCell("shift", lineLabel(l), l.hours, first, false)].concat(l.counts.map((count, at) => planCell(`d${at}`, count, "", day, true)))))
   action clear
