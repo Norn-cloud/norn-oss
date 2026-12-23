@@ -88,7 +88,7 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Foun
   if (!rule || !edge || field?.kind !== "int" || rule.other || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
   const value = input[field.key], bound = Number(rule.value) + edge.shift
   if (typeof value !== "number" || (edge.kind === "most" ? value <= bound : value >= bound)) return undefined
-  return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", written: true }
+  return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", own: false, written: true }
 }
 
 function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Offer | undefined {

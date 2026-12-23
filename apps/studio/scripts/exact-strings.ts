@@ -1187,6 +1187,8 @@ export const messages = {
   "The draft gives this person no role here. Nothing was changed.": "لا تمنح المسودة هذا الشخص أي دور هنا. لم يتغير شيء.",
   "Couldn’t stop the test. Open Manage test and try again.": "تعذّر إيقاف الاختبار. افتح إدارة الاختبار وحاول مجددًا.",
   "Would become": "ستصبح",
+  "You asked for {value}; the limit is {bound}.": "طلبت {value}، والحد الأقصى هو {bound}.",
+  "{name} is {value}; the limit is {bound}.": "{name} يساوي {value}، والحد الأقصى هو {bound}.",
   "{name} would be {value}.": "ستكون قيمة {name} {value}.",
   "You can still choose “{action}”, or ask for a higher limit.": "لا يزال بإمكانك اختيار «{action}»، أو طلب حد أعلى.",
   "You can still choose “{action}”.": "لا يزال بإمكانك اختيار «{action}».",

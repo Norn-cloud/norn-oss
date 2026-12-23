@@ -5,8 +5,8 @@ export type Leaf = { input: string } | { binding: string; property: string } | {
 export type Sum = Leaf | { op: "add" | "sub" | "mul"; left: Sum; right: Sum }
 export type RuleLimit = { code: string; value: Sum; bound: Sum; shift: -1 | 0 | 1; most: boolean; held?: true; field: { type: string; property: string } | null }
 export type SavedValue = { binding: string; property: string; input: string; value: string | number | boolean | null; calculated: boolean; sum?: Sum }
-export type LimitText = { kind: string; name: string; value: string; bound: string; field: string; pass: string; said: string }
-export type FoundLimit = Omit<LimitText, "said"> & { written: boolean }
+export type LimitText = { kind: string; name: string; value: string; bound: string; field: string; pass: string; said: string; ask: string; own: boolean; named: boolean }
+export type FoundLimit = Omit<LimitText, "said" | "ask" | "named"> & { written: boolean }
 export type ChangeText = { key: string; label: string; before: string; after: string }
 export type Values = (binding: string) => Readonly<Dict> | undefined
 
