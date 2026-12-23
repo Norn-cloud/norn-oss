@@ -458,6 +458,7 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
       if (!listed) own.names.push(name)
       added.set(action, own)
     }
+    const removed = new Map<ts.ArrayLiteralExpression, ts.Node[]>()
     const declarations: { text: string; at: number }[] = [], named = new Map<string, Sentence>(), messages = new Map<ts.Expression, string>()
     for (const edit of mine) {
       const type = edit.object.slice(reading.namespace.length + 1)
@@ -483,7 +484,7 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
         }
         if (sameTest(edit, match.row.source!)) continue
         for (const { action, place } of match.places) {
-          if (edit.off || !targets.includes(action)) patches.push(without(place.list, place.node))
+          if (edit.off || !targets.includes(action)) removed.set(place.list, [...removed.get(place.list) ?? [], place.node])
           else patches.push({ from: place.condition.getStart(reading.file), to: place.condition.getEnd(), text: source(action) })
         }
         if (!edit.off) for (const action of targets) if (!match.places.some(at => at.action === action))
@@ -501,12 +502,14 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
     if (named.size) patches.push(...relabelled(reading, [...named.values()]))
     for (const [node, label] of messages) patches.push({ from: node.getStart(reading.file), to: node.getEnd(), text: quote(label) })
     for (const { at, text } of declarations) patches.push({ from: at, to: at, text })
+    const listed = new Map<ts.ArrayLiteralExpression, string[]>()
     for (const [action, { checks, names }] of added) {
       const list = action.places[0]?.list
       if (!list || !action.refusal) throw Error("“" + words(action.id) + "” has no list of refusals in its source, so a rule cannot be added to it.")
-      patches.push(extended(list, checks))
+      listed.set(list, [...listed.get(list) ?? [], ...checks])
       if (names.length) patches.push(extended(action.refusal, names))
     }
+    for (const list of new Set([...removed.keys(), ...listed.keys()])) patches.push(...relisted(list, removed.get(list) ?? [], listed.get(list) ?? []))
     return { ...module, source: patched(module.source, patches) }
   })
   if (left.size) throw Error("The source for the rule “" + [...left][0]!.label + "” is not installed in this workspace.")
@@ -535,10 +538,12 @@ const extended = (list: ts.ArrayLiteralExpression, items: string[]) => {
   return last ? { from: last.getEnd(), to: last.getEnd(), text: ", " + items.join(", ") } : { from: list.getStart() + 1, to: list.getStart() + 1, text: items.join(", ") }
 }
 
-function without(list: ts.ArrayLiteralExpression, node: ts.Node) {
-  const at = list.elements.findIndex(item => item.getStart() <= node.getStart() && item.getEnd() >= node.getEnd()), item = list.elements[at]!
-  const next = list.elements[at + 1], before = list.elements[at - 1]
-  return next ? { from: item.getStart(), to: next.getStart(), text: "" } : before ? { from: before.getEnd(), to: item.getEnd(), text: "" } : { from: item.getStart(), to: item.getEnd(), text: "" }
+function relisted(list: ts.ArrayLiteralExpression, nodes: readonly ts.Node[], items: string[]) {
+  const { elements } = list, gone = elements.map(item => nodes.some(node => item.getStart() <= node.getStart() && item.getEnd() >= node.getEnd()))
+  if (elements.length && gone.every(Boolean)) return [{ from: elements[0]!.getStart(), to: elements.end, text: items.join(", ") }]
+  const kept = gone.indexOf(false)
+  return [...elements.flatMap((item, at) => !gone[at] ? [] : at < kept ? [{ from: item.getStart(), to: elements[at + 1]!.getStart(), text: "" }] : [{ from: elements[at - 1]!.getEnd(), to: item.getEnd(), text: "" }]),
+    ...items.length ? [extended(list, items)] : []]
 }
 
 function patched(source: string, patches: { from: number; to: number; text: string }[]) {
