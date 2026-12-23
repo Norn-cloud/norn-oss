@@ -10,7 +10,7 @@ import { plainName } from "../exact/model-graph.ts"
 import { exportedObjects } from "./view-page-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { hash } from "./screen-admission.ts"
-import { told } from "./studio-told.ts"
+import { ours, told } from "./studio-told.ts"
 
 export type SourceModule = { path:string; source:string }
 export type FirstRoles = Record<string,string[]>
@@ -136,14 +136,14 @@ export function installModules(live:Blueprint,modules:InstalledModule[],firstRol
 {
     const roles=new Set(known.get(namespace)!.roles)
     const parts=listed(moduleUses(live).filter(use=>rootOf(use.id)===namespace || roles.has(use.id)).map(use=>use.part))
-    throw Error(parts ? told("Keep the installed module {name}. These Studio parts use it: {parts}.",{name:namespace,parts}) : told("Keep the installed module {name}. Its records stay in this workspace.",{name:namespace}))
+    throw Error(parts ? told("Keep the installed module {name}. These Studio parts use it: {parts}.",{name:namespace,parts:ours(parts)}) : told("Keep the installed module {name}. Its records stay in this workspace.",{name:namespace}))
   }
   const project=structuredClone(live)
   const was=new Set(before.flatMap(module=>module.roles)), now=new Set(modules.flatMap(module=>module.roles))
   const gone=new Set([...was].filter(role=>!now.has(role)))
   const namespaces=new Set(modules.map(module=>module.namespace)), types=new Set(modules.flatMap(module=>module.objects.map(object=>module.namespace+"."+object.name)))
   const broken=moduleUses(live).filter(use=>gone.has(use.id) || (namespaces.has(rootOf(use.id)) && use.id.includes(".") && !types.has(use.id)))
-  if (broken.length) throw Error(told("The updated source no longer has {names}. These Studio parts use it: {parts}.",{names:listed(broken.map(use=>use.id)),parts:listed(broken.map(use=>use.part))}))
+  if (broken.length) throw Error(told("The updated source no longer has {names}. These Studio parts use it: {parts}.",{names:ours(listed(broken.map(use=>use.id))),parts:ours(listed(broken.map(use=>use.part)))}))
   project.modules=modules
   project.duties=project.duties.filter(duty=>!gone.has(duty.id))
   project.assignments=project.assignments.filter(grant=>!gone.has(grant.duty))
