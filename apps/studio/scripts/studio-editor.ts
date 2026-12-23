@@ -273,6 +273,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (fromSource && section === "rules" && test.closed.type(sourceId)) {
     f.heading("Rules")
     panel.locked = closedLabel(imported,sourceId)
+    panel.item = ""
   }
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft),test.closed)
