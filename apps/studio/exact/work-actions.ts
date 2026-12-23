@@ -51,8 +51,7 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
   if (clashed(code))
     return response("stale", "The record changed. Refresh and review the current details.")
-  if (code === "claim.already_produced") return response("invalid", "A record with this number already exists. Use a different number.")
-  if (code === "action.write.unique_conflict") return response("invalid", "This number or name is already in use, or was used before. Enter a new one.")
+  if (code === "claim.already_produced" || code === "action.write.unique_conflict") return response("invalid", "This number or name is already in use, or was used before. Enter a new one.")
   const hidden = /^diagnostic detail is unavailable/i.test(explanation.trim())
   const plain = hidden || !explanation.trim() ? generic.find(([pattern]) => pattern.test(message.trim())) : undefined
   if (plain) return response(plain[2], plain[1])
