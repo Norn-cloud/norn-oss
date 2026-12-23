@@ -55,9 +55,9 @@ fn typesWord(n: number, lang: string): string = counted(n, lang, t("1 record typ
 fn fieldsWord(n: number, lang: string): string = counted(n, lang, t("1 field"), t("2 fields"), t("fields (few)"), t("fields (many)"), t("fields"))
 fn actionsWord(n: number, lang: string): string = counted(n, lang, t("1 action"), t("2 actions"), t("actions (few)"), t("actions (many)"), t("actions"))
 fn rulesWord(n: number, lang: string): string = counted(n, lang, t("1 rule"), t("2 rules"), t("rules (few)"), t("rules (many)"), t("rules"))
-fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), actionsWord(item.actions.length, lang), rulesWord(item.rules.length, lang)].join(" · ")
-fn linkName(id: string): string = id == "rules" ? t("Rules table") : id == "builder" ? t("Page builder") : id == "type" ? t("Edit record type") : t("App details")
-fn linkIcon(id: string): string = id == "rules" ? "adjust" : id == "builder" ? "document" : id == "type" ? "ontology" : "layers"
+fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), item.actions.length > 0 ? actionsWord(item.actions.length, lang) : "", item.rules.length > 0 ? rulesWord(item.rules.length, lang) : ""].filter(part => part != "").join(" · ")
+fn linkName(id: string): string = id == "rules" ? t("Rules table") : id == "builder" ? t("Page builder") : t("Edit record type")
+fn linkIcon(id: string): string = id == "rules" ? "adjust" : id == "builder" ? "document" : "ontology"
 
 component ModelHeading
   props

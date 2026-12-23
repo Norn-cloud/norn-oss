@@ -62,8 +62,8 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
         const links = object.links.map((link): ModelField => ({ id: link.name, label: link.label, kind: link.many ? "links" : "link", locked: false, note: objects.get(link.target)?.label ?? plainName(link.target) }))
         return { ...base, fields: [...fields, ...links],
           actions: own.map(action => ({ id: action.id, label: action.label, people: listed(action.roles.map(said), 3) })),
-          rules: [...new Map(own.flatMap(action => action.refusals.map(({ code, message }) => [code, { id: code, label: message }] as const))).values()],
-          links: [...ruled.has(type) ? [{ id: "rules", app: sourceApp(type), section: "rules", item: "" }] : [], { id: "app", app: "", section: "apps", item: sourceApp(type) }],
+          rules: [...new Map(own.flatMap(action => action.refusals.map(({ code, message }) => [message, { id: code, label: message }] as const))).values()],
+          links: [...ruled.has(type) ? [{ id: "rules", app: sourceApp(type), section: "rules", item: "" }] : []],
           pages: [...object.desk ? [object.desk] : [], generatedPageId(type)] }
       })
     },
