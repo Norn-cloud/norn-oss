@@ -147,15 +147,16 @@ function usesOf(object: GeneratedObject, actions: readonly GeneratedAction[]): N
     const { currency, via } = field.money
     return via ? [...own([field.key, via.field]), via.type, via.type + "." + via.key, via.type + "." + currency] : own([field.key, currency])
   }
-  const status = own([statusKey(object)])
+  const some = (keys: string[]) => keys.length ? keys : [object.type + "."]
+  const status = some(own([statusKey(object)]))
   const attention = actions.flatMap(action => {
     const name = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)?.name
     const places = [...action.needs.flatMap(need => need.other ? [need, need.other] : [need]), ...action.apart, ...action.mine, ...action.opens]
     return own([...action.separation, ...places.flatMap(place => place.binding === name ? [place.property] : [])])
   })
   const others = new Set(actions.flatMap(action => action.bindings.flatMap(binding => binding.mode === "produce" || binding.objectType === object.type ? [] : [binding.objectType])))
-  return { rows: [object.type], status, amount: paid(money_(object)), attention: [...status, ...attention, ...[...others].flatMap(type => [type, type + "."])],
-    search: [...status, ...[object.title, ...object.key, ...arabicOf(object).flatMap(pair => pair.key === object.title || object.key.includes(pair.key) ? [pair.arabic] : [])].flatMap(key => paid(object.fields.find(field => field.key === key)))] }
+  return { rows: [object.type], status, amount: some(paid(money_(object))), attention: [...status, ...attention, ...[...others].flatMap(type => [type, type + "."])],
+    search: [...status, ...[object.title, ...object.key, ...arabicOf(object).flatMap(pair => pair.key === object.title || object.key.includes(pair.key) ? [pair.arabic] : [])].flatMap(key => [...own([key, key + "_ar"]), ...paid(object.fields.find(field => field.key === key))])] }
 }
 
 const opaque = (object: GeneratedObject | undefined) => !!object && object.key.some(key => object.fields.find(field => field.key === key)?.technical)
@@ -1352,7 +1353,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const counted = all.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
       const metrics = states.length < 2 ? [] : counted.filter(metric => states.some(state => metric.id === "state:" + state))
-      const quiet = object.fields.some(field => field.key === statusKey(object) && field.marking) ? [] : counted.filter(metric => !metrics.includes(metric))
+      const quiet = !object.fields.some(field => field.key === statusKey(object) && !field.marking) ? [] : counted.filter(metric => !metrics.includes(metric))
       const offers = listActions.filter(action => !untypable(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
       const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
       const shown = new Map(items.map(entry => [entry.id, entry]))
