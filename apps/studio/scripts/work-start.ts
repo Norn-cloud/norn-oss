@@ -20,8 +20,7 @@ export function workStart() {
       const response = await send(path, { headers })
       return { path, status: response.status, body: await response.text() }
     }
-    const at = Date.now()
-    const answer = (parts: StartPart[]) => ({ format: startFormat, at, parts })
+    const answer = (parts: StartPart[]) => ({ format: startFormat, parts })
     const first = await part("/api/me")
     if (first.status !== 200) return answer([first])
     let active: ReturnType<typeof workSession>

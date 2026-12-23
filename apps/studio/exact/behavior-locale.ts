@@ -6,7 +6,8 @@ const isArabic = (locale: string) => locale.startsWith("ar")
 
 export async function readyWords(locale: string) {
   if (words || !isArabic(locale)) return
-  const area = await import("../scripts/exact-strings.ts").catch(() => undefined)
+  const load = () => import("../scripts/exact-strings.ts").catch(() => undefined)
+  const area = await load() ?? await load()
   if (area) words = { table: area.messages, say: phraseBook(area.messages) }
 }
 

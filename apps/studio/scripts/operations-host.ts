@@ -30,6 +30,7 @@ import { homedir } from "node:os"
 const audience = "norn-cell"
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff", ...headers } })
+const earlyLimit = 7_000
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
 const safeSegment = (value: string, limit = 64) =>
   typeof value === "string" && value.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes("..")
@@ -385,14 +386,15 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (sample && path === startPath && request.method === "GET") {
         const locale = url.searchParams.get("locale") ?? "en"
         if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
-        return json(await start(async (inner, init) => {
+        const early = await Promise.race([Bun.sleep(earlyLimit), start(async (inner, init) => {
           const headers = new Headers(init.headers)
           for (const name of ["host", "cookie", "sec-fetch-site"]) {
             const value = request.headers.get(name)
             if (value !== null) headers.set(name, value)
           }
           return server.fetch(new Request(url.origin + mount.slice(0, -1) + inner, { headers }))
-        }, locale))
+        }, locale)])
+        return early ? json(early) : json({ status: "unavailable" }, 503)
       }
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
