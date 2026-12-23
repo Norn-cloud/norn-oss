@@ -293,8 +293,25 @@ const tab = createWorkspaceTab(heeded, studioOrigin,
 
 const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
 
+const accountOf = (profile: { pin: string; workspacePin: string }) => profile.pin + profile.workspacePin
+let entered = { account: "", access: "" }, renewing = false
+
 export async function session(persisted = "", locale = "en") {
   if (preview) return signedOff
+  for (;;) {
+    try {
+      const profile = await readSession(persisted, locale), account = accountOf(profile)
+      if (locale) entered = { account, access: profile.access }
+      renewing = !locale && account === entered.account && profile.access !== entered.access
+      return profile
+    } catch (error) {
+      if (!locale || !renewing) throw error
+      await new Promise(done => setTimeout(done, 5_000))
+    }
+  }
+}
+
+async function readSession(persisted: string, locale: string) {
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {

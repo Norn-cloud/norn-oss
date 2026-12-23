@@ -339,6 +339,10 @@ component App
       chooseOrganization(target)
   action restartSession
     reload()
+  action readAgain
+    refresh identity
+  task readLater when awake and failed(identity) and !pending(identity)
+    after(5000, readAgain)
   derive confirmed = match changed { case some(result) => result.confirmed, case none => false }
   action leaveSession
     announce(leaving)
@@ -826,8 +830,10 @@ component App
         ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)
         ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
-          button class=PrimaryAction press=restartSession align-self="center" testId="workspace-retry"
+          button class=PrimaryAction press=readAgain align-self="center" testId="workspace-retry"
             text t("Try again")
+          button class=PillAction press=restartSession testId="workspace-reload"
+            text t("Reload")
           button class=PillAction press=openOrganizations testId="workspace-switch-organization"
             text t("Switch organization")
           button class=PillAction press=openPreferences
