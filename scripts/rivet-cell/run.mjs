@@ -52,19 +52,20 @@ export const add = Norn.action(ledger, { id: "add", pins: { shelf: Shelf }, prod
 export const desk = Norn.access(ledger, { id: "desk", grants: { admin: [shelve, add] }, roles: ["admin"] })
 `
 const compiled = new Map()
-const artifacts = async (text) => {
-  if (!compiled.has(text)) {
+const artifacts = async (env, text) => {
+  const at = env + "\n" + text
+  if (!compiled.has(at)) {
     writeFileSync(root + "/app.ts", text)
-    const out = await Bun.$`${cli} compile ${root}/app.ts --org org_check --env dev`.quiet().nothrow()
+    const out = await Bun.$`${cli} compile ${root}/app.ts --org org_check --env ${env}`.quiet().nothrow()
     if (out.exitCode) throw new Error("compile: " + out.stdout.toString().slice(0, 1500) + out.stderr.toString().slice(0, 1500))
-    const parsed = JSON.parse(out.stdout.toString()); compiled.set(text, Array.isArray(parsed) ? parsed : parsed.artifacts)
+    const parsed = JSON.parse(out.stdout.toString()); compiled.set(at, Array.isArray(parsed) ? parsed : parsed.artifacts)
   }
-  return compiled.get(text)
+  return compiled.get(at)
 }
-if (process.env.ONLY_COMPILE) { for (const code of [TEXT, INT, OPT, ""]) await artifacts(source(code)); await artifacts(source(TEXT, true)); console.log("sources compile"); host.kill(); process.exit(0) }
+if (process.env.ONLY_COMPILE) { for (const code of [TEXT, INT, OPT, ""]) await artifacts("dev", source(code)); await artifacts("dev", source(TEXT, true)); console.log("sources compile"); host.kill(); process.exit(0) }
 const publish = async (env, text) => {
-  const list = await artifacts(text), plan = await call(env, "POST", "/v1/cell/definitions:plan", { artifacts: list })
-  if (plan.status !== 200) return "plan " + plan.status + " " + (plan.said.explanation ?? JSON.stringify(plan.said)).slice(0, 300)
+  const list = await artifacts(env, text), plan = await call(env, "POST", "/v1/cell/definitions:plan", { artifacts: list })
+  if (plan.status !== 200) return "plan " + plan.status + " " + JSON.stringify(plan.said).slice(0, 900)
   const got = await call(env, "POST", "/v1/cell/definitions:apply", { artifacts: list, expectedVersion: plan.said.baseVersion })
   return got.status === 200 ? "published" : "apply " + got.status + " " + (got.said.explanation ?? JSON.stringify(got.said)).slice(0, 300)
 }
@@ -78,7 +79,7 @@ const wrong = []
 const see = (what, got, wanted) => { const good = wanted(got); if (!good) wrong.push(what + ": " + got); console.log(good ? "ok   " : "WRONG", what + ":", got) }
 const yes = (got) => got === "saved" || got === "published", no = (got) => !yes(got)
 const plain = (got) => no(got) && !/ 5\d\d /.test(" " + got)
-const begin = async (env, text) => { see(env + " first publish", await publish(env, text), yes); const got = await call(env, "POST", "/v2/actions/ledger.shelve", { ids: { shelf: "s1" }, input: {}, idempotencyKey: "shelf" }); see(env + " shelf", got.status === 200 ? "saved" : JSON.stringify(got), yes) }
+const begin = async (env, text) => { const first = await publish(env, text); see(env + " first publish", first, yes); if (!yes(first)) throw new Error(first); const got = await call(env, "POST", "/v2/actions/ledger.shelve", { ids: { shelf: "s1" }, input: {}, idempotencyKey: "shelf" }); see(env + " shelf", got.status === 200 ? "saved" : JSON.stringify(got), yes) }
 const repairs = () => readFileSync(runner.path, "utf8").split("\n").filter((line) => /table rule/i.test(line)).map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""))
 let failed
 try {
@@ -111,7 +112,7 @@ try {
   console.log("# killed while publishing")
   await begin("killed", source(TEXT)); for (let i = 0; i < 200; i += 20) await Promise.all(Array.from({ length: 20 }, (_, j) => save("killed", "c" + (i + j))))
   for (const wait of [0, 10, 25, 50, 100, 200, 400]) {
-    const next = source(OPT), back = source(TEXT), list = await artifacts(next)
+    const next = source(OPT), back = source(TEXT), list = await artifacts("killed", next)
     const plan = await call("killed", "POST", "/v1/cell/definitions:plan", { artifacts: list })
     const sent = once("killed", "POST", "/v1/cell/definitions:apply", { artifacts: list, expectedVersion: plan.said.baseVersion }).then((got) => String(got.status), () => "cut")
     await Bun.sleep(wait); await stop("SIGKILL"); const answer = await sent; await start(newRunner)
