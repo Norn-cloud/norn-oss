@@ -106,10 +106,8 @@ shape OrganizationDirectory
   currentMode: string
   currentStatus: string
   notice: string
+  staff: bool
   items: OrganizationOption[]
-
-shape StaffPages
-  open: bool
 
 shape SwitchResult
   confirmed: bool
@@ -1458,7 +1456,6 @@ component OrganizationPicker
     accountEmail: string
     signedIn: bool
     sample: bool
-    staff: bool
     standalone: bool
     problem: string
     busy: bool
@@ -1585,7 +1582,7 @@ component OrganizationPicker
             button class=PillAction press=askSignOut autofocus
               text t("Cancel")
       else
-        if staff
+        if sample and signedIn and directory.staff
           row padding="space.sm"
             link class=RailAction href="/company/" flex=1 min-width=0 testId="org-staff-pages"
               image glyph("document") class=IconControl color="ink.muted" aria-hidden=true

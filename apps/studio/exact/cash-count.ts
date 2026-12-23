@@ -151,6 +151,7 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
     return [{
       action: "treasury.close_shift",
       id: "close-shift",
+      once: true,
       label: "Close shift",
       consequence: "Closes the shift using the reconciled count. The decision remains in history.",
       command: () => action("close_shift", { account: account.id, review: review.id }),
