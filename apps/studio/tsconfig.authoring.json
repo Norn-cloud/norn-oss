@@ -28,6 +28,7 @@
     "scripts/check-work-recovery.ts",
     "scripts/check-work-package.ts",
     "scripts/pack-operations.ts",
+    "scripts/binding-admission.ts",
     "scripts/coverage-admission.ts"
   ]
 }
