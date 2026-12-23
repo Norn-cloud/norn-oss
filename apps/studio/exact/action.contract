@@ -19,8 +19,6 @@ shape HeldDraft
   value: string
   answers: WorkFormAnswer[]
 
-fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
-
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
 
 fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"

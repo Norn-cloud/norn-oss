@@ -1,9 +1,9 @@
 use PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use answerOf, ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer from "./action.contract"
+use ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use LeftOut, PlanBase, PlanSlider, PlanOffline from "./decide.contract"
+use answerOf, LeftOut, PlanBase, PlanSlider, PlanOffline from "./decide.contract"
 use PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
