@@ -2514,7 +2514,7 @@ mod confidential_outcome {
             };
             open()
                 .execute(
-                    "INSERT INTO _norn_link_markings (world, link_table, source, target, markings) SELECT DISTINCT world, link_table, ?1, ?2, '[\"treasury.balance\"]' FROM _norn_link_versions WHERE link='ledger'",
+                    "INSERT INTO _norn_link_markings (world, link_table, source, target, markings) SELECT DISTINCT world, link_table, ?1, ?2, '[\"treasury.balance\"]' FROM _norn_link_version WHERE link='ledger'",
                     &[source.into(), target.into()],
                 )
                 .unwrap();
