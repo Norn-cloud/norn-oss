@@ -1618,9 +1618,9 @@ component WorkListLabel
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
             text status class=WorkMuted testId=`state-${reference}` flex="1 1 auto" white-space="normal" overflow-wrap="anywhere"
           if reference != ""
-            text reference class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere" direction="ltr"
+            text reference class=WorkMuted flex="0 0 auto" max-width="48%" white-space="normal" overflow-wrap="anywhere" direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere"
+            text aside class=WorkMuted flex="0 0 auto" max-width="48%" white-space="normal" overflow-wrap="anywhere"
 
 component WorkRecordLabel
   props
