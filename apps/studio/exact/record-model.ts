@@ -225,7 +225,7 @@ function appField(value: AppField, path: string): AppField {
   const key = name(value.key, `${path}.key`)
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
-  if (value.kind === "date" && value.required === !!value.nullable) fail(`${path}.required`, "an optional date is saved as no value")
+  if (value.kind === "date" && value.required === !!value.nullable) throw Error(`${path}.required: an optional date is saved as no value`)
   return value
 }
 

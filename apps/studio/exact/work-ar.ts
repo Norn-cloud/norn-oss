@@ -85,6 +85,8 @@ export const messages = {
   "Reference": "المرجع",
   "Edit record": "تعديل السجل",
   "Update the record fields and record who made this change.": "حدّث حقول السجل وسجّل من أجرى هذا التغيير.",
+  "Enter “{field}” first.": "أدخل «{field}» أولًا.",
+  "“{step}” needs “{field}”, and this record can no longer be edited.": "تحتاج خطوة «{step}» إلى «{field}»، ولم يعد من الممكن تعديل هذا السجل.",
   "A different person must take this step.": "يجب أن ينفّذ هذه الخطوة شخص آخر.",
   "Move this record from {from} to {to} using the {role} role.": "نقل هذا السجل من {from} إلى {to} بدور {role}.",
   "Created by": "أنشأه",

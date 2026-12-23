@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel, storedValue } from "./record-model.ts"
+import { checkModel, datesIn, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel, storedValue } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -155,7 +155,9 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
       row.values.stage !== step.from || !context.roles.includes(modelRole(app, step.role))) return undefined
-  if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test))) return undefined
+  if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test,true))) return undefined
+  const undated = step.when?.flatMap(test => datesIn(test,app.model.fields)).find(field => storedValue(field,row.values[field.key]) === null)
+  if (undated) return row.values.stage === app.model.initial ? "Enter “" + undated.label + "” first." : "“" + step.label + "” needs “" + undated.label + "”, and this record can no longer be edited."
   const separation = separationReason(app,step.key,row.values,context,step.independent)
   if (separation) return separation
   const action = modelNamespace(app) + "." + step.key
@@ -179,7 +181,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
-  const waiting: string[] = []
+  const waiting: string[] = [], closed: string[] = [], undated = app.model.steps.filter(step => step.when?.some(test => datesIn(test,app.model.fields).some(field => storedValue(field,row.values[field.key]) === null)))
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
     if (!reason) offers.push(edit)
@@ -187,7 +189,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   for (const step of app.model.steps) {
     const offer = stepOffer(app, step, row, context)
     if (typeof offer === "string") {
-      if (step.task !== false) waiting.push(offer)
+      if (step.task !== false || undated.includes(step)) waiting.push(offer)
+      if (undated.includes(step)) closed.push(offer)
     } else if (offer) offers.push(offer)
   }
   const title = recordTitle(app, row.values, row.id, position, fields)
@@ -203,7 +206,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const taskAvailable = taskOffers.length > 0
   const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app, role.key)) &&
     taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key))).map(role => role.label).join(" / ") : ""
-  const reason = !app.model.steps.length ? "" : taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
+  const reason = !app.model.steps.length ? "" : taskAvailable ? [...taskLabels, ...new Set(closed)].join(" · ") : waiting[0] ??
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {

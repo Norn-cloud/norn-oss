@@ -225,6 +225,8 @@ export const messages = {
   "Refuses": "ترفض",
   "Allows": "تسمح",
   "What changes": "ما الذي يتغير",
+  "Records without this date are not checked.": "لا يشمل الفحص السجلات التي لا تحتوي على هذا التاريخ.",
+  "Without this date, only the other conditions are checked.": "عند غياب هذا التاريخ تُفحص الشروط الأخرى فقط.",
   "Update from source": "التحديث من المصدر",
   "After publishing": "بعد النشر",
   "What it does": "ما أثره",
