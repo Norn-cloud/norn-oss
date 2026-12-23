@@ -409,7 +409,7 @@ component SchedulePage
             if plan.canMake
               row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
                 column gap="space.sm" flex="1 1 18rem" min-width=0
-                  PlanCount(owner=page, label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), low=0, high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
+                  PlanCount(owner=plan.week, label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), low=0, high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
                   if plan.outcome != "" and !making and made != settings
                     text t("Changed since this was made. Make it again to use it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" role="status" testId="schedule-old-settings"
                 column gap="space.sm" flex="1 1 13rem" min-width=0
