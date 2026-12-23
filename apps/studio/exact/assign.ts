@@ -314,6 +314,8 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
   }
 }
 
+const spoken = async (open: OpenWork, code: string, locale: string) => (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(code, locale)))).find(Boolean) ?? ""
+
 const engineRule = (code: string, week: string) => {
   const prefix = week.replace(/\.([A-Z])/, (_, letter: string) => "." + letter.toLowerCase()) + "."
   return code.startsWith(prefix) ? code.slice(prefix.length) : code.slice(code.lastIndexOf(".") + 1)
@@ -343,7 +345,8 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
     if (/snapshot_moved|\.stale|\.changed$/.test(checked.code)) return answered("stale", { code: checked.code })
     const rule = engineRule(checked.code, plan.week), broken = breaks(p, judged).filter(item => item.rule === rule)
     const mine = broken.find(item => item.place === placeAt) ?? broken.find(item => item.person === person) ?? broken[0]
-    return answered("refused", { code: checked.code, rule: mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
+    const message = await spoken(open, checked.code, ask.locale)
+    return answered("refused", { code: checked.code, message, rule: message ? noRule() : mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
   } catch { return answered("failed") }
 }
 
@@ -384,7 +387,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    const message = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code, ask.locale)))).find(Boolean) ?? ""
+    const message = await spoken(open, result.code, ask.locale)
     return answered("refused", { code: result.code, message, rule: message ? noRule() : broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
     return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { attempt: started ? attempt : earlier })

@@ -13,11 +13,13 @@ export const BudgetSpecSchema = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,37}$/)),
   label: Text,
   lines: Schema.Struct({ object: Name, line: Field, label: Field, position: Field, income: Field, month: Field, currency: Field, budget: Field, closed: Field, actual: Field }),
-  versions: Schema.Struct({ object: Name, name: Field, position: Field, stage: Field, locked: Field, by: Field, at: Field }),
+  versions: Schema.Struct({ object: Name, name: Field, position: Field, stage: Field, locked: Field, by: Field, at: Field, revision: Schema.optionalKey(Field) }),
   assumptions: Schema.Struct({ object: Name, version: Field, line: Field, currency: Field, base: Field, change: Field, low: Field, high: Field, forecast: Field }),
   notes: Schema.Struct({ object: Name, version: Field, text: Field, by: Field, at: Field }),
   actions: Schema.Struct({ set: Name, lock: Name, unlock: Name, send: Name, approve: Name, giveBack: Name, note: Name }),
 })
+const judging: readonly BudgetStep[] = ["send", "approve", "giveBack"]
+export const namesRevision = (versions: { revision?: string }, step: BudgetStep) => versions.revision !== undefined && judging.includes(step)
 export type BudgetSpec = typeof BudgetSpecSchema.Type
 export type GeneratedBudget = Omit<BudgetSpec, "label"> & { label: string; domain: string; can: BudgetStep[]; pins: { version: string; assumption: string; note: string } }
 
@@ -37,12 +39,14 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
       if (!field || field.marking || !kind.split("|").includes(field.type.kind)) throw broken(part + "." + key + " as " + kind)
     }
   }
+  const { revision } = spec.versions, counted = revision === undefined ? undefined : objects.get(spec.versions.object)?.fields.find(item => item.key === revision)
+  if (revision !== undefined && (!counted || counted.marking || counted.type.kind !== "int")) throw broken("versions.revision as int")
   let assumption = "", version = "", note = ""
   for (const step of steps) {
     const action = actions.find(item => item.id === spec.actions[step])
     const pins = action?.bindings.filter(binding => binding.mode === "pin") ?? []
     const plan = pins.find(binding => binding.objectType === spec.versions.object), row = pins.find(binding => binding.objectType === spec.assumptions.object)
-    const wanted = step === "set" ? [spec.assumptions.change, spec.assumptions.forecast] : step === "note" ? [spec.notes.text] : []
+    const wanted = step === "set" ? [spec.assumptions.change, spec.assumptions.forecast] : step === "note" ? [spec.notes.text] : namesRevision(spec.versions, step) ? ["previous"] : []
     if (!action || !plan || pins.length !== (step === "set" ? 2 : 1) || (step === "set" && !row) || action.input.map(input => input.key).sort().join() !== [...wanted].sort().join() ||
       (version && plan.name !== version)) throw broken("an action for " + step)
     version = plan.name

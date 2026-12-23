@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine, type LineForecast } from "./budget-plan.ts"
-import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
+import { namesRevision, type BudgetStep, type GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
 import { assignFacts } from "./assign.ts"
@@ -16,7 +16,7 @@ const Book = Schema.Struct({
   currency: Schema.String,
   lines: Schema.Array(Schema.Struct({ line: Schema.String, label: Schema.String, position: Schema.Int, income: Schema.Boolean,
     months: Schema.Array(Schema.Struct({ id: Schema.String, month: Schema.String, budget: Minor, closed: Schema.Boolean, actual: Minor })) })),
-  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String })),
+  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String, revision: Schema.Int })),
   assumptions: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, line: Schema.String, base: Minor, change: Schema.Int, low: Schema.Int, high: Schema.Int, forecast: Minor })),
   notes: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, text: Schema.String, by: Schema.String, at: Schema.String })),
   names: Schema.Record(Schema.String, Schema.String),
@@ -93,7 +93,7 @@ async function bookOf(open: OpenWork, page: string) {
   if (ordered.length > limits.lines || ordered[0]!.months.length > limits.months || ordered.some(line => JSON.stringify(line.months.map(month => [month.month, month.closed])) !== calendar) ||
     ordered[0]!.months.some((month, at, all) => month.closed && at > 0 && !all[at - 1]!.closed)) throw new Missing("months")
   const versions = versionRows!.rows.map(row => ({ id: row.id, name: readText(row, plan.versions.name), position: readWhole(row, plan.versions.position), stage: readText(row, plan.versions.stage),
-    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at) })).sort((a, b) => a.position - b.position)
+    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at), revision: plan.versions.revision === undefined ? 0 : readWhole(row, plan.versions.revision) })).sort((a, b) => a.position - b.position)
   if (versions.length > limits.versions) throw new Missing("versions")
   const assumptions = assumptionRows!.rows.map(row => ({ id: row.id, version: readText(row, plan.assumptions.version), line: readText(row, plan.assumptions.line), base: cash(row, plan.assumptions.base),
     change: readWhole(row, plan.assumptions.change), low: readWhole(row, plan.assumptions.low), high: readWhole(row, plan.assumptions.high), forecast: cash(row, plan.assumptions.forecast) }))
@@ -238,7 +238,7 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
   if (!version) throw Error("Plan unavailable")
   const ids = { [plan.pins.version]: version.id }
   if (step === "note") return [{ action: plan.actions.note, ids: { ...ids, [plan.pins.note]: noteId }, input: { [plan.notes.text]: text.trim() } }]
-  if (step !== "set") return [{ action: plan.actions[step], ids, input: {} }]
+  if (step !== "set") return [{ action: plan.actions[step], ids, input: namesRevision(plan.versions, step) ? { previous: version.revision } : {} }]
   return assumed(book, version.name, ask.changes).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
     input: { [plan.assumptions.change]: item.next, [plan.assumptions.forecast]: decimal(changed(BigInt(item.base), item.next), book.currency) } }))
 }
@@ -251,9 +251,10 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
   try {
     const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
     if (!plan.can.includes(known)) return answered("denied")
-    if (known !== "note" && planned(book) !== planned(readBook(facts))) return answered("stale")
+    const seen = readBook(facts), retried = earlier !== "" && namesRevision(plan.versions, known)
+    if (known !== "note" && !retried && planned(book) !== planned(seen)) return answered("stale")
     const noteId = known === "note" ? "note-" + (await digest([attempt, text.trim()])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
-    const tasks = tasksFor(plan, book, ask, known, text, noteId)
+    const tasks = tasksFor(plan, retried ? seen : book, ask, known, text, noteId)
     const submit: Send = (path, init) => { started = true; return request(path, init) }
     for (const task of tasks) {
       const token = await digest([active.actor, attempt, task])
