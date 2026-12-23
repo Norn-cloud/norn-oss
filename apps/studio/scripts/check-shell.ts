@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
-export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.tile_name"; file: string; line: number; say: string }
+export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.tile_name" | "ui.shell.ground"; file: string; line: number; say: string }
 
 const slots = 8, round = 512
 const cut = /ellipsis|line-clamp|white-space="nowrap"|overflow="hidden"/
@@ -44,6 +44,9 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
     const rows = block(file, name)
     if (!rows.some(row => /^\s+SpacePages\(/.test(row.text))) add("ui.shell.submenu", rows[0] ?? { file, line: 1 }, `${name} lists the pages of the open app with SpacePages`)
   }
+  for (const row of lines)
+    if (/^\s+scroll .*\bbackground-color=/.test(row.text) && /\bflex=1\b/.test(row.text) && files[row.file]!.includes("PageHead("))
+      add("ui.shell.ground", row, "use PageGround; a scroll area with its own background leaves a hole in the island's round corner")
   const roots = new Set(block("registry.contract", "FrameSpaces").map(row => row.line))
   for (const row of lines) {
     if (/\bPillSwitch\(/.test(row.text) && pages.test(row.text) && !(row.file === "registry.contract" && roots.has(row.line)))
