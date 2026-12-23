@@ -938,7 +938,7 @@ component AppInbox
         InboxNotice(message=t("Some records are unavailable."), label=t("Refresh"), tid=`inbox-partial-retry-${inbox.id}`, retry=retry)
       else if inbox.waiting == 0
         if inbox.incoming == 0 and !inbox.sourceUnavailable
-          text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
+          text (inbox.all == 0 ? t("No records yet.") : t("Nothing is waiting for you.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)

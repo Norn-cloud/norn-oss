@@ -5,7 +5,7 @@ import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
-import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
+import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
 import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule, type RuleLimit, type SavedValue } from "./rule-limits.ts"
@@ -64,6 +64,7 @@ export type GeneratedObject = {
   links: GeneratedLink[]
   measures: Measure[]
   path: Path | null
+  standing: string[]
   traces: Trace[]
   detail: DetailSpec
 }
@@ -438,7 +439,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
@@ -523,12 +524,13 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const { payload, ext } = v2(artifact)
     return artifact.kind === "entity" && dict(ext.object) ? [[text(ext.object.name), payload.objectType] as const] : []
   }))
-  const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
+  const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, separation: action.separation, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
   const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
   for (const object of objects.values()) attempt(() => { object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held)) })
   for (const object of objects.values()) attempt(() => {
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
+    object.standing = standingOf(object.type, property, measured).filter(state => object.path?.starts.includes(state))
     object.traces = tracesOf(object.type, property, measured, type => objects.get(type)).filter(trace =>
       [trace.at, trace.by, trace.only?.property ?? "", ...trace.join.map(({ other }) => other)].every(key => !key || objects.get(trace.type)!.fields.some(field => field.key === key && !field.marking)) &&
       trace.join.every(({ own }) => object.fields.some(field => field.key === own && !field.marking)))

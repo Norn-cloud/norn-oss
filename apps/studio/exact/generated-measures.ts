@@ -72,7 +72,7 @@ export const madeOf = (type: string, measures: readonly Measure[], actions: read
   limit.field?.type !== type || !measures.some(item => item.kind === "limit" && item.field === limit.field!.property) ? [] : leaves(limit.value).flatMap(leaf =>
     "input" in leaf ? evidence.writes.filter(item => item.type === type && item.slot?.kind === "input" && item.slot.key === leaf.input).map(item => item.property) : []))))]
 
-type Tracked = MeasuredAction & { id: string; label: string; moves: readonly { binding: string; property: string; from: string; to: string; back: boolean }[] }
+type Tracked = MeasuredAction & { id: string; label: string; separation: readonly string[]; moves: readonly { binding: string; property: string; from: string; to: string; back: boolean }[] }
 type Shapes = (type: string) => { keys: readonly (readonly string[])[] } | undefined
 
 function joined(type: string, shapes: Shapes, action: Tracked, owner: Bound, other: Bound): Join[] {
@@ -120,13 +120,17 @@ export function tracesOf(type: string, property: string, actions: readonly Track
 export function pathOf(type: string, property: string, actions: readonly Tracked[], fixed: readonly { from: string; to: string }[], first: readonly string[]): Path | null {
   if (!property) return null
   const found = actions.flatMap(action => action.moves.filter(move => move.property === property && action.bindings.some(item => item.name === move.binding && item.objectType === type))
-    .map(({ from, to, back }) => ({ from, to, back, weight: action.bindings.some(item => item.objectType === type && item.mode === "produce") ? 0 : action.evidence.writes.length })))
+    .map(({ from, to, back }) => ({ from, to, back, weight: action.bindings.some(item => item.objectType === type && item.mode === "produce") ? 0 : action.evidence.writes.length + (action.evidence.apart.length || action.separation.length ? 100 : 0) })))
   const moves = found.length ? found : fixed.map(move => ({ ...move, back: first.includes(move.to), weight: 0 }))
   const made = actions.flatMap(action => action.evidence.saved.flatMap(item => item.property === property && typeof item.value === "string" &&
     action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce" && binding.objectType === type) ? [item.value] : []))
   const starts = [...new Set(made.length ? made : first)]
   return moves.length && starts.length ? { property, starts, moves } : null
 }
+
+export const standingOf = (type: string, property: string, actions: readonly Tracked[]) => [...new Set(actions.flatMap(action =>
+  action.bindings.filter(binding => binding.objectType === type && binding.mode !== "produce" && !action.moves.some(move => move.binding === binding.name)).flatMap(binding =>
+    action.evidence.needs.flatMap(need => need.binding === binding.name && need.property === property && !need.other && !need.not && typeof need.value === "string" ? [need.value] : []))))]
 
 export function trendOf(type: string, measures: readonly Measure[], actions: readonly Tracked[], priced: ReadonlySet<string>, grouping: ReadonlySet<string>): Trend | null {
   const limited = new Set(measures.flatMap(item => item.kind === "limit" ? [item.field] : []))
@@ -163,6 +167,36 @@ export function walked(path: Path | null, state: string): string[] {
   }).sort((a, b) => b.length - a.length)
   const route = routes[0]
   if (!route || route.length < 2) return []
-  const start = route[0]!, closes = path.moves.some(move => move.back && move.from === route.at(-1) && move.to === start && path.moves.every(other => other === move || !other.back || other.to !== start))
-  return closes && state !== start ? [...route.slice(1), start] : route
+  const start = route[0]!
+  return closes(path, route) && state !== start ? [...route.slice(1), start] : route
+}
+
+function closes(path: Path, route: readonly string[]) {
+  const start = route[0]
+  return path.moves.some(move => move.back && move.from === route.at(-1) && move.to === start && path.moves.every(other => other === move || !other.back || other.to !== start))
+}
+
+export function roundOf(path: Path | null, state: string): "" | "resting" | "closing" {
+  if (!path || !state) return ""
+  const start = path.starts.find(from => closes(path, walked(path, from)))
+  return !start ? "" : state === start ? "resting" : walked(path, state).at(-2) === state ? "closing" : ""
+}
+
+export const onMainPath = (path: Path, state: string) => path.starts.some(start => walked(path, start).includes(state))
+
+const reached = ["completed", "resting"]
+
+export function movesForward(path: Path, outcomes: Readonly<Record<string, string>>, state: string, to: string): boolean {
+  const move = path.moves.find(item => item.from === state && item.to === to)
+  if (!move || outcomes[state]) return false
+  const ends = [...new Set([...path.moves.map(item => item.to), ...Object.keys(outcomes)])].filter(end => outcomes[end] || !path.moves.some(item => item.from === end))
+  const told = Object.values(outcomes).some(outcome => reached.includes(outcome)), untold = ends.filter(end => !outcomes[end])
+  const far = (end: string, seen: readonly string[]): number => Math.max(path.starts.includes(end) ? 0 : -Infinity, ...path.moves.flatMap(item => item.to === end && !item.back && !seen.includes(item.from) ? [1 + far(item.from, [...seen, item.from])] : []))
+  const asked = (end: string) => Math.max(...path.moves.flatMap(item => item.to === end ? [item.weight] : []), 0)
+  const beaten = (end: string) => untold.some(other => far(other, [other]) > far(end, [end]) || far(other, [other]) === far(end, [end]) && asked(other) > asked(end))
+  const good = new Set(ends.filter(end => outcomes[end] ? reached.includes(outcomes[end]!) : !(told && !onMainPath(path, end)) && !beaten(end)))
+  const leads = (from: string, seen: readonly string[]): boolean => good.has(from) || path.moves.some(item => item.from === from && !item.back && !seen.includes(item.to) && leads(item.to, [...seen, item.to]))
+  const route = walked(path, state), round = roundOf(path, state) || path.starts.some(start => roundOf(path, start) === "resting")
+  if (!move.back) return leads(to, [state, to]) || !!round && !path.starts.includes(state) && !outcomes[to] && route[route.indexOf(state) + 1] === to
+  return roundOf(path, state) === "closing" || !path.moves.some(item => item.from === state && !item.back && leads(item.to, [state, item.to])) && leads(to, [state, to])
 }

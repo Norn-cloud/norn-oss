@@ -1956,7 +1956,7 @@ export const messages = {
   "Open an app to create a record or check previous work.": "افتح تطبيقًا لإنشاء سجل أو مراجعة عمل سابق.",
   "1 new record to review": "سجل جديد واحد للمراجعة",
   "new records to review": "سجلات جديدة للمراجعة",
-  "Nothing needs your attention.": "لا شيء يحتاج إلى انتباهك.",
+  "Nothing is waiting for you.": "لا شيء بانتظارك.",
   "waiting for you": "بانتظارك",
   "Recording rows…": "جارٍ تسجيل الصفوف…",
   "Checking source records…": "جارٍ التحقّق من سجلات المصدر…",
