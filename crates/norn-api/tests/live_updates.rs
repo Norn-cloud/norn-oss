@@ -1,0 +1,425 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    reason = "the model check stops at the first difference"
+)]
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use hegel::generators as gs;
+use norn_api::LocalActor;
+use norn_api::live::{
+    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Rules, Written,
+};
+use serde_json::{Value, json};
+
+const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
+
+#[derive(Clone)]
+struct Row {
+    id: u8,
+    edits: u64,
+    readers: BTreeSet<usize>,
+}
+
+#[derive(Clone, Default)]
+struct World {
+    seq: u64,
+    rows: Vec<Row>,
+    barred: BTreeSet<usize>,
+    named: bool,
+    model: u64,
+}
+
+struct Cell(RefCell<World>, RefCell<u64>);
+
+fn token(row: &Row) -> String {
+    format!("held-{}-{}-", row.id, row.edits)
+}
+
+impl World {
+    fn body(&self, person: usize) -> (u16, Value) {
+        if self.barred.contains(&person) {
+            return (403, json!({ "code": "authz.denied" }));
+        }
+        let rows = self
+            .rows
+            .iter()
+            .filter(|row| row.readers.contains(&person))
+            .map(|row| {
+                let mut record = json!({
+                    "version": row.edits,
+                    "values": { "held": token(row), "even": row.edits % 2 == 0 },
+                });
+                if row.edits % 3 == 0 {
+                    record["values"]["third"] = json!([row.edits, { "id": "inner" }]);
+                }
+                if self.named {
+                    record["id"] = json!(format!("r{}", row.id));
+                }
+                record
+            })
+            .collect::<Vec<_>>();
+        (200, json!({ "total": rows.len(), "records": rows }))
+    }
+
+    fn hidden_tokens(&self, person: usize) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|row| self.barred.contains(&person) || !row.readers.contains(&person))
+            .map(token)
+            .collect()
+    }
+}
+
+fn person(question: &Question) -> usize {
+    let actor = question.actor.as_ref().unwrap();
+    PEOPLE
+        .iter()
+        .position(|name| *name == actor.user_id)
+        .unwrap()
+}
+
+impl LiveCell for Cell {
+    fn now_ms(&self) -> u64 {
+        self.0.borrow().seq
+    }
+
+    fn head(&self) -> u64 {
+        self.0.borrow().seq
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(self.0.borrow().model),
+        }
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        let world = self.0.borrow();
+        let row = |kind: &str| Written {
+            kinds: [kind.to_owned()].into(),
+            key: "r0".to_owned(),
+        };
+        (seq..world.seq)
+            .map(|at| {
+                (
+                    at + 1,
+                    row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
+                )
+            })
+            .collect()
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        *self.1.borrow_mut() += 1;
+        let (status, body) = self.0.borrow().body(person(question));
+        Reply {
+            status,
+            body: body.to_string(),
+        }
+    }
+}
+
+struct Screen {
+    person: usize,
+    session: LiveSession,
+    held: Option<(String, u16, Value)>,
+    scope: Option<String>,
+    at: u64,
+    covers: u64,
+}
+
+fn place(items: &[Value], step: &Value) -> usize {
+    items.iter().position(|item| &item["id"] == step).unwrap()
+}
+
+fn follow<'a>(root: &'a mut Value, path: &[Value]) -> &'a mut Value {
+    path.iter().fold(root, |held, step| {
+        if held.is_array() {
+            let index = place(held.as_array().unwrap(), step);
+            &mut held[index]
+        } else {
+            &mut held[step.as_str().unwrap()]
+        }
+    })
+}
+
+fn put(items: &mut Vec<Value>, after: &Value, value: Value) {
+    let index = if after.is_null() {
+        0
+    } else {
+        place(items, after) + 1
+    };
+    items.insert(index, value);
+}
+
+fn apply(document: &mut Value, op: &Value) {
+    let at = op["at"].as_array().unwrap();
+    let (last, parent) = at
+        .split_last()
+        .map_or((&Value::Null, &[][..]), |(last, parent)| (last, parent));
+    match op["op"].as_str().unwrap() {
+        "set" => *follow(document, at) = op["value"].clone(),
+        "remove" => match follow(document, parent) {
+            Value::Array(items) => {
+                items.remove(place(items, last));
+            }
+            Value::Object(members) => {
+                members.remove(last.as_str().unwrap()).unwrap();
+            }
+            other => panic!("cannot remove from {other}"),
+        },
+        "insert" => put(
+            follow(document, at).as_array_mut().unwrap(),
+            &op["after"],
+            op["value"].clone(),
+        ),
+        "move" => {
+            let items = follow(document, parent).as_array_mut().unwrap();
+            let moved = items.remove(place(items, last));
+            put(items, &op["after"], moved);
+        }
+        "splice" => {
+            let start = usize::try_from(op["start"].as_u64().unwrap()).unwrap();
+            let removed = usize::try_from(op["remove"].as_u64().unwrap()).unwrap();
+            let items = follow(document, at).as_array_mut().unwrap();
+            items.splice(
+                start..start + removed,
+                op["insert"].as_array().unwrap().clone(),
+            );
+        }
+        other => panic!("unknown change {other}"),
+    }
+}
+
+impl Screen {
+    fn open(person: usize) -> Self {
+        Self {
+            person,
+            session: LiveSession::new(
+                Some(CHANGES_PROTOCOL),
+                Some(LocalActor::new(PEOPLE[person], vec![])),
+            ),
+            held: None,
+            scope: None,
+            at: 0,
+            covers: 0,
+        }
+    }
+
+    fn subscribe(&mut self, cell: &Cell, reads: &LiveReads, resume: bool) {
+        let mut message =
+            json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+        if resume && let Some((digest, _, _)) = &self.held {
+            message["since"] = json!(digest);
+        }
+        let out = self.session.receive(reads, cell, &message.to_string());
+        self.settle(cell, out);
+    }
+
+    fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+        self.take(cell, out);
+        let world = cell.0.borrow();
+        let (_, status, document) = self.held.as_ref().unwrap();
+        assert_eq!((*status, document.clone()), world.body(self.person));
+        self.covers = world.seq;
+    }
+
+    fn take(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+        for outgoing in out {
+            let Outgoing::Message(text) = outgoing else {
+                panic!("unexpected {outgoing:?}")
+            };
+            for hidden in cell.0.borrow().hidden_tokens(self.person) {
+                assert!(!text.contains(&hidden), "{text} shows {hidden}");
+            }
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["type"] == "access" {
+                let scope = message["scope"].as_str().unwrap().to_owned();
+                if self
+                    .scope
+                    .replace(scope.clone())
+                    .is_some_and(|held| held != scope)
+                {
+                    self.held = None;
+                }
+                continue;
+            }
+            if message["type"] == "caughtUp" {
+                continue;
+            }
+            self.at = message["at"].as_u64().unwrap();
+            let digest = || message["digest"].as_str().unwrap().to_owned();
+            match message["type"].as_str().unwrap() {
+                "snapshot" => {
+                    let status = u16::try_from(message["status"].as_u64().unwrap()).unwrap();
+                    self.held = Some((digest(), status, message["body"].clone()));
+                }
+                "change" => {
+                    let (held, _, document) = self.held.as_mut().unwrap();
+                    assert_eq!(message["from"], json!(held));
+                    for op in message["ops"].as_array().unwrap() {
+                        apply(document, op);
+                    }
+                    *held = digest();
+                }
+                "current" => {}
+                other => panic!("unknown message {other}"),
+            }
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(400))]
+fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::TestCase) {
+    let first = World {
+        named: tc.draw(gs::booleans()),
+        ..World::default()
+    };
+    let mut worlds = vec![first.clone()];
+    let mut wrote = [0_u64; PEOPLE.len()];
+    let cell = Cell(RefCell::new(first), RefCell::default());
+    let reads = LiveReads::default();
+    let mut screens: BTreeMap<usize, Screen> = BTreeMap::new();
+    let steps = tc.draw(crate::ints(1_usize, 24));
+    let mut created = 0_u8;
+    for _ in 0..steps {
+        let action = tc.draw(crate::ints(0_u8, 11));
+        let slot = tc.draw(crate::ints(0_usize, 3));
+        let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+        let pick = tc.draw(crate::ints(0_usize, 15));
+        let mut world = cell.0.borrow_mut();
+        let chosen = (!world.rows.is_empty()).then(|| pick % world.rows.len());
+        let committed = match (action, chosen) {
+            (0 | 1, _) => {
+                let at = chosen.unwrap_or(0);
+                let readers = (0..PEOPLE.len())
+                    .filter(|person| (pick >> person) & 1 == 0)
+                    .collect();
+                world.rows.insert(
+                    at,
+                    Row {
+                        id: created,
+                        edits: 1,
+                        readers,
+                    },
+                );
+                created += 1;
+                true
+            }
+            (2, Some(row)) => {
+                world.rows[row].edits += 1;
+                true
+            }
+            (3, Some(row)) => {
+                if !world.rows[row].readers.remove(&who) {
+                    world.rows[row].readers.insert(who);
+                }
+                true
+            }
+            (4, Some(row)) => {
+                world.rows.remove(row);
+                true
+            }
+            (5, Some(row)) => {
+                world.rows.rotate_left(row);
+                true
+            }
+            (6, _) => {
+                if !world.barred.remove(&who) {
+                    world.barred.insert(who);
+                }
+                true
+            }
+            (10, _) => {
+                world.model += 1;
+                true
+            }
+            _ => false,
+        };
+        world.seq += u64::from(committed);
+        drop(world);
+        if committed {
+            let writer = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+            let world = cell.0.borrow().clone();
+            wrote[writer] = world.seq;
+            worlds.push(world);
+            reads.committed(&cell, Some(PEOPLE[writer]));
+        }
+        match action {
+            7 => {
+                let mut screen = Screen::open(who);
+                screen.subscribe(&cell, &reads, false);
+                screens.insert(slot, screen);
+            }
+            8 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let mut again = Screen::open(screen.person);
+                    again.held = screen.held.take();
+                    again.scope = screen.scope.take();
+                    again.subscribe(&cell, &reads, true);
+                    *screen = again;
+                }
+            }
+            9 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    screen.person = who;
+                    let actor = Some(LocalActor::new(PEOPLE[who], vec![]));
+                    let out = screen.session.renew(&reads, &cell, actor);
+                    screen.settle(&cell, out);
+                }
+            }
+            11 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let ask = r#"{"type":"catchUp","id":"mine"}"#;
+                    let own = wrote[screen.person];
+                    let before = *cell.1.borrow();
+                    let same_rules = worlds[usize::try_from(screen.covers).unwrap()].model
+                        == cell.0.borrow().model;
+                    let out = screen.session.receive(&reads, &cell, ask);
+                    if same_rules && own <= screen.covers {
+                        assert_eq!(*cell.1.borrow(), before, "a hidden commit was read");
+                    }
+                    let Some(Outgoing::Message(last)) = out.last() else {
+                        panic!("no answer to {ask}")
+                    };
+                    assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
+                    screen.take(&cell, out);
+                    let (_, status, document) = screen.held.as_ref().unwrap();
+                    let held = (*status, document.clone());
+                    let since = usize::try_from(own).unwrap();
+                    assert!(
+                        worlds[since..]
+                            .iter()
+                            .any(|world| world.body(screen.person) == held),
+                        "the answer misses the person's own change"
+                    );
+                }
+            }
+            _ => {}
+        }
+        for (slot, screen) in &mut screens {
+            if (pick >> slot) & 1 == 0 {
+                let out = screen.session.refresh_likely(&reads, &cell);
+                screen.take(&cell, out);
+            } else if pick.is_multiple_of(5) {
+                let mut out = Vec::new();
+                while screen.session.overdue(&reads) {
+                    out.extend(screen.session.refresh_oldest(&reads, &cell));
+                }
+                screen.settle(&cell, out);
+            }
+        }
+    }
+    for screen in screens.values_mut() {
+        let out = screen.session.pulse(&reads, &cell);
+        screen.settle(&cell, out);
+        assert_eq!(screen.at, cell.0.borrow().seq);
+    }
+}

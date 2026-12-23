@@ -6,6 +6,16 @@ tasks:
       - "bun.lock"
     options:
       cache: false
+  lint:
+    command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/oxlint.json packages/norn-sdk/src"
+    inputs:
+      - "src/**/*.ts"
+      - "/tools/lint/oxlint.json"
+      - "/tools/lint/plugins/**/*"
+    deps:
+      - "lint-ts:install"
+    options:
+      runFromWorkspaceRoot: true
   test:
     command: "bun scripts/ci/sdk-tests.ts"
     inputs:
@@ -16,6 +26,7 @@ tasks:
       - "$NORN_TEST_PROFILE"
     deps:
       - "~:install"
+      - "~:lint"
       - "authoring:install"
     options:
       runFromWorkspaceRoot: true
