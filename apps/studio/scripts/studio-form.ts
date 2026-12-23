@@ -4,6 +4,7 @@ import { decodeStrict } from "../exact/studio-schema.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import type { MappingSample, TraceStep, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { PastReport } from "../exact/rule-table.ts"
+import type { AccessObject } from "./studio-access-map.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
 export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; trace?: TraceStep[]; past?: PastReport; readOnly?: boolean; restart?: boolean }
@@ -14,7 +15,7 @@ export function fieldValue(values:Values,key:string):string {
   return value
 }
 export type Submit = (values: Values, digest:string) => Result | Promise<Result>
-export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader; seen?:(user:string,roles:readonly string[])=>string[] }
+export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader; seen?:(user:string,roles:readonly string[])=>string[]; source?: readonly AccessObject[] | null }
 export type Active = Context & { app: AppDesign; objectOnly?: boolean }
 
 export const quantity = (n:number,label:string,plural=label+"s") => n+" "+(n===1 ? label : plural)
