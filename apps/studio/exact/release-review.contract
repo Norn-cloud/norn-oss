@@ -15,6 +15,11 @@ shape ReviewChange
   app: string
   item: string
 
+shape ReviewRecord
+  id: string
+  label: string
+  href: string
+
 shape ReviewLine
   id: string
   text: string
@@ -24,6 +29,7 @@ shape ReviewLine
   item: string
   link: string
   names: string
+  records: ReviewRecord[]
 
 shape ReviewPart
   id: string
@@ -70,7 +76,12 @@ component ReviewLineRow
         if line.names != ""
           button class=StudioLink press=name aria-expanded=named padding=0 testId=("release-names-" + line.id)
             text (named ? t("Hide them") : t("Show them")) font="type.row" color="ink.muted"
-          if named
+          if named and line.records.length > 0
+            row gap="space.md" flex-wrap="wrap" min-width=0 max-width="100%"
+              for item in line.records key=item.id
+                link class=StudioLink href=item.href padding=0 testId=("release-record-" + item.id)
+                  text item.label font="type.row" color="ink.indigo" overflow-wrap="anywhere"
+          else if named
             text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
         if line.link != ""
           button class=StudioLink press=go disabled=busy padding=0
