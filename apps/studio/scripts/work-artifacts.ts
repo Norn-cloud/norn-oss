@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { inOrder, legible, openTo, readContent, readTitle, type OpenPages, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "../exact/artifact-model.ts"
+import { inOrder, legible, openTo, readContent, readTitle, renamed, trimmed, type OpenPages, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "../exact/artifact-model.ts"
 
 type Row = { id: string; version: number; space: string; title: string; content: string; pinned: number; maker: string; at: string; removed: string | null }
 export type Reader = { workspace: string; person: string; pages: OpenPages; names: ReadonlyMap<string, string> }
@@ -38,7 +38,7 @@ export function openArtifacts(home: string) {
       clear.run(workspace, new Date(now.getTime() - keptDays * 86400000).toISOString())
       if (kept.all(workspace).length >= most) return { refused: "full" }
       const id = randomUUID()
-      add.run(workspace, id, command.space, JSON.stringify(command.title), JSON.stringify(command.content), person, now.toISOString())
+      add.run(workspace, id, command.space, JSON.stringify(trimmed(command.title)), JSON.stringify(command.content), person, now.toISOString())
       return { id, version: 1 }
     }
     const row = one.get(workspace, command.id)
@@ -46,7 +46,7 @@ export function openArtifacts(home: string) {
     const content = legible(() => readContent(JSON.parse(row.content)))
     if (command.op !== "delete" && (!content || !openTo(content, pages, true))) return { refused: "missing" }
     if (row.version !== command.version) return { refused: "changed" }
-    write.run(command.op === "move" ? command.space : row.space, command.op === "rename" ? JSON.stringify(command.title) : row.title,
+    write.run(command.op === "move" ? command.space : row.space, command.op === "rename" ? JSON.stringify(renamed(legible(() => readTitle(JSON.parse(row.title))), command.title, command.locale)) : row.title,
       command.op === "pin" ? Number(command.pinned) : row.pinned, command.op === "delete" ? now.toISOString() : null, workspace, row.id, row.version)
     return { id: row.id, version: row.version + 1 }
   })

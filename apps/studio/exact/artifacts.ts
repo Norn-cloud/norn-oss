@@ -2,6 +2,7 @@ import { requirePresentation } from "./cardinality.ts"
 import { ArtifactListSchema, ArtifactResultSchema, inOrder, legible, readArtifact, titleIn, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal, type ArtifactTitle } from "./artifact-model.ts"
 import { localDate, localDayOf } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
+import { needsYou } from "./work-actions.ts"
 import { currentWork, openWork, type Send } from "./work-session.ts"
 import { metricOf, money, type WorkAdapter, type WorkItem, type WorkList } from "./work-items.ts"
 
@@ -33,9 +34,9 @@ async function loadArtifacts(send: Send, adapters: readonly WorkAdapter[], pin: 
   return inOrder(items.flatMap(item => legible(() => readArtifact(item)) ?? [])).map(item => shown(item, titles, priced, locale))
 }
 
-function commandOf(ask: ArtifactAsk): ArtifactCommand {
+function commandOf(ask: ArtifactAsk, locale: string): ArtifactCommand {
   const { op, id, version, title, space, pinned, page, filter, term } = ask
-  if (op === "rename") return { op, id, version, title }
+  if (op === "rename") return { op, id, version, locale: locale === "ar" ? "ar" : "en", title: titleIn(title, locale) }
   if (op === "move") return { op, id, version, space }
   if (op === "pin") return { op, id, version, pinned }
   if (op === "delete" || op === "restore") return { op, id, version }
@@ -49,11 +50,11 @@ function commandOf(ask: ArtifactAsk): ArtifactCommand {
   return { op: "save", space, title, content: made() as ArtifactContent }
 }
 
-export async function changeArtifact(send: Send, adapters: readonly WorkAdapter[], pin: string, raw: unknown): Promise<{ outcome: "done" | "offline" | "invalid" | ArtifactRefusal; id: string; version: number }> {
+export async function changeArtifact(send: Send, adapters: readonly WorkAdapter[], pin: string, raw: unknown, locale = "en"): Promise<{ outcome: "done" | "offline" | "invalid" | ArtifactRefusal; id: string; version: number }> {
   const failed = (outcome: "offline" | "invalid" | ArtifactRefusal) => ({ outcome, id: "", version: 0 })
   try {
     const active = await currentWork(send, adapters, pin), base = options(active)
-    const response = await send(path, { ...base, method: "POST", headers: { ...base.headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(commandOf(raw as ArtifactAsk)) })
+    const response = await send(path, { ...base, method: "POST", headers: { ...base.headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(commandOf(raw as ArtifactAsk, locale)) })
     if (response.status === 409) {
       const { refused } = await response.json() as { refused?: string }
       return failed(refused === "missing" || refused === "full" || refused === "page" ? refused : "changed")
@@ -76,7 +77,7 @@ function totalOf(rows: readonly WorkItem[]) {
 function unsure(gaps: ReadonlySet<string>, { uses }: WorkList, { filter, term, figure }: Source & { figure: string }) {
   if (!uses) return gaps.size > 0
   return [...uses.rows, ...filter === "attention" ? uses.attention : filter === "all" ? [] : uses.status,
-    ...figure === "amount" ? uses.amount : figure === "status" ? uses.status : [], ...term.trim() ? uses.search : []].some(use => gaps.has(use))
+    ...figure === "amount" ? uses.amount : figure === "status" ? uses.status : [], ...term.trim() ? uses.search : []].some(use => use.endsWith(".") ? [...gaps].some(gap => gap.startsWith(use)) : gaps.has(use))
 }
 
 async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: string, source: Source & { id: string; figure: string }, locale: string) {
@@ -86,7 +87,7 @@ async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: str
   const metric = metricOf(list, filter), known = !!metric || filter === "attention" || filter === "all"
   await work.check()
   if (!known || unsure(work.gaps, list, source)) return { id, state: known ? "partial" : "gone", count: "", points: [] }
-  const rows = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&
+  const rows = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || needsYou(row, work)) &&
     (!query || [row.title, row.id, row.status, row.owner].some(item => item.toLowerCase().includes(query))))
   if (figure === "amount") {
     const total = totalOf(rows)

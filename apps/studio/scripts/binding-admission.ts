@@ -42,7 +42,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"workInbox",name:"workInbox",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"workQueue",name:"workQueue",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web,covers:render("property:receivables.BankCredit.entry_method")},
   {id:"artifacts",name:"artifacts",effect:"read",arity:3,min_arity:3,arguments:[t,u,t],surfaces:web,covers:[]},
-  {id:"changeArtifact",name:"changeArtifact",effect:"action",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
+  {id:"changeArtifact",name:"changeArtifact",effect:"action",arity:3,min_arity:3,arguments:[t,u,t],surfaces:web,covers:[]},
   {id:"valueOrigin",name:"valueOrigin",effect:"read",arity:3,min_arity:3,arguments:[t,u,t],surfaces:web,covers:[]},
   {id:"loadPlan",name:"loadPlan",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"previewPlan",name:"previewPlan",effect:"read",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},

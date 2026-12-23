@@ -131,7 +131,8 @@ function usesOf(object: GeneratedObject, actions: readonly GeneratedAction[]): N
     const places = [...action.needs.flatMap(need => need.other ? [need, need.other] : [need]), ...action.apart, ...action.mine, ...action.opens]
     return own([...action.separation, ...places.flatMap(place => place.binding === name ? [place.property] : [])])
   })
-  return { rows: [object.type], status, amount: paid(money_(object)), attention: [...status, ...attention],
+  const others = new Set(actions.flatMap(action => action.bindings.flatMap(binding => binding.mode === "produce" || binding.objectType === object.type ? [] : [binding.objectType])))
+  return { rows: [object.type], status, amount: paid(money_(object)), attention: [...status, ...attention, ...[...others].flatMap(type => [type, type + "."])],
     search: [...status, ...[object.title, ...object.key].flatMap(key => paid(object.fields.find(field => field.key === key)))] }
 }
 

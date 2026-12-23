@@ -55,6 +55,13 @@ export async function checkStudioArtifacts() {
     assert.deepEqual(await items(alex),[])
     await alex.run("test","kim","stop")
     assert.deepEqual(await items(alex),tester)
+    const change=async (client:Client,command:object)=>(await client.send(path,{method:"POST",headers:await headers(client),body:JSON.stringify(command)})).status
+    const titleOf=async (id:string)=>decodeStrict(ArtifactListSchema,await (await sam.send(path,{headers:await headers(sam)})).json()).items.map(readArtifact).find(item=>item.id===id)
+    const shared=decodeStrict(ArtifactListSchema,await (await sam.send(path,{headers:await headers(sam)})).json()).items.map(readArtifact).find(item=>titleIn(item.title,"en")==="Shared in English")!
+    for (const [at,[locale,title]] of ([["en"," Renamed "],["ar","Shared list"],["en","Shared in English"]] as const).entries()) {
+      assert.equal(await change(sam,{op:"rename",id:shared.id,version:shared.version+at,locale,title}),200)
+      assert.deepEqual((await titleOf(shared.id))?.title,{en:title.trim()==="Shared list" ? "Renamed" : title.trim(),ar:"Shared list"})
+    }
     assert.equal((await post(sam,"Too long",list("expenses","all","x".repeat(201)))).status,400)
     const db=new Database(join(home,"artifacts.sqlite"),{strict:true})
     const [broken]=db.query<{id:string},[]>("SELECT id FROM artifact WHERE title='\"Private search\"'").all()

@@ -531,7 +531,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
       shared?.set(type,pages)
       reading++
-      const data = await pages.finally(() => { reading-- })
+      const data = await pages.catch(error => {
+        gaps.add(type)
+        throw error
+      }).finally(() => { reading-- })
       incomplete ||= data.incomplete
       for (const gap of data.gaps) gaps.add(gap)
       for (const row of data.rows) {
