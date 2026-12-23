@@ -135,7 +135,7 @@ shape BudgetView
   canApprove: bool
   canReturn: bool
   canNote: bool
-  sentByYou: bool
+  needsOther: bool
   why: Explanation
 
 shape ScheduleOption
@@ -153,6 +153,18 @@ shape ScheduleOption
   open: number
   chosen: bool
   edited: bool
+
+shape ScheduleUnplaced
+  id: string
+  name: string
+  fits: bool
+  way: string
+  changes: number
+  now: number
+  hours: string
+  contract: string
+  less: string
+  more: string
 
 shape ScheduleFigure
   id: string
@@ -255,7 +267,8 @@ shape SchedulePlan
   canSend: bool
   canPublish: bool
   canReturn: bool
-  sentByYou: bool
+  needsOther: bool
+  unplaced: ScheduleUnplaced[]
   seesPay: bool
   paid: bool
   planable: bool

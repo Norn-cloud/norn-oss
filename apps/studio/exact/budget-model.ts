@@ -21,7 +21,7 @@ export const BudgetSpecSchema = Schema.Struct({
 const judging: readonly BudgetStep[] = ["send", "approve", "giveBack"]
 export const namesRevision = (versions: { revision?: string }, step: BudgetStep) => versions.revision !== undefined && judging.includes(step)
 export type BudgetSpec = typeof BudgetSpecSchema.Type
-export type GeneratedBudget = Omit<BudgetSpec, "label"> & { label: string; domain: string; can: BudgetStep[]; pins: { version: string; assumption: string; note: string } }
+export type GeneratedBudget = Omit<BudgetSpec, "label"> & { label: string; domain: string; can: BudgetStep[]; workers: string[]; pins: { version: string; assumption: string; note: string } }
 
 const shapes = {
   lines: { line: "text", label: "text", position: "int", income: "bool", month: "date", currency: "currency", budget: "decimal", closed: "bool", actual: "decimal" },
@@ -55,9 +55,10 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
     if (made.length !== (step === "note" ? 1 : 0)) throw broken("an action for " + step)
     if (step === "note") note = made[0]!.name
   }
-  return { ...spec, label, domain: spec.lines.object.split(".")[0]!, can: [...steps], pins: { version, assumption, note } }
+  return { ...spec, label, domain: spec.lines.object.split(".")[0]!, can: [...steps], workers: [], pins: { version, assumption, note } }
 }
 
 export const readableBudgets = (budgets: readonly GeneratedBudget[], reads: ReadonlySet<string>, actions: readonly GeneratedAction[]) =>
   budgets.filter(budget => [budget.lines, budget.versions, budget.assumptions, budget.notes].every(part => reads.has(part.object)))
-    .map(budget => ({ ...budget, can: steps.filter(step => actions.some(action => action.id === budget.actions[step])) }))
+    .map(budget => ({ ...budget, can: steps.filter(step => actions.some(action => action.id === budget.actions[step])),
+      workers: actions.find(action => action.id === budget.actions.approve)?.apart.filter(place => place.binding === budget.pins.version).map(place => place.property) ?? [] }))

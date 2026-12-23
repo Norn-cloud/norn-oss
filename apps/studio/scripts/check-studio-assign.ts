@@ -1,5 +1,5 @@
 import highs from "highs"
-import { breaks, placeGroup, score, type AssignCell, type AssignProblem } from "../exact/assign-plan.ts"
+import { breaks, placeGroup, score, unplaced, type AssignCell, type AssignProblem, type AssignResult } from "../exact/assign-plan.ts"
 import { previewSchedule } from "../exact/assign.ts"
 import { personMark } from "../exact/identity.ts"
 import { scheduleView, type ScheduleBlockInput } from "../exact/schedule.ts"
@@ -73,6 +73,7 @@ function checkWeek(p: AssignProblem) {
     must(all.length ? result.fixes.some(fix => fix.kind === "changes") : result.fixes.length > 0, "A way out is offered", { p, fixes: result.fixes })
     return
   }
+  checkUnplaced(p, result)
   for (const option of result.options) {
     let left = inside
     const made = measures(p, option.cells)
@@ -89,8 +90,26 @@ function checkWeek(p: AssignProblem) {
   }
 }
 
+function checkUnplaced(p: AssignProblem, result: AssignResult) {
+  const ways = new Map([...result.options.map(item => [item.id as string, item.cells] as const), ...result.tradeoff.map(item => ["c" + item.changes, item.cells] as const)])
+  for (const [, shown] of ways) {
+    const told = unplaced(p, result, shown), without = p.people.filter(person => person.contract > 0 && !shown.some(cell => cell.person === person.number))
+    must(told.map(item => item.person).join() === without.map(person => person.number).join(), "Everyone without a shift is named", { p, shown, told })
+    for (const item of told) {
+      const cells = ways.get(item.way), mine = cells?.filter(cell => cell.person === item.person) ?? []
+      must(!!cells === [...ways.values()].some(other => other.some(cell => cell.person === item.person)) && (!cells || (mine.length > 0 && item.fits)), "Another schedule is named exactly when one places the person", { p, item })
+      if (!cells) continue
+      const costs = [exactCost(p, shown), exactCost(p, cells)] as const, paid = p.people.every(person => person.rate !== null)
+      must(item.minutes === mine.reduce((sum, cell) => sum + p.places[cell.place]!.ends - p.places[cell.place]!.starts, 0) && item.changes === score(p, cells).changes && item.now === score(p, shown).changes, "The hours and changes are those of the named schedules", { p, item })
+      must(paid ? item.saves !== null && Math.abs(item.saves - costs[0] + costs[1]) <= 1.01 : item.saves === null, "The cost is the difference of the two, and absent without pay", { p, item, costs })
+      count("unplaced")
+    }
+  }
+}
+
 function checkUnpaid(p: AssignProblem) {
   const result = solve({ ...p, people: p.people.map(person => ({ ...person, rate: null })) })
+  checkUnplaced(p, result)
   must(!result.tradeoff.length && result.options.every(option => option.score.cost === null && option.phases.every(phase => phase.aim !== "cost")), "Without pay no cost is made", { p })
 }
 
@@ -103,16 +122,16 @@ function checkProblem(p: AssignProblem) {
 const words = { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift", purpose: "Cost a week" }
 function checkScreen(p: AssignProblem) {
   const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
-  const ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]
-  const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places: p.places, rides: [], proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "user:a", at: "2026-12-22T10:00:00Z", ...more })
+  const worked = !pick(3), ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]
+  const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places: p.places, rides: [], proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "user:a", at: "2026-12-22T10:00:00Z", worked: false, ...more })
   const book = { site: { id: "main", name: "Main", rest: p.rest, nightShift: 2, weekend: [...p.weekend], lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 107 })), offs: p.offs },
-    weeks: [week("w0", "2026-12-21", 100, { published: p.base }), week("w1", "2026-12-28", 107, { stage, rides, proposal: held }), week("w2", "2027-01-04", 114)], people, wishes: p.wishes, pay: [], currency: "", seesPay: false, can: ["send", "publish", "giveBack"], actor, names: {} }
+    weeks: [week("w0", "2026-12-21", 100, { published: p.base }), week("w1", "2026-12-28", 107, { stage, rides, proposal: held, worked }), week("w2", "2027-01-04", 114)], people, wishes: p.wishes, pay: [], currency: "", seesPay: false, can: ["send", "publish", "giveBack"], actor, names: {} }
   const plan = previewSchedule(JSON.stringify(book), { week: "w1", chosen: "", cells: stage === "open" ? held.map(cell => cell.person + "." + cell.place).join(" ") : "", out, most: -1, answer: "", reason: "", from: "", days: 7, words, locale: "en" })
   const stranded = p.places.some(place => place.ends - place.day * 1440 > 1350 && !rides.some(ride => ride.day === place.day && ride.shift === place.shift)), facts = { book, plan }
   must(plan.shown.cost === "" && plan.current.cost === "" && !plan.paid && !plan.seesPay && !plan.model, "A person who can’t see pay sees no cost", facts)
   must(!plan.canSend || (stage === "open" && !stranded && !out.length), "Only an open week with transport and no trial can be sent", facts)
   must(!plan.canMake || (stage === "open" && !stranded && ready), "Only a week with transport and something to compare with can be made", facts)
-  must(plan.canPublish === (stage === "sent" && actor !== "user:a"), "Only someone else publishes a sent week", facts)
+  must(plan.canPublish === (stage === "sent" && actor !== "user:a" && !worked) && plan.needsOther === (stage === "sent" && !plan.canPublish), "Only someone who did not work on a sent week publishes it, and the others are told", facts)
   must(plan.schedule.days.every((day, at) => day.need === p.places.filter(place => place.day === at).length && day.have === held.filter(cell => p.places[cell.place]!.day === at).length), "The week counts every place once", facts)
   count("screens")
 }

@@ -197,6 +197,8 @@ component BudgetPage
                 if plan.canReturn
                   button class=PillAction press=perform("giveBack") disabled=!steady testId="budget-return"
                     text t("Return to draft")
+                if plan.needsOther
+                  text t("Needs a different person. You worked on this plan.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" role="status" testId="budget-other-person"
                 if plan.canApprove
                   button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
                     text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
@@ -243,8 +245,6 @@ component BudgetPage
                     text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
                 else
                   text t("You can view this plan but not change it") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-viewonly"
-                if plan.sentByYou
-                  text t("You changed this plan last, so someone else must approve it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-same"
               row class=Panel gap="space.lg" align-items="center" flex-wrap="wrap" grid-row="1" grid-column="2" testId="budget-answer"
                 @media (max-width: 1039px)
                   grid-column="1"
@@ -307,6 +307,6 @@ component BudgetPage
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
       if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
+        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

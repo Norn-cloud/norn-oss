@@ -111,7 +111,17 @@ component ActionToast
         else
           row align-items="flex-start" gap="space.sm" min-width=0
             column flex=1 min-width=0
-              ActionRefusal(status=status, reason=message, code=code, busy=busy, again=again, tid=tid)
+              column gap="space.xs" min-width=0 role="alert" testId=tid
+                ActionStatus(status=status, label="", tid=`${tid}-status`)
+                if message != ""
+                  text message font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+                if actionNext(status) != "" and (status != "stale" or message == "")
+                  text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
+                if code != ""
+                  text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId=`${tid}-code`
+            if actionRetry(status) != ""
+              button class=ActionTool press=again disabled=busy flex-shrink=0 testId=`${tid}-again`
+                text actionRetry(status) font="type.meta" color="ink.primary"
             if closable
               button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
                 image glyph("close") class=IconMicro aria-hidden=true

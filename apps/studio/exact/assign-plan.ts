@@ -108,3 +108,15 @@ export function score(p: AssignProblem, cells: readonly AssignCell[]): AssignSco
   const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!)))
   return { cost: cost === null ? null : Math.round(cost / 600000), overtime, changes: cells.length - kept(p, cells), burden, wishes: p.wishes.length, refused: refused.length, missed: refused.reduce((sum, wish) => sum + wish.strength, 0), open: p.places.length - new Set(cells.map(cell => cell.place)).size }
 }
+
+export type AssignUnplaced = { person: number; fits: boolean; way: string; changes: number; now: number; minutes: number; contract: number; saves: number | null }
+export function unplaced(p: AssignProblem, result: AssignResult, shown: readonly AssignCell[]): AssignUnplaced[] {
+  const now = score(p, shown), worked = (cells: readonly AssignCell[], person: number) => cells.reduce((sum, cell) => sum + (cell.person === person ? p.places[cell.place]!.ends - p.places[cell.place]!.starts : 0), 0)
+  const ways = [...result.options.map(item => ({ way: item.id as string, cells: item.cells })), ...result.tradeoff.map(item => ({ way: "c" + item.changes, cells: item.cells }))].map(item => ({ ...item, score: score(p, item.cells) }))
+  return p.people.filter(person => person.contract > 0 && !shown.some(cell => cell.person === person.number)).map(person => {
+    const fits = p.places.some((_, place) => breaks(p, [{ person: person.number, place }]).every(item => item.rule === "every_place_counted"))
+    const best = ways.map(item => ({ ...item, minutes: worked(item.cells, person.number) })).filter(item => item.minutes > 0)
+      .sort((a, b) => Math.min(b.minutes, person.contract) - Math.min(a.minutes, person.contract) || a.score.changes - b.score.changes || (a.score.cost ?? 0) - (b.score.cost ?? 0))[0]
+    return { person: person.number, fits, way: best?.way ?? "", changes: best?.score.changes ?? 0, now: now.changes, minutes: best?.minutes ?? 0, contract: person.contract, saves: !best || now.cost === null || best.score.cost === null ? null : now.cost - best.score.cost }
+  })
+}

@@ -1,4 +1,4 @@
-import { programOf, type Slot } from "./generated-people.ts"
+import { programOf, type Program, type Slot } from "./generated-people.ts"
 import { limitsOf, sameSum, savedValue, type RuleLimit, type SavedValue, type Sum } from "./rule-limits.ts"
 
 const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -19,6 +19,15 @@ const literal = (op: Record<string, unknown> | undefined) => {
 }
 
 const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
+
+function workedOn(program: Program, op: Record<string, unknown>): Place | null {
+  const held = program.slot(op.list), step = dict(op.step) ? program.ops.get(op.step.result as number) : undefined
+  if (held?.kind !== "field" || literal(program.ops.get(op.init as number)) !== false || step?.kind !== "bin" || step.fun !== "or") return null
+  const same = step.lhs === op.acc ? step.rhs : step.rhs === op.acc ? step.lhs : undefined, match = program.ops.get(same as number)
+  if (match?.kind !== "bin" || match.fun !== "eq") return null
+  const other = match.lhs === op.elem ? match.rhs : match.rhs === op.elem ? match.lhs : undefined
+  return program.slot(other)?.kind === "actor" ? { binding: held.binding, property: held.property } : null
+}
 
 export function inputEvidence(artifacts: readonly Record<string, unknown>[]): InputEvidence {
   const actions = new Map<string, ActionEvidence>()
@@ -50,6 +59,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const step = pending.pop()!
         const op = seen.has(step) ? undefined : program.ops.get(step)
         seen.add(step)
+        const listed = op?.kind === "fold" ? workedOn(program, op) : null
+        if (listed) found.apart.push(step === program.result ? { ...listed, code: text(condition.refusal) } : listed)
         if (op?.kind !== "bin") continue
         if (op.fun === "or") { pending.push(op.lhs as number, op.rhs as number); continue }
         const left = program.slot(op.lhs), right = program.slot(op.rhs)

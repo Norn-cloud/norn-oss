@@ -8,7 +8,7 @@ import { apart, basisOf, localeText, Missing, openWork, refusalText, type OpenWo
 import { installedAction } from "./installed.ts"
 import { localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
-import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
+import { currencyDigits, digest, isCurrency, minorUnits, money, samePerson, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
 
 const Minor = Schema.String.check(Schema.isPattern(/^\d{1,18}$/))
@@ -16,7 +16,7 @@ const Book = Schema.Struct({
   currency: Schema.String,
   lines: Schema.Array(Schema.Struct({ line: Schema.String, label: Schema.String, position: Schema.Int, income: Schema.Boolean,
     months: Schema.Array(Schema.Struct({ id: Schema.String, month: Schema.String, budget: Minor, closed: Schema.Boolean, actual: Minor })) })),
-  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String, revision: Schema.Int })),
+  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String, revision: Schema.Int, worked: Schema.Boolean })),
   assumptions: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, line: Schema.String, base: Minor, change: Schema.Int, low: Schema.Int, high: Schema.Int, forecast: Minor })),
   notes: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, text: Schema.String, by: Schema.String, at: Schema.String })),
   names: Schema.Record(Schema.String, Schema.String),
@@ -41,7 +41,7 @@ export type BudgetView = {
   versions: BudgetVersion[]; rows: BudgetRow[]; sliders: BudgetSlider[]; dirty: number; bad: boolean
   year: string; budget: string; gap: string; gapSide: number; exact: string; closedGap: string; closedSide: number; openGap: string; openSide: number; line: string; lineLabel: string; against: string; difference: string; differenceSide: number
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
-  canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
+  canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; needsOther: boolean; why: Explanation
 }
 export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number; attempt: string }
 
@@ -93,7 +93,7 @@ async function bookOf(open: OpenWork, page: string) {
   if (ordered.length > limits.lines || ordered[0]!.months.length > limits.months || ordered.some(line => JSON.stringify(line.months.map(month => [month.month, month.closed])) !== calendar) ||
     ordered[0]!.months.some((month, at, all) => month.closed && at > 0 && !all[at - 1]!.closed)) throw new Missing("months")
   const versions = versionRows!.rows.map(row => ({ id: row.id, name: readText(row, plan.versions.name), position: readWhole(row, plan.versions.position), stage: readText(row, plan.versions.stage),
-    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at), revision: plan.versions.revision === undefined ? 0 : readWhole(row, plan.versions.revision) })).sort((a, b) => a.position - b.position)
+    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at), revision: plan.versions.revision === undefined ? 0 : readWhole(row, plan.versions.revision), worked: plan.workers.some(key => samePerson(row.values[key], active.actor)) })).sort((a, b) => a.position - b.position)
   if (versions.length > limits.versions) throw new Missing("versions")
   const assumptions = assumptionRows!.rows.map(row => ({ id: row.id, version: readText(row, plan.assumptions.version), line: readText(row, plan.assumptions.line), base: cash(row, plan.assumptions.base),
     change: readWhole(row, plan.assumptions.change), low: readWhole(row, plan.assumptions.low), high: readWhole(row, plan.assumptions.high), forecast: cash(row, plan.assumptions.forecast) }))
@@ -181,7 +181,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
   const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
     steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
-  const gap = result.year - result.budget, draft = version.stage === "draft", dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
+  const gap = result.year - result.budget, draft = version.stage === "draft", mine = version.worked || version.by === book.actor, dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
   const bad = chosen.some(item => item.bad)
   return {
     state: "ready", version: version.id, name: version.name, stage: version.stage, locked: version.locked, by: book.names[version.by] ?? "", when: localInstant(version.at, ask.locale), currency,
@@ -199,8 +199,8 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     chart: monthly(shown), steps: waterfall,
     notes: book.notes.filter(note => note.version === version.name).map(note => ({ id: note.id, text: note.text, by: book.names[note.by] ?? "", when: localInstant(note.at, ask.locale) })),
     canSet: can("set") && draft && !version.locked, still: can("set") && !(draft && !version.locked), canLock: can("lock") && draft && !version.locked, canUnlock: can("unlock") && draft && version.locked,
-    canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && version.by !== book.actor, canReturn: can("giveBack") && version.stage === "sent",
-    canNote: can("note"), sentByYou: can("approve") && version.stage === "sent" && version.by === book.actor,
+    canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && !mine, canReturn: can("giveBack") && version.stage === "sent",
+    canNote: can("note"), needsOther: can("approve") && version.stage === "sent" && mine,
     why: ask.why.open ? explainBudget({ pick: ask.why, lines, forecasts, result, pages: book.pages, chart: monthly, cash, exact: value => money(value, currency), monthName: nameMonth,
       records: book.lines.flatMap(line => line.months.map(month => ({ line: line.line, month: month.month, id: month.id }))),
       assumptions: chosen.map(item => ({ line: item.line, id: item.id, shown: percentShown(item.next) })) }) : unexplained(),
@@ -211,7 +211,7 @@ export const blankBudget = (): BudgetView => ({
   state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
   steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, tones: ["emerald", "rose"], steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
-  canSet: false, still: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
+  canSet: false, still: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, needsOther: false, why: unexplained(),
 })
 
 export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
