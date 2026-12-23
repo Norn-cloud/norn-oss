@@ -473,9 +473,10 @@ async function checkReset() {
 
 async function checkMoved() {
   for (const change of ["none", "roles", "revision", "unanswered", "changed", "broken"]) for (const tagged of [true, false]) {
-    let moving = false, clock = 1, version = 1
+    let moving = false, clock = 1, version = 1, asked: string[] = []
     const say = (text: string) => fault(`records moved, ${change}${tagged ? ", tagged" : ""}: ${text}`), given = () => ({ roles: moving && change === "roles" ? ["clerk"] : ["owner"], revision: moving && change === "revision" ? 2 : 1, ...(tagged ? { accountTag: "a" } : {}) })
     const store = createClientStore({ now: () => clock, wait: () => new Promise(() => {}) }), send = store.watch(async path => {
+      asked.push(path)
       if (path === "/api/me") return moving && change === "unanswered" ? Response.json({}, { status: 503 }) : Response.json(given())
       return Response.json({ code: change === "changed" ? "definitions.changed" : "object.snapshot_moved" }, { status: !moving ? 200 : change === "broken" ? 500 : 409, headers: tagged ? { [accountTag]: "a" } : {} })
     })
@@ -514,6 +515,12 @@ async function checkMoved() {
     for (let turn = 0; turn < 2; turn++) await store.show(ask("page"))
     const last = await store.show(ask("page"))
     if (last.version !== 2 || last.behind) say("the new answer did not replace the old one")
+    moving = true
+    await send("/data/page", {})
+    moving = false
+    asked = []
+    await store.show(ask("next"))
+    if (asked[0] !== "/api/me") say("a new page trusted the account from before")
   }
 }
 
