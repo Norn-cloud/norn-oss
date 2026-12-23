@@ -42,7 +42,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
 function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
   const names=new Set(next.map(item=>item.artifactId))
   const lost=installed.find(item=>!names.has(item.artifactId))
-  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Undo that change and review the release again.")
+  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Put it back, or discard this draft.")
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
@@ -342,10 +342,13 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const installed = scoped(target,(await catalog()).artifacts)
     const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))
-    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
-    for (const {type,name,field} of labelChanges(installed,JSON.parse(compiled.artifacts))) if (await session.visibleCount?.(live.blueprint,type)!==0)
-      throw Error("Choose who may see "+(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"” before its first record is saved. "+
+    for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
+      const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
+      if (removed) throw Error("The information label of "+place+" is published and cannot be removed. Put it back, or discard this draft.")
+      if (await session.visibleCount?.(live.blueprint,type)!==0) throw Error("Choose who may see "+place+" before its first record is saved. "+
         (field ? "Add a new optional field instead." : "Create a new object instead."))
+    }
+    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
     await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,

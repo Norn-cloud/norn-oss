@@ -6,7 +6,7 @@ import { openWorkspace, readWorkspace, type WorkspaceFolder } from "./workspace-
 const usage = `Usage:
   bun scripts/workspace.ts serve <company folder> <built Studio> <data folder> <port> [browser address ...]
   bun scripts/workspace.ts run <company folder> <command> <workspace address> [name=value ...]`
-type Program = { seed?: (as: (person: string) => ReturnType<typeof openPerson>, now: Date) => Promise<string>; run?: (as: (person: string) => ReturnType<typeof openPerson>, given: Record<string, string>) => Promise<void> }
+type Program = { seedRoles?: Record<string, string[]>; seed?: (as: (person: string) => ReturnType<typeof openPerson>, now: Date) => Promise<string>; run?: (as: (person: string) => ReturnType<typeof openPerson>, given: Record<string, string>) => Promise<void> }
 const people = ({ id: workspace }: WorkspaceFolder, url: string) => (person: string) => openPerson(url, person, workspace)
 
 async function run(folder: WorkspaceFolder, command: string, url: string, args: string[]) {
@@ -38,9 +38,9 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
   for (const problem of ["uncaughtException", "unhandledRejection"] as const) process.once(problem, error => { console.error(error); void stop(1) })
   if (!existsSync(seeded) && existsSync(sample)) {
     rmSync(home, { recursive: true, force: true })
-    const { seed } = await import(sample) as Program
+    const { seed, seedRoles } = await import(sample) as Program
     if (!seed) throw Error(sample + " must export seed")
-    host = await openWorkspace(folder, { home, assets, port, ...publish })
+    host = await openWorkspace(folder, { home, assets, port, ...publish, ...seedRoles ? { seedRoles } : {} })
     const summary = await seed(people(folder, host.url), new Date())
     await host.close()
     host = undefined

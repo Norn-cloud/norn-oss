@@ -31,7 +31,7 @@ import type { StudioSession } from "./studio-session.ts"
 type Runtime = {
   pageProblems:PageProblems
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -61,7 +61,7 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds,pageProblems}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
@@ -311,7 +311,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const live = store.active()
     const {blueprint,pages} = test ?? live
     const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
-    const roles = assignedRoles(blueprint,person.id)
+    const roles = [...assignedRoles(blueprint,person.id),...seedRoles[person.id] ?? []]
     const assigned = assignedApps({blueprint,pages},person.id)
     const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count" && roles.includes(dutyOf(object,"supervisor")))
     const assignees=cashObjects.length ? people.filter(candidate=>candidate.id!==person.id &&
