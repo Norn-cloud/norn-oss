@@ -573,7 +573,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
-const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, status === "recorded" ? "This was recorded." : ""), page, record, about })
+const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, ""), page, record, about })
 const undecided = /^(?:authz|action|claim|commit|transport|host|norn)\./
 
 async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, id: string, value: unknown) {
