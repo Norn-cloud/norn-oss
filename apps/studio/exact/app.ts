@@ -298,8 +298,8 @@ export async function session(persisted = "", locale = "en") {
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const once = tab.capture(), limit = locale ? 30_000 : 10_000
-      const profile = await studioIdentity((path, init) => once(path, { ...init, signal: AbortSignal.timeout(limit) }), operationsOrigin, studioOrigin, locale)
+      const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
