@@ -242,6 +242,12 @@
     "artifact_set.policy.principal_catalog_conflict": {
       "message": "{$detail}"
     },
+    "artifact_set.policy.unknown_action": {
+      "message": "{$source} names action {$action}, which these definitions do not declare, so it has no effect there; correct the name, declare the action or remove it from the policy"
+    },
+    "artifact_set.policy.unknown_resource_type": {
+      "message": "{$source} names record type {$resource}, which these definitions do not declare, so it has no effect there; correct the name, declare the type or remove it from the policy"
+    },
     "artifact_set.resolution.conflicting_version": {
       "message": "artifact {$artifactId} is in the artifact set at versions {$first} and {$second}; a resolved set holds one version of each artifact"
     },

@@ -292,9 +292,9 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
-    for rule in cell.ignored_read_rules() {
+    for rule in cell.ignored_rules() {
         log(&format!(
-            "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"
+            "norn serve found an installed rule without effect: {rule}. Correct the policy and install it again; other definition changes are refused until then"
         ));
     }
     for refusal in cell.access_refusals(resolver.accepts_unverified_callers(cell.scope())) {

@@ -179,9 +179,9 @@ impl CellThread {
                     CellGone::Panicked
                 });
             if opening && let Some(runtime) = &slot.runtime {
-                let ignored = runtime.ignored_read_rules().into_iter().map(|rule| {
+                let ignored = runtime.ignored_rules().into_iter().map(|rule| {
                     format!(
-                        "ignored an installed rule on a built-in type; remove it from the policy and install the policy again: {rule}"
+                        "an installed rule has no effect; correct the policy and install it again: {rule}"
                     )
                 });
                 let unverified = resolver.accepts_unverified_callers(runtime.scope());

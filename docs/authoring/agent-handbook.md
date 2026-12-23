@@ -44,6 +44,7 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 - An `abac` rule on an action that creates its primary record. Use `grants`.
 - A `confidentialOutcome` that names a marking no object or property carries.
 - A read rule on a built-in record type.
+- A rule or separation of duties entry that names an action or record type the definitions and their base do not declare. A cell that already holds one still starts and names it in its log, but refuses other definition changes until the policy is corrected.
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 

@@ -382,8 +382,8 @@ fn permits_audit(rules: &[AccessRule], actor_id: &str) -> bool {
     })
 }
 
-fn ignored_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
-    norn_checker::built_in_read_targets(artifacts)
+fn ignored_rules(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
+    norn_checker::rules_without_effect(artifacts)
         .into_iter()
         .map(|finding| {
             format!(
@@ -401,7 +401,7 @@ pub struct PolicySnapshot {
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
     audit_rules: Vec<AccessRule>,
-    ignored_reads: Vec<String>,
+    ignored_rules: Vec<String>,
     subject_rules: Vec<String>,
     pub fail_closed: bool,
     failure: Option<String>,
@@ -415,7 +415,7 @@ impl Default for PolicySnapshot {
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
             audit_rules: Vec::new(),
-            ignored_reads: Vec::new(),
+            ignored_rules: Vec::new(),
             subject_rules: Vec::new(),
             fail_closed: false,
             failure: None,
@@ -470,7 +470,7 @@ impl PolicySnapshot {
             reveal_rules,
             declassify_rules,
             audit_rules,
-            ignored_reads: ignored_reads(artifacts),
+            ignored_rules: ignored_rules(artifacts),
             subject_rules: subject_rules(artifacts),
             fail_closed: false,
             failure: None,
@@ -585,8 +585,8 @@ impl PolicyEngine {
         )
     }
 
-    pub(crate) fn ignored_reads(&self) -> Vec<String> {
-        self.snapshot().ignored_reads.clone()
+    pub(crate) fn ignored_rules(&self) -> Vec<String> {
+        self.snapshot().ignored_rules.clone()
     }
 
     pub(crate) fn refusals(&self, unverified_callers: bool) -> Vec<String> {

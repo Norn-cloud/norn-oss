@@ -321,6 +321,14 @@
       "message": "{$detail}",
       "review": "needs_review"
     },
+    "artifact_set.policy.unknown_action": {
+      "message": "{$source} يسمّي الإجراء {$action} الذي لا تعلنه هذه التعريفات، فلا أثر له هناك؛ صحّح الاسم أو أعلن الإجراء أو احذفه من السياسة",
+      "review": "needs_review"
+    },
+    "artifact_set.policy.unknown_resource_type": {
+      "message": "{$source} يسمّي نوع السجل {$resource} الذي لا تعلنه هذه التعريفات، فلا أثر له هناك؛ صحّح الاسم أو أعلن النوع أو احذفه من السياسة",
+      "review": "needs_review"
+    },
     "artifact_set.resolution.conflicting_version": {
       "message": "الأداة {$artifactId} موجودة في المجموعة بالإصدارين {$first} و{$second}؛ المجموعة المحلولة تضم إصدارًا واحدًا لكل أداة",
       "review": "needs_review"

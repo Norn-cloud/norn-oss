@@ -641,6 +641,22 @@
       "tier": "T3"
     },
     {
+      "code": "artifact_set.policy.unknown_action",
+      "fix": "Correct the action id, add the definition that declares the action, or remove the name from the policy. An action of another pack counts only when that pack is in the set or its base.",
+      "message": "{source} names action {action}, which these definitions do not declare, so it has no effect there; correct the name, declare the action or remove it from the policy",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
+      "code": "artifact_set.policy.unknown_resource_type",
+      "fix": "Correct the type name, add the definition that declares the type, or remove the name from the policy. A type of another pack counts only when that pack is in the set or its base.",
+      "message": "{source} names record type {resource}, which these definitions do not declare, so it has no effect there; correct the name, declare the type or remove it from the policy",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "artifact_set.resolution.conflicting_version",
       "fix": "Keep exactly one version of the artifact in the artifact set and update references to point to that single version.",
       "message": "artifact {artifactId} is in the artifact set at versions {first} and {second}; a resolved set holds one version of each artifact",
