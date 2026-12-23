@@ -199,8 +199,7 @@ component App
   state turn = 0
   state since = 0
   state lastAt = 0
-  state leftAt = 0
-  state leftRestores = 0
+  state seenRestores = 0
   state slow = false
   state stuck = false
   derive accessChange = identity.access + ">" + presence.access
@@ -237,7 +236,7 @@ component App
   task followRefusal when pulsing and !away and pulse.refusals != heardRefusals
     after(1, hearRefusal)
   action notePulse
-    if lastAt != 0 and (pulse.asked - lastAt > 20000 or pulse.asked < lastAt)
+    if lastAt != 0 and (pulse.asked - lastAt > 23000 or pulse.asked < lastAt)
       showModal("account-cover")
       away = true
       turn = pulse.beat
@@ -257,25 +256,26 @@ component App
     slept = false
     if standing == "out"
       refresh identity
+    else if guarded and !away and window.restores != seenRestores
+      goAway()
     else if guarded and !away
+      beat = beat + 1
       askAccount()
+    seenRestores = window.restores
   task wake when awake and slept
     after(1, wakeAccount)
   derive returned = away and awake and !slept
   derive vouched = since != 0 and presenceKnown and agreed and presence.access == identity.access and presence.asked >= since
   derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
   action goAway
-    if !away
-      showModal("account-cover")
+    showModal("account-cover")
     away = true
     turn = 0
     since = 0
-    leftAt = lastAt
-    leftRestores = window.restores
     slow = false
     stuck = false
-  task leave when !awake and guarded key=awake
-    change(goAway)
+  task leave when !awake and guarded and !away
+    after(20000, goAway)
   action measure
     close("account-cover")
     showModal("account-cover")
@@ -291,8 +291,6 @@ component App
     lastAt = pulse.asked
     since = pulse.asked
     judgedAccess = ""
-    if pulse.asked >= leftAt and pulse.asked - leftAt < 20000 and window.restores == leftRestores and (!presenceKnown or (agreed and presence.access == identity.access))
-      comeBack()
     askAccount()
   task judgeTurn when returned and pulsing and turn != 0 and since == 0 and pulse.beat >= turn
     after(1, judgeReturn)
