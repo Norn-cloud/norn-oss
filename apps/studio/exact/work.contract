@@ -2435,7 +2435,7 @@ component WorkSteps
           else if unsent
             prepared = none
             remember([])
-            focus("work-check")
+            focus(result.problem.cell == "" ? "work-check" : `step-${result.problem.cell}-trigger`)
             doubt()
           else
             shelve("")
