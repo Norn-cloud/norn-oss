@@ -11,7 +11,6 @@ const resolveOptions = (options?: Options): Options | undefined => {
   const profile = env.NORN_TEST_PROFILE?.trim().toLowerCase()
   const authored = options?.runs ?? 100
   const runs = Number.isFinite(override) && override > 0 ? override
-    : profile === "pr" ? (authored <= 8 ? authored : Math.max(12, Math.min(25, Math.floor(authored / 4))))
     : profile === "staging" ? Math.max(authored, Math.min(200, authored * 2))
     : profile === "nightly" || profile === "release" ? Math.max(authored, Math.min(500, authored * 4))
     : options?.runs
