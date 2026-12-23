@@ -148,6 +148,7 @@ component App
     overheard = true
     if sessionNotice % 2 == 1
       choosing = true
+      workDraft = ""
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -223,6 +224,10 @@ component App
     after(1, noteAddress)
   action shelveDraft(value: string)
     workDraft = value
+  action dropDraft
+    workDraft = ""
+  task expireDraft when workDraft != "" key=workDraft
+    after(600000, dropDraft)
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
@@ -252,6 +257,7 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       leaving = target == ""
+      workDraft = ""
       tabSelection = ""
       close("preferences")
       if usingApps and identity.org != ""
