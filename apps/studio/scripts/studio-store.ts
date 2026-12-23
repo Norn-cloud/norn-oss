@@ -478,7 +478,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const steps = new Map<string,string>()
   const step = (actor:string) => steps.get(actor) ?? ""
-  let early: {actor:string;stamp:string;binding:string;at:number;begun:boolean;stop:AbortController;ready:Promise<Ready | undefined>} | undefined
+  let early: {actor:string;stamp:string;binding:string;at:number;begun:boolean;stop:AbortController;ready:Promise<Ready | undefined>;hurry:(() => void) | undefined} | undefined
   function halt(actor=early?.actor) {
     if (early?.actor!==actor) return
     early?.stop.abort()
@@ -488,7 +488,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const last = early?.ready
     halt()
     const stop = new AbortController(), {signal} = stop
-    const mine = {actor:editor.id,stamp,binding:session.binding,at:Date.now(),begun:false,stop,ready:Promise.resolve<Ready | undefined>(undefined)}
+    const mine = {actor:editor.id,stamp,binding:session.binding,at:Date.now(),begun:false,stop,ready:Promise.resolve<Ready | undefined>(undefined),hurry:readers.hurry}
     mine.ready = (async () => {
       await Bun.sleep(earlyPause)
       await last
@@ -504,6 +504,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const found = early
     if (!found?.begun || found.actor!==editor.id || found.stamp!==stamp || found.binding!==binding || Date.now()-found.at>earlyLife) { halt(); return }
     steps.set(editor.id,"Checking the draft and access")
+    found.hurry?.()
     const ready = await found.ready
     if (early===found) early = undefined
     return found.stop.signal.aborted ? undefined : ready

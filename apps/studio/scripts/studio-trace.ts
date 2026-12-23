@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
@@ -119,7 +120,7 @@ export const ${prefix}${placing}_access = Norn.access(${prefix}domain, { id: "${
 `
 }
 
-export async function observePast(design: AppDesign, trials: PastTrial[]): Promise<(string | undefined)[]> {
+export async function observePast(design: AppDesign, trials: PastTrial[], bench?: Bench): Promise<(string | undefined)[]> {
   if (!trials.length) return []
   const app = design.id.includes("/") ? { ...design, id: "draft" } : design
   checkModel(app)
@@ -140,49 +141,138 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
     }
     run(trial.action, trial.actor, roles, own)
   }
-  return askEngine(placeSource(app), shards, trials.length)
+  return askEngine(placeSource(app), shards, trials.length, bench)
 }
 
 type Shard = { steps: object[]; owners: [number, boolean][] }
 const shardsFor = (count: number) => Array.from({ length: Math.min(places, Math.ceil(count / shard)) }, (): Shard => ({ steps: [], owners: [] }))
 
-async function askEngine(source: string, shards: readonly Shard[], count: number): Promise<(string | undefined)[]> {
-  const codes: (string | undefined)[] = Array.from({ length: count }, () => undefined)
-  const staging = mkdtempSync(join(tmpdir(), "norn-past-"))
-  try {
-    writeFileSync(join(staging, "model.ts"), source, { mode: 0o600, flag: "wx" })
-    const files = shards.map(({ steps }, index) => {
-      const file = join(staging, "past-" + index + ".json")
-      writeFileSync(file, JSON.stringify({ name: "past-" + index, org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps }), { mode: 0o600, flag: "wx" })
-      return file
-    })
-    const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--jobs", String(shards.length), ...files], { cwd: staging, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
-    const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
-    const clean = (text: string) => text.replaceAll(staging, "draft").trim().slice(0, 600)
-    let report: { scenarios?: { name?: string; steps?: { passed?: boolean; error?: string }[]; startupError?: string }[] }
-    try { report = JSON.parse(output) }
-    catch { throw Error("The engine could not check these records. " + clean(problem)) }
-    let trouble = ""
-    for (const [index, { owners }] of shards.entries()) {
-      const scenario = report.scenarios?.find(item => item.name === "past-" + index), rows = scenario?.steps
-      if (rows?.length !== owners.length) {
-        trouble ||= clean(scenario?.startupError ?? "")
-        continue
-      }
-      const unplaced = new Set<number>()
-      for (const [at, row] of rows.entries()) {
-        const [number, placed] = owners[at]!
-        const code = row.passed ? "" : /^expected ok, got refused \(\d+\) ([\w.]+):/.exec(row.error ?? "")?.[1]
-        if (code === undefined) trouble ||= clean(row.error ?? "")
-        if (placed) { if (code !== "") unplaced.add(number) }
-        else if (!unplaced.has(number)) codes[number] = code
-      }
-    }
-    if (codes.every(code => code === undefined)) throw Error("The engine could not check these records. " + trouble)
-    return codes
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
+export type Bench = { dir: string; background: boolean }
+type Ran = { output: string; problem: string; stopped: boolean }
+type Job = { benches: Bench[]; begin: () => void }
+
+const kept = 200, atOnce = 2, patience = 4
+const asking = new Map<string, { benches: Bench[]; answer: Promise<Ran> }>(), waiting: Job[] = []
+const running = { all: 0, background: 0 }
+const urgent = ({ benches }: Pick<Job, "benches">) => !benches.length || benches.some(bench => !bench.background)
+
+export const testsWaiting = () => waiting.length > 0
+export const inBackground = <Source extends { bench?: Bench }>(source: Source): Source => source.bench ? { ...source, bench: { ...source.bench, background: true } } : source
+
+export function hurry(bench: Bench) {
+  bench.background = false
+  startWaiting()
+}
+
+export function openBench(home: string) {
+  const dir = join(home, "rule-tests")
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return dir
+}
+
+function startWaiting() {
+  while (running.all < atOnce) {
+    const at = waiting.findIndex(urgent), next = at >= 0 ? at : running.background || !waiting.length ? -1 : 0
+    if (next < 0) return
+    waiting.splice(next, 1)[0]!.begin()
   }
+}
+
+function inTurn(benches: Bench[], work: () => Promise<Ran>): Promise<Ran> {
+  return new Promise((done, failed) => {
+    waiting.push({ benches, begin: () => {
+      const background = Number(!urgent({ benches }))
+      running.all++
+      running.background += background
+      work().then(done, failed).finally(() => {
+        running.all--
+        running.background -= background
+        startWaiting()
+      })
+    } })
+    startWaiting()
+  })
+}
+
+async function runTests(dir: string, count: number, cache: string): Promise<Ran> {
+  const files = Array.from({ length: count }, (_, index) => join(dir, "past-" + index + ".json"))
+  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--cache-dir", cache, "--jobs", String(count), ...files], { cwd: dir, env: { ...process.env, MALLOC_ARENA_MAX: undefined }, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+  const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+  return { output, problem, stopped: run.signalCode !== null }
+}
+
+function stage(parent: string, files: readonly [string, string][]) {
+  const staging = mkdtempSync(join(parent, "part-"))
+  try { for (const [name, text] of files) writeFileSync(join(staging, name), text, { mode: 0o600, flag: "wx" }) }
+  catch (cause) { rmSync(staging, { recursive: true, force: true }); throw cause }
+  return staging
+}
+
+function tidy(dir: string, cache: string) {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+    const answers = readdirSync(cache, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).map(path => ({ path, at: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((left, right) => right.at - left.at)
+    for (const { path } of answers.slice(kept)) rmSync(path, { force: true })
+  } catch (cause) { console.error("Could not clear a rule test: " + (cause instanceof Error ? cause.message : String(cause))) }
+}
+
+async function askKept(bench: Bench, files: readonly [string, string][], again = true): Promise<Ran & { dir: string }> {
+  const cli = nativeCli(), { ino, size, mtimeMs } = statSync(cli), cache = join(bench.dir, "answers")
+  const dir = join(bench.dir, createHash("sha256").update(JSON.stringify([cli, ino, size, mtimeMs, files])).digest("hex")), known = asking.get(dir)
+  if (known) {
+    known.benches.push(bench)
+    startWaiting()
+    const ran = await known.answer
+    return ran.stopped && again ? askKept(bench, files, false) : { ...ran, dir }
+  }
+  if (bench.background && (waiting.some(urgent) || waiting.length >= patience)) throw Error("The engine is busy with other tests.")
+  const benches = [bench], answer = inTurn(benches, async () => {
+    try {
+      mkdirSync(cache, { recursive: true, mode: 0o700 })
+      renameSync(stage(bench.dir, files), dir)
+      return await runTests(dir, files.length - 1, cache)
+    } finally {
+      asking.delete(dir)
+      tidy(dir, cache)
+    }
+  })
+  asking.set(dir, { benches, answer })
+  return { ...await answer, dir }
+}
+
+async function askOnce(files: readonly [string, string][]): Promise<Ran & { dir: string }> {
+  const dir = stage(tmpdir(), files)
+  try { return { ...await inTurn([], () => runTests(dir, files.length - 1, join(dir, "answers"))), dir } }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+async function askEngine(source: string, shards: readonly Shard[], count: number, bench?: Bench): Promise<(string | undefined)[]> {
+  const codes: (string | undefined)[] = Array.from({ length: count }, () => undefined)
+  const written: [string, string][] = [["model.ts", source], ...shards.map(({ steps }, index): [string, string] => ["past-" + index + ".json", JSON.stringify({ name: "past-" + index, org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps })])]
+  const { output, problem, dir } = bench ? await askKept(bench, written) : await askOnce(written)
+  const clean = (text: string) => text.replaceAll(dir, "draft").trim().slice(0, 600)
+  let report: { scenarios?: { name?: string; steps?: { passed?: boolean; error?: string }[]; startupError?: string }[] }
+  try { report = JSON.parse(output) }
+  catch { throw Error("The engine could not check these records. " + clean(problem)) }
+  let trouble = ""
+  for (const [index, { owners }] of shards.entries()) {
+    const scenario = report.scenarios?.find(item => item.name === "past-" + index), rows = scenario?.steps
+    if (rows?.length !== owners.length) {
+      trouble ||= clean(scenario?.startupError ?? "")
+      continue
+    }
+    const unplaced = new Set<number>()
+    for (const [at, row] of rows.entries()) {
+      const [number, placed] = owners[at]!
+      const code = row.passed ? "" : /^expected ok, got refused \(\d+\) ([\w.]+):/.exec(row.error ?? "")?.[1]
+      if (code === undefined) trouble ||= clean(row.error ?? "")
+      if (placed) { if (code !== "") unplaced.add(number) }
+      else if (!unplaced.has(number)) codes[number] = code
+    }
+  }
+  if (codes.every(code => code === undefined)) throw Error("The engine could not check these records. " + trouble)
+  return codes
 }
 
 export type RuleProbe = { fields: readonly Measure[]; actions: { id: string; rules: { code: string; condition: string }[] }[] }
@@ -207,7 +297,7 @@ export const permissions = Norn.access(probe, { id: "permissions", grants: { pro
 `
 }
 
-export async function observeRules(probe: RuleProbe, trials: readonly ProbeTrial[]): Promise<(string | undefined)[]> {
+export async function observeRules(probe: RuleProbe, trials: readonly ProbeTrial[], bench?: Bench): Promise<(string | undefined)[]> {
   if (!trials.length) return []
   const shards = shardsFor(trials.length)
   for (const [number, { action, values }] of trials.entries()) {
@@ -216,5 +306,5 @@ export async function observeRules(probe: RuleProbe, trials: readonly ProbeTrial
     steps.push({ op: "action", actionId: "probe." + action, idempotencyKey: record, actor: { userId: "prober", roles: ["prober"] }, expect: { ok: true, assertReceipt: true },
       input: { ids: { record }, input: { probe_id: record, ...Object.fromEntries(probe.fields.map(field => [field.key, field.kind === "int" ? Number(values[field.key]) : field.kind === "bool" ? values[field.key] === "true" : values[field.key]!])) } } })
   }
-  return askEngine(probeSource(probe), shards, trials.length)
+  return askEngine(probeSource(probe), shards, trials.length, bench)
 }
