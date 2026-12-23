@@ -565,7 +565,7 @@ mod tests {
         )
     }
 
-    fn starts_and_refuses(marked: [bool; 4]) -> Test {
+    fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
         let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
@@ -579,7 +579,7 @@ mod tests {
             call("two", "close", &none, "early"),
         ];
         let [view, ..] = marked;
-        if view {
+        if view && copied {
             accepted.push(call("two", "copy", &none, "early"));
         }
         for (path, body) in &accepted {
@@ -635,8 +635,13 @@ mod tests {
                     fields.insert("idempotencyKey".to_owned(), json!("audit"));
                 }
                 let (status, told) = asked(&runtime, role, path, &body)?;
+                let code = |place| told.pointer(place).and_then(Value::as_str);
                 let expected = if role == "auditor" && path.starts_with("/v1/") {
                     status != 500
+                } else if status == 403 && path.starts_with("/v1/") {
+                    served == 403 && code("/code") == Some("view.withheld")
+                } else if status == 403 {
+                    served == 403 && code("/refusal/code") == Some("ifc.v2.flow")
                 } else {
                     status == served
                 };
@@ -780,8 +785,9 @@ mod tests {
     #[hegel::test(crate::hegel_cases(16))]
     fn an_installed_pack_starts_and_refuses_what_would_pass_on_a_marked_value(tc: hegel::TestCase) {
         let marked = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
+        let copied = tc.draw(hegel::generators::booleans());
         assert_eq!(
-            starts_and_refuses(marked).map_err(|error| error.to_string()),
+            starts_and_refuses(marked, copied).map_err(|error| error.to_string()),
             Ok(())
         );
     }
