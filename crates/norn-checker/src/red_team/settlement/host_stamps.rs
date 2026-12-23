@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::SeparationOfDutiesDecl;
-use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, Property, PropertyId};
+use norn_ir::entity_v2::property::PropertyConstraints;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, Property, PropertyId, PropertyType};
 
 use super::super::sod::{audit_stamp_props, writes_host_stamp};
 use super::super::{
@@ -45,6 +47,16 @@ pub(super) fn check(
         .object_types
         .get(stamps.kind)
         .ok_or_else(|| format!("`{}` is not declared", stamps.kind))?;
+    if let Some(name) = set
+        .object_types
+        .keys()
+        .find(|name| *name != stamps.kind && lineage_names(set, name).contains(stamps.kind))
+    {
+        return Err(format!(
+            "`{name}` extends `{}` and inherits its fields; a stop may record who and when only on a type that no other type extends",
+            stamps.kind
+        ));
+    }
     let allowed = audit_stamp_props(set, ty);
     let related = related_names(set, stamps.kind);
     let mut fields = BTreeSet::new();
@@ -73,6 +85,11 @@ pub(super) fn check(
                 "field `{field}` may hold a value before the stop; make it optional, without a default or a calculation"
             ));
         }
+        if !always_fits(set, stamps, &related, field) {
+            return Err(format!(
+                "field `{field}` has a limit that could refuse the stop; make it an optional date, a time, or a text as long as an actor id can be, without a pattern, a length, a format or a create-only rule"
+            ));
+        }
     }
     for field in fields {
         let search = Search {
@@ -82,10 +99,13 @@ pub(super) fn check(
             related: &related,
             stamps,
         };
-        if let Some(artifact) = artifacts.iter().find(|item| search.finds(item)) {
+        if let Some((artifact, place)) = artifacts
+            .iter()
+            .find_map(|item| Some((item, search.place(item)?)))
+        {
             return Err(format!(
-                "field `{field}` is also used by `{}`",
-                artifact.artifact_id
+                "field `{field}` is also used by `{}` in `{}` at `/payload{place}`; if that is the field of another type, give one of them another name",
+                artifact.artifact_id, artifact.namespace
             ));
         }
     }
@@ -165,6 +185,72 @@ fn starts_empty(set: &ExtractedSet, related: &BTreeSet<&str>, field: &str) -> bo
     })
 }
 
+fn always_fits(
+    set: &ExtractedSet,
+    stamps: &StampedWrites<'_>,
+    related: &BTreeSet<&str>,
+    field: &str,
+) -> bool {
+    let longest = v2_json_get(stamps.decl, "systemParams")
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, ty)| match ty.decode::<CoreType>() {
+            Ok(CoreType::Text { max_bytes }) => Some(max_bytes),
+            Ok(_) | Err(_) => None,
+        })
+        .max()
+        .unwrap_or(u32::MAX);
+    let open = |prop: &Property| {
+        let limits = PropertyConstraints {
+            nullable: false,
+            ..prop.constraints.clone()
+        };
+        limits.is_empty()
+            && !prop.immutable_after_create.is_create_only()
+            && prop.currency_field.is_none()
+            && prop.semantic_unit.is_none()
+            && matches!(
+                prop.property_type,
+                PropertyType::Text { format: None }
+                    | PropertyType::Timestamp { .. }
+                    | PropertyType::Date {}
+            )
+    };
+    let wide = |copy: &JsonValue| {
+        let Some(Ok(CoreType::Option { inner })) =
+            v2_json_get(copy, "type").map(JsonValue::decode::<CoreType>)
+        else {
+            return false;
+        };
+        match *inner {
+            CoreType::Text { max_bytes } => max_bytes >= longest,
+            CoreType::Instant | CoreType::Date => true,
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Enum { .. }
+            | CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => false,
+        }
+    };
+    related.iter().all(|name| {
+        set.object_types.get(*name).is_none_or(|def| {
+            effective_object_properties(set, def)
+                .into_iter()
+                .filter(|prop| prop.id.as_str() == field)
+                .all(open)
+        }) && extension_properties(set, name)
+            .and_then(|props| v2_json_get(props, field))
+            .map_or(*name != stamps.kind, wide)
+    })
+}
+
 fn folded(text: &str) -> String {
     text.chars()
         .filter(|c| !matches!(c, '_' | '-'))
@@ -181,10 +267,10 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn finds(&self, artifact: &ArtifactEnvelope) -> bool {
+    fn place(&self, artifact: &ArtifactEnvelope) -> Option<String> {
         let payload = artifact.payload.to_json_value();
         let allowed = match &artifact.payload {
-            ArtifactPayload::Labels(_) => return false,
+            ArtifactPayload::Labels(_) => return None,
             ArtifactPayload::Entity(_) => self.declarations(&payload),
             ArtifactPayload::Action(_) => self.action_places(&payload),
             ArtifactPayload::Relation(_)
@@ -209,20 +295,26 @@ impl Search<'_> {
         self.set.object_types.contains_key(name) && !BTreeSet::contains(self.related, name)
     }
 
-    fn strays(&self, value: &JsonValue, allowed: &[&str]) -> bool {
+    fn strays(&self, value: &JsonValue, allowed: &[&str]) -> Option<String> {
         let stray = |text: &str| {
             folded(text).contains(&self.folded) && !allowed.iter().any(|ok| std::ptr::eq(*ok, text))
         };
         match value {
-            JsonValue::String(text) => stray(text),
-            JsonValue::Array(items) => items.iter().any(|item| self.strays(item, allowed)),
-            JsonValue::Object(members) => {
-                self.takes_whole_record(value)
-                    || members
-                        .iter()
-                        .any(|(name, member)| stray(name) || self.strays(member, allowed))
-            }
-            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => false,
+            JsonValue::String(text) => stray(text).then(String::new),
+            JsonValue::Array(items) => items.iter().enumerate().find_map(|(at, item)| {
+                let rest = self.strays(item, allowed)?;
+                Some(format!("/{at}{rest}"))
+            }),
+            JsonValue::Object(_) if self.takes_whole_record(value) => Some(String::new()),
+            JsonValue::Object(members) => members.iter().find_map(|(name, member)| {
+                let rest = if stray(name) {
+                    String::new()
+                } else {
+                    self.strays(member, allowed)?
+                };
+                Some(format!("/{name}{rest}"))
+            }),
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => None,
         }
     }
 
@@ -368,8 +460,10 @@ mod tests {
     use super::super::run_external_settlement_check;
     use crate::red_team::{ExtractedSet, extract_set};
     use norn_ir::entity_v2::object::{DefaultValue, PropertyOrigin};
-    use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue};
-    use norn_testkit::hegel::generators as gs;
+    use norn_ir::{
+        ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue, Property, PropertyType,
+        PropertyUpdatePolicy, TextFormat, WholeNumber,
+    };
     use std::collections::BTreeMap;
 
     const BASE: &str = include_str!("../../../tests/fixtures/sod/stop_stamps.json");
@@ -457,19 +551,19 @@ mod tests {
     #[test]
     fn any_other_mention_of_a_stamp_refuses_the_stop() {
         let artifacts = base();
-        let set = extract_set(&artifacts);
-        assert_eq!(problem(&set, &artifacts), None);
-        crate::hegel(2, |tc| {
-            let to = tc.draw(gs::sampled_from(vec![
-                FIELD.to_owned(),
-                "transfer__rejected_by".to_owned(),
-                "rejectedBy".to_owned(),
-                "last.REJECTED-BY.name".to_owned(),
-            ]));
+        assert_eq!(problem(&extract_set(&artifacts), &artifacts), None);
+        for to in [FIELD, "last.REJECTED-BY.name"] {
+            let mentions = [FIELD, to].map(|text| JsonValue::String(text.to_owned()));
+            let mut reader = artifacts[0].clone();
+            "other.reader".clone_into(&mut reader.artifact_id);
+            reader.payload = ArtifactPayload::from_kind_object(
+                &ArtifactKind::Setting,
+                BTreeMap::from([("source".to_owned(), JsonValue::Array(mentions.into()))]),
+            );
             for (index, artifact) in artifacts.iter().enumerate() {
                 let payload = artifact.payload.to_json_value();
                 for place in 0..texts(&payload) {
-                    let changed = renamed(&payload, &mut Some(place), &to);
+                    let changed = renamed(&payload, &mut Some(place), to);
                     if texts(&changed) != texts(&payload) {
                         continue;
                     }
@@ -478,74 +572,136 @@ mod tests {
                     let mut edited = artifacts.clone();
                     edited[index].payload =
                         ArtifactPayload::from_kind_json(&artifact.kind(), changed).unwrap();
-                    assert_eq!(
-                        problem(&set, &edited).is_none(),
-                        free,
-                        "{} {place} {to}",
-                        artifact.artifact_id
-                    );
+                    let set = extract_set(&edited);
+                    let accepted = problem(&set, &edited).is_none();
+                    if accepted != free {
+                        edited.push(reader.clone());
+                        let found = problem(&set, &edited);
+                        assert!(
+                            accepted && found.is_none(),
+                            "{} {place} {to} {found:?}",
+                            artifact.artifact_id
+                        );
+                    }
                 }
             }
+        }
+        for to in [
+            FIELD,
+            "transfer__rejected_by",
+            "rejectedBy",
+            "last.REJECTED-BY.name",
+        ] {
             for kind in &KINDS {
                 let mut edited = artifacts.clone();
                 let mut added = artifacts[0].clone();
                 "other.reader".clone_into(&mut added.artifact_id);
+                "other".clone_into(&mut added.namespace);
                 added.payload = ArtifactPayload::from_kind_object(
                     kind,
-                    BTreeMap::from([("source".to_owned(), JsonValue::String(to.clone()))]),
+                    BTreeMap::from([("source".to_owned(), JsonValue::String(to.to_owned()))]),
                 );
                 edited.push(added);
-                let found = problem(&set, &edited);
+                let found = problem(&extract_set(&edited), &edited);
                 if *kind == ArtifactKind::Labels {
                     assert_eq!(found, None);
                 } else {
-                    assert!(found.unwrap().contains("also used by `other.reader`"));
+                    let place = "also used by `other.reader` in `other` at `/payload/source`";
+                    assert!(found.unwrap().contains(place));
                 }
             }
-        });
+        }
+    }
+
+    fn member<'a>(value: &'a mut JsonValue, path: &[&str]) -> &'a mut BTreeMap<String, JsonValue> {
+        let mut at = value;
+        for name in path {
+            let JsonValue::Object(members) = at else {
+                panic!("{name}");
+            };
+            at = members.get_mut(*name).unwrap();
+        }
+        let JsonValue::Object(members) = at else {
+            panic!("{path:?}");
+        };
+        members
     }
 
     #[test]
-    fn a_stamp_that_can_hold_an_earlier_value_refuses_the_stop() {
+    fn a_stamp_that_can_hold_an_earlier_value_or_refuse_the_new_one_refuses_the_stop() {
+        type Change = fn(&mut Property);
         let artifacts = base();
-        crate::hegel(8, |tc| {
+        let text = |text: &str| JsonValue::String(text.to_owned());
+        let changes: [(&str, Change); 12] = [
+            ("hold", |prop| {
+                prop.default = Some(DefaultValue(JsonValue::String("nobody".to_owned())));
+            }),
+            ("hold", |prop| prop.origin = Some(PropertyOrigin::Caller)),
+            ("hold", |prop| prop.origin = Some(PropertyOrigin::Default)),
+            ("hold", |prop| prop.constraints.nullable = false),
+            ("limit", |prop| {
+                prop.constraints.pattern = Some("^ops-".to_owned());
+            }),
+            ("limit", |prop| {
+                prop.constraints.min_length = Some(WholeNumber(300));
+            }),
+            ("limit", |prop| {
+                prop.constraints.max_length = Some(WholeNumber(4));
+            }),
+            ("limit", |prop| {
+                prop.immutable_after_create = PropertyUpdatePolicy::CreateOnly;
+            }),
+            ("limit", |prop| {
+                prop.property_type = PropertyType::Text {
+                    format: Some(TextFormat::Email),
+                };
+            }),
+            ("limit", |prop| {
+                prop.currency_field = Some("note".to_owned());
+            }),
+            ("limit", |prop| {
+                prop.semantic_unit = Some("note".to_owned());
+            }),
+            ("plain text", |prop| {
+                prop.property_type = PropertyType::Boolean {};
+            }),
+        ];
+        for (at, (expected, change)) in changes.into_iter().enumerate() {
             let mut set = extract_set(&artifacts);
-            let way = tc.draw(gs::integers::<usize>().max_value(7));
             let ty = set.object_types.get_mut("pay.Transfer").unwrap();
-            let prop = ty
-                .properties
-                .iter_mut()
-                .find(|prop| prop.id.as_str() == FIELD)
-                .unwrap();
-            match way {
-                0 => prop.default = Some(DefaultValue(JsonValue::String("nobody".to_owned()))),
-                1 => prop.origin = Some(PropertyOrigin::Caller),
-                2 => prop.origin = Some(PropertyOrigin::Default),
-                3 => prop.constraints.nullable = false,
-                _ => {
-                    let key = ["default", "computed", "origin", "type"][way - 4];
-                    let ext = set.entity_v2_extensions.get_mut("pay.Transfer").unwrap();
-                    let mut at = ext;
-                    for name in ["object", "properties", FIELD] {
-                        let JsonValue::Object(members) = at else {
-                            panic!("{name}");
-                        };
-                        at = members.get_mut(name).unwrap();
-                    }
-                    let JsonValue::Object(members) = at else {
-                        panic!("{key}");
-                    };
-                    members.insert(
-                        key.to_owned(),
-                        JsonValue::Object(BTreeMap::from([(
-                            "kind".to_owned(),
-                            JsonValue::String("text".to_owned()),
-                        )])),
-                    );
-                }
-            }
+            change(
+                ty.properties
+                    .iter_mut()
+                    .find(|prop| prop.id.as_str() == FIELD)
+                    .unwrap(),
+            );
             let found = problem(&set, &artifacts).unwrap();
-            assert!(found.contains("may hold a value"), "{way} {found}");
-        });
+            assert!(found.contains(expected), "{at} {found}");
+        }
+        for key in ["default", "computed", "origin", "type"] {
+            let mut set = extract_set(&artifacts);
+            let ext = set.entity_v2_extensions.get_mut("pay.Transfer").unwrap();
+            member(ext, &["object", "properties", FIELD]).insert(
+                key.to_owned(),
+                JsonValue::Object(BTreeMap::from([("kind".to_owned(), text("text"))])),
+            );
+            let found = problem(&set, &artifacts).unwrap();
+            assert!(found.contains("hold"), "{key} {found}");
+        }
+        for (bytes, fits) in [("1", false), ("255", false), ("256", true), ("4096", true)] {
+            let mut set = extract_set(&artifacts);
+            let ext = set.entity_v2_extensions.get_mut("pay.Transfer").unwrap();
+            member(ext, &["object", "properties", FIELD, "type", "inner"])
+                .insert("maxBytes".to_owned(), serde_json::from_str(bytes).unwrap());
+            assert_eq!(problem(&set, &artifacts).is_none(), fits, "{bytes}");
+        }
+        let mut set = extract_set(&artifacts);
+        let ext = set.entity_v2_extensions.get_mut("pay.Transfer").unwrap();
+        assert!(
+            member(ext, &["object", "properties"])
+                .remove(FIELD)
+                .is_some()
+        );
+        assert!(problem(&set, &artifacts).unwrap().contains("limit"));
     }
 }

@@ -89,7 +89,7 @@
   {
     "name": "other_type",
     "accepted": false,
-    "problem": "belongs to another record",
+    "problem": "lacks an `acceptReceipt` contract\"",
     "edits": [
       [
         "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer }",
@@ -113,6 +113,17 @@
       [
         "note: \"init\"",
         "note: \"init\", rejected_by: \"\""
+      ]
+    ]
+  },
+  {
+    "name": "short",
+    "accepted": false,
+    "problem": "has a limit",
+    "edits": [
+      [
+        "rejected_by: T.option(T.text({ maxBytes: 512 })), rejected_at",
+        "rejected_by: T.option(T.text({ maxBytes: 255 })), rejected_at"
       ]
     ]
   },
@@ -289,7 +300,7 @@
   {
     "name": "subtype",
     "accepted": false,
-    "problem": "also used by `pay.Wire.entity`",
+    "problem": "`pay.Wire` extends `pay.Transfer`",
     "edits": [
       [
         "export const Leave",
