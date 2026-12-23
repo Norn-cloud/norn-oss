@@ -1,5 +1,6 @@
 import { chartTones } from "./chart.ts"
-import { listed, localDate } from "./record-model.ts"
+import { listed } from "./area-text.ts"
+import { localDate } from "./record-model.ts"
 
 export type LaneInput = { id: string; label: string; initials: string; icon: string }
 export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean }

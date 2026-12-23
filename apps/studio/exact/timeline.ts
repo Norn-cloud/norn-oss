@@ -1,5 +1,6 @@
 import { chartData } from "./chart.ts"
-import { listed, localDate } from "./record-model.ts"
+import { listed } from "./area-text.ts"
+import { localDate } from "./record-model.ts"
 
 export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean; face?: string }
 export type TimelineOptions = {

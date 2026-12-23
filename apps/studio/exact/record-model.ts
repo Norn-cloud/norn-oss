@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
-import { isArabic } from "./area-text.ts"
+import { isArabic, listed } from "./area-text.ts"
 import { calculate, comparableMeasures, compareExact, exactValue, fieldMeasures, measureOf, parseFormula } from "./formula.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
@@ -21,7 +21,6 @@ export function formatMoney(value: string, currency: string): string {
 
 const shownItems = 4
 
-export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
 
 export const shortList = (items: readonly string[]) => listed(items.length > shownItems ? [...items.slice(0, shownItems), "+" + formatNumber(items.length - shownItems)] : items)
 

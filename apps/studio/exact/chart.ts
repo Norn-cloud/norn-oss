@@ -1,4 +1,4 @@
-import { listed } from "./record-model.ts"
+import { listed } from "./area-text.ts"
 
 export type ChartKind = "bar" | "grouped" | "stacked" | "line" | "area"
 export type PlotKind = "scatter" | "range" | "waterfall"
