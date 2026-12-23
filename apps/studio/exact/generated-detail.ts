@@ -1,5 +1,5 @@
 import { dateLine, limitBar, partsBar, trendLine, twoMarks, type DateInput, type DatesData, type LimitData, type MarksData, type PartsData, type Reading, type Show, type TrendData } from "./figure.ts"
-import { walked, type Measure, type Trace } from "./generated-measures.ts"
+import { roundOf, walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
@@ -133,11 +133,11 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
 }
 
 export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string, stopped: boolean): DetailStep[] {
-  const route = walked(object.path, state), at = route.indexOf(state)
+  const path = object.path, way = walked(path, state), whole = way.length || !path || path.starts.includes(state) || !path.moves.some(move => move.from === state) ? way : [path.starts[0]!, state], at = whole.indexOf(state), route = roundOf(object.path, state) === "resting" ? whole.slice(0, at + 1) : whole
   if (at < 0) return []
   return route.map((id, i) => {
     const reached = i <= at ? events.filter(item => item.to === id) : [], event = reached.find(item => item.at.includes("T")) ?? reached[0]
-    return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
+    return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 && !path?.moves.some(move => move.from === id) ? "done" : "current",
       by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? (event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale)).replaceAll(" ", "\u00a0").replace(/([,،·])\u00a0/g, "$1 ") : "" }
   })
 }

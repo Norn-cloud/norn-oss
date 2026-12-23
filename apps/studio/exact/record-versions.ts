@@ -21,7 +21,7 @@ const stepLimit = 40
 const bookkeeping = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
 
 export function buildVersions(doc: unknown, type: string, id: string, version: number, current: readonly CurrentField[],
-  steps: readonly VersionStep[], locale: string): RecordVersions {
+  steps: readonly VersionStep[], locale: string, stamps: readonly { by: string; at: string }[] = []): RecordVersions {
   const rows = historyRows(doc, type, id)
   const { truncated, partial, days } = doc as { truncated?: unknown; partial?: unknown; days?: unknown }
   if (typeof truncated !== "boolean") throw Error("Invalid history")
@@ -61,10 +61,16 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
       return known === undefined ? { ...base, value: "", state: "unknown" } : { ...base, value: known, state: known ? "value" : "empty" }
     })
   })
+  const names = new Map(current.flatMap(field => field.state === "value" ? [[field.id, field.value] as const] : []))
+  const signed = (index: number) => {
+    const { changed } = ascending[index]!, later = ascending.slice(index + 1)
+    const found = new Set(stamps.flatMap(({ by, at }) => names.has(by) && changed.has(by) && (!at || changed.has(at)) && !later.some(item => item.changed.has(by)) ? [names.get(by)!] : []))
+    return found.size === 1 ? [...found][0]! : ""
+  }
   const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
     position: index + 1, version: row.version,
-    at: times[index]!, moment: times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
+    at: times[index]!, moment: times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by || signed(index), step: step?.label ?? "",
     from: step && step.from !== step.to ? step.from : "", to: step?.to ?? "", source: row.source, commit: row.commit,
     fields: valued.map(field => field[index]!),
   }))
@@ -127,5 +133,5 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   }
   const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
-  return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
+  return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale, selected.stamps), state: "ready" }]
 }
