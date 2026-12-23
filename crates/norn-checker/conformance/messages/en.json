@@ -1989,7 +1989,7 @@
       "message": "Governed or sensitive object type `{$objectType}` omits an explicit `norn.read` policy ({$reasons})"
     },
     "red_team.admission.missing_write_policy": {
-      "message": "Action `{$actionId}` mutates governed or sensitive object type `{$objectType}` without access policy coverage ({$reasons})"
+      "message": "No role can run action `{$actionId}` yet: no access policy covers it, and it writes governed or sensitive object type `{$objectType}` ({$reasons})"
     },
     "red_team.admission.scope_confinement": {
       "message": "Scoped role `{$role}` holds unscoped grant `{$ruleId}` for `{$actionId}` on `{$resourceType}` without `{$missingAttribute}`"

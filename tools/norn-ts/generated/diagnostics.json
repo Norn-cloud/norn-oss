@@ -5299,7 +5299,7 @@
     {
       "code": "red_team.admission.missing_write_policy",
       "fix": "Bind an explicit AccessIR policy (`access`) or permit rule covering this action on the target object type.",
-      "message": "Action `{actionId}` mutates governed or sensitive object type `{objectType}` without access policy coverage ({reasons})",
+      "message": "No role can run action `{actionId}` yet: no access policy covers it, and it writes governed or sensitive object type `{objectType}` ({reasons})",
       "no_fix": null,
       "severity": "error",
       "tier": "T3"

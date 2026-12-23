@@ -2650,7 +2650,7 @@
       "review": "needs_review"
     },
     "red_team.admission.missing_write_policy": {
-      "message": "يعدّل الإجراء `{$actionId}` النوع المحكوم أو الحساس `{$objectType}` دون تغطية من سياسة وصول ({$reasons})",
+      "message": "لا يمكن لأي دور تنفيذ الإجراء `{$actionId}` بعد: لا تغطيه أي سياسة وصول، وهو يكتب في النوع المحكوم أو الحساس `{$objectType}` ({$reasons})",
       "review": "needs_review"
     },
     "red_team.admission.scope_confinement": {
