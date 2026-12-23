@@ -60,7 +60,7 @@ function withoutRules(live: Blueprint, project: Blueprint): Blueprint {
   }
 }
 
-const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly SourceModule[]) => impact({ ...live, duties: project.duties }, withoutRules(live, project), modules, Infinity)
+const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly SourceModule[]) => impact({ ...live, duties: project.duties, groups: project.groups }, withoutRules(live, project), modules, Infinity)
 
 export const listedChanges = ({ live, project }: Sides, modules: readonly SourceModule[]) =>
   [plainChanges(live, project, modules), changedRules(live, project, modules).flatMap(item => item.changes)]
