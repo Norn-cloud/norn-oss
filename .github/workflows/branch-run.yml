@@ -1,5 +1,5 @@
 name: Branch run
-run-name: deep check ${{ inputs.only }} ${{ inputs.sha }}
+run-name: deep check ${{ inputs.only }} ${{ inputs.test }} ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -15,9 +15,13 @@ on:
         description: Run just this job, histories or single, or both when empty
         type: string
         default: ""
+      test:
+        description: The single test, scenarios or cell-model
+        type: string
+        default: scenarios
 permissions: {}
 concurrency:
-  group: deep-check-${{ inputs.sha }}-${{ inputs.only }}
+  group: deep-check-${{ inputs.sha }}-${{ inputs.only }}-${{ inputs.test }}
   cancel-in-progress: true
 jobs:
   histories:
@@ -172,9 +176,18 @@ jobs:
         with:
           tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
           fallback: none
-      - name: Compare batched and isolated scenario runs
+      - name: Run the chosen test
+        env:
+          CHOSEN: ${{ inputs.test }}
         run: |
           set -euo pipefail
           export HEGEL_TEST_CASES="$CASES" PROPTEST_CASES="$CASES"
-          cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --bin norn \
-            -E 'test(=local::scenario_tests::oracle_batched_scenarios_match_isolated_cells)'
+          case "$CHOSEN" in
+            scenarios)
+              cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --bin norn \
+                -E 'test(=local::scenario_tests::oracle_batched_scenarios_match_isolated_cells)' ;;
+            cell-model)
+              cargo nextest --profile ci run --locked --no-tests fail -p norn-cell --test suites \
+                -E 'test(/^cell_host::(sqlite_and_durable_object|faulted)_hosts_refine_the_cell_model$/)' ;;
+            *) echo "Unknown test $CHOSEN"; exit 1 ;;
+          esac
