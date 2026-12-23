@@ -8,6 +8,7 @@ use norn_ir::access::{
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, OpaquePayload};
 
 use crate::Diagnostic;
+use crate::markings::catalog_ids;
 
 pub mod codes {
     pub const BUILT_IN_TARGET: &str = "artifact_set.policy.built_in_target";
@@ -51,6 +52,7 @@ struct Declared<'a> {
     actions: BTreeSet<&'a str>,
     objects: BTreeSet<&'a str>,
     interfaces: BTreeSet<&'a str>,
+    markings: BTreeSet<String>,
 }
 
 impl<'a> Declared<'a> {
@@ -66,6 +68,9 @@ impl<'a> Declared<'a> {
                 declared
                     .interfaces
                     .extend(text(payload, &["interface", "name"]));
+                declared
+                    .markings
+                    .extend(catalog_ids(artifact).into_iter().map(|(id, _)| id));
             }
         }
         declared
@@ -79,6 +84,16 @@ impl<'a> Declared<'a> {
         HOST_RESOURCES.contains(&name)
             || BTreeSet::contains(&self.objects, name)
             || BTreeSet::contains(&self.interfaces, name)
+    }
+
+    fn reveals(&self, rule: &AccessRule) -> bool {
+        let resource = rule.resource_type.as_str();
+        (resource == "*" || BTreeSet::contains(&self.markings, resource))
+            && rule.actions.iter().any(|action| action == REVEAL_ACTION)
+            && rule
+                .actions
+                .iter()
+                .all(|action| action == REVEAL_ACTION || action == DECLASSIFY_ACTION)
     }
 
     fn built_in_read(&self, rule: &AccessRule) -> bool {
@@ -188,6 +203,9 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
         let mut mentioned = Vec::new();
         for (index, rule) in access.rules.iter().enumerate() {
             let mut named = rule_names(index, rule);
+            if declared.reveals(rule) {
+                named.resources.clear();
+            }
             if declared.built_in_read(rule) {
                 named.resources.clear();
                 findings.push(Diagnostic::artifact_error(
@@ -309,6 +327,49 @@ mod tests {
         }
         let undeclared = check(&[policy("norn.SourceDocument", "norn.read")], &[]);
         assert_eq!(undeclared.len(), 1);
+    }
+
+    #[test]
+    fn a_reveal_rule_may_name_a_declared_marking_or_all_of_them() {
+        let catalog = envelope(
+            "store.markings.entity",
+            "entity",
+            &json!({"entityVersion": "2.0", "markings": [{
+                "id": "hr.salary", "label": "Salary", "severity": "high",
+                "category": "pii", "mask": {"kind": "redacted"},
+            }]}),
+        );
+        let base = [catalog];
+        let forms: [(&[&str], bool); 6] = [
+            (&["norn.reveal"], true),
+            (&["norn.reveal", "norn.declassify"], true),
+            (&["norn.declassify"], false),
+            (&["norn.reveal", "norn.read"], false),
+            (&["norn.read"], false),
+            (&[], false),
+        ];
+        for (resource, declared) in [("hr.salary", true), ("*", true), ("hr.salry", false)] {
+            for (actions, reveals) in forms {
+                let mut payload =
+                    serde_json::to_value(policy(resource, "norn.reveal").payload.to_json_value())
+                        .unwrap_or_default();
+                payload["rules"][0]["actions"] = json!(actions);
+                let rules = envelope("store.desk.policy", "policy", &payload);
+                let whole = [base[0].clone(), rules.clone()];
+                for found in [check(&whole, &[]), check(&[rules], &base)] {
+                    let refused: Vec<&str> =
+                        found.iter().map(|finding| finding.code.as_str()).collect();
+                    let expected: &[&str] = if declared && reveals {
+                        &[]
+                    } else {
+                        &[codes::UNKNOWN_RESOURCE_TYPE]
+                    };
+                    assert_eq!(refused, expected, "{resource} {actions:?}");
+                }
+            }
+        }
+        let missing = check(&[policy("hr.salary", "norn.reveal")], &[]);
+        assert_eq!(missing.len(), 1);
     }
 
     #[test]
