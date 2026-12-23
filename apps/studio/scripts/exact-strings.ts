@@ -1878,6 +1878,7 @@ export const messages = {
   "Not checked": "لم يُفحص",
   "Couldn’t finish": "تعذّر الإكمال",
   "Connection problem": "مشكلة في الاتصال",
+  "The person was changed in another tab. You are now {name}.": "تغيّر الشخص في علامة تبويب أخرى. الاسم المستخدم هنا الآن: {name}.",
   "Your sign-in changed": "تغيّر تسجيل دخولك",
   "This workspace was updated": "تم تحديث مساحة العمل هذه",
   "Reload to continue with the current rules and screens.": "أعد التحميل للمتابعة بالقواعد والشاشات الحالية.",
