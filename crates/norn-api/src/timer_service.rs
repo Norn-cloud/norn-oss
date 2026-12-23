@@ -66,6 +66,16 @@ struct LoopState {
     broken: bool,
 }
 
+#[must_use]
+pub struct RunningTimers<'a>(&'a TimerLoop);
+
+impl Drop for RunningTimers<'_> {
+    fn drop(&mut self) {
+        self.0.state().stopping = true;
+        self.0.bell.notify_all();
+    }
+}
+
 #[derive(Default)]
 pub struct TimerLoop {
     state: Mutex<LoopState>,
@@ -84,15 +94,12 @@ impl TimerLoop {
         self.bell.notify_all();
     }
 
-    pub fn open(&self) {
+    pub fn open(&self) -> RunningTimers<'_> {
         let mut state = self.state();
         state.stopping = false;
         state.broken = false;
-    }
-
-    pub fn stop(&self) {
-        self.state().stopping = true;
-        self.bell.notify_all();
+        drop(state);
+        RunningTimers(self)
     }
 
     #[must_use]

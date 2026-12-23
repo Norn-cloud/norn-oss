@@ -194,8 +194,8 @@ pub(super) fn serve_listener(
         {
             return Err(format!("failed to start WAL maintenance thread: {err}"));
         }
-        if matches!(clock, HostClock::Live) {
-            cell.timers().open();
+        let running = matches!(clock, HostClock::Live).then(|| cell.timers().open());
+        if running.is_some() {
             let hub = Arc::clone(&live_hub);
             let sender = maint_sender.clone();
             let driver = std::thread::Builder::new()
@@ -262,7 +262,7 @@ pub(super) fn serve_listener(
                 let _queued = tx.try_send((stream, deadline));
             }
         }
-        cell.timers().stop();
+        drop(running);
         drop(tx);
         drop(inline_ctx);
         let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);

@@ -431,7 +431,7 @@
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
-    "@specification": "66c2a9dde83511126cc027376d89bd6ba1ec421626f6085b9219b883942591e4",
+    "@specification": "df9472893c0c4dfb063d0fa77c3279aa965a9338373ca3cad06cf3b5ae8b5bae",
     "alarm_after_firing": "r => ensures\n    match next { Some(at) => r != None && r->0 <= at, None => true },\n    match requested { Some(at) => r != None && r->0 <= at, None => true },\n    match stored { Some(at) => r != None && r->0 <= at, None => true },\n    r == next || r == requested || r == stored,",
     "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
     "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",

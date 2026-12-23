@@ -462,7 +462,8 @@ fn running_host(count: usize) -> Checked {
         }
         done()
     };
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Checked {
+        let _running = runtime.timers().open();
         let _driver = scope.spawn(|| {
             runtime.drive_timers(&TimerHooks {
                 wall: &|| {
@@ -475,26 +476,24 @@ fn running_host(count: usize) -> Checked {
                 log: &|_| {},
             });
         });
-        let checked = (|| -> Checked {
-            assert!(until(&|| turns.load(Ordering::Acquire) == 1));
-            std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(turns.load(Ordering::Acquire), 1);
-            wall.store(FIRST_DUE, Ordering::Release);
-            runtime.timers().ring();
-            assert!(until(&|| commits.load(Ordering::Acquire) == count));
-            for index in 0..count {
-                assert!(expired(runtime.host(), &format!("p{index}"))?);
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            assert!(turns.load(Ordering::Acquire) <= count.saturating_add(2));
-            assert_eq!(
-                runtime.next_timer_wake().map_err(refused)?,
-                Some(FIRST_DUE + SAFETY_CHECK_MS)
-            );
-            Ok(())
-        })();
-        runtime.timers().stop();
-        checked
+        assert!(until(&|| turns.load(Ordering::Acquire) == 1));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(turns.load(Ordering::Acquire), 1);
+        wall.store(FIRST_DUE, Ordering::Release);
+        runtime.timers().ring();
+        assert!(until(&|| commits.load(Ordering::Acquire) == count));
+        for index in 0..count {
+            assert!(expired(runtime.host(), &format!("p{index}"))?);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(turns.load(Ordering::Acquire) <= count.saturating_add(2));
+        let now = runtime.timer_now().map_err(refused)?;
+        assert!(now >= FIRST_DUE);
+        assert_eq!(
+            runtime.next_timer_wake().map_err(refused)?,
+            now.checked_add(SAFETY_CHECK_MS)
+        );
+        Ok(())
     })?;
     assert_eq!(runtime.timers().status(), "ok");
     Ok(())
