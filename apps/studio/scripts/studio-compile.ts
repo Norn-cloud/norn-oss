@@ -264,6 +264,12 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
   const placeWords = (place?: string) => place === undefined ? "First space" : text(names(place))
+  const relocated = (before: Pick<SharedPage,"space"|"place"|"app">, after: Pick<SharedPage,"title"|"space"|"place"|"app">) => {
+    const title = text(after.title)
+    if (before.space !== after.space) add("Move page " + title + " from app " + text(before.space) + " to app " + text(after.space) + ".")
+    else if (before.app !== after.app) add("Page " + title + (after.app ? " joins" : " leaves") + " the company app " + text(after.space) + ".")
+    if (before.place !== after.place) add("Move page " + title + " from " + (before.place === undefined ? "the first space" : "space " + placeWords(before.place)) + " to " + (after.place === undefined ? "the first space" : "space " + placeWords(after.place)) + ".")
+  }
   const add = (value: string) => { if (changes.length < limit) changes.push(value); else if (changes.length === limit) changes[limit - 1] = "Additional release changes omitted." }
   const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
   for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
@@ -388,7 +394,8 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     } else if (before?.feed && !app.feed) add("Disconnect the record source for " + text(app.title) + ". Keep previously imported records.")
     for (const page of app.surfaces ?? []) {
       const current = before?.surfaces?.find(p => p.id === page.id)
-      if (!current || hash(current) !== hash(page)) {
+      if (current) relocated(current,page)
+      if (!current || hash({...current,space:page.space,place:page.place,app:page.app}) !== hash({...page,place:page.place,app:page.app})) {
         const duty = page.role ? rolesOf(app).find(role => role.key === page.role)!.label : "all assigned people"
         const view = app.views?.find(v => v.key === page.view)
         add((current ? "Update " : "Add ") + "page " + text(page.title) + " in app " + text(page.space) + (page.place === undefined ? "" : ", space " + placeWords(page.place)) + " for " + text(duty) +
@@ -411,8 +418,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     else {
       const title=text(app.title)
       if (before.title !== app.title) add("Rename " + text(before.title) + " to " + title + ".")
-      if (before.space !== app.space) add(title + " · App · " + text(before.space) + " → " + text(app.space))
-      if (before.place !== app.place) add(title + " · Space · " + placeWords(before.place) + " → " + placeWords(app.place))
+      relocated(before,app)
       if (before.size !== app.size) add(title + " · Rows per page · " + before.size + " → " + app.size)
       if (appIcon(before) !== appIcon(app)) add(title + " · Page icon · " + text(appIcon(before)) + " → " + text(appIcon(app)))
       if (appMark(before) !== appMark(app)) add(title + " · App icon · " + markLabels[appMark(before)] + " → " + markLabels[appMark(app)])
