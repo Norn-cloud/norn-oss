@@ -39,7 +39,7 @@ const graphs = (graph: GraphInput, visit: Visit): GraphInput => ({
   cards: graph.cards.map(card => ({
     ...card, title: visit(card.title, "named"), lead: visit(card.lead, "named"), tag: visit(card.tag, "named"),
     foot: visit(card.foot, "ours"), footValue: visit(card.footValue, "named"),
-    facts: card.facts.map(fact => ({ ...fact, label: visit(fact.label, "named"), value: visit(fact.value, "named"), note: visit(fact.note, "named") })),
+    facts: card.facts.map(fact => ({ ...fact, label: visit(fact.label, "named"), value: visit(fact.value, "named"), next: visit(fact.next, "named"), note: visit(fact.note, "named") })),
   })),
   links: graph.links.map(link => ({ ...link, label: visit(link.label, "named"), insertLabel: visit(link.insertLabel, "named") })),
   forks: graph.forks.map(fork => ({ ...fork, label: visit(fork.label, "named"), insertLabel: visit(fork.insertLabel, "named") })),
@@ -87,7 +87,7 @@ const access = (page: AccessPage, visit: Visit): AccessPage => {
   const say = (text: string) => visit(text, "named"), gain = (item: AccessGain) => ({ action: say(item.action), object: say(item.object) })
   return {
     ...page, columns: page.columns.map(column => ({ ...column, label: say(column.label) })),
-    groups: page.groups.map(group => group.source ? group : { ...group, label: say(group.label), rows: group.rows.map(row => ({ ...row, label: say(row.label) })) }),
+    groups: page.groups.map(group => group.source ? group : { ...group, label: say(group.label), rows: group.rows.map(row => ({ ...row, label: say(row.label), detail: say(row.detail) })) }),
     risks: page.risks.map(risk => ({ ...risk, action: say(risk.action), object: say(risk.object) })),
     people: page.people.map(person => ({ ...person, roles: person.roles.map(say) })),
     person: page.person.map(person => ({ ...person, roles: person.roles.map(role => ({ ...role, label: say(role.label) })),
