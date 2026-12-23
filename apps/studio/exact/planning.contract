@@ -3,6 +3,8 @@ use Explanation from "./explain.contract"
 use ScheduleData from "./schedule.contract"
 
 shape BudgetChange
+  page: string
+  version: string
   line: string
   text: string
 
