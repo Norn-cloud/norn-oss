@@ -26,6 +26,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
     pack_seal: Option<PackSeal>,
+    pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
     waiting: std::sync::atomic::AtomicUsize,
@@ -162,6 +163,7 @@ impl<E: SqlEngine> DevHost<E> {
             scope,
             authorizer,
             pack_seal: None,
+            accepted_sets: crate::kernel_set::AcceptedSets::default(),
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
             waiting: std::sync::atomic::AtomicUsize::new(0),
@@ -790,6 +792,10 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
         self.model_changed(&cell);
+        self.accepted_sets.forget_other_than(
+            &installed.canonical_set,
+            installed.admission_receipt.as_deref(),
+        );
         Ok(installed)
     }
 

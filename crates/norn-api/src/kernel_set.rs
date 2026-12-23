@@ -7,6 +7,11 @@ use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, 
 use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
 
+mod accepted;
+
+#[cfg(test)]
+pub(crate) use accepted::installed_advice;
+pub(crate) use accepted::{AcceptedSet, AcceptedSets};
 pub use norn_checker::admission_analysis::scope_reports;
 
 #[derive(Debug, Clone)]
