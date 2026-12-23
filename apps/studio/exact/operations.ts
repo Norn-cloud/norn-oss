@@ -91,6 +91,12 @@ type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 const rolesOf = (data: unknown) => record(data) && Array.isArray(data.roles) ? JSON.stringify([data.roles.map(String).sort(), data.studio === true, data.standing === "inactive"]) : ""
 
+export async function turnedAway(response: Response) {
+  if (response.status !== 403) return false
+  const body: unknown = await response.clone().json().catch(() => null)
+  return record(body) && body.status === "inactive"
+}
+
 async function mountedAccess(send: Send) {
   const response = await mountedWork(send)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error", headers: { "x-norn-session-projection": "1" } })
   if ([401, 403, 404].includes(response.status)) return ""
