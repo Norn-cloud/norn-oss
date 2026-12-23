@@ -813,7 +813,7 @@ component WorkInbox
     inspecting = firstGroup
     selected = firstRow
   task moveOn when moving and current(inboxes) and !behind
-    change(takeFirst)
+    after(1, takeFirst)
   action clearNotice
     message = ""
     label = ""
