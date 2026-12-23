@@ -524,7 +524,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     for (const row of rows) for (const value of Object.values(row.values)) if (typeof value === "string" && !names.has(value) && /^user:[^\s]{1,250}$/.test(value)) waiting.add(value)
     const asked = askNames(send, active, memory, waiting)
     if (!asked.length) return settleNames()
-    if (reading && !settled) return
+    if (reading && !settled) return settleNames()
     if (!confirmed) {
       confirmed = confirm()
       confirmed.catch(() => {})

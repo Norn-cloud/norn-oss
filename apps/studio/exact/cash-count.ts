@@ -1,5 +1,6 @@
 import { numeral } from "./work-form.ts"
 import { minorUnits, money } from "./work-items.ts"
+import { personWord } from "./work-words.ts"
 import type { Command, Fact, Offer, RefusalStatus, WorkAdapter, WorkContext, WorkHighlight, WorkItem, WorkList } from "./work-items.ts"
 
 type Row = Awaited<ReturnType<WorkContext["read"]>>[number]
@@ -37,7 +38,7 @@ function recordedVariance(input: unknown, currency: string): bigint | undefined 
 
 function person(id: string, context: WorkContext) {
   const handle = id.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? context.names?.get(id) ?? handle
+  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? personWord(id, context.names, context.locale)
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {
