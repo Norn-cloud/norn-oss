@@ -2,6 +2,7 @@ import { tileOf } from "./blueprint.ts"
 import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
 import type { AppMark } from "./navigation.ts"
 import { firstSpace } from "./generated-model.ts"
+import { pageWord } from "./work-words.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
@@ -155,8 +156,9 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin, access:rolesOf(data) }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
+  const labels = {work:"My work",studio:"Studio",space:pageWord(locale,firstSpace.label)}
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
-  if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],{apps:[],spaces:[]},designer) }
+  if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],{apps:[],spaces:[]},designer,labels) }
   const active = await withPages(send, () => workSession(data,adapters), locale)
   const accentOf = (domain: string) => active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.accent ?? "indigo"
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) =>
@@ -173,7 +175,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     }
     return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",app,icon:deskIcon(active.designs,id)}
   })]
-  const navigation = workNavigation([...listed.filter(page => !joined.has(page.id)),...listed.filter(page => joined.has(page.id))],{spaces:active.spaces.length ? active.spaces : [firstSpace],apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk}))]},designer)
+  const navigation = workNavigation([...listed.filter(page => !joined.has(page.id)),...listed.filter(page => joined.has(page.id))],{spaces:(active.spaces.length ? active.spaces : [firstSpace]).map(space => space.id === firstSpace.id && space.label === firstSpace.label ? {...space,label:labels.space} : space),apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk}))]},designer)
   const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
   const chatSpaces = active.chats.map(({chat,space,canStart}) => ({space:active.spaces.some(item => item.id === space) ? space : (active.spaces[0] ?? firstSpace).id,source:chat,canStart}))
   return { ...entry, ...navigation, chatSpaces, designer, testing, operations: true, workPin: active.pin, practice: active.practice,

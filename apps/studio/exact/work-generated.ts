@@ -259,15 +259,24 @@ const detailOrder = ["amounts", "dates", "references", "people", "other", "ident
 
 function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup, headed: ReadonlySet<string>, locale?: string) {
   const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key)).map(field => surfaceField(model, object, field))
-  const links: Record<string, SurfaceLink> = {}
+  const links: Record<string, SurfaceLink> = {}, homes: Record<string, string> = {}
   for (const field of fields) {
+    const named = object.links.find(other => other.name + "_code" === field.key), target = named && model.objects.find(entry => entry.type === named.target)
+    const code = row.values[field.key], home = target && typeof code === "string" && code && pageOf(model, target.type)
+      ? lookup.get(target.type)?.find(option => option.id === code || target.key.length === 1 && option.values[target.key[0]!] === code) : undefined
+    if (target && home) {
+      field.kind = "reference"
+      links[field.key] = { type: pageOf(model, target.type), label: home.label }
+      homes[field.key] = home.id
+      continue
+    }
     const link = field.kind === "reference" ? linkOf(object, field.key) : undefined
     const id = row.values[field.key]
     const label = link && lookup.get(link.target)?.find(option => option.id === id)?.label
     if (link && typeof id === "string") links[field.key] = { type: pageOf(model, link.target), ...label ? { label } : {} }
   }
   const { masked, withheld } = hiddenOf(object, row)
-  const groups = fieldGroups(fields, surfaceValues(object, row, model.actions), masked, withheld, links, locale)
+  const groups = fieldGroups(fields, { ...surfaceValues(object, row, model.actions), ...homes }, masked, withheld, links, locale)
   const technical = new Set(object.fields.filter(field => field.technical).map(field => field.key))
   const unset = groups.flatMap(group => group.values).filter(value => value.state === "empty")
   const details = groups.flatMap(group => group.values).filter(value => value.state !== "empty" && technical.has(value.id))

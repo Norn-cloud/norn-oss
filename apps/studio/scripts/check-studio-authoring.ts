@@ -168,9 +168,9 @@ function lawfulFigures() {
   }
 }
 
-async function lawfulDrafts(people: Awaited<ReturnType<typeof login>>[], page: string) {
+async function lawfulDrafts(people: Awaited<ReturnType<typeof login>>[], page: string, kind: "workPin" | "appPin") {
   const form = {value:"",answers:[{key:"reason",value:"Kept | as typed"}]}
-  const pins = await Promise.all(people.map(async person => (await person.profile()).workPin))
+  const pins = await Promise.all(people.map(async person => (await person.profile())[kind]))
   for (const [writer,own] of people.entries()) {
     const {saved} = await workReturn(own.send,pins[writer]!,"",page,"E-1","edit",form)
     assert(saved && !saved.includes("|"),"a kept draft can be stored")
@@ -593,7 +593,8 @@ async function setup(host: Host) {
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("company_expenses_reviewer"))
   lawfulFigures()
-  await lawfulDrafts([sam,kim],"expenses")
+  await lawfulDrafts([sam,kim],"expenses","workPin")
+  await lawfulDrafts([sam,kim],"@studio","appPin")
   for (const person of [alex,sam,jo,kim,pat]) await lawfulAreas(person)
   await compareAccess(host,alex)
   await openEveryPage(alex)

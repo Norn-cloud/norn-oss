@@ -9,6 +9,8 @@ use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPan
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionRow from "./decision.contract"
+use answerOf, heldText, PlanKeeper from "./decide.contract"
+use HeldDraft, WorkFormAnswer, WorkFormValue from "./action.contract"
 use RuleEditor, RuleSheet, RuleProof, PastReport, noProof, noPast from "./rule-table.contract"
 use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
@@ -232,6 +234,9 @@ component Designer
     atSection: string
     atItem: string
     visitTool: action
+    person: string
+    shelf: string
+    shelve: action
   resource writing = exactPage() as shape Writing
   state edited: StudioInput[] = []
   state heldApp = ""
@@ -637,6 +642,21 @@ component Designer
   derive canValidate = current(panel) and panel.section == "declarations" and panel.controls.filter(c => c.id == "validate").length > 0 and modified and current(sentence) and displayed.filter(v => v.hint.startsWith("!")).length == 0 and said
   task checkExpression when canValidate and !pending(admission) and !busy and expressionRevision != sentRevision key=expressionRevision
     after(600, checkDraftValue)
+  derive mine = shelf.split("|").filter(e => e.startsWith(person + "/")).map(e => e.slice(person.length + 1)).join("|")
+  derive typed = making ? edited.filter(f => f.key != "importText" and f.value != priorValue(panel.fields.at(f.index))).map(f => WorkFormAnswer(key=f.key, value=f.value)) : []
+  state opening = heldText(shelf, person + "/@studio/")
+  state restored = false
+  resource earlier = workReturn(pin, opening, "@studio", "", "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  derive returning = !restored and !holding and making and earlier.step == panel.item and current(earlier) and current(panel) and panel.item == atItem and settled == `${atApp}/${atSection}/${atItem}`
+  action takeBack
+    let back = panel.fields.map(f => StudioInput(f, value=(f.options.length == 0 or f.options.map(o => o.id).includes(answerOf(earlier.answers, f.key, f.value)) ? answerOf(earlier.answers, f.key, f.value) : f.value)))
+    let differing = back.filter(f => f.value != priorValue(panel.fields.at(f.index))).map(f => f.key)
+    hold()
+    edited = differing.length > 0 ? back : []
+    moreAsked = moreAsked or differing.filter(key => moreKeys.includes(key)).length > 0
+    restored = true
+  task takeBackTyped when returning
+    after(1, takeBack)
   action checkDraftValue
     sentRevision = expressionRevision
     send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command="validate", values=values.map(v => v.value), digest=""))
@@ -669,6 +689,7 @@ component Designer
         run(id)
   action changeValue(index: number, value: string)
     hold()
+    restored = true
     if values.filter(v => v.index == index and v.key.startsWith("try.")).length == 0
       expressionRevision = expressionRevision + 1
       expressionFailure = ""
@@ -732,6 +753,8 @@ component Designer
       inspecting = true
   action discardAndGo
     if !busy and (leaving or strayed)
+      if making
+        shelve("@studio/", "")
       if strayed
         openEditor(atApp, atSection, atItem)
       else if reloading
@@ -855,6 +878,7 @@ component Designer
   view
     WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pickTool, switchSpace=visitSpace, account=account, accountId=accountId, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
+        PlanKeeper(pin=pin, page="@studio", record="", step=panel.item, edits=typed, note="", unsaved=(typed.length > 0), shelf=mine, shelve=shelve)
         if !current(panel) and panel.stamp == ""
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             @media (max-width: 819px)
