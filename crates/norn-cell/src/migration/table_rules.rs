@@ -42,10 +42,11 @@ struct StoredColumn {
 }
 
 pub(crate) fn repeated_value(error: CellError) -> CellError {
-    if error.repeats_unique_rule() {
-        refused("cannot apply a unique rule while stored rows repeat a value")
-    } else {
-        error
+    match error.unique_key_conflict() {
+        CellError::UniqueConflict => {
+            refused("cannot apply a unique rule while stored rows repeat a value")
+        }
+        other => other,
     }
 }
 
