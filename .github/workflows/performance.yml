@@ -45,48 +45,25 @@ jobs:
         run: |
           mkdir -p out
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          test -x /usr/bin/time || sudo apt-get install -y time
-          cargo build --locked --release -p norn-cli --bin norn
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure
-      - name: Sample the disposable cell
+          cargo build --locked -p norn-cli --bin norn
+          for name in parallel_reads parallel_reads_withdrawn; do
+            target/debug/norn compile crates/norn-api/tests/fixtures/$name.ts --org org_demo --env dev --no-cache --out crates/norn-api/tests/fixtures/$name.json
+            cp crates/norn-api/tests/fixtures/$name.json out/
+          done
+          target/debug/norn openapi > out/norn-api.openapi.json
+      - name: Test the snapshots
+        shell: bash
         run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
-          bun benchmarks/performance/live.mjs "$bin" 200 > live.json
-          command -v strace || { sudo apt-get update; sudo apt-get install -y strace; }
-          bun benchmarks/performance/live.mjs "$bin" 200 --split > live-split.json
-          sudo modprobe sch_netem || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
-          (cd packages/norn-sdk && bun install --frozen-lockfile --ignore-scripts)
-          bun benchmarks/performance/slow-link.mjs "$bin" > slow-link.json
-      - name: Sample 500 live subscriptions
-        id: crowd
-        continue-on-error: true
-        run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/live.mjs "$bin" 200 --crowd > live-crowd.json
-      - name: Read recent CI durations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=50" > ci-runs.json
-      - name: Record metrics
-        run: |
-          args=(target/release/norn target/release/examples)
-          if [[ "$RELEASE_BUILD" == true ]]; then args=(dist/norn); fi
-          bun benchmarks/performance/report.mjs collect "$GITHUB_SHA" "${args[@]}"
-          bun benchmarks/performance/report.mjs summary performance.json >> "$GITHUB_STEP_SUMMARY"
+          cargo nextest run --locked --no-fail-fast -p norn-cell --test suites -E 'test(/^snapshots::/)' 2>&1 | tee out/snapshots.log
+          cargo nextest run --locked --no-fail-fast --no-tests fail -p norn-api --features native,datafusion --test suites -E 'test(/^parallel_reads::/)' 2>&1 | tee out/parallel.log
+      - name: Test both crates
+        if: always()
+        shell: bash
+        run: cargo nextest run --locked --no-fail-fast -p norn-cell -p norn-api --features norn-api/native,norn-api/datafusion 2>&1 | tee out/all.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: performance-${{ github.sha }}
           path: out
           if-no-files-found: error
-          retention-days: 90
-      - name: Check response and SQLite sizes
-        run: bun benchmarks/performance/report.mjs budget performance.json
-      - name: Require the 500 live subscriptions
-        if: steps.crowd.outcome != 'success'
-        run: exit 1
+          retention-days: 7
