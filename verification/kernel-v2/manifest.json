@@ -206,7 +206,7 @@
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
-      "crates/norn-cell/src/timer_hold.rs": "3c807b15f437db31d621f2eae4a31a31124f9f5e1d0d831184086b2a491a1a0a",
+      "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
       "verification/hosted-timers-v1/models/hosted-timers.qnt": "46d069260333891b2b6164a4f0bed9cafb9dc965fe58defb68440bd5f6b4fb24",
