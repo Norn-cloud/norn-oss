@@ -473,7 +473,7 @@ async function checkReset() {
   const after = await store.show(ask), next = store.show(ask)
   if (after.version !== 1 || after.held) fault("records that were reset stay unreadable")
   if (next instanceof Promise || next.version !== 1) fault("a value from before a reset is still kept")
-  for (const command of ["validate", "try", "past", "trace", "save", "publish"]) {
+  for (const command of ["validate", "try", "past", "trace", "published", "save", "publish"]) {
     store.drop()
     await store.show(ask)
     const kept = store.size

@@ -119,6 +119,7 @@ shape StudioCommand
 
 shape StudioAsked
   at: string
+  stamp: string
   change: StudioCommand
 
 shape StudioResult
@@ -307,12 +308,11 @@ component Designer
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
-  state asked = StudioAsked(at="", change=StudioCommand(locale="", command="", values=[], digest=""))
+  state asked = StudioAsked(at="", stamp="", change=StudioCommand(locale="", command="", values=[], digest=""))
   derive command = asked.change.command
   derive here = `${panel.app}/${panel.section}/${panel.item}`
   derive missed = failed(answer) and !busy and asked.at == here
   derive lost = missed and command == "publish"
-  state askedStamp = ""
   state probes = 0
   mutation verdict as shape StudioResult then applyVerdict
   task settleHold when sending and failed(answer) and !busy
@@ -324,7 +324,7 @@ component Designer
   action checkPublished
     probes = probes + 1
     if fresh
-      send verdict = studioEdit(pin, panel.app, panel.section, panel.item, askedStamp, StudioCommand(locale=locale, command="published", values=[], digest=asked.change.digest))
+      send verdict = studioEdit(pin, panel.app, panel.section, panel.item, asked.stamp, StudioCommand(locale=locale, command="published", values=[], digest=asked.change.digest))
   action applyVerdict
     match verdict
       case some(result)
@@ -332,7 +332,7 @@ component Designer
           error = result.outcome != "published"
           outcome = result.outcome
           notice = publishNotice(result)
-          asked = StudioAsked(at="", change=StudioCommand(locale=locale, command="", values=[], digest=""))
+          asked = StudioAsked(at="", stamp="", change=StudioCommand(locale=locale, command="", values=[], digest=""))
           if result.outcome == "published"
             edited = []
             settled = `${panel.app}/releases/${result.item}`
@@ -368,7 +368,7 @@ component Designer
     if fresh and (busy or missed)
       hold()
       sending = true
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, asked.change)
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, asked.stamp, asked.change)
     else
       refresh panel
   derive fresh = current(panel) and !panel.held
@@ -427,7 +427,7 @@ component Designer
       checks = []
       notice = ""
       let request = StudioCommand(locale=locale, command=id, values=inputs, digest="")
-      asked = StudioAsked(at=here, change=request)
+      asked = StudioAsked(at=here, stamp=panel.stamp, change=request)
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, request)
   derive relating = modelling and !listing
   derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing or piping or relating
@@ -782,8 +782,7 @@ component Designer
       output = []
       leaving = false
       let request = StudioCommand(locale=locale, command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review))
-      asked = StudioAsked(at=here, change=request)
-      askedStamp = stamp
+      asked = StudioAsked(at=here, stamp=stamp, change=request)
       probes = 0
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, stamp, request)
   action sendAccess(id: string, value: string)
@@ -791,7 +790,7 @@ component Designer
       hold()
       sending = true
       notice = ""
-      asked = StudioAsked(at=here, change=StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
+      asked = StudioAsked(at=here, stamp=panel.stamp, change=StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
       send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
   action changeAccess(value: string)
     sendAccess("change", value)

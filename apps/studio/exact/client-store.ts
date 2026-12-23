@@ -52,7 +52,7 @@ function parsed(body: string) {
 
 const moved = async (response: Response) => parsed(await response.clone().text().catch(() => "")).code === "object.snapshot_moved"
 
-export const looks = new Set(["validate", "try", "past", "trace"])
+export const looks = new Set(["validate", "try", "past", "trace", "published"])
 
 function commandOf(body: unknown) {
   const { input } = typeof body === "string" ? parsed(body) : {}
