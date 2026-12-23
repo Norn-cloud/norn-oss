@@ -5,7 +5,7 @@ import { workTints, type WorkPage } from "./studio-boundary.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type InputEvidence, type Need, type Opening, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type InputEvidence, type Mine, type Need, type Opening, type Place, type Written } from "./generated-inputs.ts"
 import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
@@ -96,7 +96,7 @@ export type GeneratedAction = {
   timers: GeneratedTimer[]
   separation: string[]
   apart: Place[]
-  mine: Place[]
+  mine: Mine[]
   opens: Opening[]
   timezone: string
   roles: string[]
@@ -220,6 +220,8 @@ function startFirst<T extends { key: string; type: CoreType }>(list: readonly T[
     return [...rest.slice(0, to), all[from]!, ...rest.slice(to)]
   }, [...list])
 }
+
+export const vouches = (action: Pick<GeneratedAction, "mine" | "writes">, binding: string) => !action.writes.includes(binding) && action.mine.some(place => place.binding === binding)
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
 
@@ -509,6 +511,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
+  for (const action of actions) action.bindings.sort((a, b) => Number(vouches(action, a.name)) - Number(vouches(action, b.name)))
   markReturns(actions, evidence)
   for (const action of actions) {
     const key = (makes.get(action.id) ?? []).filter(item => item.property === "step_key").map(item => item.value)
@@ -991,7 +994,7 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
   const point = (action: GeneratedAction, object: string, scope: "record" | "list"): EntryPoint =>
     ({ action: action.id, page: desks.get(object) ?? generatedPageId(object), object, scope })
   const natural = (action: GeneratedAction): EntryPoint | undefined => {
-    const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType))
+    const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType) && !vouches(action, binding.name))
     if (target) return point(action, target.objectType, "record")
     const produced = action.bindings.find(binding => shown.has(binding.objectType))
     const own = model.domains.find(domain => domain.id === action.domain)?.objects ?? []

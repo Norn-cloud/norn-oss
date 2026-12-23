@@ -541,9 +541,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   for (const binding of action.bindings) {
     if (binding === own || binding.mode === "produce") continue
     const priced = action.input.find(input => input.money?.binding === binding.name)?.money?.property
-    const usable = usableFor(binding)
+    const usable = usableFor(binding), refused = usable.length ? "" : action.mine.find(place => place.binding === binding.name)?.refusal
+    const why = refused ? action.refusals.find(item => item.code === refused || item.code.endsWith("." + refused) || refused.endsWith("." + item.code))?.message : ""
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
-      ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""),
+      ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""), ...why ? { hint: why } : {},
       ...usable.length === 1 && (tied(binding) || action.mine.some(place => place.binding === binding.name)) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
   for (const input of orderedInputs(action)) {
