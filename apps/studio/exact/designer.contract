@@ -471,7 +471,8 @@ component Designer
     change(tellUnsaved)
   derive values = edited.length > 0 ? edited : panel.fields
   derive firstAppId = match first(panel.apps) { case some(a) => a.id, case none => "" }
-  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
+  derive making = panel.section == "apps" and panel.item.startsWith("+")
+  derive title = making ? ["+object", "+domains"].includes(panel.item) ? panel.rows.filter(r => r.id == panel.item).map(r => r.label).join("") : t("New page") : match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = piping and (mapped.length > 0 or trial)
@@ -756,11 +757,11 @@ component Designer
                 if testing != ""
                   button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
                     text (t("Testing as") + " " + testing) color="ink.amber"
-                else if !compact or modified or panel.stale
+                else if (!compact and !making) or modified or panel.stale
                   row align-items="center" gap=6 padding="0 6px"
                     view width=6 height=6 border-radius="radius.chip" background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
                     text (modified ? t("Unsaved") : studioState(panel.state)) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
-                if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
+                if panel.apps.length > 0 and !making and panel.section != "test" and testing == "" and (!compact or !panel.saved)
                   button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius="radius.pill"
                     text t("Test page")
                 if panel.saved and panel.section != "releases"
