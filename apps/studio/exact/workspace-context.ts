@@ -29,6 +29,7 @@ export type OrganizationDirectory = {
   currentMode: string
   currentStatus: string
   notice: string
+  staff: boolean
   items: OrganizationOption[]
 }
 
@@ -263,11 +264,11 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
       return { direct, items, selectedKey: current?.key ?? "", currentName: current?.name ?? "",
         currentInitials: current?.initials ?? "", currentLogo: current?.logo ?? "", currentTone: current?.tone ?? "",
         currentContext: current?.contextNote ?? "", currentMode: current?.accessMode ?? "", currentStatus: current?.status ?? "",
-        notice: fence ? reasons[fence.reason] : "" }
+        notice: fence ? reasons[fence.reason] : "", staff: false }
     } catch (error) {
       if (fence) {
         return { direct: true, items: [], selectedKey: "", currentName: "", currentInitials: "", currentLogo: "",
-          currentTone: "neutral", currentContext: "", currentMode: "", currentStatus: "", notice: reasons[fence.reason] }
+          currentTone: "neutral", currentContext: "", currentMode: "", currentStatus: "", notice: reasons[fence.reason], staff: false }
       }
       throw error
     }

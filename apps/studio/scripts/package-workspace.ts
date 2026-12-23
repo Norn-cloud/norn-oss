@@ -43,6 +43,8 @@ export PATH="$root/runtime:/usr/bin:/bin"
 const scripts = {
   start: enter + `exec "$root/runtime/bun" "$root/apps/studio/scripts/workspace.ts" serve "$root/${placedCompany}" "$root/studio/web" "$DEMO_DATA" "$DEMO_PORT" $(printf %s "\${DEMO_ORIGINS:-}" | tr , ' ')
 `,
+  reset: enter + `exec "$root/runtime/bun" "$root/apps/studio/scripts/workspace.ts" reset "$root/${placedCompany}" "$DEMO_DATA"
+`,
   demo: enter + `case "\${1:-}" in
   import) shift
     [ -d "$root/first-step" ] || { echo "This build has no import step" >&2; exit 2; }
@@ -72,9 +74,18 @@ const freePort = () => new Promise<number>((done, fail) => {
   })
 })
 
-async function openAsEveryone() {
-  const data = mkdtempSync(join(tmpdir(), "package-check-")), port = await freePort()
-  const server = Bun.spawn([join(target!, "bin/start")], { env: { HOME: process.env.HOME ?? data, DEMO_DATA: data, DEMO_PORT: String(port) }, stdout: "pipe", stderr: "pipe" })
+function refuseOtherData(data: string, env: Record<string, string>) {
+  const filledBy = join(data, "folder")
+  if (!existsSync(filledBy)) return
+  const call = (name: string) => Bun.spawnSync([join(target!, "bin", name)], { env, timeout: 60_000 })
+  writeFileSync(filledBy, "0".repeat(64) + "\n")
+  if (call("start").exitCode !== 1 || !existsSync(join(data, "company"))) throw Error("The package starts on data of another version")
+  if (!call("reset").success || existsSync(join(data, "company"))) throw Error("The package does not empty its data")
+}
+
+async function openAsEveryone(data: string) {
+  const port = await freePort(), env = { HOME: process.env.HOME ?? data, DEMO_DATA: data, DEMO_PORT: String(port) }
+  const server = Bun.spawn([join(target!, "bin/start")], { env, stdout: "pipe", stderr: "pipe" })
   const late = setTimeout(() => server.kill(), 300_000), complaints = new Response(server.stderr).text()
   try {
     let said = ""
@@ -97,15 +108,16 @@ async function openAsEveryone() {
     clearTimeout(late)
     server.kill()
     await server.exited
-    rmSync(data, { recursive: true, force: true })
   }
+  refuseOtherData(data, env)
   const complaint = (await complaints).trim()
   if (complaint) throw Error("The package starts with a problem: " + complaint)
 }
 
-try { await openAsEveryone() }
+const data = mkdtempSync(join(tmpdir(), "package-check-"))
+try { await openAsEveryone(data) }
 catch (problem) {
   rmSync(target, { recursive: true, force: true })
   throw problem
-}
+} finally { rmSync(data, { recursive: true, force: true }) }
 console.log(target)
