@@ -52,7 +52,20 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      - name: Lint, document and test the hosted cell crate
+        if: ${{ inputs.package == 'norn-cell-rivet' }}
+        working-directory: crates/norn-cell-rivet
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo doc --locked --no-deps
+          cargo test --locked
       - name: Run the matching tests
+        if: ${{ inputs.package != 'norn-cell-rivet' }}
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
