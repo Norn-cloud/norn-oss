@@ -62,7 +62,7 @@ export const messages = {
   "+ Add field": "+ إضافة حقل",
   "Field key": "مفتاح الحقل",
   "Field label": "اسم الحقل",
-  "Dates are always required. Blank optional numbers become zero and switches default to no.": "التواريخ مطلوبة دائمًا. الأرقام الاختيارية الفارغة تصبح صفرًا، والقيمة المبدئية لخيارات نعم أو لا هي «لا».",
+  "Blank optional numbers become zero and switches default to no.": "الأرقام الاختيارية الفارغة تصبح صفرًا، والقيمة المبدئية لخيارات نعم أو لا هي «لا».",
   "Remove field": "إزالة الحقل",
   "Company object": "كائن الشركة",
   "Changes apply to {names}": "تنطبق التغييرات على {names}",
