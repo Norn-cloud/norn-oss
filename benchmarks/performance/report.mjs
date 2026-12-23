@@ -104,8 +104,9 @@ if (mode === "collect") {
   }
   line(["Metric", ...reports.map((r) => r.revision.slice(0, 10))])
   line(["---", ...reports.map(() => "---:")])
-  const sizes = ref.fanout.ownRecord[0].records
-  for (const [index, level] of (ref.fanout.largeType ?? []).entries())
+  const fanout = reports.find((run) => run.fanout)?.fanout
+  const sizes = fanout?.ownRecord[0].records
+  for (const [index, level] of (fanout?.largeType ?? []).entries())
     for (const p of ["p50", "p99"])
       metrics["Write to last update, same page × " + level.subscriptions + ", " + level.records + " records " + p + " (ms)"] =
         "fanout.largeType." + index + ".lastUpdateMs." + p

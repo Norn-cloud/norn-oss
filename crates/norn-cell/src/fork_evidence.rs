@@ -72,13 +72,44 @@ pub(crate) fn verify_receipt_fork_binding(
         if body.commit_seq <= pin.main_horizon {
             return Err(corrupt("main-horizon receipt carries a fork pin"));
         }
-        if body.commit_seq > pin.base.commits && (commit_pin != pin || body.world != pin.world) {
+        if commit_pin.main_horizon != pin.main_horizon {
+            return Err(corrupt("fork receipt left main at another commit"));
+        }
+        if body.world != MAIN_WORLD {
+            return Err(corrupt("fork receipt names a world other than main"));
+        }
+        if body.commit_seq > pin.base.commits && commit_pin != pin {
             return Err(corrupt("fork receipt does not match store fork pin"));
         }
-    } else if let Some(pin) = store_pin
-        && body.commit_seq > pin.base.commits
-    {
+    } else if store_pin.is_some_and(|pin| body.commit_seq > pin.main_horizon) {
         return Err(corrupt("fork receipt is missing its fork pin"));
     }
+    let fork = body.fork_pin.as_ref().map(|pin| &pin.world);
+    if body
+        .written
+        .iter()
+        .any(|row| row.fork_world.as_ref() != fork)
+    {
+        return Err(corrupt("receipt row names another fork"));
+    }
     Ok(())
+}
+
+pub(crate) fn verify_receipt_fork_lineage(
+    previous: Option<&crate::fork::ForkPin>,
+    head: (u64, &str),
+    body: &ReceiptBody,
+) -> Result<(), CellError> {
+    let Some(pin) = body.fork_pin.as_ref() else {
+        return Ok(());
+    };
+    let starts_here = pin.base.commits.checked_add(1) == Some(body.commit_seq)
+        && (pin.base.seq, pin.base.hash.as_str()) == head;
+    if previous == Some(pin) || starts_here {
+        return Ok(());
+    }
+    Err(CellError::LedgerCorrupt {
+        seq: body.commit_seq,
+        reason: "fork receipt does not keep its fork's pin".to_owned(),
+    })
 }

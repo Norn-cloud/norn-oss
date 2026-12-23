@@ -358,6 +358,13 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
             head: copied.0,
         });
     }
+    let main_horizon = source.map_or(copied.0, |s| s.main_horizon);
+    if pin.main_horizon != main_horizon {
+        return Err(CellError::ForkStaleBase {
+            expected: pin.main_horizon,
+            head: main_horizon,
+        });
+    }
     engine.transaction(|| write_pin(engine, pin))
 }
 
