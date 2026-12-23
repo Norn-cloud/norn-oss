@@ -163,6 +163,7 @@ impl Guard {
         }
         let code = match error.code.as_str() {
             "defs.stale" => return stale_snapshot(),
+            super::codes::READ_ONLY_UNCONFIRMED => return error,
             super::codes::LIVE_DATA_REFUSED | super::codes::MIGRATION_REFUSED => &error.code,
             _ => super::codes::REFUSED,
         };

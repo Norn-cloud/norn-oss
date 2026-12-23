@@ -60,6 +60,8 @@ define_cell_error! {
     #[error("marking declassification refused: {0}")] MarkingDeclassificationInvalid(String),
     #[error("definition admission receipt refused: {0}")] DefinitionReceiptInvalid(String),
     #[error("definitions migration refused: {0}")] DefinitionMigrationRefused(String),
+    #[error("stored records do not fit the candidate definition of {}", types.iter().map(|t| t.object_type.as_str()).chain(repeats.iter().map(|r| r.object_type.as_str())).collect::<Vec<_>>().join(", "))] DefinitionStoredMisfit { types: Vec<TypeMisfits>, repeats: Vec<RepeatedKey> },
+    #[error("no action could change the stored records of {} after this change", types.iter().map(|t| t.object_type.as_str()).collect::<Vec<_>>().join(", "))] DefinitionRecordsStranded { types: Vec<StrandedType> },
     #[error("candidate governing laws refuse {} live object finding(s) of {checked} checked", findings.len())] DefinitionLawRefused { findings: Vec<DefinitionLawFinding>, checked: u64 },
     #[error("candidate governing laws would need more than {limit} live objects checked (at {object_type})")] DefinitionLawUnbounded { object_type: String, limit: u64 },
     #[error("unknown object type `{0}`")] UnknownObjectType(String),
@@ -94,6 +96,46 @@ define_cell_error! {
     #[error("a mapping page captures a dispute after a record it commits; deliver its records one at a time")] MappingPageSpansDispute,
     #[error("injected crash at {0:?}")] InjectedCrash(CommitPoint),
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeMisfits {
+    pub object_type: String,
+    pub members: Vec<String>,
+    pub records: Vec<StoredMisfit>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatedKey {
+    pub object_type: String,
+    pub fields: Vec<String>,
+    pub groups: Vec<Vec<RecordAt>>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrandedType {
+    pub object_type: String,
+    pub records: Vec<RecordAt>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordAt {
+    pub world: String,
+    pub id: String,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMisfit {
+    pub world: String,
+    pub id: String,
+    pub version: u64,
+    pub fields: Vec<String>,
+    pub added: Vec<String>,
+    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

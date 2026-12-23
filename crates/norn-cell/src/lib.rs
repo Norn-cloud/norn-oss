@@ -96,6 +96,7 @@ pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, Knowled
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+pub use migration::stranded_records::CONFIRM_READ_ONLY;
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{

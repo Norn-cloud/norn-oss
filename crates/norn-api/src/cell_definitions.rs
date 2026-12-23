@@ -6,10 +6,12 @@ pub(crate) use review::stale_snapshot;
 pub(crate) mod scenario;
 
 pub use refusals::live_law_refusal;
+pub(crate) use refusals::readable_misfits;
 
 use std::collections::BTreeMap;
 
 use http::StatusCode;
+pub use norn_cell::CONFIRM_READ_ONLY;
 use norn_cell::engine::SqlEngine;
 use norn_cell::{CellError, InstalledDefinitionInput, InstalledDefinitionSet, Model};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
@@ -36,6 +38,8 @@ pub mod codes {
     pub const LIVE_DATA_UNCHECKED: &str = "defs.live_data_unchecked";
     pub const LIVE_DATA_UNBOUNDED: &str = "defs.live_data_unbounded";
     pub const NOT_INSTALLED: &str = "defs.not_installed";
+    pub const READ_ONLY: &str = "defs.read_only";
+    pub const READ_ONLY_UNCONFIRMED: &str = "defs.read_only_unconfirmed";
 }
 
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
@@ -62,6 +66,11 @@ pub struct DefinitionsChangeRequest {
     pub expected_version: Option<u64>,
     pub impact_context: Option<String>,
     pub expected_snapshot: Option<String>,
+    #[doc = " Object types whose stored records this change makes read-only on"]
+    #[doc = " purpose: it takes away the last action that changes them. A type"]
+    #[doc = " that keeps such an action is refused."]
+    #[serde(default)]
+    pub confirm_read_only: std::collections::BTreeSet<String>,
 }
 
 #[doc = " One artifact the change adds or replaces."]
@@ -371,8 +380,15 @@ fn candidate<E: SqlEngine>(
         (&admitted.receipt_sha256, &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory(), as_of)
-        .map_err(|error| guard.disclose(error))?;
+    let mut prepared = prepare_change(
+        host,
+        active,
+        admitted,
+        (&tenant, &request.confirm_read_only),
+        mode.advisory(),
+        as_of,
+    )
+    .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
             host,
@@ -395,7 +411,7 @@ fn prepare_change<E: SqlEngine>(
     host: &DevHost<E>,
     active: InstalledDefinitionSet,
     admitted: AdmittedSet,
-    tenant: &[ArtifactEnvelope],
+    (tenant, confirmed): (&[ArtifactEnvelope], &std::collections::BTreeSet<String>),
     include_advisory: bool,
     as_of: Option<u64>,
 ) -> Result<Candidate, Refusal> {
@@ -405,7 +421,7 @@ fn prepare_change<E: SqlEngine>(
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
-    let diagnostics = if include_advisory {
+    let mut diagnostics = if include_advisory {
         admission_diagnostics(tenant, &after_artifacts, &admitted)?
     } else {
         Vec::new()
@@ -413,6 +429,9 @@ fn prepare_change<E: SqlEngine>(
     let mut input = install_input(admitted, &active);
     if let Some(at) = as_of {
         input.installed_at = at;
+    }
+    if !confirmed.is_empty() {
+        input.diff = serde_json::json!({ (CONFIRM_READ_ONLY): confirmed });
     }
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
@@ -446,6 +465,16 @@ fn prepare_change<E: SqlEngine>(
         )
     };
     check_upgrade(&before_artifacts, &after_artifacts, tenant)?;
+    if !unchanged {
+        diagnostics.extend(confirmed.iter().map(|name| RefusalDiagnostic {
+            code: codes::READ_ONLY.to_owned(),
+            severity: "warning".to_owned(),
+            message: format!("Records of {name} can no longer be changed."),
+            law: None,
+            span: None,
+            witness: None,
+        }));
+    }
     Ok(Candidate {
         disclosure_catalog,
         plan: DefinitionsPlan {

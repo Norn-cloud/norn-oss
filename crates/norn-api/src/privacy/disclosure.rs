@@ -81,6 +81,13 @@ sealed_projection_eq!(
     pub struct DisclosedObjectQueryPage(NornObjectQueryPage);
 );
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl DisclosedObject {
+    pub(crate) const fn as_projected(inner: NornObjectRecord) -> Self {
+        Self { inner }
+    }
+}
+
 pub(crate) enum DisclosedListed {
     Withheld(RowIdentity),
     Projected {

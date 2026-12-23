@@ -210,6 +210,13 @@ pub struct RefusalRestatement {
     pub restatement_sha256: String,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StoredMisfits {
+    pub(crate) types: Vec<norn_cell::error::TypeMisfits>,
+    pub(crate) repeats: Vec<norn_cell::error::RepeatedKey>,
+    pub(crate) stranded: Vec<norn_cell::error::StrandedType>,
+}
+
 #[doc = " The rarely present parts of a refusal, boxed so every refusal stays small."]
 #[doc = " Its fields sit flat in the refusal, exactly where the restatement always"]
 #[doc = " did, so the wire shape only gains `incidentId`."]
@@ -240,6 +247,9 @@ pub struct RefusalExtra {
     #[serde(skip)]
     #[schema(ignore)]
     pub cause: Option<String>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub(crate) misfits: Option<StoredMisfits>,
 }
 
 impl RefusalExtra {
@@ -286,6 +296,7 @@ impl Refusal {
             if let Some(extra) = self.extra.as_mut() {
                 extra.restatement = None;
                 extra.restatement_sha256 = None;
+                extra.misfits = None;
             }
         }
         self

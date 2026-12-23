@@ -1,4 +1,6 @@
-mod stranded_records;
+mod repeated_keys;
+pub(crate) mod stored_fit;
+pub(crate) mod stranded_records;
 pub(crate) mod v2_laws;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,74 +167,16 @@ fn sql_default_literal(
     }
 }
 
-#[derive(Clone, Copy)]
-enum ColumnPass<'a> {
-    Preflight(&'a Model),
-    RetainedBackfill,
-    Apply,
-}
-
-fn missing_required(ty: &str, name: &str) -> CellError {
-    refused(format!(
-        "cannot require property `{ty}.{name}` while stored rows lack a valid value"
-    ))
-}
-
-fn check_tightened_properties<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    ty: &str,
-    required: &[(&EffectiveProperty, &EffectiveProperty)],
-) -> Result<(), CellError> {
-    let root = previous
-        .tables(ty)?
-        .first()
-        .copied()
-        .ok_or_else(|| CellError::UnknownObjectType(ty.to_owned()))?;
-    let types: Vec<_> = previous
-        .object_types()
-        .filter(|t| previous.is_a(t.name.as_str(), ty))
-        .map(|t| t.name.as_str().to_owned())
-        .collect();
-    let reader = crate::read::HostReader::new(engine, previous);
-    let mut cursor = None;
-    loop {
-        let rows = query_invariant_object_page(engine, &root.table, &types, cursor.as_ref(), 500)?;
-        if rows.is_empty() {
-            return Ok(());
-        }
-        for values in rows {
-            let row = crate::engine::SqlRow(values);
-            let world: String = row.get(0)?;
-            let id: String = row.get(1)?;
-            let record = reader
-                .object(&world, ty, &id)?
-                .ok_or_else(|| refused(format!("cannot resolve stored row of `{ty}`")))?;
-            for &(before, property) in required {
-                let name = property.id.as_str();
-                if record.values.get(name).is_none_or(|value| {
-                    value.is_null() || property.check_runtime_value_from(before, value).is_err()
-                }) {
-                    return Err(missing_required(ty, name));
-                }
-            }
-            cursor = Some(InvariantScanCursor { world, id });
-        }
-    }
-}
-
 fn check_or_apply_columns(
     engine: &impl SqlEngine,
     target: &ObjectTable,
     prev_cols: &[PropertyColumn],
     props: &[EffectiveProperty],
-    pass: ColumnPass<'_>,
+    apply: bool,
 ) -> Result<(), CellError> {
     let table = &target.table;
     let prev_map: BTreeMap<&str, &PropertyColumn> =
         prev_cols.iter().map(|c| (c.property.as_str(), c)).collect();
-    let ty = target.object_type.as_str();
-    let mut tightened = Vec::new();
     for next in &target.columns {
         let name = next.property.as_str();
         if let Some(prev) = prev_map.get(name) {
@@ -242,20 +186,6 @@ fn check_or_apply_columns(
                     next.property.as_str()
                 )));
             }
-            if prev.nullable
-                && !next.nullable
-                && let ColumnPass::Preflight(previous) = pass
-            {
-                let before = previous
-                    .query_contract(ty)?
-                    .property(name)
-                    .ok_or_else(|| missing_required(ty, name))?;
-                let property = props
-                    .iter()
-                    .find(|p| p.id == next.property)
-                    .ok_or_else(|| missing_required(ty, name))?;
-                tightened.push((before, property));
-            }
             continue;
         }
         let physical = next.column.as_deref();
@@ -264,14 +194,7 @@ fn check_or_apply_columns(
             .map(|p| sql_default_literal(p, next))
             .transpose()?
             .flatten();
-        if matches!(pass, ColumnPass::Preflight(_))
-            && !next.nullable
-            && default.is_none()
-            && table_has_rows(engine, table)?
-        {
-            return Err(missing_required(ty, name));
-        }
-        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
+        if apply && let Some(column_name) = physical {
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
@@ -284,11 +207,6 @@ fn check_or_apply_columns(
             }
             engine.execute_batch(&ddl)?;
         }
-    }
-    if let ColumnPass::Preflight(previous) = pass
-        && !tightened.is_empty()
-    {
-        check_tightened_properties(engine, previous, ty, &tightened)?;
     }
     Ok(())
 }
@@ -532,7 +450,11 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_canonical_set, candidate_canonical_set): (Option<&str>, &str),
+    (previous_canonical_set, candidate_canonical_set, install_diff): (
+        Option<&str>,
+        &str,
+        &serde_json::Value,
+    ),
     retained: Option<&crate::export::ExportRecord>,
     (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
     law_check_at: Option<u64>,
@@ -594,29 +516,42 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
                 .object_type_named(next.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |t| t.properties.as_slice());
-            let pass = if retained
-                .is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier())
-            {
-                ColumnPass::RetainedBackfill
-            } else {
-                ColumnPass::Preflight(previous)
-            };
-            check_or_apply_columns(engine, next, &prev.columns, props, pass)?;
+            check_or_apply_columns(engine, next, &prev.columns, props, false)?;
         }
     }
-    if retained.is_none() {
-        if let Some(held) = previous_canonical_set {
-            let sets = (held, candidate_canonical_set);
-            stranded_records::check(engine, previous, &candidate_catalog, sets)?;
+    let before = previous_canonical_set
+        .map(Model::v2_write_laws)
+        .transpose()?
+        .unwrap_or_default();
+    let after = Model::v2_write_laws(candidate_canonical_set)?;
+    if !retained.is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier()) {
+        let scope = stored_fit::FitScope::of_install(retained.is_some());
+        stored_fit::check_stored_records(engine, (previous, &before), (candidate, &after), scope)?;
+        if scope == stored_fit::FitScope::Current {
+            stranded_records::check(
+                engine,
+                previous,
+                &candidate_catalog,
+                (previous_canonical_set, candidate_canonical_set),
+                &stranded_records::confirmed(install_diff)?,
+            )?;
         }
-        crate::identity::preflight(engine, previous, candidate)?;
+    }
+    if retained.is_none()
+        && let Err(error) = crate::identity::preflight(engine, previous, candidate)
+    {
+        let repeat = repeated_keys::from_collision(engine, previous, candidate, error)?;
+        return Err(CellError::DefinitionStoredMisfit {
+            types: Vec::new(),
+            repeats: vec![repeat],
+        });
     }
     let law_checked = match law_check_at {
         Some(at) => v2_laws::validate_candidate_v2_laws(
             engine,
             previous,
             candidate,
-            (previous_canonical_set, candidate_canonical_set),
+            (&before, &after),
             &candidate_catalog,
             (at, false),
         )?,
@@ -669,7 +604,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .object_type_named(t.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |o| o.properties.as_slice());
-            check_or_apply_columns(engine, t, &prev.columns, props, ColumnPass::Apply)?;
+            check_or_apply_columns(engine, t, &prev.columns, props, true)?;
         } else if let Some(create) = t.statements.first() {
             engine.execute_batch(create)?;
         }

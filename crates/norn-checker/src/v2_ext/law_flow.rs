@@ -456,7 +456,8 @@ fn dec_covers(outer: &DecimalTy, inner: &DecimalTy) -> bool {
         && cmp(ohi, ihi).is_some_and(|ord| !ord.is_lt())
 }
 
-fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
+#[must_use]
+pub fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
     if outer == inner {
         return true;
     }

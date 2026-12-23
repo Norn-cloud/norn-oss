@@ -1068,14 +1068,15 @@ fn require_value_refused(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let before = cell.owner().image()?;
     let (model, input) = entity_bundle(targets, "required", version.saturating_add(1))?;
-    let reason =
-        format!("cannot require property `{ty}.note` while stored rows lack a valid value");
     for result in [
         cell.check_definitions(&model, &input, Some(version)),
-        cell.install_definitions(model, input, Some(version)),
+        cell.install_definitions(model.clone(), input, Some(version)),
     ] {
         assert!(
-            matches!(&result, Err(CellError::DefinitionMigrationRefused(why)) if why == &reason),
+            matches!(&result, Err(CellError::DefinitionStoredMisfit { types, .. })
+                if !types.is_empty() && types.iter().all(|found| model.is_a(&found.object_type, ty)
+                    && found.members == ["note"]
+                    && !found.records.is_empty())),
             "{result:?}"
         );
     }

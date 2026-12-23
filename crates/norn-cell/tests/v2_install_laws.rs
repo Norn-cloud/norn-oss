@@ -1,9 +1,14 @@
+use std::collections::BTreeMap;
+
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_ir::RuntimeValue;
 use serde_json::{Value, from_value, json};
 
-use crate::builders::{install_input, put_row, writes_batch};
+use crate::builders::{
+    install_input, limit_reserved, put_row, stock_action, stock_bundle, stock_entities,
+    writes_batch,
+};
 use crate::governed::GovernedCommit as _;
 
 #[hegel::test(cases(6))]
@@ -222,10 +227,102 @@ fn failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged()
 }
 
 #[hegel::test(cases(24))]
-fn an_install_keeps_an_action_for_every_type_that_holds_records(tc: TestCase) {
+fn a_narrower_field_installs_exactly_when_the_stored_value_fits(tc: TestCase) {
+    let bin_id = draw(&tc, "bin-[a-z]{1,16}");
+    let (held, limit) = (draw(&tc, 0u64..12), draw(&tc, 0u64..12));
+    let refined_only = draw(&tc, 0u64..2) == 1;
+    let result = check_narrower(&bin_id, held, limit, refined_only);
+    result.unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn check_narrower(
+    id: &str,
+    held: u64,
+    limit: u64,
+    refined_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut bin, location) = stock_entities()?;
+    let scope = "example/dev";
+    let (model, first) = stock_bundle(&bin, &location, None, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model, first, Some(0), scope)?;
+    let row = from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
+    store.commit(&writes_batch(scope, 2, vec![put_row("stock.Bin", id, row)]))?;
+    limit_reserved(&mut bin, limit, refined_only)?;
+    let (candidate, change) = stock_bundle(&bin, &location, None, 3)?;
+    let before = store.verified_head()?;
+    match store.install_definitions(candidate, change, Some(1), scope) {
+        Ok(installed) => assert_eq!((held <= limit, installed.version), (true, 2)),
+        Err(CellError::DefinitionStoredMisfit { types, .. }) => {
+            let named: Vec<_> = types
+                .iter()
+                .flat_map(|ty| ty.records.iter().map(|found| (&ty.members, &found.id)))
+                .collect();
+            assert!(held > limit);
+            assert_eq!(named, [(&vec!["reserved".to_owned()], &id.to_owned())]);
+            assert_eq!(store.verified_head()?, before);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+#[hegel::test(cases(16))]
+fn a_new_unique_rule_installs_exactly_when_no_value_repeats(tc: TestCase) {
+    let held = [draw(&tc, 0u64..3), draw(&tc, 0u64..3), draw(&tc, 0u64..3)];
+    let result = check_unique(held);
+    result.unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn check_unique(held: [u64; 3]) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut bin, location) = stock_entities()?;
+    let scope = "example/dev";
+    let (model, first) = stock_bundle(&bin, &location, None, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model, first, Some(0), scope)?;
+    let mut rows = Vec::new();
+    let mut sharing = BTreeMap::<u64, Vec<String>>::new();
+    for (at, reserved) in held.into_iter().enumerate() {
+        let id = format!("bin-{at}");
+        sharing.entry(reserved).or_default().push(id.clone());
+        let row = from_value(json!({"on_hand": 5, "reserved": reserved, "blocked": false}))?;
+        rows.push(put_row("stock.Bin", id, row));
+    }
+    store.commit(&writes_batch(scope, 2, rows))?;
+    let mut expected: Vec<Vec<String>> =
+        sharing.into_values().filter(|ids| ids.len() > 1).collect();
+    expected.sort();
+    bin.pointer_mut("/payload/objectType")
+        .and_then(Value::as_object_mut)
+        .ok_or("objectType")?
+        .insert(
+            "identity".to_owned(),
+            json!([{"name": "by_reserved", "properties": ["reserved"]}]),
+        );
+    let (candidate, change) = stock_bundle(&bin, &location, None, 3)?;
+    let before = store.verified_head()?;
+    let found: Vec<Vec<String>> = match store.install_definitions(candidate, change, Some(1), scope)
+    {
+        Ok(_) => Vec::new(),
+        Err(CellError::DefinitionStoredMisfit { repeats, .. }) => {
+            assert_eq!(store.verified_head()?, before);
+            repeats
+                .into_iter()
+                .flat_map(|rule| rule.groups)
+                .map(|group| group.into_iter().map(|record| record.id).collect())
+                .collect()
+        }
+        Err(error) => return Err(error.into()),
+    };
+    assert_eq!(found, expected);
+    Ok(())
+}
+
+#[hegel::test(cases(48))]
+fn an_install_keeps_an_action_for_stored_records_or_confirms_they_are_read_only(tc: TestCase) {
     let flag = || draw(&tc, 0u64..2) == 1;
     let (before, after) = ([flag(), flag()], [flag(), flag()]);
-    let result = check_reach(before, after, flag());
+    let result = check_reach(before, after, flag(), flag());
     result.unwrap_or_else(|error| panic!("{error}"));
 }
 
@@ -233,53 +330,13 @@ fn check_reach(
     before: [bool; 2],
     after: [bool; 2],
     stored: bool,
+    confirmed: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
-    let documents: Vec<Value> = serde_json::from_str(text)?;
-    let of_kind = |kind: &str| -> Vec<Value> {
-        let mut found = documents.clone();
-        found.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some(kind));
-        for scope in found.iter_mut().filter_map(|doc| doc.get_mut("scope")) {
-            *scope = json!({});
-        }
-        found
-    };
-    let part = |doc: &Value, at: &str| doc.pointer(at).cloned().ok_or_else(|| at.to_owned());
-    let mut entities = of_kind("entity");
-    let [bin, location] = entities.as_mut_slice() else {
-        return Err("expected stock.Bin and inventory.Location".into());
-    };
-    *bin.pointer_mut("/payload/objectType/invariants")
-        .ok_or("no invariants")? = json!([]);
-    let action = of_kind("action").pop().ok_or("no action")?;
-    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
-    defs.push(from_value(part(bin, "/payload/objectType")?)?);
-    let interface = from_value(part(location, "/payload/interface")?)?;
-    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
-    let set = |writes: [bool; 2], at: u64| {
-        let declared: Vec<Value> = ["created", "modified"]
-            .iter()
-            .zip(writes)
-            .filter(|(_, declared)| *declared)
-            .map(|(change, _)| json!({"entityKind": "stock.Bin", "change": change}))
-            .collect();
-        let mut action = action.clone();
-        action
-            .get_mut("payload")
-            .and_then(Value::as_object_mut)
-            .ok_or("no payload")?
-            .insert("writes".to_owned(), json!(declared));
-        let set = RuntimeValue::from_json(json!([bin, location, action]))?;
-        Ok::<_, Box<dyn std::error::Error>>(install_input(
-            String::from_utf8(set.canonical_json()?)?,
-            format!("reach-{at}"),
-            json!({}),
-            at,
-        ))
-    };
+    let (bin, location) = stock_entities()?;
     let scope = "example/dev";
+    let (model, first) = stock_bundle(&bin, &location, Some(&stock_action(before)?), 1)?;
     let mut store = HostStore::open_in_memory(model.clone())?;
-    store.install_definitions(model.clone(), set(before, 1)?, Some(0), scope)?;
+    store.install_definitions(model, first, Some(0), scope)?;
     if stored {
         let row = from_value(json!({"on_hand": 5, "reserved": 1, "blocked": false}))?;
         store.commit(&writes_batch(
@@ -288,15 +345,30 @@ fn check_reach(
             vec![put_row("stock.Bin", "b", row)],
         ))?;
     }
+    let (candidate, mut change) = stock_bundle(&bin, &location, Some(&stock_action(after)?), 3)?;
+    if confirmed {
+        change.diff = json!({"confirmReadOnly": ["stock.Bin"]});
+    }
     let [created, modified] = before;
     let [_, still_modified] = after;
     let lost = (modified && !still_modified) || ((created || modified) && after == [false, false]);
     let head = store.verified_head()?;
-    match store.install_definitions(model, set(after, 3)?, Some(1), scope) {
-        Ok(installed) => assert_eq!((stored && lost, installed.version), (false, 2)),
+    match store.install_definitions(candidate, change, Some(1), scope) {
+        Ok(installed) => {
+            assert_eq!(installed.version, 2);
+            assert!(if confirmed { lost } else { !(lost && stored) });
+        }
+        Err(CellError::DefinitionRecordsStranded { types }) => {
+            assert!(lost && stored && !confirmed);
+            let named: Vec<_> = types
+                .iter()
+                .flat_map(|ty| ty.records.iter().map(|at| (&*ty.object_type, &*at.id)))
+                .collect();
+            assert_eq!(named, [("stock.Bin", "b")]);
+            assert_eq!(store.verified_head()?, head);
+        }
         Err(CellError::DefinitionMigrationRefused(reason)) => {
-            assert!(stored && lost, "{reason}");
-            assert!(reason.contains("`stock.Bin`"));
+            assert!(confirmed && !lost, "{reason}");
             assert_eq!(store.verified_head()?, head);
         }
         Err(error) => return Err(error.into()),

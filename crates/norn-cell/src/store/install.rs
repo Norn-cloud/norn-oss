@@ -145,7 +145,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         engine,
         previous_model,
         candidate,
-        (prev_set, cand_set),
+        (prev_set, cand_set, &install.input.diff),
         retained,
         (&scope_ref, None),
         (!install.deferred_law_check).then_some(install.input.installed_at),
