@@ -264,6 +264,9 @@ shape WorkQueue
 
 shape NamesReady
   ready: bool
+  mark: string
+  whole: bool
+  wait: number
 
 shape Sight
   visibilityState: string
@@ -701,6 +704,7 @@ component WorkSpace
     visit: action
     switchSpace: action
     returnToList: action
+    recheck: action
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
@@ -710,16 +714,43 @@ component WorkSpace
   resource writing = exactPage() as shape Writing
   resource sight = exactPage() as shape Sight
   derive awake = apps.length > 0 and sight.visibilityState != "hidden"
+  state heard = ""
+  state noted = ""
+  state live = false
+  resource news = workNames(pin, "changes:" + heard) when awake as shape NamesReady else empty()
+  derive answered = current(news) and !pending(news) and !failed(news)
+  action checkAccess
+    recheck()
+  action note
+    live = news.ready and news.whole and news.wait == 0
+    noted = news.mark
+    if !news.ready
+      checkAccess()
+  task noteChange when answered
+    after(1, note)
+  action hear
+    if news.ready and news.mark != heard
+      heard = news.mark
+    else
+      refresh news
+  task listen when answered
+    after(news.wait > 0 ? news.wait : news.ready ? 300 : 5000, hear)
   state looks = 0
   action look
     looks = looks + 1
-  task lookOften when awake
+  task lookOften when awake and !live
     every(2000, look)
   state rounds = 0
   action lookRound
     rounds = rounds + 1
-  task lookSlowly when awake
+  task lookSlowly when awake and !live
     every(10000, lookRound)
+  state checks = 0
+  action lookAnyway
+    checks = checks + 1
+    rounds = rounds + 1
+  task lookStill when awake and live
+    every(30000, lookAnyway)
   action manageTest
     switchSpace("studio")
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
@@ -780,7 +811,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(looks=looks, rounds=rounds, noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(noted=noted, looks=looks, rounds=rounds, noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -811,7 +842,7 @@ component WorkSpace
                     else if app.view == "budget"
                       BudgetPage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(looks=looks, views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(noted=noted, looks=looks, checks=checks, views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -831,6 +862,7 @@ shape InboxGroup
 
 component WorkInbox
   props
+    noted: string
     looks: number
     rounds: number
     pin: string
@@ -884,10 +916,12 @@ component WorkInbox
   task catchUp when current(inboxes) and !pending(inboxes) and behind
     after(300, askAgain)
   state round = rounds
+  state known = noted
   action lookAgain
     round = rounds
+    known = noted
     refresh inboxes
-  task lookOn when rounds != round and current(inboxes) and !pending(inboxes) and !behind
+  task lookOn when (rounds != round or noted != known) and current(inboxes) and !pending(inboxes) and !behind
     after(1, lookAgain)
   action takeFirst
     moving = false
@@ -972,7 +1006,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(looks=looks, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(noted=noted, looks=looks, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1115,7 +1149,9 @@ component SourceReview
 
 component WorkBoard
   props
+    noted: string
     looks: number
+    checks: number
     views: string
     person: string
     rememberView: action
@@ -1254,10 +1290,14 @@ component WorkBoard
   task catchUp when current(board) and !pending(board) and board.behind
     after(board.incomplete ? 1000 : 300, reread)
   state looked = looks
+  state checked = checks
+  state known = noted
   action lookAgain
     looked = looks
+    checked = checks
+    known = noted
     refresh board
-  task lookOn when looks != looked and mode != "create" and mode != "import" and current(board) and !pending(board) and !board.behind
+  task lookOn when (looks != looked or checks != checked or noted != known) and mode != "create" and mode != "import" and current(board) and !pending(board) and !board.behind
     after(1, lookAgain)
   action afterImport(outcome: string)
     mode = "import"
@@ -1582,7 +1622,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(looks=looks, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(noted=noted, looks=looks, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1930,6 +1970,7 @@ component WorkSummary
 
 component WorkRecord
   props
+    noted: string
     looks: number
     page: string
     title: string
@@ -1991,10 +2032,14 @@ component WorkRecord
   task catchUp when current(info) and !pending(info) and info.behind
     after(info.incomplete ? 1000 : 300, askAgain)
   state looked = looks
+  state known = noted
   action lookAgain
     looked = looks
+    if noted != known
+      refresh past
+    known = noted
     refresh info
-  task lookOn when looks != looked and offer == "" and !importing and info.hideAfter == 0 and current(info) and !pending(info) and !info.behind
+  task lookOn when (looks != looked or noted != known) and offer == "" and !importing and info.hideAfter == 0 and current(info) and !pending(info) and !info.behind
     after(1, lookAgain)
   action askPast
     refresh past
