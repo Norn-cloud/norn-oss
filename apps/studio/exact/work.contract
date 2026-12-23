@@ -1,5 +1,5 @@
 use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, SpaceArtifacts, SpaceChats, ChatRow, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, SpaceArtifacts, SpaceChats, ChatRow, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet, UnsentWords from "./registry.contract"
 use PageGround, PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
@@ -7,7 +7,7 @@ use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.cont
 use ActionReceipt, ActionStatus, actionNext, actionRetry, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
 use FilledValue, FieldProblem, LimitText, ChangeText, WorkResult from "./work-answer.contract"
 use answerOf, heldText, wholeText, LeftOut, DecidePage from "./decide.contract"
-use ChatPage, NewChat, ChatsPage, ChatSpace, ChatAnswer, ChatPlace, ChatAsk, Presence, chatUnread, UnsentWords from "./chat.contract"
+use ChatPage, NewChat, ChatsPage, ChatSpace, ChatAnswer, ChatPlace, ChatAsk, Presence, chatUnread from "./chat.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -586,6 +586,9 @@ component WorkSpace
     chatSpaces: ChatSpace[]
     chat: string
     visitChat: action
+    unsent: string
+    unsentChat: string
+    keepWords: action
     seenChats: string
     seeChat: action
     returnToList: action
@@ -606,9 +609,6 @@ component WorkSpace
   state lastRecord = ""
   state aboutPage = ""
   state aboutRecord = ""
-  state unsent = ""
-  action keepWords(value: string)
-    unsent = value
   mutation found as shape ChatAnswer then goToChat
   action updateChats
     refresh recent
@@ -711,7 +711,7 @@ component WorkSpace
                   else if chat == "all"
                     ChatsPage(pin=pin, source=chatSource, spaceTitle=group.title, person=person, seen=seenChats, open=openChat, create=createChat)
                   else
-                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages.filter(p => p.id != "@inbox"), visit=visit, seen=seeChat, changed=updateChats, keep=keepWords)
+                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages.filter(p => p.id != "@inbox"), visit=visit, seen=seeChat, changed=updateChats, kept=(unsentChat == chat ? unsent : ""), keep=keepWords)
               else if page == "@inbox" and apps.length > 0
                 WorkInbox(talks=talks, discuss=discuss, pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, explain=explain)
               else

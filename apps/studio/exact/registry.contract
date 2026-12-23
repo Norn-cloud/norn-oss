@@ -1365,6 +1365,21 @@ style OrgChoice
 fn nameMark(word: string): string = (word.startsWith("ال") and word.length > 3 ? word.slice(2) : word).slice(0, 1)
 fn personInitials(name: string): string = name.trim().split(" ").filter(word => word != "").slice(0, 2).map(word => nameMark(word)).join("").toUpperCase()
 
+component UnsentWords
+  props
+    words: string
+  state copied = ""
+  action copy
+    copyText(words)
+    copied = words
+  view
+    if words.trim() != ""
+      column gap="space.sm" width="100%" max-width="32rem" min-width=0 testId="chat-unsent"
+        text t("You wrote this, but it wasn’t sent. Copy it if you need it.") font="type.row" color="ink.muted"
+        text words font="type.row" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(words)
+        button class=PillAction press=copy align-self="flex-start" testId="chat-unsent-copy"
+          text (copied == words ? t("Copied") : t("Copy")) aria-live="polite"
+
 component PersonFace
   props
     name: string
