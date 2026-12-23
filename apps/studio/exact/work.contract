@@ -737,6 +737,7 @@ component WorkInbox
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
   state inspecting = ""
   state selected = ""
+  state turn = 0
   state reviewing = ""
   state message = ""
   state label = ""
@@ -766,6 +767,7 @@ component WorkInbox
     if failed(inboxes)
       reload()
     else
+      turn = turn + 1
       refresh inboxes
   action retry
     clearNotice()
@@ -831,7 +833,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, turn=turn, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -998,6 +1000,7 @@ component WorkBoard
   state noticeWas = ""
   state noticeAbout = ""
   state arriving = ""
+  state turn = 0
   state receipt = ""
   state outcome = ""
   state mode = ""
@@ -1056,6 +1059,7 @@ component WorkBoard
   action refreshWork
     dismiss()
     clearMode()
+    turn = turn + 1
     refresh board
   action reread
     refresh board
@@ -1316,7 +1320,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, turn=turn, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1696,7 +1700,7 @@ component StockPage
         if !compact
           view class=WorkDivider aria-hidden=true
         if record != "" and detail != ""
-          WorkRecord(page=detail, title=title, pin=pin, recordId=record, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=dismiss, shelf=shelf, shelve=shelve)
+          WorkRecord(page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=dismiss, shelf=shelf, shelve=shelve)
         else if !compact
           column flex=1 align-items="center" justify-content="center" padding="page.side" gap="space.md" min-width=0
             image glyph("package") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -1708,6 +1712,7 @@ component WorkRecord
     title: string
     pin: string
     recordId: string
+    turn: number
     term: string
     start: number
     filter: string
@@ -1784,6 +1789,11 @@ component WorkRecord
   action reread
     refresh info
     refresh past
+  action followTurn
+    if turn > 0
+      reread()
+  task followRefresh when true key=turn
+    change(followTurn)
   resource names = workNames(pin, info.stamp) when current(info) and info.naming as shape NamesReady else empty()
   action showNames
     refresh info
