@@ -348,13 +348,36 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
 export const cutOff = (error: unknown) => error instanceof TypeError ||
   error instanceof Error && error.name === "FetchError" && (!("kind" in error) || error.kind !== "Refused")
 
-export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
+const recentLife = 10_000
+let recent: { active: Active; adapters: readonly WorkAdapter[]; until: number } | undefined
+
+export function openedSession(me: unknown, adapters: readonly WorkAdapter[]) {
+  const active = workSession(me, adapters)
+  recent = { active, adapters, until: Date.now() + recentLife }
+  return active
+}
+
+export function recentSession(adapters: readonly WorkAdapter[], pin: string) {
+  return recent && recent.adapters === adapters && recent.active.pin === pin && recent.until > Date.now() ? recent.active : undefined
+}
+
+export async function currentSession(send: Send, adapters: readonly WorkAdapter[], expected: string) {
   try {
     const response = await send("/api/me",readOptions)
     if (!response.ok) throw Error(response.status === 401 ? "Session expired" : "Workspace unavailable")
-    const active = workSession(await response.json(),adapters)
+    const active = openedSession(await response.json(),adapters)
     if (expected !== active.pin) throw Error("Workspace changed")
-    return await withGenerated(send,active,view)
+    return active
+  } catch (error) {
+    recent = undefined
+    hideProtected()
+    throw error
+  }
+}
+
+export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
+  try {
+    return await withGenerated(send,await currentSession(send,adapters,expected),view)
   } catch (error) {
     hideProtected()
     throw error
@@ -416,6 +439,8 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+const namesWait = 1_000
+export type ReadGroup = { reading: number; confirmed?: Promise<unknown> | undefined }
 
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
@@ -427,7 +452,7 @@ export async function workNames(pin: string, _shown: string) {
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
+  {snapshot,detail = "",locale = "en",settled = false,shared,group}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare; group?: ReadGroup} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
   let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
   const check = () => {
@@ -444,6 +469,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
   const request: Send = (path, init) => {
     confirmed = undefined
+    if (group) group.confirmed = undefined
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
@@ -485,6 +511,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     }
     const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
     if (!asked.length) return settleNames()
+    if (group) {
+      await Promise.race([Promise.all(asked), new Promise(resolve => setTimeout(resolve, namesWait))])
+      return settleNames()
+    }
     if (reading && !settled) return
     if (!confirmed) {
       confirmed = confirm()
@@ -517,7 +547,16 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
       shared?.set(type,pages)
       reading++
-      const data = await pages.finally(() => { reading-- })
+      if (group) group.reading++
+      let data: Awaited<ReturnType<typeof readRows>>
+      try { data = await pages }
+      finally {
+        reading--
+        if (group && !--group.reading) {
+          group.confirmed ??= currentSession(send, adapters, expected)
+          group.confirmed.catch(() => {})
+        }
+      }
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {

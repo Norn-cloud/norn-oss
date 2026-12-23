@@ -1,6 +1,7 @@
 import { studioNavigation } from "./studio-navigation.ts"
 import { accountProfile, SessionFailure } from "./dashboard.ts"
 import { reviewStory } from "./release-review.ts"
+import { readyWords } from "./behavior-locale.ts"
 import type { RuleField } from "./rule-table.ts"
 import { emptyPast } from "./rule-table.ts"
 import { localInstant } from "./record-model.ts"
@@ -68,7 +69,9 @@ export async function studioView(send: Send,...args: Route) {
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const {story,...view} = panel as StudioPanel
-  return {...view,home:view.home ?? [],leftOut:view.leftOut ?? [],update:view.update ?? "",rows:view.rows.map(entry => dated(entry,locale)),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],members:view.members ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,locale)}))})),stories:story ? ["en","ar"].map(language=>reviewStory(language,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  const language = locale?.startsWith("ar") ? "ar" : "en"
+  if (story) await readyWords(language)
+  return {...view,home:view.home ?? [],leftOut:view.leftOut ?? [],update:view.update ?? "",rows:view.rows.map(entry => dated(entry,locale)),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],members:view.members ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,locale)}))})),stories:story ? [reviewStory(language,story)] : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [pin: string, app: string, section: string, item: string, stamp: string, input: unknown]): Promise<Outcome> {
