@@ -322,19 +322,20 @@ fn free(live: &Rows) -> bool {
     })
 }
 
-fn changed(live: &Rows, changes: &[Change]) -> Option<Rows> {
+fn changed(live: &Rows, changes: &[Change]) -> Option<(Rows, bool)> {
     let edges: BTreeSet<_> = changes.iter().map(|change| change.edge()).collect();
     let mut next = live.clone();
-    let mut fits = true;
+    let mut in_order = true;
     for change in changes {
         if let Some(note) = change.note {
             next.insert(change.row(), note);
         } else {
             next.remove(&change.row());
         }
-        fits &= free(&next) || edges.len() == changes.len();
+        in_order &= free(&next);
     }
-    (fits && free(&next)).then_some(next)
+    let fits = free(&next) && (in_order || edges.len() == changes.len());
+    fits.then_some((next, !in_order))
 }
 
 fn assert_links(store: &HostStore, live: &Rows) -> Result<(), CellError> {
@@ -424,7 +425,7 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
             assert_eq!((store.read().dump()?, store.verified_head()?), before);
             outcome = store.commit(&batch);
         }
-        if let Some(next) = changed(&live, changes) {
+        if let Some((next, reordered)) = changed(&live, changes) {
             let expected: Vec<_> = changes
                 .iter()
                 .map(|change| {
@@ -451,17 +452,16 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
                 })
                 .collect();
             assert_eq!(recorded, expected);
-            if *earlier {
-                let record = store
-                    .export_record(store.export_commit_count()?)?
-                    .ok_or("the commit has no export record")?;
-                let storage = record.storage_version.as_option();
-                assert_eq!(storage, Some(engine_release::export_version(refused)));
-                assert_eq!(
-                    engine_release::admit_export(storage, engine_release::THIS_ENGINE).is_err(),
-                    refused
-                );
-            }
+            assert_eq!(refused, *earlier && reordered);
+            let record = store
+                .export_record(store.export_commit_count()?)?
+                .ok_or("the commit has no export record")?;
+            let storage = record.storage_version.as_option();
+            assert_eq!(storage, Some(engine_release::export_version(reordered)));
+            assert_eq!(
+                engine_release::admit_export(storage, engine_release::THIS_ENGINE).is_err(),
+                reordered
+            );
             live = next;
         } else {
             assert!(matches!(outcome, Err(CellError::LinkTaken { .. })));
@@ -534,6 +534,44 @@ fn one_link_named_by_two_subtypes_keeps_its_given_order() {
         for pair in [vec![add, remove], vec![remove, add]] {
             check_link_history(&[(earlier, pair)]).expect("the history restores");
         }
+    }
+}
+
+#[test]
+fn only_a_move_that_needs_the_new_order_is_marked() {
+    let change = |source, target, note| Change {
+        of: "restore.Whole",
+        link: "mark",
+        source,
+        target,
+        note,
+    };
+    let link = |source, target| change(source, target, Some("n"));
+    let unlink = |source, target| change(source, target, None);
+    for (held, changes, marked) in [
+        (
+            vec![link("a", "x")],
+            vec![link("b", "x"), unlink("a", "x")],
+            true,
+        ),
+        (
+            vec![link("a", "x")],
+            vec![unlink("a", "x"), link("b", "x")],
+            false,
+        ),
+        (vec![], vec![link("b", "x"), unlink("a", "x")], false),
+        (vec![], vec![link("a", "x")], false),
+    ] {
+        let live = held.iter().map(|change| (change.row(), "n")).collect();
+        assert_eq!(
+            changed(&live, &changes).map(|(_, needs)| needs),
+            Some(marked)
+        );
+        let mut history = vec![(false, changes)];
+        if !held.is_empty() {
+            history.insert(0, (false, held));
+        }
+        check_link_history(&history).expect("the history restores");
     }
 }
 

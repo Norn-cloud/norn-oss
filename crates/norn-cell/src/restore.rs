@@ -84,11 +84,8 @@ impl HostStore<NativeEngine> {
         }
         for r in &records {
             crate::fork_evidence::verify_main_export_record(r)?;
-            crate::engine_release::admit_export(
-                r.storage_version.as_option(),
-                crate::engine_release::EXPORT_READER,
-            )?;
         }
+        admit_records(&records)?;
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
@@ -233,6 +230,7 @@ impl HostStore<NativeEngine> {
             });
         }
         let prefix = proven_slice(&diagnosis, &records)?;
+        admit_records(prefix)?;
         let (mut exporter, manifest) = export_prefix(prefix, staging).await?;
         let model = latest_model(prefix)?;
         if model.model_hash() != manifest.model_hash {
@@ -278,6 +276,16 @@ impl HostStore<NativeEngine> {
                 source, target, staging, through, options,
             ))
     }
+}
+
+fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
+    for record in records {
+        crate::engine_release::admit_export(
+            record.storage_version.as_option(),
+            crate::engine_release::EXPORT_READER,
+        )?;
+    }
+    Ok(())
 }
 
 fn proven_slice<'a>(

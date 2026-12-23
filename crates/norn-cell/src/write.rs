@@ -1931,8 +1931,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 return Ok(self.batch.links.iter().enumerate().collect());
             }
             if matches!(change, LinkChange::Remove { .. }) {
-                needed |= sources.contains(&(table, source.as_str()))
+                let held = sources.contains(&(table, source.as_str()))
                     || targets.contains(&(table, target.as_str()));
+                needed = needed || (held && self.link_lives(table, source, target)?);
                 removes.push((index, change));
             } else {
                 if decl.cardinality.to == norn_ir::Multiplicity::One {
@@ -1947,6 +1948,22 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         removes.append(&mut adds);
         self.link_order_needed = needed;
         Ok(removes)
+    }
+
+    fn link_lives(&self, table: &str, source: &str, target: &str) -> Result<bool, CellError> {
+        let sql = format!(
+            "SELECT 1 FROM {} WHERE {}=?1 AND {}=?2 AND {}=?3",
+            quote_identifier(table),
+            quote_identifier(WORLD_COLUMN),
+            quote_identifier(SOURCE_COLUMN),
+            quote_identifier(TARGET_COLUMN),
+        );
+        let live = self
+            .conn
+            .query_optional(&sql, params![self.world, source, target], |row| {
+                row.get::<i64>(0)
+            })?;
+        Ok(live.is_some())
     }
 
     fn link_taken(
