@@ -1,5 +1,5 @@
 import { chartTones } from "./chart.ts"
-import { localDate } from "./record-model.ts"
+import { listed, localDate } from "./record-model.ts"
 
 export type LaneInput = { id: string; label: string; initials: string; icon: string }
 export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean }
@@ -34,7 +34,7 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
   const tone = (value: string) => { if (!(chartTones as readonly string[]).includes(value)) throw TypeError("Unknown lane tone " + value); return value }
   const day = (at: number) => { const date = new Date(at); return localDate(`${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`, locale) }
   const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
-  const moment = (at: number) => `${day(at)}, ${clock(at)}`
+  const moment = (at: number) => listed([day(at), clock(at)])
   const between = (a: number, b: number) => moment(a) === moment(b) ? moment(a) : `${moment(a)} – ${day(a) === day(b) ? clock(b) : moment(b)}`
   const place = (at: number) => round((Math.min(to, Math.max(from, at)) - from) / (to - from) * 100)
   for (const bar of input.bars) {

@@ -47,9 +47,8 @@ export function plainText(raw: unknown, locale = "en"): string {
 export const formatBoolean = (value: boolean, locale = "en") => isArabic(locale) ? (value ? "نعم" : "لا") : value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
-const fromRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
-const turned = (text: string, locale: string) => fromRight(locale) ? "\u2067" + text + "\u2069" : text
-export const signedText = (text: string, locale: string) => fromRight(locale) ? text.replace(/^[+\u2212](?:\$|[A-Z]{3}\u00a0)?\d[\d,.]*%?/, "\u2066$&\u2069") : text
+const turned = (text: string, locale: string) => readsRight(locale) ? "\u2067" + text + "\u2069" : text
+export const signedText = (text: string, locale: string) => readsRight(locale) ? text.replace(/^[+\u2212](?:\$|[A-Z]{3}\u00a0)?\d[\d,.]*%?/, "\u2066$&\u2069") : text
 
 function localDay(value: string, locale: string): string {
   if (english(locale)) return formatDate(value)
