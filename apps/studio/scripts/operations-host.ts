@@ -20,6 +20,7 @@ import { sampleSessions } from "./operations-sample.ts"
 import { membershipReader, type Membership, type Standing } from "./workspace-membership.ts"
 import { startPath } from "../exact/work-start.ts"
 import { workStart } from "./work-start.ts"
+import { changeSignals } from "./work-changed.ts"
 import { acceptsBrotli, packedName } from "./pack-text.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -345,6 +346,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     return entry.catch(() => null)
   }
   const start = workStart()
+  const signals = changeSignals()
   const server = Bun.serve({
     hostname: host,
     port,
@@ -392,7 +394,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people","/api/work/changed"].includes(path) && request.method === "GET"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
@@ -523,6 +525,26 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({status:"stale"},409)
         const origin = managed?.origin ?? cells.get(workspace.id)?.origin
         if (!origin) return json({status:"unavailable"},503)
+        if (path === "/api/work/changed") {
+          const since=url.searchParams.get("since") ?? "", reader=managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
+          if (!/^[A-Za-z0-9_.-]{0,64}$/.test(since)) return denied(400)
+          const standing=() => runtime ? runtime.standing(session) : String(releaseCurrent()), entered=standing()
+          if (!releaseCurrent()) return json({status:"stale"},409)
+          const person=JSON.stringify([origin,workspace.id,workspace.environmentId,reader.user.id])
+          const answer=await signals.wait({
+            tabs:browserOrigin.startsWith("https:") ? 16 : 4,person,session:session.pin,key:JSON.stringify([person,session.pin,currentRevision,currentRoles]),origin,
+            scope:new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString(),
+            types:async () => {
+              const found=await installedModel(workspace,session,currentRevision,origin)
+              if (!found) throw Error("Model unavailable")
+              return member(found).objects.map(object => object.type).filter(type => !managed || managed.allowed("/v1/objects/"+type))
+            },
+            bearer:() => signJwt(privateKey,issuer,workspace,reader,userRoles,tokenLifetime),
+          },since,request.signal,{steady:() => standing()===entered,confirm:async () => await sameAccount() && releaseCurrent()})
+          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark,whole:answer.whole,changed:answer.changed})
+          if (answer.status===409) return json({status:"stale"},409)
+          return new Response(null,{status:answer.status,headers:{"cache-control":"no-store","retry-after":answer.status===429 ? "20" : "15"}})
+        }
         const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
@@ -730,6 +752,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
     }
   } catch (error) {
+    signals.close()
     await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
@@ -743,6 +766,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     revision: options.revision(),
     ended: Promise.race([...cells.values()].map(cell => cell.child.exited)),
     close: async () => {
+      signals.close()
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
       for (const cell of cells.values()) cell.child.kill()

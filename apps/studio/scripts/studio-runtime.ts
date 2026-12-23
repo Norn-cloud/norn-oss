@@ -333,6 +333,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const { revision, digest } = store.active()
     return "live-" + revision + "-" + digest
   }
+  function standing(session: StudioSession) {
+    const test = trials.get(session.pin)
+    return JSON.stringify(test ? [test.id,test.person.id] : [store.blocked(),release()])
+  }
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
     if (!member) return null
@@ -435,7 +439,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }
-  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked,release}
+  return {context,standing,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked,release}
 }
 
 export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>
