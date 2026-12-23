@@ -79,8 +79,8 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     keep()
     return id
   }
-  function opened(request: Request, secure: boolean) {
-    if (request.method !== "GET" || request.headers.get(openHeader) !== "1" || carried(request) || request.headers.get("sec-fetch-site") === "cross-site") return ""
+  function opened(request: Request, secure: boolean, asked = request.headers.get(openHeader) === "1") {
+    if (request.method !== "GET" || !asked || carried(request) || request.headers.get("sec-fetch-site") === "cross-site") return ""
     const openers = [...users.values()].filter(user => user.opens)
     const id = openers.length === 1 ? start(openers[0]!, true) : ""
     return id && cookieText(cookieFor(request), id, secure, root)

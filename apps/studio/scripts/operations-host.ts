@@ -383,15 +383,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (sample && path === startPath && request.method === "GET") {
         const locale = url.searchParams.get("locale") ?? "en"
         if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
+        const opening = sample.opened(request, browserOrigin.startsWith("https:"), true), carried = opening ? opening.split(";")[0]! : request.headers.get("cookie")
         const early = await Promise.race([Bun.sleep(earlyLimit), start(async (inner, init) => {
           const headers = new Headers(init.headers)
-          for (const name of ["host", "cookie", "sec-fetch-site"]) {
+          for (const name of ["host", "sec-fetch-site"]) {
             const value = request.headers.get(name)
             if (value !== null) headers.set(name, value)
           }
+          if (carried !== null) headers.set("cookie", carried)
           return server.fetch(new Request(url.origin + mount.slice(0, -1) + inner, { headers }))
         }, locale)])
-        return early ? json(early) : json({ status: "unavailable" }, 503)
+        const more: HeadersInit = opening ? { "set-cookie": opening } : {}
+        return early ? json(early, 200, more) : json({ status: "unavailable" }, 503, more)
       }
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
