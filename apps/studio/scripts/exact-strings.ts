@@ -2263,6 +2263,8 @@ export const messages = {
   "Import sample records": "استيراد سجلات العيّنة",
   "Close import": "إغلاق الاستيراد",
   "This action is no longer available.": "لم يعد هذا الإجراء متاحًا.",
+  "This record changed while the form was open, so the form closed.": "تغيّر هذا السجل أثناء فتح النموذج، فأُغلق النموذج.",
+  "This record changed while the form was open, so the form closed. Check it, then choose {action} again.": "تغيّر هذا السجل أثناء فتح النموذج، فأُغلق النموذج. راجعه ثم اختر {action} مرة أخرى.",
   "Back to queue": "العودة إلى قائمة العمل",
   "Import CSV": "استيراد CSV",
   "Choose a record to see details.": "اختر سجلًا لعرض تفاصيله.",

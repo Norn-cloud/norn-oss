@@ -61,7 +61,10 @@ export type OperationsWorkspace = {
   sourcePaths: Record<string, string>
   studio?: StudioAccess
   firstRoles?: FirstRoles
+  attributes?: Readonly<Record<string, PersonAttributes>>
 }
+
+export type PersonAttributes = Readonly<Record<string, readonly string[]>>
 
 export type OperationsHostOptions = {
   home: string
@@ -86,6 +89,7 @@ type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
 function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
   const subject = userSubject(session.user.id)
+  const attributes = Object.hasOwn(workspace.attributes ?? {}, session.user.id) ? workspace.attributes![session.user.id] : undefined
   return {
     iss: issuer,
     aud: audience,
@@ -99,6 +103,7 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
       role: "member",
       amr: session.amr,
       domainRoles: roles,
+      ...(attributes ? { attributes } : {}),
     },
   }
 }

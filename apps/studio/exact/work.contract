@@ -312,6 +312,7 @@ fn importText(m: string): string = m == "Import recorded. Check the updated reco
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
 fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
+fn closedFormText(action: string): string = action == "" ? t("This record changed while the form was open, so the form closed.") : t("This record changed while the form was open, so the form closed. Check it, then choose {action} again.", action=action)
 fn activityGap(state: string): string = state == "protected" ? t("History can’t be shown for this record. It has protected fields, and history isn’t available for records that have them. The current values are on the Overview tab.") : state == "denied" ? t("Your access doesn’t include this record’s history. Ask a workspace admin if you need it.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")
 fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind == "latest" ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
@@ -1952,6 +1953,8 @@ component WorkRecord
                   button class=WorkButton press=reread disabled=pending(info) testId="record-incomplete-refresh"
                     image glyph("refresh") class=IconControl aria-hidden=true
                     text t("Refresh")
+              if !importing and offer != "" and chosenAt != info.stamp and chosenBasis != info.basis
+                text closedFormText(info.offers.filter(o => o.id == offer).map(o => o.label).join("")) font="type.row" color="ink.amber" role="status" overflow-wrap="anywhere" testId="form-closed"
               if importing
                 row align-items="center"
                   text t("Statement") font="type.strong" flex=1
