@@ -188,7 +188,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
-        {timeout:20_000,cwd:staging})
+        {timeout:20_000,cwd:staging,env:{...process.env,MALLOC_ARENA_MAX:undefined}})
       if (result.exitCode !== 0) {
         if (args[0]==="check" && result.exitCode===1) {
           const ids=new Set(records.map(object=>object.source+".Record"))
