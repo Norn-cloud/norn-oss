@@ -79,7 +79,7 @@ component SignOutChoice
   view
     if leaving
       column gap=10 testId=`${tid}-confirm`
-        text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
+        text t("Sign out in this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
         row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
           button class=PillAction press=askSignOut autofocus
             text t("Cancel")
