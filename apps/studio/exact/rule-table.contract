@@ -454,7 +454,7 @@ component RuleEditor
                 if item.tag != ""
                   text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
 
-fn sentenceField(key: string, label: string): WorkFormField = WorkFormField(key=key, label=label, kind="text", value="", required=false, unit="", unitFrom="", now="", hint="", code="", detail="", guarded=false, options=[], switched=[])
+fn sentenceField(key: string, label: string): WorkFormField = WorkFormField(key=key, label=label, kind="text", value="", required=false, unit="", unitFrom="", now="", hint="", code="", detail="", columns=[], sheet="", most=0, guarded=false, options=[], switched=[])
 
 component RuleSentences
   props
@@ -480,13 +480,13 @@ component RuleSentences
       column gap="space.xs" min-width=0
         text t("In English") font="type.meta" color="ink.muted"
         column min-width=0 direction=labelDirection(english) key=entered
-          WorkField(field=sentenceField(tid, t("Refuse and say, in English")), unit="", entry=DayEntry(today="", yesterday=""), value=english, from="", busy=busy, edit=say)
+          WorkField(field=sentenceField(tid, t("Refuse and say, in English")), unit="", entry=DayEntry(today="", yesterday=""), value=english, from="", busy=busy, problem="", edit=say)
         if !unsaid and english.trim() == ""
           text t("English is missing. People see the Arabic message.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=(tid + "-english-missing")
       column gap="space.xs" min-width=0
         text t("In Arabic") font="type.meta" color="ink.muted"
         column min-width=0 direction=labelDirection(arabic) key=entered
-          WorkField(field=sentenceField(tid + "-arabic", t("Refuse and say, in Arabic")), unit="", entry=DayEntry(today="", yesterday=""), value=arabic, from="", busy=busy, edit=say)
+          WorkField(field=sentenceField(tid + "-arabic", t("Refuse and say, in Arabic")), unit="", entry=DayEntry(today="", yesterday=""), value=arabic, from="", busy=busy, problem="", edit=say)
         if !unsaid and arabic.trim() == ""
           text t("Arabic is missing. People see the English message.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=(tid + "-arabic-missing")
 

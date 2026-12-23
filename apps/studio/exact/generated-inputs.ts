@@ -1,4 +1,5 @@
 import { programOf, type Program, type Slot } from "./generated-people.ts"
+import { rowSources, type RowSource } from "./item-rows.ts"
 import { limitsOf, sameSum, savedValue, type RuleLimit, type SavedValue, type Sum } from "./rule-limits.ts"
 
 const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -12,7 +13,7 @@ export type Mine = Place & { refusal: string }
 export type ApartPlace = Place & { code?: string }
 export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }>; rows: Map<string, RowSource> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -55,6 +56,11 @@ function lateIn(program: Program | null, held: (slot: Slot) => string | undefine
 export function inputEvidence(artifacts: readonly Record<string, unknown>[]): InputEvidence {
   const actions = new Map<string, ActionEvidence>()
   const same = new Map<string, Set<string>>()
+  const invariants = new Map(artifacts.flatMap(({ kind, payload }) => {
+    const type = kind === "entity" && dict(payload) && dict(payload.objectType) ? payload.objectType : undefined
+    const ext = type && dict((payload as Record<string, unknown>).extensions) ? ((payload as Record<string, unknown>).extensions as Record<string, unknown>)["norn.v2/1.0.0"] : undefined
+    return type && dict(ext) && dict(ext.object) ? [[text(ext.object.name), list(type.invariants).map(item => item.rule)] as const] : []
+  }))
   const join = (a: string, b: string) => {
     if (a.slice(0, a.lastIndexOf(".")) === b.slice(0, b.lastIndexOf("."))) return
     for (const [from, to] of [[a, b], [b, a]] as const) same.set(from, (same.get(from) ?? new Set()).add(to))
@@ -69,7 +75,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], orders: [], differences: [], lates: [], exact: new Map(), floor: new Map(), rows: rowSources(action, type => invariants.get(type) ?? [], types) }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
