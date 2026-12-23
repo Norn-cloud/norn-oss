@@ -119,7 +119,7 @@ async function bookOf(open: OpenWork, page: string) {
 }
 
 const maybeText = (row: CellRow, key: string | undefined) => typeof row.values[key ?? ""] === "string" ? String(row.values[key ?? ""]) : ""
-const linesOf = (book: Book): BudgetLine[] => book.lines.map(line => ({ ...line, months: line.months.map(month => ({ ...month, budget: BigInt(month.budget), actual: BigInt(month.actual) })) }))
+const linesOf = (book: Book, local = false): BudgetLine[] => book.lines.map(({ labelAr, ...line }) => ({ ...line, label: local && labelAr || line.label, months: line.months.map(month => ({ ...month, budget: BigInt(month.budget), actual: BigInt(month.actual) })) }))
 const readBook = (text: string): Book => decodeStrict(Book, JSON.parse(text))
 
 function percentOf(text: string): number | undefined {
@@ -158,7 +158,7 @@ function todayAt(book: Book) {
 export function previewBudget(text: string, raw: unknown): BudgetView {
   const ask = decodeStrict(AskSchema, raw)
   if (!text) return blankBudget()
-  const book = readBook(text), local = arabic(ask.locale), lines = linesOf(book).map(line => ({ ...line, label: local && line.labelAr || line.label })), { currency } = book
+  const book = readBook(text), local = arabic(ask.locale), lines = linesOf(book, local), { currency } = book
   const titled = (item: Book["versions"][number]) => local && item.nameAr || item.name
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
   const chosen = assumed(book, version.name, version.stage === "draft" && !version.locked ? ask.changes : [])
