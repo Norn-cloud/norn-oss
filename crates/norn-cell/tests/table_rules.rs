@@ -403,8 +403,13 @@ impl Life {
             && self.taken.contains(&shelf)
             && self.yard.shelf.is_some_and(|shelf| shelf.one_crate);
         let batch = writes_links_batch(SCOPE, self.at, writes, links);
+        let mut fork = self.store.fork("trial", &self.store.verified_head()?)?;
+        let mut tried = batch.clone();
+        "trial".clone_into(&mut tried.world);
+        let forked = fork.commit(&tried);
         match self.store.commit(&batch) {
             Ok(_) => {
+                assert!(forked.is_ok(), "{:?} in a fork: {forked:?}", self.yard);
                 self.live.insert(id);
                 assert!(!full, "{:?} takes a full shelf", self.yard);
                 if linked {
@@ -583,7 +588,7 @@ fn opening_a_store_of_an_earlier_engine_repairs_its_tables_once_and_loses_nothin
             assert_eq!(layout(&path)?, repaired);
             let mut life = Life {
                 store,
-                yard: yard.clone(),
+                yard,
                 at,
                 version,
                 live,
