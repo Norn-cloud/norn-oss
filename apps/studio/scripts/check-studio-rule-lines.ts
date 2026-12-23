@@ -163,7 +163,7 @@ try {
       const id = "b" + at, actor = { userId: "sam", roles: ["seller"] }
       const run = (action: string, input: object, code: string) => ({ op: "action", actionId: "till." + action, idempotencyKey: id + action, actor, input: { ids: { basket: id }, input }, expect: code ? { refusalCode: "till." + code } : { ok: true, assertReceipt: true } })
       return [run("open_basket", { code: id, price: "100.00" }, ""), run("give_discount", { off }, discount), run("take_payment", { method, received }, payment),
-        { op: "get_object", type: "till.Basket", id, actor, expect: { fields: { due, received: got, stage: payment ? "open" : "paid" } } }]
+        { op: "get_object", type: "till.Basket", id, actor, expect: { fields: { due: Number(due), received: Number(got), stage: payment ? "open" : "paid" } } }]
     })
     const file = join(staging, name + ".json")
     writeFileSync(file, JSON.stringify({ name, org: "org_demo", env: "dev", pack: { source: "./" + name + ".ts" }, steps }))
