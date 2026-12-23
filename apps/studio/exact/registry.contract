@@ -897,10 +897,10 @@ component MobileBar
       for slot in slots key=slot.id
         button class=Favorite press=pick(slot.home) aria-current=(open == slot.id ? "true" : "false") aria-label=t("Open {name}", name=appName(slot)) testId=`mobile-${slot.id}` flex=1 min-height="rail.tileHeight" padding="space.xs" background-color=(open == slot.id ? "rail.current" : "transparent") box-shadow=(open == slot.id ? "shadow.control" : "none")
           TileMark(page=tileOf(slot))
-          text appName(slot) font="type.meta" color=(open == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+          text appName(slot) font="type.meta" font-size=tileType(appName(slot), `${78 / (slots.length + 1)}vw`) color=(open == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0
       button class=Favorite press=toggleSpaces aria-label=t("All apps") testId="switch-spaces" flex=1 min-height="rail.tileHeight" padding="space.xs" background-color="transparent"
         image glyph("more") class=IconTile color="space.caption" aria-hidden=true
-        text (apps.length > slots.length ? t("+{count} more", count=apps.length - slots.length) : t("More")) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+        text (apps.length > slots.length ? t("+{count} more", count=apps.length - slots.length) : t("More")) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0
 
 component MobileApplets
   props
@@ -933,7 +933,7 @@ component MobileApplets
               for item in pins key=item.id
                 button class=Favorite press=pick(item.home) aria-current=(open == item.id ? "true" : "false") aria-label=t("Open {name}", name=appName(item)) testId=`open-app-${item.id}` width=tile padding="space.md" background-color=(open == item.id ? "rail.current" : "rail.wash") box-shadow=(open == item.id ? "shadow.control" : "none")
                   TileMark(page=tileOf(item))
-                  text appName(item) font="type.meta" color=(open == item.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+                  text appName(item) font="type.meta" font-size=tileType(appName(item), tile == "32.1%" ? "23vw" : "38vw") color=(open == item.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0
             SpaceContents(scope="open", pins=pins, open=open, counts=counts, artifacts=artifacts, chats=chats, selected=selected, raised=false, pick=pick)
             if parts.includes("home")
               column id=`overview-home-${space}`
@@ -1138,6 +1138,11 @@ fn tileSlots(apps: Applet[], open: string, room: number): Applet[] = open == "" 
 fn drawnLength(text: string): number = labelDirection(text) == "rtl" ? text.length * 0.72 : text.length + text.toLowerCase().split("m").length + text.toLowerCase().split("w").length - 2
 fn inTwoLines(name: string, limit: number): bool = name.split(" ").filter((word, i) => drawnLength(name.split(" ").slice(0, i + 1).join(" ")) <= limit and drawnLength(name.split(" ").slice(i + 1).join(" ")) <= limit).length > 0
 fn tileWidth(names: string[]): string = names.filter(name => !inTwoLines(name, 9)).length > 0 ? "49.1%" : "32.1%"
+fn tileSpan(name: string, tile: string): string = inTwoLines(name, 15) ? tile : "100%"
+fn railRoom(span: string): string = span == "32.1%" ? "58px" : span == "49.1%" ? "97px" : "216px"
+fn drawnWidth(text: string): number = text.length * 0.6 - text.split("").filter(letter => " ,.'-ijlIftrاأإآىئلنيبتثرز".includes(letter)).length * 0.24 + text.split("").filter(letter => "mwMWسشصضطم".includes(letter)).length * 0.28
+fn lineWidths(name: string): number[] = name.split(" ").map((word, i) => max(drawnWidth(name.split(" ").slice(0, i + 1).join(" ")), drawnWidth(name.split(" ").slice(i + 1).join(" "))))
+fn tileType(name: string, room: string): string = match first(lineWidths(name).filter(one => lineWidths(name).filter(other => other < one).length == 0)) { case some(width) => `min(0.75rem, ${room} / ${max(width, 1)})`, case none => "0.75rem" }
 
 component SpaceRail
   props
@@ -1282,15 +1287,15 @@ component SpaceRail
             row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap="space.xs" role="group" aria-label=t("Apps") testId=`apps-${space}`
               for slot in slots key=slot.id
                 button id=`tile-${space}-${slot.id}` class=Favorite press=openTile(slot.id, slot.home) aria-current=(open == slot.id ? "true" : "false") aria-expanded=(narrow ? some(open == slot.id and beside) : none) testId=`app-${space}-${slot.id}` aria-label=t("Open {name}", name=appName(slot)) title=(narrow ? appName(slot) : "")
-                  width=(narrow ? "100%" : inTwoLines(appName(slot), 15) ? tile : "100%") min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline=(narrow ? "space.xs" : "space.md") background-color=(open == slot.id ? "rail.current" : "rail.wash") box-shadow=(open == slot.id ? "shadow.control" : "none")
+                  width=(narrow ? "100%" : tileSpan(appName(slot), tile)) min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline=(narrow ? "space.xs" : "space.md") background-color=(open == slot.id ? "rail.current" : "rail.wash") box-shadow=(open == slot.id ? "shadow.control" : "none")
                   TileMark(page=tileOf(slot))
                   if !narrow
-                    text appName(slot) font="type.meta" color=(open == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+                    text appName(slot) font="type.meta" font-size=tileType(appName(slot), railRoom(tileSpan(appName(slot), tile))) color=(open == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0
               if pins.length > slots.length
                 button class=Favorite press=browseSpaces aria-label=t("All apps") title=(narrow ? t("All apps") : "") testId=`all-apps-${space}` aria-expanded=choosing width=(narrow ? "100%" : tile) min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline=(narrow ? "space.xs" : "space.md") background-color="rail.wash"
                   image glyph("more") class=IconTile color="space.caption" aria-hidden=true
                   if !narrow
-                    text t("+{count} more", count=pins.length - slots.length) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+                    text t("+{count} more", count=pins.length - slots.length) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0
             if !narrow
               SpaceContents(scope=space, pins=pins, open=open, counts=counts, artifacts=artifacts, chats=chats, selected=selected, raised=false, pick=openPage)
             if parts.includes("home")
