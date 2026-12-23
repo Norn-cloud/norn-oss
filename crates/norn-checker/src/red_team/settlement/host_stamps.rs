@@ -379,10 +379,13 @@ impl Search<'_> {
             return Vec::new();
         };
         let others = self.other_bindings(decl);
-        let own = v2_json_str(payload, "actionId") == Some(self.stamps.action_id);
+        let action = v2_json_str(payload, "actionId").unwrap_or_default();
+        let own = action == self.stamps.action_id;
         let mut places = Vec::new();
         for write in v2_json_array(decl, "writes") {
-            let elsewhere = v2_json_str(write, "binding").and_then(|name| others.get(name));
+            let binding = v2_json_str(write, "binding").unwrap_or_default();
+            let elsewhere = others.get(binding);
+            let rule_id = format!("{action}.write.{binding}.{}", self.field);
             if v2_json_str(write, "property") == Some(self.field)
                 && ((own && self.stamps.writes.contains(&write))
                     || (elsewhere.is_some()
@@ -390,7 +393,9 @@ impl Search<'_> {
             {
                 places.extend(v2_json_str(write, "property"));
                 places.extend(
-                    v2_json_get(write, "rule").and_then(|rule| v2_json_str(rule, "ruleId")),
+                    v2_json_get(write, "rule")
+                        .and_then(|rule| v2_json_str(rule, "ruleId"))
+                        .filter(|id| *id == rule_id),
                 );
             }
         }
@@ -539,15 +544,6 @@ mod tests {
         }
     }
 
-    fn other_rule_name(value: &JsonValue) -> bool {
-        match value {
-            JsonValue::String(text) => text == "pay.leave.write.leave.rejected_by",
-            JsonValue::Array(items) => items.iter().any(other_rule_name),
-            JsonValue::Object(members) => members.values().any(other_rule_name),
-            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => false,
-        }
-    }
-
     #[test]
     fn any_other_mention_of_a_stamp_refuses_the_stop() {
         let artifacts = base();
@@ -567,8 +563,7 @@ mod tests {
                     if texts(&changed) != texts(&payload) {
                         continue;
                     }
-                    let free = changed == payload
-                        || (other_rule_name(&payload) && !other_rule_name(&changed));
+                    let free = changed == payload;
                     let mut edited = artifacts.clone();
                     edited[index].payload =
                         ArtifactPayload::from_kind_json(&artifact.kind(), changed).unwrap();
