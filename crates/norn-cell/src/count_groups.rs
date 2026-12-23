@@ -205,6 +205,17 @@ pub(crate) const fn count_after_write(count: u64, was_here: bool, is_here: bool)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),
+))]
+const fn with_group(total: u64, group: Counted) -> Option<u64> {
+    if group.permitted {
+        total.checked_add(group.records)
+    } else {
+        Some(total)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r matches Some(total) ==> total as int == permitted_sum(groups@),
 ))]
 pub(crate) fn permitted_total(groups: &[Counted]) -> Option<u64> {
@@ -222,10 +233,7 @@ pub(crate) fn permitted_total(groups: &[Counted]) -> Option<u64> {
             assert(groups@.take(at as int + 1).drop_last() =~= groups@.take(at as int));
             assert(groups@.take(at as int + 1).last() == groups@[at as int]);
         }
-        let group = groups.get(at)?;
-        if group.permitted {
-            total = total.checked_add(group.records)?;
-        }
+        total = with_group(total, *groups.get(at)?)?;
         at = at.checked_add(1)?;
     }
     #[cfg(verus_keep_ghost)]
