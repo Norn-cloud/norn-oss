@@ -118,6 +118,23 @@ function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
   return parts.join(" · ") || row.id
 }
 
+function usesOf(object: GeneratedObject, actions: readonly GeneratedAction[]): NonNullable<WorkList["uses"]> {
+  const own = (keys: readonly (string | undefined)[]) => keys.flatMap(key => key ? [object.type + "." + key] : [])
+  const paid = (field: GeneratedField | undefined) => {
+    if (!field?.money) return own([field?.key])
+    const { currency, via } = field.money
+    return via ? [...own([field.key, via.field]), via.type, via.type + "." + via.key, via.type + "." + currency] : own([field.key, currency])
+  }
+  const status = own([statusKey(object)])
+  const attention = actions.flatMap(action => {
+    const name = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)?.name
+    const places = [...action.needs.flatMap(need => need.other ? [need, need.other] : [need]), ...action.apart, ...action.mine, ...action.opens]
+    return own([...action.separation, ...places.flatMap(place => place.binding === name ? [place.property] : [])])
+  })
+  return { rows: [object.type], status, amount: paid(money_(object)), attention: [...status, ...attention],
+    search: [...status, ...[object.title, ...object.key].flatMap(key => paid(object.fields.find(field => field.key === key)))] }
+}
+
 const opaque = (object: GeneratedObject | undefined) => !!object && object.key.some(key => object.fields.find(field => field.key === key)?.technical)
 const coded = (text: string) => /(^|[-:_])[0-9a-f]{24,}$/i.test(text)
 const unnamed = (object: GeneratedObject, id: string) => opaque(object) || coded(id) || /^[a-z]+[-_]/.test(id)
@@ -1133,7 +1150,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, statusKey(object), context.locale) }
-      return { rows: toldApart(object, items, rows, known, typed, todayOf(context), context.locale), records: plain, metrics, quiet, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
+      return { rows: toldApart(object, items, rows, known, typed, todayOf(context), context.locale), records: plain, metrics, quiet, uses: usesOf(object, recordActions), offers, table, ...emptyList(rows.length > 0, offers.length > 0),
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)) }

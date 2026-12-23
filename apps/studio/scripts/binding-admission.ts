@@ -80,7 +80,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"startAutomationRun",name:"startAutomationRun",effect:"action",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web,covers:[]},
   {id:"readAutomationRun",name:"readAutomationRun",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"proposeDashboard",name:"proposeDashboard",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
-  {id:"objects",name:"objects",effect:"read",arity:5,min_arity:3,arguments:[t,t,t,t,t],surfaces:["preview","web"],covers:render("route:GET /v1/objects/{type}","route:GET /v1/objects/{type}/{id}","model.object","model.state","model.transition")},
+  {id:"objects",name:"objects",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:["preview","web"],covers:render("route:GET /v1/objects/{type}","route:GET /v1/objects/{type}/{id}","model.object","model.state","model.transition")},
   {id:"cards",name:"cards",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"],covers:[]},
   {id:"reviewLookup",name:"reviewLookup",effect:"local",arity:2,min_arity:2,arguments:[u,t],surfaces:web,covers:[]},
   {id:"installedViews",name:"installedViews",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web,covers:render("route:GET /v1/definitions","route:GET /v1/views/{viewId}","model.marking")},

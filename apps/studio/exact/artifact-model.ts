@@ -33,13 +33,17 @@ export const ArtifactSchema = Schema.Struct({
   maker: Schema.String, mine: Schema.Boolean, at: Schema.String,
 })
 export type Artifact = typeof ArtifactSchema.Type
-export const ArtifactListSchema = Schema.Struct({ format: Schema.Literal("norn-artifacts/1"), revision: Schema.String, items: Schema.Array(ArtifactSchema) })
+export const ArtifactListSchema = Schema.Struct({ format: Schema.Literal("norn-artifacts/1"), revision: Schema.String, items: Schema.Array(Schema.Unknown) })
 export const ArtifactResultSchema = Schema.Struct({ format: Schema.Literal("norn-artifact-change/1"), id: Id, version: Version })
 export type ArtifactRefusal = "changed" | "missing" | "full" | "page"
 
 export const readCommand = (value: unknown) => decodeStrict(CommandSchema, value)
 export const readContent = (value: unknown) => decodeStrict(ContentSchema, value)
 export const readTitle = (value: unknown) => decodeStrict(Title, value)
+export const readArtifact = (value: unknown) => decodeStrict(ArtifactSchema, value)
+export function legible<T>(read: () => T): T | null {
+  try { return read() } catch { return null }
+}
 
 export type OpenPages = ReadonlyMap<string, ReadonlySet<string>>
 

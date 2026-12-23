@@ -241,6 +241,7 @@ export type WorkList = {
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
   quiet?: (Fact & { id: string })[]
+  uses?: Readonly<Record<"rows" | "status" | "amount" | "attention" | "search", readonly string[]>>
   empty: string
   emptyCode?: "attention" | "first" | "none"
   importHint?: string

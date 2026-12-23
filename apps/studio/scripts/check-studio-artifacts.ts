@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { rm } from "node:fs/promises"
-import { ArtifactListSchema, titleIn, type ArtifactContent, type ArtifactTitle } from "../exact/artifact-model.ts"
+import { join } from "node:path"
+import { Database } from "bun:sqlite"
+import { ArtifactListSchema, readArtifact, titleIn, type ArtifactContent, type ArtifactTitle } from "../exact/artifact-model.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { login, studioFixture } from "./check-studio-authoring.ts"
 
@@ -13,7 +15,7 @@ const post=async (client:Client,title:ArtifactTitle,content:ArtifactContent)=>
 async function items(client:Client) {
   const response=await client.send(path,{headers:await headers(client)})
   assert.equal(response.status,200)
-  return decodeStrict(ArtifactListSchema,await response.json()).items.map(item=>[titleIn(item.title,"ar"),item.maker,item.mine,item.partial,item.reach]).sort()
+  return decodeStrict(ArtifactListSchema,await response.json()).items.map(readArtifact).map(item=>[titleIn(item.title,"ar"),item.maker,item.mine,item.partial,item.reach]).sort()
 }
 
 export async function checkStudioArtifacts() {
@@ -53,7 +55,17 @@ export async function checkStudioArtifacts() {
     assert.deepEqual(await items(alex),[])
     await alex.run("test","kim","stop")
     assert.deepEqual(await items(alex),tester)
-    process.stdout.write("Saved items stay out of a test as another person, and only their maker learns that a part is private.\n")
+    assert.equal((await post(sam,"Too long",list("expenses","all","x".repeat(201)))).status,400)
+    const db=new Database(join(home,"artifacts.sqlite"),{strict:true})
+    const [broken]=db.query<{id:string},[]>("SELECT id FROM artifact WHERE title='\"Private search\"'").all()
+    db.query("UPDATE artifact SET content='{' WHERE id=?").run(broken!.id)
+    db.close()
+    assert.deepEqual(await items(sam),own.filter(([title])=>title!=="Private search"))
+    assert.deepEqual(await items(kim),reader)
+    const remove=async (client:Client)=>(await client.send(path,{method:"POST",headers:await headers(client),body:JSON.stringify({op:"delete",id:broken!.id,version:1})})).status
+    assert.equal(await remove(kim),409)
+    assert.equal(await remove(sam),200)
+    process.stdout.write("Saved items stay out of a test as another person, and only their maker learns that a part is private. An unreadable item hides only itself, and its maker can delete it.\n")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})

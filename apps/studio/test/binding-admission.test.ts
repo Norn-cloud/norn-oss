@@ -116,7 +116,7 @@ test("web-only server operations and typed argument positions fail closed", () =
 test("mode-specific overloads and fixed host calls preserve declared arities", () => {
   const { projection } = admitBindings(dir)
   expect(assertHostBinding(projection,"automationCatalog",["pin","cursor","ar"],false,"web").id).toBe("automationCatalog")
-  expect(assertHostBinding(projection,"objects",["Order","pin","ar"],false,"web").id).toBe("objects")
+  expect(assertHostBinding(projection,"objects",["Order","pin","after","focus","ar"],false,"web").id).toBe("objects")
   expect(assertHostBinding(projection,"objects",["Order","pin","after","focus","ar"],true,"web").id).toBe("objects")
   expect(assertHostBinding(projection,"orderBook",["",false,"ar"],false,"native").arity).toBe(3)
   expect(assertHostBinding(projection,"orderBook",["pin",true,"en"],false,"web").effect).toBe("read")
@@ -126,5 +126,6 @@ test("mode-specific overloads and fixed host calls preserve declared arities", (
   expect(assertHostBinding(projection,"profile",["","ar"],false,"web").arity).toBe(2)
   expect(() => assertHostBinding(projection,"profile",[],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"automationCatalog",["pin"],true,"web")).toThrow("Norn denied")
-  expect(() => assertHostBinding(projection,"objects",["Order","pin","after","ar"],false,"native")).toThrow("Norn denied")
+  for (const short of [["Order","pin","ar"],["Order","pin","after","ar"]])
+    expect(() => assertHostBinding(projection,"objects",short,false,"web")).toThrow("Norn denied")
 })
