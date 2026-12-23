@@ -34,7 +34,7 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
     const named: Readonly<Record<string, string>> = spec[part as keyof typeof shapes]
     for (const [key, kind] of Object.entries(shape)) {
       const field = objects.get(named.object!)?.fields.find(item => item.key === named[key])
-      if (!field || field.marking || !kind.split("|").includes(field.type.kind)) throw broken(part + "." + key + " as " + kind)
+      if (!field || field.marking || !kind.split("|").includes(field.type.kind)) throw broken(part + "." + key + " as " + kind.replace("|", " or "))
     }
   }
   let assumption = "", version = "", note = ""

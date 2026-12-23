@@ -186,9 +186,9 @@ fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kin
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
-fn waitingText(step: string, why: string): string = step + " · " + (why != "" ? why : t("Needs a different person."))
+fn waitingText(step: string, why: string): string = why != "" ? why : t("Someone else must {step}.", step=step)
 
-fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
+fn moveReason(code: string): string = code == "separation" ? t("Someone else must take this step.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
 fn claimWord(mode: string): string = mode == "pinned" ? t("Pinned") : mode == "single-use" ? t("Single use") : t("Consumed")
@@ -274,14 +274,12 @@ component RecordFields
   derive shown = groups.filter(g => g.code != "unset")
   view
     if groups.length > 0
-      column gap=22 min-width=0 testId="record-fields"
+      column gap="space.xl" min-width=0 testId="record-fields"
         for group in shown key=group.id
           column gap="space.sm" min-width=0 testId=`record-group-${group.id}`
             if groupHeading(group) != ""
               text groupHeading(group) font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
-            dl display="grid" grid-template-columns="minmax(0, 1fr)" column-gap=32 margin=0 min-width=0
-              @media (min-width: 820px)
-                grid-template-columns="repeat(2, minmax(0, 1fr))"
+            dl display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 300px), 1fr))" column-gap=32 margin=0 min-width=0
               for item in group.values key=item.id
                 row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
@@ -318,7 +316,11 @@ component RecordSteps
             column flex=1 min-width=0 padding-bottom="space.md"
               text step.label font=(step.state == "upcoming" ? "type.row" : "type.strong") color=(step.state == "upcoming" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
               if step.by != "" or step.at != ""
-                text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
+                  if step.by != ""
+                    text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  if step.at != ""
+                    text step.at font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component RecordFigure
   props

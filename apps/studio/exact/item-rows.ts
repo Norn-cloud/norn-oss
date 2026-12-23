@@ -153,6 +153,58 @@ export function rowLines(columns: readonly WorkColumn[], raw: string, unit: stri
   }).join(" · ")).join("\n")
 }
 
+export type LineCell = { id: string; label: string; raw: string; before: string; hidden: "" | "protected" | "unshared" }
+export type ShownLine = { id: string; mark: "" | "added" | "changed" | "removed"; cells: LineCell[] }
+type ShownColumn = { key: string; label: string; kind: string; numeric: boolean; part: "name" | "factor" | "sum" | "" }
+
+export function shownColumns(columns: readonly WorkColumn[], summed: string): ShownColumn[] {
+  const sum = columns.find(column => column.key === summed), name = columns.find(column => !numeric(column))
+  return columns.map(column => ({ key: column.key, label: column.label, kind: column.kind, numeric: numeric(column),
+    part: column === sum ? "sum" : column === name ? "name" : sum && [sum.left, sum.right].includes(column.key) ? "factor" : "" }))
+}
+
+const numeric = (column: WorkColumn) => column.money || !!column.left || ["int", "decimal", "quantity", "money"].includes(column.kind)
+
+export type ItemView = { state: "ready" | "failed" | "unshared"; label: string; columns: ShownColumn[]; lines: ShownLine[]; total: string; totalLabel: string; changed: boolean }
+
+export function shownLines(columns: readonly WorkColumn[], rows: readonly { values: Readonly<Record<string, unknown>>; revealable?: readonly string[] }[], unit: string): ShownLine[] {
+  const naming = columns.filter(column => !numeric(column)), used = new Map<string, number>()
+  return rows.map(({ values, revealable }) => {
+    const name = JSON.stringify(naming.map(column => values[column.key] ?? null)), turn = (used.get(name) ?? 0) + 1
+    used.set(name, turn)
+    return { id: name + "#" + turn, mark: "", cells: columns.map((column): LineCell => {
+      const value = values[column.key], raw = value === undefined || value === null ? "" : String(value)
+      const label = column.options.find(option => option.id === raw)?.label ?? (raw && column.money ? amountIn(raw, unit) : raw && ["int", "decimal"].includes(column.kind) ? shortest(raw) : raw)
+      return { id: column.key, label, raw, before: "", hidden: Object.hasOwn(values, column.key) ? "" : revealable?.includes(column.key) ? "protected" : "unshared" }
+    }) }
+  })
+}
+
+export function markLines(before: readonly ShownLine[], after: readonly ShownLine[]): ShownLine[] {
+  const old = new Map(before.map(line => [line.id, line])), kept = new Set(after.map(line => line.id))
+  return [...after.map((line): ShownLine => {
+    const was = old.get(line.id)
+    if (!was) return { ...line, mark: "added" }
+    const cells = line.cells.map(cell => {
+      const own = was.cells.find(item => item.id === cell.id)
+      return own && !own.hidden && !cell.hidden && own.raw !== cell.raw ? { ...cell, before: own.label || "—" } : cell
+    })
+    return { ...line, cells, mark: cells.some(cell => cell.before) ? "changed" : "" }
+  }), ...before.filter(line => !kept.has(line.id)).map((line): ShownLine => ({ ...line, mark: "removed" }))]
+}
+
+const lastShown = new Map<string, { now: string; lines: ShownLine[]; base: ShownLine[] }>()
+
+export function sinceShown(key: string, view: ItemView): ItemView {
+  if (view.state !== "ready") return view
+  const now = JSON.stringify(view.lines.map(line => [line.id, line.cells.map(cell => [cell.raw, cell.hidden])]))
+  const last = lastShown.get(key), base = !last ? view.lines : last.now === now ? last.base : last.lines
+  if (lastShown.size > 200) lastShown.clear()
+  lastShown.set(key, { now, lines: view.lines, base })
+  const lines = markLines(base, view.lines)
+  return { ...view, lines, changed: lines.some(line => line.mark) }
+}
+
 type ItemAsk = { key: string; columns: WorkColumn[]; value: string; unit: string; summed: string }
 
 export function itemSheets(raw: unknown) {

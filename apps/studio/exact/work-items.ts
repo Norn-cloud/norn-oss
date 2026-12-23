@@ -5,6 +5,7 @@ import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, FoundLimit } from "./rule-limits.ts"
+import type { ItemView } from "./item-rows.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -139,7 +140,8 @@ export type WorkFormField = {
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change" | "return"; value: string; detail: string }
 
-export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
+export type FieldStart = { key: string; page: string; label: string }
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean; silent: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
@@ -155,18 +157,18 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
-  blocked?: boolean
   primary?: boolean
   recovery?: boolean
   once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
-  supplied?: string[]
   numbered?: boolean
+  adds?: FieldStart[]
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   recall?: (commits: Commits) => Promise<Record<string, string | undefined>>
+  items?: { type: string; view: (commits: Commits, rows?: readonly CellRow[]) => Promise<ItemView> }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
@@ -196,12 +198,14 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone
   owner: string
   reason: string
   waiting?: string
+  later?: string
   waitingWhy?: string
   attention: boolean
   intake?: { action: string; label: string }
@@ -258,7 +262,7 @@ export type WorkAdapter = {
   roles: readonly string[]
   actions: readonly string[]
   reads?: readonly string[]
-  stepNames?: readonly { id: string; label: string }[]
+  stepNames?: readonly { id: string; label: string; done?: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>

@@ -221,7 +221,8 @@ export const journeys: Record<string,Journey> = {
     await page.getByTestId("offer-request_evidence").click()
     await page.getByTestId("work-check").click()
     await measure(() => page.getByTestId("work-confirm").click(),
-      () => page.getByTestId("work-result").filter({ hasText: "Request evidence · Confirmed" }).waitFor())
+      () => page.getByTestId("work-result").filter({ hasText: "Evidence requested" }).waitFor())
+    await page.getByTestId("work-notice-details").click()
     const receipt = await page.getByTestId("work-receipt").getAttribute("title")
     if (!receipt || !/^sha256:[a-f0-9]{64}$/.test(receipt)) throw Error("Missing evidence request receipt")
   },
