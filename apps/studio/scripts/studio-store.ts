@@ -48,7 +48,7 @@ export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,s
 function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
   const names=new Set(next.map(item=>item.artifactId))
   const lost=installed.find(item=>!names.has(item.artifactId))
-  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Undo that change and review the release again.")
+  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Put it back, or discard this draft.")
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
@@ -356,7 +356,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       new Set(installed.map(item=>item.artifactId)))
     for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
       const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
-      if (removed) throw Error("The information label of "+place+" is published and cannot be removed. Put it back, then review the release again.")
+      if (removed) throw Error("The information label of "+place+" is published and cannot be removed. Put it back, or discard this draft.")
       if (await session.visibleCount?.(live.blueprint,type)!==0) throw Error("Choose who may see "+place+" before its first record is saved. "+
         (field ? "Add a new optional field instead." : "Create a new object instead."))
     }

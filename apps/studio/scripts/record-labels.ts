@@ -18,7 +18,7 @@ export function labelChanges(before: readonly unknown[], after: readonly unknown
   const change = (type: string, name: string, field: string, was: string, now: string): LabelChange[] => was === now ? [] : [{ type, name, field, removed: !now }]
   return [...labelled(before)].flatMap(([type, { name, own, fields }]) => {
     const now = next.get(type)
-    if (!now) return []
-    return [...change(type, name, "", own, now.own), ...[...fields].flatMap(([field, was]) => now.fields.has(field) ? change(type, name, field, was, now.fields.get(field)!) : [])]
+    if (!now) return own || [...fields.values()].some(Boolean) ? [{ type, name, field: "", removed: true }] : []
+    return [...change(type, name, "", own, now.own), ...[...fields].flatMap(([field, was]) => change(type, name, field, was, now.fields.get(field) ?? ""))]
   })
 }
