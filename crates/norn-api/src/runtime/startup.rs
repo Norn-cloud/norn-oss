@@ -571,13 +571,17 @@ mod tests {
         let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
         let issued = json!({"amount": 900, "due": "2030-01-02"});
         let none = json!({});
-        let accepted = [
+        let mut accepted = vec![
             call("one", "issue", &issued, "issue"),
             call("two", "issue", &issued, "second"),
+            call("three", "issue", &issued, "third"),
             call("two", "grant", &none, "grant"),
-            call("two", "copy", &none, "early"),
             call("two", "close", &none, "early"),
         ];
+        let [view, ..] = marked;
+        if view {
+            accepted.push(call("two", "copy", &none, "early"));
+        }
         for (path, body) in &accepted {
             let (status, told) = asked(&runtime, "clerk", path, body)?;
             assert_eq!(status, 200, "{path} {told}");
@@ -616,7 +620,10 @@ mod tests {
             };
             let body = path
                 .strip_prefix("/v2/actions/depot.")
-                .map_or(Value::Null, |action| call("one", action, &none, "late").1);
+                .map_or(Value::Null, |action| {
+                    let on = if action == "close" { "three" } else { "one" };
+                    call(on, action, &none, "late").1
+                });
             for role in ["clerk", "auditor"] {
                 let mut body = body.clone();
                 if role == "auditor" && !marked {

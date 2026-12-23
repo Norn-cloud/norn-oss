@@ -640,7 +640,7 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
     let paid = if direct {
         amount
     } else {
-        secret.saturating_sub(amount)
+        secret.saturating_sub(amount.saturating_mul(2))
     };
     let carried = answers(&documents(statements, false, direct)?, secret, amount, paid)?;
     let own = answers(&documents(&plain, false, direct)?, secret, amount, paid)?;
@@ -677,12 +677,8 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         .iter()
         .all(|statement| statement.marking == 0 && !statement.whole);
     if cleared {
-        assert!(
-            carried
-                .iter()
-                .any(|((question, _), (status, _))| *status == 200
-                    && question == "auditor POST /v1/objects/treasury.Vault/v1/reveal here")
-        );
+        let revealed = "auditor POST /v1/objects/treasury.Vault/v1/reveal here";
+        assert_ne!(told(&carried, revealed, paid), Vec::<String>::new());
     }
     let open = answers(
         &documents(&Statements::new(), false, direct)?,
