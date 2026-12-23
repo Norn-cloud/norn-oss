@@ -251,6 +251,11 @@ try {
   assert.deepEqual(answers, [1, 2, 3, 4, 5].map(from => plain.slice(from)), "the order of tests changes no answer")
   assert.equal(ended.at(-1), "waiting", "a click goes before a test nobody waits for: " + ended.join(", "))
   assert.equal(testsWaiting(), false)
+  const broken = { dir: join(home, "taken"), background: false }
+  writeFileSync(broken.dir, "")
+  await assert.rejects(observeRules(probe, trials, broken))
+  rmSync(broken.dir)
+  assert.deepEqual(await observeRules(probe, trials, broken), plain, "a test that could not start is tried again")
   assert.deepEqual(readdirSync(openBench(home)), [], "a new start keeps no answer")
 } finally { rmSync(home, { recursive: true, force: true }) }
 for (const test of [{ field: "customer.status", operator: "eq", value: "held" }, { field: "units", operator: "matches", value: "1" }, { field: "units", operator: "gt", value: "customer.limit", other: true }]) {

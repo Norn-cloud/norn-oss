@@ -228,8 +228,10 @@ async function askKept(bench: Bench, files: readonly [string, string][], again =
   }
   if (bench.background && (waiting.some(urgent) || waiting.length >= patience)) throw Error("The engine is busy with other tests.")
   const benches = [bench], answer = inTurn(benches, async () => {
+    await null
     try {
       mkdirSync(cache, { recursive: true, mode: 0o700 })
+      rmSync(dir, { recursive: true, force: true })
       renameSync(stage(bench.dir, files), dir)
       return await runTests(dir, files.length - 1, cache)
     } finally {
