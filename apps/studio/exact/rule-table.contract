@@ -89,6 +89,7 @@ shape RuleSheet
   source: bool
   origins: RuleOrigin[]
   locked: RuleLocked[]
+  unruled: string[]
   actions: StudioChoice[]
   paths: RulePath[]
   complete: bool
@@ -179,6 +180,7 @@ shape RulePast
 shape RuleGrid
   words: RuleWords[]
   locked: string[]
+  unruled: string
   grid: GridData
   verdict: RuleVerdict
   notices: RuleNotice[]
@@ -347,6 +349,8 @@ component RuleEditor
         row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
+          if sheet.actions.length == 0 and drawn.unruled != ""
+            text drawn.unruled font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId="rule-unruled"
           button class=StudioPress press=tryPast display=(sheet.actions.length == 0 ? "none" : "flex") disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
             text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
@@ -399,7 +403,7 @@ component RuleEditor
               image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
           if open == "+"
             for once in [stamp] key=once
-              RuleStart(sheet=sheet, busy=busy, problem=(sent == "add" ? problem : ""), command=command)
+              RuleStart(sheet=sheet, unruled=(current(drawn) ? drawn.unruled : ""), busy=busy, problem=(sent == "add" ? problem : ""), command=command)
           match opened
             case some(r)
               if current(drawn)
@@ -795,6 +799,7 @@ component RuleMissing
 component RuleStart
   props
     sheet: RuleSheet
+    unruled: string
     busy: bool
     problem: string
     command: action
@@ -840,6 +845,8 @@ component RuleStart
       column gap="space.xs" min-width=0
         text t("When someone tries to") font="type.row" color="ink.muted"
         OptionPicker(items=sheet.actions.map(a => PickItem(id=a.id, label=ruleAction(a.id, a.label), note="")), selected=on, label=t("When someone tries to"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseOn, tid="rule-start-on")
+        if unruled != ""
+          text unruled font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="rule-start-unruled"
       column gap="space.xs" min-width=0
         text t("And the record’s") font="type.row" color="ink.muted"
         RuleMeasure(sheet=sheet, selected=field, like="", skip="", label=t("Field"), empty=t("Choose a field"), busy=busy, hintId="", pick=chooseField, tid="rule-start-field")

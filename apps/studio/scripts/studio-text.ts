@@ -100,7 +100,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
-      rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit), actions: row.actions.map(action => visit(action, "named")) })),
+      rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit), actions: row.actions.map(action => visit(action, "named")) })), unruled: panel.sheet.unruled.map(action => visit(action, "named")),
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),

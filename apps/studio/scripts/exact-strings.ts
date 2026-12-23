@@ -156,6 +156,7 @@ export const messages = {
   "Before this change: {rule}.": "قبل هذا التغيير: {rule}.",
   "Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.": "لكل سجل عملته، لذلك يُحسب هذا المبلغ بعملة السجل نفسه. أضف قاعدة ترفض العملات الأخرى لتثبيته على عملة واحدة.",
   "No rules that can be edited here.": "لا توجد قواعد يمكن تعديلها هنا.",
+  "No rule can be added yet for {actions}.": "لا يمكن إضافة قاعدة بعد إلى {actions}.",
   "Also checked. These rules can’t be edited here yet.": "تُفحص أيضًا. لا يمكن تعديل هذه القواعد هنا بعد.",
   "Added": "مضافة",
   "Calculation…": "عملية حسابية…",

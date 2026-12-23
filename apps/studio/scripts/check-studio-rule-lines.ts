@@ -118,10 +118,10 @@ const editor = { id: "sam", publish: true, assign: true }, context = { dir: "", 
 function opened(module: SourceModule, object: SourceObject) {
   const panel: StudioPanel = { app: "object/" + object.id.replace(".", "-"), section: "rules", item: "", stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
   sourceRuleTable(form(panel), context, { object: object.id, modules: [module], waiting: [], live: [], readPast: () => { throw Error("Opening the page reads no past records.") } })
-  const { rows, actions, locked } = panel.sheet!
-  return [rows.map(row => row.key), actions.filter(action => !action.id.includes("+")).map(action => action.id), locked]
+  const { rows, actions, locked, unruled } = panel.sheet!
+  return [rows.map(row => row.key), actions.filter(action => !action.id.includes("+")).map(action => action.id), locked, unruled]
 }
-const listed = (object: SourceObject) => [object.rows.map(row => row.key), object.actions.map(action => action.id), object.locked]
+const listed = (object: SourceObject) => [object.rows.map(row => row.key), object.actions.map(action => action.id), object.locked, object.unruled]
 
 let edits = 0, declined = 0, actions = 0
 function lawful(module: SourceModule) {
@@ -136,7 +136,7 @@ function lawful(module: SourceModule) {
         let changed: SourceModule
         try { changed = applySourceRules([module], [edit])[0]! }
         catch (error) {
-          assert.match(String(error), /” does not ask for | itself, so a rule cannot check it there\.$|” has no list of refusals in its source/, action.id + " " + field.key)
+          assert.match(String(error), /” does not ask for | itself, so a rule cannot check it there\.$/, action.id + " " + field.key)
           declined++
           continue
         }
@@ -156,7 +156,7 @@ function lawful(module: SourceModule) {
   }
 }
 
-const folders = process.argv.slice(2)
+const folders = [join(import.meta.dir, "../packs"), join(import.meta.dir, "../../../packs"), ...process.argv.slice(2)]
 const sources = (folder: string): SourceModule[] => readdirSync(folder, { recursive: true, encoding: "utf8" }).filter(path => path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.includes("node_modules")).map(path => ({ path, source: readFileSync(join(folder, path), "utf8") }) as SourceModule).filter(module => module.source.includes("Norn.domain"))
 lawful(basket)
 for (const folder of folders) for (const module of sources(folder)) lawful(module)
@@ -183,7 +183,21 @@ for (const module of unread) {
 const kept = swapped("write: { basket: { off: ctx.input.off, due: due } }", "write: { basket: next }"), named = readSourceRules([kept])[0]!.locked.find(item => item.key === "too_much_off")!
 assert.deepEqual(named.actions, ["Give discount"])
 const silent = readSourceRules([{ ...kept, source: kept.source.replace("refusal: [NotOpen, TooMuch]", "refusal: []") }])[0]!
-assert.deepEqual(silent.locked.find(item => item.label === "No rule can be added here yet")?.actions, ["Give discount"], "an action without checks is named too")
+assert.deepEqual(silent.unruled, ["Give discount"], "an action without checks is named too")
+const free = swapped("      refuse: [Norn.refuseIf(ctx.basket.stage !== \"open\", NotOpen), Norn.refuseIf(ctx.input.off > 50, TooMuch)],\n", ""), [unchecked] = readSourceRules([{ ...free, source: free.source.replace("refusal: [NotOpen, TooMuch]", "refusal: []") }])
+assert.ok(!unchecked!.actions.some(action => action.id === "give_discount"), "an action that takes no rule is not offered")
+assert.deepEqual(unchecked!.unruled, ["Give discount"], "but it is named")
+const bareList = swapped("Norn.refuseIf(ctx.input.price <= E.dec(\"0.00\"), NotEnough)", ""), first = { ...bareList, source: bareList.source.replace("  refusal: [NotEnough],\n  decide: ctx => ({\n    refuse: []", "  refusal: [],\n  decide: ctx => ({\n    refuse: []") }
+assert.ok(first.source.includes("refusal: [],\n  decide: ctx => ({\n    refuse: []"))
+assert.match(write("open_basket", "price", "7", first), /refuse: \[Norn\.refuseIf\(E\.gt\(ctx\.input\.price, E\.dec\("7\.00"\)\), Rule_till_new_rule\)\]/, "a first rule goes into an empty list")
+for (const [typed, written] of [["٧", "7"], ["07", "7"], [" 7 ", "7"]] as const) assert.ok(write("give_discount", "off", typed).includes("E.gt(ctx.input.off, E.int(" + written + "))"), "a number is written the way it was checked: " + typed)
+const priced = "due: ctx.input.price, method: \"\"", doubled = swapped(priced, "due: ctx.input.price + ctx.input.price, method: \"\"").source.replace("write: { basket: { off: ctx.input.off, due: due } }", "write: { basket: { off: ctx.input.off } }").replace(", price: ctx.basket.price + E.dec(\"0.00\")", "")
+const dueOf = (source: string) => readSourceRules([{ ...basket, source }])[0]!.fields.find(field => field.key === "due")
+assert.equal(dueOf(doubled)?.formula, "price + price", "a value every action works out the same way can be checked")
+assert.equal(dueOf(doubled.replace("write: { basket: { off: ctx.input.off } }", "write: { basket: { off: ctx.input.off, due: E.dec(\"0.00\") } }")), undefined, "a fixed value counts as another way of writing it")
+assert.equal(dueOf(doubled.replace("write: { basket: { off: ctx.input.off } }", "write: { basket: { off: ctx.input.off, price: E.dec(\"1.00\") } }")), undefined, "so does changing a part of it alone")
+const helped = { ...basket, source: basket.source.replace("decide: ctx => {\n    const byCard", "decide: ctx => {\n    let byCard").replace("Norn.refuseIf(received < ctx.basket.due, NotEnough),", "short(received, ctx.basket.due),") + "function short(received, due) { return Norn.refuseIf(received < due, NotEnough) }\n" }
+assert.deepEqual(readSourceRules([helped])[0]!.locked.find(item => item.key === "not_enough")?.actions.sort(), ["Correct payment", "Take payment"], "a check made by a helper is named")
 const only = { ...kept, source: kept.source.replaceAll(/  decide: ctx => \(\{([^]*?)\n  \}\),/g, "  decide: elsewhere,").replace("const byCard", "let byCard") }, alone = readSourceRules([only])[0]!
 assert.deepEqual([alone.actions, alone.rows, [...new Set(alone.locked.flatMap(item => item.actions))].sort()], [[], [], ["Correct payment", "Give discount", "Open basket", "Take payment"]], "an object whose actions cannot be read still appears")
 assert.deepEqual(opened(only, alone!), listed(alone!), "and its page opens")
