@@ -1,6 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
+import { isArabic } from "./area-text.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { formatBoolean, formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
@@ -91,10 +92,16 @@ const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[],
   typeof value === "string" && value && isPlace(object, actions, field)
     ? field.values[value] ?? stageLabel(value) : cellText(field, value, values, locale)
 
+const datedTitle = (object: GeneratedObject, row: CellRow, locale = "en") => {
+  const value = row.values[object.title], field = object.fields.find(item => item.key === object.title)
+  return field && inner(field.type).kind === "text" && typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
+    ? [object.label, ...isArabic(locale) ? [] : ["of"], localDate(value, locale)].join(" ") : ""
+}
+
 function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
   const parts = keys.map(key => {
-    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
+    const field = object.fields.find(item => item.key === key), text = key === object.title && datedTitle(object, row, locale) || cellText(field, row.values[key], row.values, locale)
     return text && key !== object.title && field && inner(field.type).kind === "int" ? field.label + " " + text : text
   }).filter(Boolean)
   return parts.join(" · ") || row.id
@@ -358,8 +365,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     if (row.revealable?.includes(field.key)) return field.revealable ? { ...base, text: "", kind: "protected", icon: "lock" } : null
     const link = linkOf(object, field.key), target = link && typed(link.target), page = link ? pageOf(model, link.target) : ""
     if (link && target && page && typeof raw === "string" && raw) {
-      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw
-      const copy = object.fields.find(other => other !== field && row.values[other.key] === text)
+      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there, locale) : raw
+      const copy = object.fields.find(other => other !== field && row.values[other.key] !== undefined && [text, there?.values[target.title]].includes(row.values[other.key]))
       if (copy) copies.set(copy.key, field)
       return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
     }
@@ -370,7 +377,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   }
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
-  const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
+  const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row, locale), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
   return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: !locked && shown.visual ? figureField(object, measure) : "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
@@ -423,7 +430,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
     const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     const ahead = dates.filter(date => date.at > today)
     const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
-    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(model, from, state),
+    return { id: item.id, title: titleOf(from, item, locale), code: titleOf(from, item, locale) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(model, from, state),
       note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
   })
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
@@ -706,7 +713,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
     const worked = !!own && (paid?.from?.type === target.type && paid.from.property !== own.key || action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated))
     const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
-    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
+    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row, scope.context.locale)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
     const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && inner(field.type).kind !== "enum" && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
     const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
@@ -888,7 +895,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const row of offered) titles.set(titleOf(target, row, context.locale), (titles.get(titleOf(target, row, context.locale)) ?? 0) + 1)
         return [type, offered.map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, titles, context.locale ?? "en") }))]
       }))
-      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row) })))
+      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row, context.locale) })))
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
@@ -907,6 +914,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
         const { masked, withheld } = hiddenOf(object, row)
         const values = surfaceValues(object, row, model.actions)
+        const named = datedTitle(object, row, context.locale)
+        if (named) values[object.title] = named
         for (const key of masked) values[key] = "Protected"
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
