@@ -4,6 +4,7 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
+import { limited } from "./work-start.ts"
 import { deskIcon, ModelUnread, record, openedSession, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
@@ -33,14 +34,31 @@ export function mountedWork(send: Send): Send {
   }
 }
 
+type Locks = { request: (name: string, options: { signal?: AbortSignal }, held: () => Promise<void>) => Promise<unknown> }
+
+function signInTurn(): Promise<() => void> {
+  const locks = (globalThis as { navigator?: { locks?: Locks } }).navigator?.locks
+  if (!locks) return Promise.resolve(() => {})
+  return new Promise(ready => {
+    locks.request("norn-sample-sign-in", limited(12_000), () => new Promise<void>(leave => ready(() => leave())))
+      .catch(() => ready(() => {}))
+  })
+}
+
 export async function trySample(send: Send, id: unknown, opening = false) {
   if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
+  const leave = await signInTurn()
+  try { return await enterSample(send, id, opening) } finally { leave() }
+}
+
+async function enterSample(send: Send, id: string, opening: boolean) {
+  const limit = limited(10_000)
   const response = await send("/api/demo/actors/" + id + (opening ? "?opening=1" : ""), {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
-    headers: { "content-type": "application/json" }, body: "{}",
+    headers: { "content-type": "application/json" }, body: "{}", ...limit,
   })
   if (!response.ok) throw Error("Sample unavailable")
-  const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
+  const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error", ...limit })
   const data: unknown = me.ok ? await me.json() : null
   if (!record(data) || data.operations !== true || !record(data.user) || (opening ? typeof data.user.id !== "string" || !data.user.id : data.user.id !== id) || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
@@ -48,7 +66,7 @@ export async function trySample(send: Send, id: unknown, opening = false) {
 }
 
 async function samplePeople(send: Send): Promise<SamplePerson[]> {
-  const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error" })
+  const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error", ...limited(10_000) })
   const data: unknown = response.ok ? await response.json() : null
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
   return data.people.map((person: unknown) => {
