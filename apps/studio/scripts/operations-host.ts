@@ -2,14 +2,14 @@ import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
-import { FormRefusal, Unpublished } from "./studio-form-errors.ts"
+import { FormRefusal, Stopped, Unpublished } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { shownApps } from "../exact/work-generated.ts"
 import { sourceView } from "./source-access.ts"
-import { appletFiles, fittedApplets, pageProblems } from "./applet-files.ts"
+import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
@@ -427,7 +427,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(result)
         } catch (error) {
           const message = error instanceof Error ? error.message : "The change could not be completed."
-          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : ""},422)
+          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : "",checks:error instanceof Stopped && error.open ? [error.open] : []},422)
         }
       }
       const cashiers = async () => {
@@ -690,6 +690,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
+          openPages:(artifacts,roles) => openPages(files,artifacts,roles),
           applets:artifacts => applets(workspace,artifacts),
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,

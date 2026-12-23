@@ -12,7 +12,7 @@ import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
 import { roundOf, onMainPath, goalTold, movesForward, walked, type Measure } from "./generated-measures.ts"
-import { brokenLimit, exactOf, leaves, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, leaves, type ChangeText, type FoundLimit } from "./rule-limits.ts"
 
 const definition = "0".repeat(64)
 const optionLimit = 200
@@ -740,7 +740,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     return !input.money ? formatNumber(String(value)) : minor === undefined ? "" : money(minor, currency!)
   }
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
-  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
+  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): FoundLimit | undefined => {
+    const written = !!action.refusals.find(item => item.code === code)?.message
     const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
     const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
@@ -765,11 +766,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (!name || !value || !bound) continue
       if (rule.held) {
         const way = step && model.actions.find(item => item.id !== action.id && item.moves.some(other => other.property === step.property && other.from === step.from && other.to !== step.to && item.bindings.some(binding => binding.name === other.binding && binding.objectType === object.type)))
-        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
+        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "", written }
       }
       const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
       const pass = other ? amountText(other, broken.pass!.value, answers) : ""
-      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass) }
+      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass), written }
     }
     return undefined
   }

@@ -232,7 +232,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
     const [member,index,sub]=parts
     if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+(index.startsWith("+") ? "+" : index)) ||
         (sub!==undefined && (member!=="field" || index.startsWith("+") || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
-    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project,()=>missing(ns+"."+owner.name))
+    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project,()=>missing(ns+"."+owner.name),!!ctx.live?.domains?.some(d=>d.namespace===ns && d.objects.some(item=>item.name===owner.name)))
     else memberEditor(f,project,owner,base,parts,()=>missing(ns+"."+owner.name))
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
     ownerForm(f,project,domain,kind,missing,owner)

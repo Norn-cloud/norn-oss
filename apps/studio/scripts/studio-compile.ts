@@ -31,8 +31,11 @@ export type DefinitionsPlan = {
   diagnostics: { code:string; message:string }[]
 }
 export class Outdated extends Error {}
+export class Unmovable extends Error {
+  constructor() { super("Stored records cannot move to this model. Review field types and required values before publishing.") }
+}
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
-export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
+export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin, stop?:AbortSignal) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
 export type Target = { id:string; environmentId:string }
 
@@ -167,8 +170,36 @@ export function matchingRecords(target:Target,records:CompanyObject[],object:Com
   }
 }
 
-export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[],sources:readonly SourceModule[]=[],
-  onDuplicates?:(matches:RecordMatch[])=>void,installed:ReadonlySet<string>=new Set()) {
+type Ran = { exitCode: number | null; stdout: string; stderr: string }
+type Compiling = [dir: string, target: Target, project: Blueprint, people: Person[], sources?: readonly SourceModule[], onDuplicates?: (matches: RecordMatch[]) => void, installed?: ReadonlySet<string>]
+
+export function compileProject(...given: Compiling) {
+  const work = compiling(...given)
+  let step = work.next()
+  while (!step.done) {
+    const { command, cwd } = step.value, result = Bun.spawnSync(command,{timeout:20_000,cwd})
+    step = work.next({ exitCode:result.exitCode,stdout:result.stdout.toString(),stderr:result.stderr.toString() })
+  }
+  return step.value
+}
+
+export async function compileBeside(signal: AbortSignal | undefined, ...given: Compiling) {
+  const work = compiling(...given)
+  try {
+    let step = work.next()
+    while (!step.done) {
+      signal?.throwIfAborted()
+      const { command, cwd } = step.value, run = Bun.spawn(command,{timeout:20_000,cwd,stdout:"pipe",stderr:"pipe",...(signal ? {signal} : {})})
+      const [stdout,stderr,exitCode] = await Promise.all([new Response(run.stdout).text(),new Response(run.stderr).text(),run.exited])
+      signal?.throwIfAborted()
+      step = work.next({ exitCode,stdout,stderr })
+    }
+    return step.value
+  } finally { work.return(undefined as never) }
+}
+
+function* compiling(dir: string, target: Target, project: Blueprint, people: Person[],sources:readonly SourceModule[]=[],
+  onDuplicates?:(matches:RecordMatch[])=>void,installed:ReadonlySet<string>=new Set()): Generator<{ command: string[]; cwd: string }, Compilation & { report: any }, Ran> {
   checkBlueprint(project,people,true)
   checkSources(project,sources)
   const binary = nativeCli()
@@ -186,13 +217,12 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
     for (const module of applySourceRules(sources,project.sourceRules ?? [],installed)) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
-    function run(...args: string[]) {
-      const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
-        {timeout:20_000,cwd:staging})
+    function* run(...args: string[]): Generator<{ command: string[]; cwd: string }, string, Ran> {
+      const result = yield { command:[binary,...args,"--org",target.id,"--env",target.environmentId],cwd:staging }
       if (result.exitCode !== 0) {
         if (args[0]==="check" && result.exitCode===1) {
           const ids=new Set(records.map(object=>object.source+".Record"))
-          const matches=recordMatches(result.stdout.toString())?.filter(row=>ids.has(row.leftId) && ids.has(row.rightId))
+          const matches=recordMatches(result.stdout)?.filter(row=>ids.has(row.leftId) && ids.has(row.rightId))
           const first=matches?.[0]
           if (matches && first) {
             onDuplicates?.(matches)
@@ -202,12 +232,12 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
               " NORN-STRUCTURAL-DUPLICATE ("+first.kind+") "+first.leftId+" and "+first.rightId+".")
           }
         }
-        const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft")
+        const cause = (result.stderr || result.stdout).replaceAll(staging,"draft")
         throw draftRefusal(cause,project)
       }
-      return result.stdout.toString().trim()
+      return result.stdout.trim()
     }
-    const compiled = run("compile",staging)
+    const compiled = yield* run("compile",staging)
     const all: ReturnType<typeof load>["artifacts"] = JSON.parse(compiled)
     if (!Array.isArray(all) || !all.length) throw Error("The draft has no compiled definitions.")
     const interfaces = new Set((project.domains ?? []).flatMap(domain=>domain.interfaces.map(item=>domain.namespace+"."+item.name+".entity")))
@@ -217,7 +247,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
-    const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
+    const check = JSON.parse(yield* run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     if (project.domains?.length) {
@@ -268,16 +298,17 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
   for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
+  const named=(source:string)=>text([...draft.objects,...live.objects].find(object=>object.source===source)?.name ?? source)
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
     const title=text(object.name)
     const names=draft.apps.filter(page=>page.source===object.source).map(page=>text(page.title))
     const prior=before?.independentOf, separation=object.independentOf
     if (prior && prior.source!==separation?.source)
-      add("Remove the separation reason for "+object.source+".Record and "+prior.source+".Record.")
+      add(told("Remove the separation reason for {first} and {second}.",{first:title,second:named(prior.source)}))
     if (!before) add("New kind of record: " + title + ".")
     if (separation && (separation.source!==prior?.source || separation.reason!==prior.reason))
-      add("Keep "+object.source+".Record separate from "+separation.source+".Record · "+text(separation.reason,240))
+      add(told("Keep {first} separate from {second}: {reason}",{first:title,second:named(separation.source),reason:text(separation.reason,240)}))
     if (!before) {
       if (object.history) add("Record history will be saved for " + title + ".")
       for (const rule of object.model.rules) if (rule.off) add(told("Rule {name} in {object} is off and left out of this release.",{name:text(rule.label,48),object:title}))
@@ -290,7 +321,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     for (const role of rolesOf(app)) if (before.bindings[role.key]!==app.bindings[role.key]) {
       const duty=draft.duties.find(d=>d.id===app.bindings[role.key])
       const prior=live.duties.find(d=>d.id===before.bindings[role.key])
-      add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned") + " (" + app.bindings[role.key] + ")")
+      add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned"))
     }
     if ((before.nativeLabel ?? "")!==(app.nativeLabel ?? "")) add("Change the record name of "+title+" from "+text(before.nativeLabel ?? "none")+" to "+text(app.nativeLabel ?? "none")+".")
     const start=changes.length
@@ -306,6 +337,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
       else {
         if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
         if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
+        if (!!prior.nullable !== !!field.nullable) add(field.nullable ? "Allow saved records without " + name + "." : "Require a saved value for " + name + ".")
         if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
       }
     }
@@ -398,7 +430,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
       add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
-      add("Add the app " + text(app.title) + " to " + text(app.space) + " for " + text(app.name) + ".")
+      add(app.name === app.title ? told("New app: {name}. People find it in the {space} space.",{name:text(app.title),space:text(app.space)}) : told("New app: {name}, for {object}. People find it in the {space} space.",{name:text(app.title),object:text(app.name),space:text(app.space)}))
       if (app.kind === "records") {
         add([quantity(app.model.fields.length,"field"),
           ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),
