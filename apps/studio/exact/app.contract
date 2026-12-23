@@ -269,7 +269,7 @@ component App
     stuck = true
   derive unreached = failed(presence) and !pending(presence)
   task stuckReturn when returned and !stuck key=unreached
-    after(unreached ? 1 : 15000, tellStuck)
+    after(unreached ? 1 : 5000, tellStuck)
   action markMounted
     mounted = true
   task firstPaint when identityShown and !mounted
