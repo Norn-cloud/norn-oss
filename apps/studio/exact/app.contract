@@ -150,6 +150,7 @@ component App
     overheard = true
     if sessionNotice % 2 == 1
       choosing = true
+      workDraft = ""
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -354,6 +355,7 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       leaving = target == ""
+      workDraft = ""
       tabSelection = ""
       close("preferences")
       if usingApps and identity.org != ""
