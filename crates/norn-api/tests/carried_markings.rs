@@ -727,6 +727,7 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         ("operator live /v1", secret),
         ("operator live after", paid),
         ("operator GET", paid),
+        ("operator POST /v1/views/treasury.all/lookup", paid),
         ("operator terminal", paid),
     ] {
         assert_ne!(told(&open, way, value), Vec::<String>::new(), "{way}");
