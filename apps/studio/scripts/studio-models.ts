@@ -4,6 +4,7 @@ import { enumValues, generatedPageId, localizeModel, projectModel, type AppletSp
 import { pickText } from "../exact/generated-labels.ts"
 import { domainTitle, objectTitle, plainName } from "../exact/model-graph.ts"
 import { stageLabel } from "../exact/record-model.ts"
+import type { AppMark } from "../exact/navigation.ts"
 import { iconOf } from "../exact/work-generated.ts"
 import { roleName, declarationName } from "./studio-action-overview.ts"
 import { readSourceRules } from "./source-rules.ts"
@@ -17,6 +18,8 @@ type Reading = { model: MemberModel; access: ReturnType<typeof projectModel>["ac
 
 export const isModelHome = (item: string) => item === "" || item.startsWith("@")
 
+const lineIcons: Partial<Record<AppMark, string>> = { access: "lock", app: "layers", approvals: "review", chat: "mail", inventory: "package", plan: "calendar", releases: "send", rules: "adjust",
+  shifts: "timer", stores: "spaces", supply: "package", treasury: "money", work: "list" }
 const readings = new WeakMap<Published, Map<string, Reading>>()
 function readModel(published: Published, locale: string): Reading {
   const known = readings.get(published) ?? new Map<string, Reading>(), found = known.get(locale)
@@ -37,6 +40,7 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
   const holds = (granted: ReadonlySet<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
   const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
+  const chosen = (id: string) => { const mark = published.applets.find(applet => applet.domain?.id === id)?.domain?.icon; return mark && (lineIcons[mark] ?? mark) }
   const used = new Set(["history"])
   const mark = (types: readonly string[]) => {
     const icons = types.map(type => iconOf(model, objects.get(type)!)), icon = icons.find(name => !used.has(name)) ?? icons[0]!
@@ -44,7 +48,7 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
     return icon
   }
   return model.domains.filter(domain => modules.has(rootOf(domain.id))).map(domain => ({
-    id: domain.id, label: domain.label, count: domain.objects.length, icon: mark(domain.objects), drafted: false,
+    id: domain.id, label: domain.label, count: domain.objects.length, icon: chosen(domain.id) ?? mark(domain.objects), drafted: false,
     types: () => {
       const ruled = new Set(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => object.id))
       return domain.objects.map((type): ModelType => {
