@@ -3,7 +3,7 @@ import { fieldMeasures } from "../exact/formula.ts"
 import { projectModel } from "../exact/generated-model.ts"
 import { recordAccess } from "../exact/records.ts"
 import { isDeepStrictEqual } from "node:util"
-import { refusesAll, type PageChange, type ReleaseDifference, type ReleaseStory, type RuleChange, type RuleEffect, type WriteFinding } from "../exact/release-review.ts"
+import { refusesAll, type AccessGap, type PageChange, type ReleaseDifference, type ReleaseStory, type RuleChange, type RuleEffect, type WriteFinding } from "../exact/release-review.ts"
 import { reviewRows, ruleRow, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { OpenPage } from "./applet-files.ts"
@@ -15,6 +15,8 @@ import type { ReleaseChanges, Sides } from "./studio-release-changes.ts"
 import type { WriteGap } from "./studio-findings.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { assignedRoles, designFor, type Person } from "./studio-project.ts"
+import { roleLabels } from "./studio-access-map.ts"
+import { rightChanges, rightNames, rightsOf, rightsTable, type NameOf } from "./studio-rights.ts"
 import { sourceApp, tryPast, type SourceTable } from "./studio-source-rules.ts"
 
 type Changed = { arabic?: Record<string, string>; changes: RuleChange[]; app: string; object: string; actions: { id: string; label: string }[]; source: string; pair: { now: SourceObject; live: SourceObject } | null }
@@ -68,7 +70,7 @@ const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly Sou
 export const listedChanges = ({ live, project }: Sides, modules: readonly SourceModule[]) =>
   [plainChanges(live, project, modules), changedRules(live, project, modules).flatMap(item => item.changes)]
 
-export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: ReleaseChanges & { gains: string[]; losses: string[]; pages?: PageChange[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[]; differs?: ReleaseDifference[]; released?: boolean }): ReleaseStory {
+export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: ReleaseChanges & { gains: string[]; losses: string[]; pages?: PageChange[]; unsure?: AccessGap[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[]; differs?: ReleaseDifference[]; released?: boolean }): ReleaseStory {
   const own = new Set([...project.objects.map(object => object.source), ...(project.modules ?? []).map(module => module.namespace)])
   return {
     access: given.access, unknown: given.unknown, failed: false, released: !!given.released, checked: !!given.effects, rules: changedRules(live, project, modules).flatMap(item => item.changes),
@@ -77,7 +79,7 @@ export function releaseStory(live: Blueprint, project: Blueprint, modules: reado
       const [namespace = "", name = ""] = type.split(".")
       return { action, object, app: !own.has(namespace) ? "" : project.objects.some(item => item.source === namespace) ? "object/" + namespace : sourceApp(namespace + "." + name) }
     }),
-    pages: given.pages ?? [], concerns: given.concerns, differs: given.differs ?? [],
+    pages: given.pages ?? [], unsure: given.unsure ?? [], concerns: given.concerns, differs: given.differs ?? [],
   }
 }
 
@@ -109,17 +111,40 @@ function modelText(live: Blueprint, project: Blueprint): string[] {
   ]
 }
 
-export function pageChanges(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], people: readonly Person[], actor: string, before: (person: string) => OpenPage[], after: (person: string) => OpenPage[]): PageChange[] {
-  const made = new Set([...[...live.objects, ...project.objects].map(object => object.source), ...[...live.domains ?? [], ...project.domains ?? []].map(domain => domain.namespace)]), arabic = new Map<string, string>()
-  const beyond = (left: OpenPage[], right: OpenPage[]) => left.filter(page => !made.has(page.type.split(".")[0]!) && !right.some(item => item.type === page.type)).map(({ type, title }) => {
+export type AccessSide = { blueprint: Blueprint; artifacts: readonly unknown[]; roles: (person: string) => string[]; pages: (roles: readonly string[]) => OpenPage[] }
+
+export function personChanges(live: AccessSide, project: AccessSide, modules: readonly SourceModule[], people: readonly Person[], actor: string, own: NameOf): { pages: PageChange[]; unsure: AccessGap[] } {
+  const made = new Set([live, project].flatMap(({ blueprint }) => [...blueprint.objects.map(object => object.source), ...(blueprint.domains ?? []).map(domain => domain.namespace)])), arabic = new Map<string, string>()
+  const beyond = <T>(left: readonly T[], right: readonly T[], same: (a: T, b: T) => boolean) => left.filter(item => !right.some(other => same(item, other)))
+  const titles = (pages: OpenPage[]) => pages.map(({ type, title }) => {
     const said = sourceLabels(modules, type)
     if (Object.hasOwn(said, title)) arabic.set(title, said[title]!)
     return title
   })
-  return people.filter(person => !isDeepStrictEqual(assignedRoles(live, person.id), assignedRoles(project, person.id))).flatMap(({ id, name }) => {
-    const had = before(id), has = after(id), gains = beyond(has, had), losses = beyond(had, has)
-    return gains.length || losses.length ? [{ person: name, self: id === actor, gains, losses, arabic: Object.fromEntries(arabic) }] : []
+  const before = rightsTable(live.artifacts), after = rightsTable(project.artifacts), labels = [project, live].map(({ blueprint }) => roleLabels(blueprint))
+  let names: ReturnType<typeof rightNames> | undefined
+  const unsure = new Map<string, AccessGap>()
+  const doubt = (kind: AccessGap["kind"], id = "") => {
+    const [name = "", ...places] = (labels.flatMap(map => map.get(id) ?? [])[0] ?? spaced(id)).split(" · ")
+    unsure.set(kind + id, { kind, role: places.length ? name + " (" + places.join(", ") + ")" : name })
+  }
+  const pages = people.flatMap(({ id, name }): PageChange[] => {
+    const had = live.roles(id), has = project.roles(id), moved = !isDeepStrictEqual(assignedRoles(live.blueprint, id), assignedRoles(project.blueprint, id))
+    const same = (left: string, right: string) => left === right, given = beyond(has, had, same), taken = beyond(had, has, same)
+    for (const role of [...given, ...taken]) if (before.unclear.has(role) || after.unclear.has(role)) doubt("role", role)
+    for (const role of given) if (!after.named.has(role)) doubt("empty", role)
+    if (moved && (before.open || after.open)) doubt("all")
+    const old = rightsOf(before, had), now = rightsOf(after, has)
+    if (!moved && isDeepStrictEqual(old, now)) return []
+    const wasOpen = live.pages(had).filter(page => !made.has(page.type.split(".")[0]!)), isOpen = project.pages(has).filter(page => !made.has(page.type.split(".")[0]!))
+    const gains = beyond(isOpen, wasOpen, (a, b) => a.type === b.type), losses = beyond(wasOpen, isOpen, (a, b) => a.type === b.type)
+    names ??= rightNames([after, before], own)
+    const rights = rightChanges(old, now, names), unseen = (pages: OpenPage[]) => (right: { kind: string; type: string }) => right.kind !== "read" || !pages.some(page => page.type === right.type)
+    const change = { gains: rights.gains.filter(unseen(gains)), losses: rights.losses.filter(unseen(losses)) }
+    return moved || gains.length || losses.length || change.gains.length || change.losses.length
+      ? [{ person: name, self: id === actor, gains: titles(gains), losses: titles(losses), arabic: Object.fromEntries(arabic), rights: change }] : []
   })
+  return { pages, unsure: [...unsure.values()] }
 }
 
 function waitingFor(model: ReturnType<typeof projectModel>, type: string) {

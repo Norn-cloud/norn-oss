@@ -135,11 +135,11 @@ try {
     const says = (list: string[], start: string) => list.some(line => line.startsWith(start) && line.includes(named(duty)))
     return says(given, "You are giving yourself ") && says(given, "Kim is given ") && says(swapped, "You are giving yourself ") && swapped.some(line => /^(?:You are taking |.* is taken from )/.test(line)) ? [] : [duty]
   }))
-  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], pages: [], concerns: [], differs: [] }
+  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], pages: [], unsure: [], concerns: [], differs: [] }
   const page = (story: Partial<ReleaseStory>) => { const { others, parts } = reviewStory("en", { ...base, ...story }); return [...others, ...parts.flatMap(part => part.lines)].map(line => line.text) }
   none("The review page hides an access change, an unknown change or a failed comparison.", [
     ...(page({}).includes(quiet) ? [] : ["nothing changed"]),
-    ...([{ access: compare({ live, project: { ...live, assignments: [] } }).access }, { unknown: Array.from({ length: 40 }, (_, at) => "Part " + at) }, { failed: true }, { pages: [{ person: "Kim", self: false, gains: [], losses: ["Orders"], arabic: {} }] }] as Partial<ReleaseStory>[])
+    ...([{ access: compare({ live, project: { ...live, assignments: [] } }).access }, { unknown: Array.from({ length: 40 }, (_, at) => "Part " + at) }, { failed: true }, { pages: [{ person: "Kim", self: false, gains: [], losses: ["Orders"], arabic: {}, rights: { gains: [], losses: [] } }] }] as Partial<ReleaseStory>[])
       .flatMap((story, at) => page(story).includes(quiet) || page(story).length < (story.access ?? story.unknown ?? [1]).length ? ["case " + at] : []),
   ])
   console.log("The review page names every change: " + found.size + " kinds of change, " + sentences.length + " sentences about access.")

@@ -640,7 +640,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
-          openPages:(artifacts,person,roles) => openPages(files,artifacts,[...roles,...workspace.seedRoles?.[person] ?? []]),
+          openPages:(artifacts,roles) => openPages(files,artifacts,roles),
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),

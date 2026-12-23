@@ -72,7 +72,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles)
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
