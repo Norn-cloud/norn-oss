@@ -511,9 +511,10 @@ mod tests {
         match value {
             JsonValue::String(_) => 1,
             JsonValue::Array(items) => items.iter().map(texts).sum(),
-            JsonValue::Object(members) => {
-                members.len() + members.values().map(texts).sum::<usize>()
-            }
+            JsonValue::Object(members) => members
+                .values()
+                .map(|member| texts(member).saturating_add(1))
+                .sum(),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => 0,
         }
     }
