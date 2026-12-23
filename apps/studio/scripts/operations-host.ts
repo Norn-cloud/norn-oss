@@ -59,6 +59,7 @@ export type OperationsHostUser = {
 export type OperationsWorkspace = {
   id: string
   name: string
+  names?: Record<string, string>
   environmentId: string
   practice: boolean
   sourcePaths: Record<string, string>
@@ -443,7 +444,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         }
         return json({
           user: session.user,
-          organization: session.organization,
+          organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} },
           environmentId: session.environmentId,
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
-export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.app_tile" | "ui.shell.tile_name"; file: string; line: number; say: string }
+export type Fault = { rule: "ui.pill.radius" | "ui.shell.header_row" | "ui.shell.submenu" | "ui.shell.app_tile" | "ui.shell.tile_name" | "ui.shell.ground"; file: string; line: number; say: string }
 
 const slots = 8, round = 512
 const cut = /ellipsis|line-clamp|white-space="nowrap"|overflow="hidden"/
@@ -46,6 +46,9 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
   }
   if (!block("registry.contract", "SpaceContents").some(row => /^\s+SpacePages\(/.test(row.text))) add("ui.shell.submenu", { file: "registry.contract", line: 1 }, "SpaceContents lists the pages of the open app with SpacePages")
   for (const row of lines) if (/\bTileMark\(/.test(row.text) && !/\bTileMark\(page=tileOf\(/.test(row.text)) add("ui.shell.app_tile", row, "a tile is an app, never a page or a space")
+  for (const row of lines)
+    if (/^\s+scroll .*\bbackground-color=/.test(row.text) && /\bflex=1\b/.test(row.text) && files[row.file]!.includes("PageHead("))
+      add("ui.shell.ground", row, "use PageGround; a scroll area with its own background leaves a hole in the island's round corner")
   const roots = new Set(["FrameSpaces", "SpaceStrip"].flatMap(name => block("registry.contract", name)).map(row => row.line))
   for (const row of lines) {
     if (/\bPillSwitch\(/.test(row.text) && pages.test(row.text) && !(row.file === "registry.contract" && roots.has(row.line)))
