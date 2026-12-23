@@ -5,6 +5,7 @@ import ts from "typescript"
 import { fittedApplet, UnknownEntry } from "../exact/generated-model.ts"
 import type { OperationsHostOptions } from "./operations-host.ts"
 import { runOperationsHost, warnIcons } from "./operations-host.ts"
+import { MembershipSchema, type Membership } from "./workspace-membership.ts"
 
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/))
 const labelText = /^\S(?:[^\r\n]{0,78}\S)?$/
@@ -14,11 +15,11 @@ const CompanyName = Schema.Union([Label, Schema.Struct({ en: Label, ar: Schema.o
 const Duty = Schema.Literals(["author", "publisher", "manager"])
 const Workspace = Schema.Struct({
   format: Schema.Literal("norn-workspace/1"), id: Name, name: CompanyName,
-  packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name),
+  packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name), membership: Schema.optionalKey(MembershipSchema),
   people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; names?: Record<string, string>; opens?: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; names?: Record<string, string>; opens?: string; membership?: Membership; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -49,7 +50,7 @@ function projectFiles(folder: string) {
 }
 
 export function readWorkspace(path: string): WorkspaceFolder {
-  const root = realpathSync(path), { id, name: given, people, opens, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
+  const root = realpathSync(path), { id, name: given, people, opens, membership, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
   if (opens && !people.some(person => person.id === opens)) throw Error(join(root, "workspace.json") + " opens as someone who is not in its people")
   const name = typeof given === "string" ? given : given.en
   const folders = [root, ...packs.map(pack => realpathSync(resolve(root, pack)))]
@@ -71,14 +72,14 @@ export function readWorkspace(path: string): WorkspaceFolder {
     }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
-  return { root, id, name, people, folders, sourcePaths, ...typeof given === "string" ? {} : { names: { ...given } }, ...opens ? { opens } : {} }
+  return { root, id, name, people, folders, sourcePaths, ...typeof given === "string" ? {} : { names: { ...given } }, ...opens ? { opens } : {}, ...membership ? { membership } : {} }
 }
 
 type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "signOut" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
-export function openWorkspace({ id: workspace, name: title, names, people, sourcePaths, opens }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
+export function openWorkspace({ id: workspace, name: title, names, people, sourcePaths, opens, membership }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
     identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
-    workspaces: [{ id: workspace, name: title, ...names ? { names } : {}, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])), ...seedRoles ? { seedRoles } : {},
+    workspaces: [{ id: workspace, name: title, ...names ? { names } : {}, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])), ...seedRoles ? { seedRoles } : {}, ...membership ? { membership } : {},
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }

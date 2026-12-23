@@ -81,17 +81,20 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
   }
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void stop(0) })
   for (const problem of ["uncaughtException", "unhandledRejection"] as const) process.once(problem, error => { console.error(error); void stop(1) })
+  if (folder.membership && !existsSync(seeded) && !existsSync(sample)) throw Error(folder.name + " follows its own role records, so it needs sample/seed.ts to give the first role")
   if (!existsSync(seeded) && existsSync(sample)) {
     rmSync(home, { recursive: true, force: true })
     const { seed, seedRoles } = await import(sample) as Program
     if (!seed) throw Error(sample + " must export seed")
-    host = await openWorkspace(folder, { home, assets, port, ...publish, ...seedRoles ? { seedRoles } : {} })
+    const { membership: _, ...filling } = folder
+    host = await openWorkspace(filling, { home, assets, port, ...publish, ...seedRoles ? { seedRoles } : {} })
     const summary = await seed(people(folder, host.url), new Date())
     await host.close()
     host = undefined
     writeFileSync(seeded, `${new Date().toISOString()} ${summary}\n`, { flag: "wx" })
   }
   host = await openWorkspace(folder, { home, assets, port, ...publish, ...origins.length ? { origins } : {}, ...signOut ? { signOut } : {}, ...base ? { root: base } : {} })
+    console.log(folder.membership ? `Access follows ${folder.membership.record}` : "Access follows workspace.json")
   console.log("ready", host.url + (base ?? "/"))
   void host.ended.then(() => { if (!stopping) { console.error("The engine stopped"); void stop(1) } })
   setInterval(() => {}, 1e6)
