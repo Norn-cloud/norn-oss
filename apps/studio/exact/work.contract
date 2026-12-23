@@ -874,8 +874,8 @@ component WorkInbox
                 column width="100%" max-width=(idle and !compact ? "72rem" : "none") align-self="center" padding="0 0 16px"
                   for inbox in inboxes.filter(g => !resting(g)) key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
-                  if !idle and inboxes.filter(resting).length > 0
-                    text t("Nothing waiting in {names}.", names=named(inboxes.filter(resting).map(g => g.title))) font="type.meta" color="ink.muted" padding="space.md space.lg" overflow-wrap="anywhere" testId="inbox-resting"
+                  if !idle and inboxes.filter(g => resting(g)).length > 0
+                    text t("Nothing waiting in {names}.", names=named(inboxes.filter(g => resting(g)).map(g => g.title))) font="type.meta" color="ink.muted" padding="space.md space.lg" overflow-wrap="anywhere" testId="inbox-resting"
       if split or (compact and reviewing != "")
         column class=Island flex=1
           if compact
