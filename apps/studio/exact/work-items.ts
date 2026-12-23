@@ -151,6 +151,7 @@ export type Offer = {
   blocked?: boolean
   primary?: boolean
   recovery?: boolean
+  once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
@@ -159,8 +160,8 @@ export type Offer = {
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
-  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
+  supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
   limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
   fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]

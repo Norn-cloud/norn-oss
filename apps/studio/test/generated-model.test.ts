@@ -490,8 +490,8 @@ describe("bundled demo domains", () => {
     return (record ? list.rows.find(row => row.id === record)!.offers : list.offers!).find(offer => offer.action === action)!
   }
   const command = async (offer: Offer, answers: Record<string, string>) => {
-    const all = { ...answers, ...await offer.supply?.(answers) }
-    return { ...await offer.commandFields!(all), review: offer.review!(all) }
+    const all = { ...answers, ...await offer.supply?.(answers, "attempt") }
+    return { ...await offer.commandFields!(all, "attempt"), review: offer.review!(all) }
   }
 
   test("recording a credit asks only for what a person knows", async () => {
@@ -668,8 +668,8 @@ describe("bundled demo domains", () => {
     expect(await field(null)).toMatchObject({ kind: "text", code: "account" })
     const offer = await offered({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] })
     const answers = { resource_code: "till-1", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:kim" }
-    await expect(Promise.resolve(offer.commandFields!(answers))).rejects.toThrow("Choose Assigned cashier")
-    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" })).input.assigned_cashier_id).toBe("user:sam")
+    await expect(Promise.resolve(offer.commandFields!(answers, "attempt"))).rejects.toThrow("Choose Assigned cashier")
+    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" }, "attempt")).input.assigned_cashier_id).toBe("user:sam")
   })
 
   test("every readable label of the bundled areas has Arabic", () => {

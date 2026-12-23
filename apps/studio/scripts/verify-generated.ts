@@ -51,15 +51,15 @@ async function model(send: Send) {
   return await response.json() as MemberModel
 }
 
-async function step(send: Send, pin: string, page: string, record: string, offer: string, answers: Record<string, string>) {
+async function step(send: Send, pin: string, page: string, record: string, offer: string, answers: Record<string, string>, earlier = "") {
   const board = await loadQueue(send, adapters, page, pin, record, "", 0, "all")
   assert(board.available, "The generated page " + page + " did not load")
   assert(board.offers.some(item => item.id === offer), "The generated page " + page + " does not offer " + offer +
     " (has " + board.offers.map(item => item.id).join(", ") + ")")
-  const check = await prepareStep(send, adapters, page, pin, record, offer, form(answers), board.stamp)
+  const check = await prepareStep(send, adapters, page, pin, record, offer, form({ ...answers, ...earlier ? { "@unsure": earlier } : {} }), board.stamp)
   if (!["ready", "replay"].includes(check.status)) return { check, outcome: null }
   const all = { ...answers, ...Object.fromEntries(check.filled.map(item => [item.key, item.value])) }
-  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(all), check.proof) }
+  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form({ ...all, ...earlier ? { "@unsure": earlier } : {} }), check.proof) }
 }
 
 async function verify() {
@@ -109,10 +109,10 @@ async function verify() {
     const first = await step(collector, pin, page, "", "receivables-open_receivable", opened)
     assert(first.check.status === "ready" && first.outcome?.status === "confirmed" && first.outcome.receipt, "Opening a receivable did not return a receipt: " + JSON.stringify(first))
     journey.push("queue -> confirm -> receipt: " + first.outcome.receipt.slice(0, 19))
-    const again = await step(collector, pin, page, "", "receivables-open_receivable", opened)
-    assert(again.check.status === "ready" && again.outcome?.status === "confirmed" && again.outcome.receipt === first.outcome.receipt,
-      "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
-    journey.push("repeat: the engine returned the original receipt; the response carries no replay outcome, so no \"Already recorded\" is shown")
+    const again = await step(collector, pin, page, "", "receivables-open_receivable", opened, first.check.proof)
+    assert(again.check.status === "ready" && again.outcome?.status === "replayed" && again.outcome.receipt === first.outcome.receipt,
+      "Trying the same attempt again did not return its own receipt: " + JSON.stringify(again))
+    journey.push("try again: the same attempt returned its original receipt and says it was already recorded")
     const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "2,600.00" })
     assert(conflict.check.status === "invalid" && conflict.check.message === "This number or name is already in use, or was used before. Enter a new one.", "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
     assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)

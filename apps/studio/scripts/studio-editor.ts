@@ -103,6 +103,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
 }
 
 function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+  if (f.panel.item === "+step") return f.heading(store.step(editor.id))
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)

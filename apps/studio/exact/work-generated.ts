@@ -615,16 +615,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const checkRefs = (answers: Readonly<Record<string, string>>) => {
     for (const binding of action.bindings) if (binding !== own && binding.mode !== "produce" && !held(binding.name, answers)) throw fieldError("choose", labelOf(binding))
   }
-  const keyFor = async (binding: string, except: string, answers: Readonly<Record<string, string>>, input: Readonly<Record<string, unknown>>) => {
+  const keyFor = async (binding: string, except: string, answers: Readonly<Record<string, string>>, input: Readonly<Record<string, unknown>>, attempt: string) => {
     const target = model.objects.find(item => item.type === action.bindings.find(b => b.name === binding)?.objectType)
     const valueOf = (part: KeyPart) => part.from ? held(part.from.binding, answers)?.[part.from.property] : part.input === except ? undefined : input[part.input]
     const parts = (target?.keys ?? []).map(keys => keys.map(key => action.parts.find(part => part.binding === binding && part.property === key)))
       .filter(keys => keys.every(part => part && !blank(valueOf(part)))).map(keys => keys.map(part => String(valueOf(part!))))
-    const day = scope.context.clock?.date ?? new Date().toISOString().slice(0, 10)
-    const stable = Object.fromEntries(entered.map(item => [item.key, input[item.key] ?? null]))
-    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", row?.version ?? 0, day, stable])).slice(0, 40)
+    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", attempt])).slice(0, 40)
   }
-  const supply = async (answers: Record<string, string>) => {
+  const supply = async (answers: Record<string, string>, attempt: string) => {
     checkRefs(answers)
     const input: Record<string, unknown> = typed(entered, answers)
     const found: Record<string, string> = {}
@@ -641,7 +639,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     for (const item of auto) if (item.supply === "identity") {
       const part = action.parts.find(entry => entry.input === item.key)
-      put(item.key, await keyFor(part?.binding ?? action.bindings[0]!.name, item.key, answers, input))
+      put(item.key, await keyFor(part?.binding ?? action.bindings[0]!.name, item.key, answers, input, attempt))
     }
     const facts = Object.entries(input).sort(([a], [b]) => a < b ? -1 : 1)
     for (const item of auto) if (item.supply === "digest") put(item.key, await digest([action.id, facts]))
@@ -753,7 +751,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       return { checked: entered.flatMap(item => show(item) ? [{ key: item.key, value: show(item) }] : []),
         filled: auto.map(item => ({ key: item.key, label: item.label, shown: show(item) || answers[item.key]!, value: answers[item.key]!, stated: item.supply === "entry" })) }
     },
-    commandFields: async answers => {
+    commandFields: async (answers, attempt) => {
       checkRefs(answers)
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
       const ids: Record<string, string> = {}
@@ -762,7 +760,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
         if (binding.mode !== "produce") { ids[binding.name] = answers[refKey(binding.name)]!; continue }
         const target = model.objects.find(item => item.type === binding.objectType)
         const named = target?.key.length === 1 && action.input.some(item => item.key === target.key[0]) ? input[target.key[0]!] : undefined
-        const id = named === undefined ? await keyFor(binding.name, "", answers, input) : String(named).trim()
+        const id = named === undefined ? await keyFor(binding.name, "", answers, input, attempt) : String(named).trim()
         if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(id)) throw fieldError("enter", "", "reference")
         ids[binding.name] = id
       }
@@ -802,7 +800,7 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
     const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && !field?.money && text !== row.id && !coded(text)) return text
+    if (text && !field?.money && (!field || inner(field.type).kind !== "bool") && text !== row.id && !coded(text)) return text
   }
   return ""
 }
@@ -912,6 +910,8 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   }
 }
 
+const typedRows = (action: GeneratedAction) => action.input.some(({ type }) => type.kind === "list" && inner(type.elem).kind === "record")
+
 export function generatedAdapter(model: MemberModel, object: GeneratedObject): WorkAdapter & { bind: (command: Command, scope: WorkScope) => WorkBinding } {
   const points = entryPoints(model).filter(point => point.object === object.type)
   const recordActions = model.actions.filter(action => points.some(p => p.action === action.id && p.scope === "record"))
@@ -967,7 +967,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
       for (const [id, found] of await members) if (found) people[id] = found
-      const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows }))
+      const items = rows.map(row => item(model, object, row, recordActions.filter(action => !typedRows(action)), lookup, context, people, { ...shared, own: rows }))
       const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
@@ -975,7 +975,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
-      const offers = listActions.map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
+      const offers = listActions.filter(action => !typedRows(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
       const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
       const shown = new Map(items.map(entry => [entry.id, entry]))
       const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
