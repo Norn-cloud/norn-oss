@@ -17,10 +17,11 @@ export type SourceObject = {
 type Condition = SourceRule["conditions"][number]
 type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
-type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; list: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement; record: ts.ObjectLiteralExpression; locals: ReadonlySet<string>; worked: ReadonlySet<string>; besides: string[]; fixed: { key: string; label: string }[] }
-type Closed = { id: string; object: string; fixed: { key: string; label: string }[] }
+type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; list: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement; record: ts.ObjectLiteralExpression; locals: ReadonlySet<string>; worked: ReadonlySet<string>; besides: string[]; fixed: Fixed[] }
+type Fixed = { key: string; label: string; brought?: { file: string; name: string } | undefined }
+type Closed = { id: string; object: string; fixed: Fixed[] }
 type Refusal = { name: string; code: string; label: string; status: string; message: ts.Expression | undefined }
-type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; helpers: Map<string, ts.FunctionDeclaration>; brought: Set<string>; touched: Set<string>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; closed: Closed[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
+type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; helpers: Map<string, ts.FunctionDeclaration>; brought: Map<string, { file: string; name: string }>; touched: Set<string>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; closed: Closed[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
 type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
 const comparing = { gt: "gt", ge: "ge", lt: "lt", le: "le", eq: "eq", ne: "ne" } as const
@@ -62,16 +63,19 @@ function path(node: ts.Expression): string[] | undefined {
   return before && ts.isPropertyAccessExpression(node) ? [...before, node.name.text] : undefined
 }
 
+const fileName = (path: string) => path.split("/").at(-1)!.replace(/^source_|(\.norn)?\.ts$/g, "")
+
 function read(module: SourceModule): Reading | undefined {
   const file = ts.createSourceFile(module.path, module.source, ts.ScriptTarget.Latest, true)
   const constants = new Map<string, ts.Expression>(), statements = new Map<string, ts.Statement>()
   for (const statement of file.statements) if (ts.isVariableStatement(statement)) for (const item of statement.declarationList.declarations)
     if (ts.isIdentifier(item.name) && item.initializer) { constants.set(item.name.text, bare(item.initializer)); statements.set(item.name.text, statement) }
   const helpers = new Map(file.statements.flatMap(item => ts.isFunctionDeclaration(item) && item.name ? [[item.name.text, item] as const] : []))
-  const brought = new Set(file.statements.flatMap(item => {
+  const brought = new Map(file.statements.flatMap(item => {
     if (!ts.isImportDeclaration(item) || !ts.isStringLiteral(item.moduleSpecifier) || item.moduleSpecifier.text.startsWith("@norn/authoring")) return []
-    const named = item.importClause?.namedBindings
-    return [...item.importClause?.name ? [item.importClause.name.text] : [], ...!named ? [] : ts.isNamespaceImport(named) ? [named.name.text] : named.elements.map(entry => entry.name.text)]
+    const named = item.importClause?.namedBindings, from = fileName(item.moduleSpecifier.text)
+    const bring = (local: ts.Identifier, name: string) => [local.text, { file: from, name }] as const
+    return [...item.importClause?.name ? [bring(item.importClause.name, "default")] : [], ...!named ? [] : ts.isNamespaceImport(named) ? [bring(named.name, "*")] : named.elements.map(entry => bring(entry.name, (entry.propertyName ?? entry.name).text))]
   }))
   const domains = [...constants].flatMap(([name, node]) => {
     const call = called(node, "Norn"), spec = call?.args[0]
@@ -185,7 +189,14 @@ const refusalLabel = (reading: Reading, { code, label }: Refusal) => label || re
 function fixedCheck(reading: Reading, node: ts.Expression) {
   const call = called(ts.isIdentifier(node) ? reading.constants.get(node.text) : node, "Norn"), target = call?.name === "refuseIf" ? call.args[1] : ts.isIdentifier(node) ? node : undefined
   const refusal = target && ts.isIdentifier(target) ? reading.refusals.get(target.text) : undefined
-  return refusal ? { key: refusal.code, label: refusalLabel(reading, refusal) } : { key: target?.getText(reading.file) ?? "", label: target && ts.isIdentifier(target) ? words(target.text) : told("Another check in the source", {}) }
+  return refusal ? { key: refusal.code, label: refusalLabel(reading, refusal) } : { key: target?.getText(reading.file) ?? "", label: target && ts.isIdentifier(target) ? words(target.text) : told("Another check in the source", {}), brought: target && ts.isIdentifier(target) ? reading.brought.get(target.text) : undefined }
+}
+
+const explained = (readings: readonly Reading[]) => (check: Fixed): Fixed => {
+  const { brought } = check, source = brought && readings.find(item => fileName(item.module.path) === brought.file), node = source?.constants.get(brought!.name)
+  const call = node && called(node, "Norn"), target = call?.name === "refuseIf" ? call.args[1] : undefined
+  const refusal = source?.refusals.get(target && ts.isIdentifier(target) ? target.text : brought!.name)
+  return source && refusal ? { key: source.namespace + "." + refusal.code, label: refusalLabel(source, refusal) } : check
 }
 
 function closedAction(reading: Reading, spec: ts.ObjectLiteralExpression): Closed[] {
@@ -350,7 +361,7 @@ export function mergeSourceRules(base: readonly SourceRule[], live: readonly Sou
 
 type Found = { was: string; row: SourceRow; places: { action: Action; place: Place }[]; refusal: Refusal }
 
-function objectRules(reading: Reading, type: string) {
+function objectRules(reading: Reading, type: string, explain: (check: Fixed) => Fixed = check => check) {
   const actions = reading.actions.filter(action => action.bindings.get(action.own)!.object === type)
   const spec = [...reading.objects.values()].find(object => object.name === type)!.spec
   const properties = entries(member(spec, "properties")), id = reading.namespace + "." + type
@@ -391,7 +402,7 @@ function objectRules(reading: Reading, type: string) {
       parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false, sourceLabel: label, sourceArabic: arabic,
       source: { on: [action.id], conditions: test.conditions, ...(test.either && test.conditions.length > 1 ? { either: true } : {}) } } })
   }
-  for (const action of [...actions, ...reading.closed.filter(item => item.object === type)]) for (const check of action.fixed) lock(action, check)
+  for (const action of [...actions, ...reading.closed.filter(item => item.object === type)]) for (const check of action.fixed) lock(action, explain(check))
   return { id, type, actions, found, locked: [...locked.values()], unruled: [...actions.filter(action => !takesRule(action)), ...reading.closed.filter(item => item.object === type)].map(action => actionLabel(reading, action.id)), fields: named(actions, known, used, reading.touched.has(type)) }
 }
 
@@ -435,11 +446,11 @@ export function sourceLabels(modules: readonly SourceModule[], object = ""): Rec
 }
 
 export function readSourceRules(modules: readonly SourceModule[], edits: readonly SourceRule[] = []): SourceObject[] {
-  return modules.flatMap(module => {
-    const reading = read(module)
-    if (!reading) return []
+  const readings = modules.flatMap(module => read(module) ?? []), explain = explained(readings)
+  return readings.flatMap(reading => {
+    const { module } = reading
     return [...reading.objects.values()].filter(object => editable(reading, object.name)).map((object): SourceObject => {
-      const { id, actions, found, locked, unruled, fields } = objectRules(reading, object.name)
+      const { id, actions, found, locked, unruled, fields } = objectRules(reading, object.name, explain)
       const own = edits.filter(edit => edit.object === id), rows = found.map(({ row }) => {
         const edit = own.find(item => item.key === row.key)
         return edit ? { ...editedRow(edit), arabic: edit.arabic ?? (edit.label === row.label ? row.arabic ?? "" : ""), source: row.source, sourceLabel: row.sourceLabel, sourceArabic: row.sourceArabic, clash: !settledWith(edit, row.source!) } : row

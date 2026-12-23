@@ -7,7 +7,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { businessDay, pendingName, type CellRow, type TypedKey, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
@@ -243,14 +243,14 @@ export async function readRows(...args: Parameters<typeof readOnce>) {
   }
 }
 
-async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string | Newest, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, wanted?: string | Newest | TypedKey["where"], requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
   unreadable?.splice(0)
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const newest = typeof timeline === "string" ? { property: "record_ref", value: timeline, sort: "revision", after: undefined } : timeline
-  const where = newest === undefined ? "" : "&sort=" + newest.sort + ":desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value},...newest.after === undefined ? [] : [{property:newest.sort,op:"gt",value:String(newest.after)}]]}))
+  const newest = typeof wanted === "string" ? { property: "record_ref", value: wanted, sort: "revision", after: undefined } : Array.isArray(wanted) ? undefined : wanted
+  const tests = newest ? [{ property: newest.property, op: "eq", value: newest.value }, ...newest.after === undefined ? [] : [{ property: newest.sort, op: "gt", value: String(newest.after) }]] : Array.isArray(wanted) ? wanted.map(part => ({ ...part, op: "eq" })) : []
+  const where = wanted === undefined ? "" : (newest ? "&sort=" + newest.sort + ":desc" : "") + "&filter=" + encodeURIComponent(JSON.stringify({ all: tests }))
   const gaps = new Set<string>()
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
@@ -316,7 +316,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
       if (approximate) gaps.add(type)
       return { rows, incomplete: incomplete || approximate, approximate, gaps }
     }
-    if (timeline !== undefined) return {rows,incomplete:true,approximate,gaps:gaps.add(type)}
+    if (wanted !== undefined) return {rows,incomplete:true,approximate,gaps:gaps.add(type)}
     after = text(data.next)
     if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
     cursors.add(after)
@@ -533,7 +533,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     for (const row of rows) for (const value of Object.values(row.values)) if (typeof value === "string" && !names.has(value) && /^user:[^\s]{1,250}$/.test(value)) waiting.add(value)
     const asked = askNames(send, active, memory, waiting)
     if (!asked.length) return settleNames()
-    if (reading && !settled) return
+    if (reading && !settled) return settleNames()
     if (!confirmed) {
       confirmed = confirm()
       confirmed.catch(() => {})
