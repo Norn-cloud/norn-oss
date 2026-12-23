@@ -27,9 +27,9 @@ import { Unpublished } from "./studio-form-errors.ts"
 import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { Outdated, Unmovable, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
-import { fieldShapes, fieldStops, lastingText, newFields, stopText, type FieldShapes } from "./studio-field-stops.ts"
+import { fieldNames, fieldShapes, fieldStops, lastingText, newFields, stopText, storedText, type FieldShapes } from "./studio-field-stops.ts"
 import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 import { told } from "./studio-told.ts"
 
@@ -324,8 +324,18 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       past.push(known)
     }
     const [stop] = fieldStops(old,now,past)
-    if (stop) throw Error(stopText(stop,[...next,...installed]))
-    return fieldStops(now,old,[]).map(change => lastingText(change,next,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && !field.required))))
+    const names = fieldNames([project,live.blueprint],[...next,...installed])
+    if (stop) throw Error(stopText(stop,names))
+    return fieldStops(now,old,[old]).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && !field.required))))
+  }
+  async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
+    try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }
+    catch (error) {
+      if (!(error instanceof Unmovable) || !count) throw error
+      const next = JSON.parse(compiled.artifacts), names = fieldNames([project,live.blueprint],[...next,...installed])
+      const text = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const found = await count(live.blueprint,type); return found===undefined ? undefined : found>0 })
+      throw text ? Error(text,{cause:error}) : error
+    }
   }
   async function recover() {
     const row = pending.get()
@@ -518,7 +528,6 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         (field ? "Add a new optional field instead." : "Create a new object instead."))
     }
     if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
-    const lasting = await checkFields(installed,JSON.parse(compiled.artifacts),project)
     await checkPages(project,JSON.parse(compiled.artifacts))
     signal?.throwIfAborted()
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
@@ -549,7 +558,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers,pageOf) : Promise.resolve<CheckedEffect[]>([])
     effects.catch(()=>undefined)
     note("Checking what the engine will change")
-    const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal)
+    const plan = pinned ?? await planned(native,installed,compiled,project,impactContext,session.visibleCount,signal)
+    const lasting = await checkFields(installed,JSON.parse(compiled.artifacts),project)
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
@@ -701,7 +711,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     for (const module of incoming) db.query("INSERT OR IGNORE INTO source VALUES (?,?)").run(hash(module.source),module.source)
     const compiled=compilation(project)
     const impactContext=hash([target.id,target.environmentId,installer,live.revision,live.digest,live.receipt,live.nativeVersion,hash(project),hash(compiled.artifacts)])
-    const plan=await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
+    const installed=scoped(target,(await catalog()).artifacts)
+    const plan=await planned(native,installed,compiled,project,impactContext)
+    await checkFields(installed,JSON.parse(compiled.artifacts),project)
     if (plan.receiptSha256!==compiled.receipt || plan.baseVersion!==live.nativeVersion)
       throw Error("The cell cannot install this source on its current definitions.")
     await release(project,compiled,plan,impactContext,installer,native,reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages))

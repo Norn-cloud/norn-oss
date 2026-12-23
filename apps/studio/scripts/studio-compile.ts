@@ -31,6 +31,9 @@ export type DefinitionsPlan = {
   diagnostics: { code:string; message:string }[]
 }
 export class Outdated extends Error {}
+export class Unmovable extends Error {
+  constructor() { super("Stored records cannot move to this model. Review field types and required values before publishing.") }
+}
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
 export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin, stop?:AbortSignal) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }

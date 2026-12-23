@@ -10,7 +10,7 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { Outdated, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -111,7 +111,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (data.code === "defs.live_data_refused")
           throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
         if (data.code === "defs.migration_refused")
-          throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
+          throw new Unmovable()
         if (data.code === "defs.stale")
           throw new Outdated("The installed definitions, records or access changed. Review the draft again.")
         if (review)
