@@ -159,7 +159,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
       const edit = editOf(row.key)
-      return { row: row.key, state: row.clash ? "clash" : !edit ? "source" : edit.source ? "changed" : "added", person: edit ? people.find(person => person.id === edit.by)?.name ?? "Former member" : "", at: edit?.at.slice(0, 10) ?? "",
+      return { row: row.key, state: row.clash ? "clash" : !edit ? "source" : edit.source ? "changed" : "added", person: edit ? people.find(person => person.id === edit.by)?.name ?? "Former member" : "", at: edit?.at ?? "",
         source: partsOf(sourceOf(row)), before: partsOf(edit?.before) }
     }),
   }
