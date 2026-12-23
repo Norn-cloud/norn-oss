@@ -366,7 +366,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   }
   for (const duty of draft.duties) {
     const prior=live.duties.find(d=>d.id===duty.id)
-    if (!prior || prior.label!==duty.label) add((prior?"Rename":"Create")+" company role "+text(duty.label)+" ("+duty.id+").")
+    if (!prior || prior.label!==duty.label) add(prior ? "Rename company role "+text(prior.label)+" to "+text(duty.label)+"." : "Create company role "+text(duty.label)+".")
   }
   for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company role "+text(duty.label)+".")
   for (const app of next.values()) {
