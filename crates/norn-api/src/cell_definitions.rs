@@ -735,7 +735,7 @@ mod tests {
             json!([{"target":"demo.New","reason":"Independently governed"}]),
         );
         let submitted = make("New", json!([]));
-        let after = [prior, submitted.clone()];
+        let after = [prior, submitted];
         let admit = |base: serde_json::Value| {
             let admitted = AdmittedSet {
                 canonical_set: String::new(),
