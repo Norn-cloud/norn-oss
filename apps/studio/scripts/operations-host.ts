@@ -17,6 +17,7 @@ import { sampleSessions } from "./operations-sample.ts"
 import { startPath } from "../exact/work-start.ts"
 import { workStart } from "./work-start.ts"
 import { assignService } from "./assign-service.ts"
+import { acceptsBrotli, packedName } from "./pack-text.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -648,7 +649,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
       const person = ext === "html" ? sample?.opened(request, browserOrigin.startsWith("https:")) : ""
-      return new Response(request.method === "HEAD" ? null : body, { headers: { ...(person ? { "set-cookie": person } : {}), "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      const packable = found ? packedName(path) : ""
+      const packed = packable && acceptsBrotli(request.headers.get("accept-encoding")) ? await fileBody(packable, assets) : null
+      return new Response(request.method === "HEAD" ? null : packed ?? body, { headers: { ...packed ? { "content-encoding": "br" } : {}, ...packable ? { vary: "Accept-Encoding" } : {}, ...(person ? { "set-cookie": person } : {}), "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     },
   })
 
