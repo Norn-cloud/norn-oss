@@ -396,9 +396,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const assigned = session?.organization && workspaceById.get(session.organization.id)
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
       const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
-      const organization = session?.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }
-      if (standing === "inactive" && profile && session) return json({ user: session.user, organization, environmentId: session.environmentId,
-        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
+      const signedIn = session && { user: session.user, environmentId: session.environmentId, sessionPin: session.pin, operations: true, accessRecord: workspace?.membership?.record ?? "",
+        organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }, ...signOutPath ? { signOutPath } : {} }
+      if (standing === "inactive" && profile && signedIn) return json({ ...signedIn, practice: workspace?.practice ?? false, roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
       if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
@@ -485,17 +485,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!releaseCurrent()) return json({status:"stale"},409)
         }
         return json({
-          user: session.user,
-          organization,
-          environmentId: session.environmentId,
+          ...signedIn,
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),
-          operations: true,
-          accessRecord: workspace?.membership?.record ?? "",
           versionedReveal,
           revision: currentRevision,
-          sessionPin: session.pin,
-          ...(signOutPath ? {signOutPath} : {}),
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
@@ -670,7 +664,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
+      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/chats\/[a-z][a-z0-9-]{0,80}\/[a-z0-9-]{1,64}$/.test(path)) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()

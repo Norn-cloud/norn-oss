@@ -1,4 +1,4 @@
-use Workspace, Well, TableRow, MetricTile from "./registry.contract"
+use Workspace, Well, TableRow, MetricTile, UnsentWords from "./registry.contract"
 
 keyframes shellPulse
   from opacity=0
@@ -164,6 +164,7 @@ component ShellState
     title: string
     detail: string
     urgent: bool
+    unsent: string
     tid: string
   slot
   view
@@ -180,6 +181,7 @@ component ShellState
               text title role="status" font="type.stat" overflow-wrap="anywhere" testId=tid
             if detail != ""
               text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          UnsentWords(words=unsent)
           row gap=8 flex-wrap="wrap" align-items="center"
             children
 

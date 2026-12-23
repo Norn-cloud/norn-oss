@@ -136,8 +136,11 @@ export type MemberModel = {
   locales: string[]
   decisions: GeneratedDecision[]
   budgets: GeneratedBudget[]
+  chats: GeneratedChats[]
   valueLimits?: ValueLimit[]
 }
+
+export type GeneratedChats = { chat: string; message: string; space: string; canStart: boolean }
 
 export type MemberLabels = { format: "norn-member-labels/1"; revision: string; area: string; locale: string; labels: Record<string, string> }
 
@@ -192,6 +195,7 @@ export const AppletSpecSchema = Schema.Struct({
     history: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 8 })),
   })).check(Schema.isMaxLength(8))),
   budgets: Schema.optionalKey(Schema.Array(BudgetSpecSchema).check(Schema.isMaxLength(8))),
+  chats: Schema.optionalKey(Schema.Struct({ chat: Name, message: Name })),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
 
@@ -653,10 +657,13 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     field.revealable = access.reveals.has(field.marking)
   const hidden = new Set([...overrides].flatMap(([type, item]) => item.hidden ? [type] : []))
   const listed = [...objects.values()].filter(object => !hidden.has(object.type))
+  const chats = (spec ?? []).flatMap(item => item.chats ? [projectChats(item.chats, item.space ?? "", objects, actions)] : [])
+  const spoken = new Set(chats.flatMap(item => [item.chat, item.message]))
+  const inApps = listed.filter(object => !spoken.has(object.type))
   const grouped = (spec ?? []).flatMap(item => item.groups ?? [])
-  const domainIds = [...new Set(listed.map(object => object.domain))].sort()
+  const domainIds = [...new Set(inApps.map(object => object.domain))].sort()
   const domains = domainIds.map(id => {
-    const own = listed.filter(object => object.domain === id)
+    const own = inApps.filter(object => object.domain === id)
     const order = grouped.flatMap(group => group.objects)
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
@@ -664,13 +671,13 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const appOf = (object: GeneratedObject) => object.group || object.domain
   const placed = new Set([...grouped.flatMap(group => group.objects), ...domains.flatMap(domain => domain.objects)])
   const tinted = [...new Set([...placed].flatMap(type => listed.filter(object => object.type === type).map(appOf)))]
-  for (const object of listed) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
+  for (const object of inApps) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
   const places = appPlaces(spec ?? [], domains)
   const apps = markedApps(places.apps.map(app => ({ ...app, label: word("app:" + app.id) ?? word("domain:" + app.domain) ?? domainLabel(app.domain) })))
   const spaces = places.spaces.map(space => ({ ...space, label: word("space:" + space.id) ?? (space.id === firstSpace.id ? firstSpace.label : humanLabel(space.id)) }))
-  return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, broken }
+  return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, chats, broken }
 }
 
 type InputScope = {
@@ -828,6 +835,19 @@ function projectDecision(spec: DecisionSpec, rows: readonly Record<string, unkno
 
 const humanLabel = (id: string) => fieldLabel(id.replaceAll("-", "_"))
 
+const chatFields = ["chat_ref", "title", "about_type", "about_id", "opened_by", "messages", "last_sender", "last_at", "status"]
+const messageFields = ["message_ref", "chat_ref", "number", "sender", "sent_at", "words", "attached", "attached_type", "attached_id", "edited_at", "deleted"]
+export const chatVerbs = ["start_chat", "post_message", "edit_message", "delete_message", "rename_chat", "archive_chat", "reopen_chat"] as const
+export type ChatVerb = typeof chatVerbs[number]
+export const chatAction = (source: Pick<GeneratedChats, "chat">, verb: ChatVerb) => source.chat.split(".")[0] + "." + verb
+
+function projectChats({ chat, message }: { chat: string; message: string }, space: string, objects: ReadonlyMap<string, GeneratedObject>, actions: readonly GeneratedAction[]): GeneratedChats {
+  for (const [type, fields] of [[chat, chatFields], [message, messageFields]] as const)
+    if (fields.some(key => !objects.get(type)?.fields.some(field => field.key === key))) throw Error("The applet names a chat object without its fields: " + type)
+  for (const verb of chatVerbs) if (!actions.some(action => action.id === chatAction({ chat }, verb))) throw Error("The applet names chats without the action " + chatAction({ chat }, verb))
+  return { chat, message, space, canStart: false }
+}
+
 export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[], places: readonly string[] = []): MemberModel {
   const full = projectModel(artifacts, spec)
   const held = new Set(roles)
@@ -864,7 +884,8 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const apps = full.apps.map(app => ({ ...app, objects: app.objects.filter(type => shown.has(type)) })).filter(app => app.objects.length || app.id === app.domain && planned.has(app.domain))
   const kept = new Set(places.map(place => full.spaces.find(space => space.id === place)?.id ?? full.spaces[0]?.id))
   const spaces = full.spaces.filter(space => kept.has(space.id) || apps.some(app => app.space === space.id))
-  return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets }
+  return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets,
+    chats: full.chats.filter(item => reads.has(item.chat) && reads.has(item.message)).map(item => ({ ...item, canStart: actions.some(action => action.id === chatAction(item, "start_chat")) })) }
 }
 
 export type CompanyPlaces = { spaces: readonly { id: string; label: string }[]; apps: readonly { id: string; label: string; icon: AppMark | ""; space: string }[] }
@@ -880,7 +901,7 @@ export function ownedModel(model: MemberModel, namespaces?: readonly string[]): 
   const actions = model.actions.filter(action => owned(action.id))
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
   return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
-    decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
+    decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)), chats: model.chats.filter(item => owned(item.chat)) }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
