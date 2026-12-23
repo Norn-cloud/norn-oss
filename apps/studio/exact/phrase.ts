@@ -80,7 +80,7 @@ export function phraseBook(table: Table) {
 
   function shaped(text: string, whole: Words) {
     const words = { ...whole, ours: false }
-    const several = /\. (?=[A-Z“])/.test(text)
+    const several = /\. (?=[A-Z“])/.test(text.replace(/“[^”]*”/g, "“”"))
     for (const { key, form } of patterns) {
       const slots = (key.endsWith("}") && text.endsWith(".")) || (several && !/\. |\{details\}/.test(key)) ? undefined : form.exec(text)?.groups
       if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => word(part, words) ?? list(part, words)).join(" · ")])), isolate)
