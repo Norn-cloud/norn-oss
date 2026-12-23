@@ -2096,11 +2096,9 @@ impl<E: SqlEngine> HostStore<E> {
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
-                    Some(if joined_markings.get() {
-                        JOINED_MARKINGS_VERSION
-                    } else {
-                        crate::engine_release::STORAGE_VERSION
-                    })
+                    Some(crate::engine_release::record_version(&[
+                        (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                    ]))
                 }
             };
             self.conn.execute(

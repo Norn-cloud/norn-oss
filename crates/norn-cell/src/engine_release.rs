@@ -9,15 +9,42 @@ pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
 pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
+pub const RECORD_VERSIONS: [(u32, &str); 1] = [(
+    JOINED_MARKINGS_VERSION,
+    "the commit joins installed markings to records",
+)];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
     Some(r) => r,
     None => "dev",
 };
 pub const THIS_ENGINE: EngineVersion = EngineVersion {
     storage: STORAGE_VERSION,
-    reads_through: JOINED_MARKINGS_VERSION,
+    reads_through: newest_version(STORAGE_VERSION, &RECORD_VERSIONS),
     upgrades_from: UPGRADES_FROM,
 };
+
+const fn newest_version(storage: u32, records: &[(u32, &str)]) -> u32 {
+    let (mut newest, mut below, mut rest) = (storage, 0, records);
+    while let [(version, _), later @ ..] = rest {
+        assert!(*version > below, "record versions must rise");
+        assert!(
+            *version != storage,
+            "a record version must differ from the storage version"
+        );
+        newest = crate::marking_evidence::raised_version(newest, *version);
+        (below, rest) = (*version, later);
+    }
+    newest
+}
+
+pub(crate) fn record_version(needs: &[(bool, u32)]) -> u32 {
+    needs
+        .iter()
+        .filter(|(needed, _)| *needed)
+        .fold(STORAGE_VERSION, |held, (_, version)| {
+            crate::marking_evidence::raised_version(held, *version)
+        })
+}
 
 macro_rules! release_types { ($($item:item)*) => {$($item)*}; }
 
