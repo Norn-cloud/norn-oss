@@ -12,7 +12,7 @@ use norn_api::timer_service::TimerHooks;
 
 use crate::authoring::CommandOutput;
 
-use super::boot_local_cell;
+use super::boot_dev_cell;
 use super::dev_auth::DevAuth;
 use super::http_wire::{
     HttpRequest, HttpResponse, method_not_allowed, read_http_request, write_http_response,
@@ -468,9 +468,8 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         args.foundation.foundation,
         &args.base,
     );
-    let cell = match boot_local_cell(
-        &args.org,
-        &args.env,
+    let cell = match boot_dev_cell(
+        (&args.org, &args.env),
         args.clock_ms,
         args.db.as_deref(),
         &base,

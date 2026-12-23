@@ -15,6 +15,8 @@ pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_timer_ho
   "incarnation" INTEGER NOT NULL,
   "seen" INTEGER NOT NULL,
   "again" INTEGER NOT NULL,
+  "quiet" INTEGER NOT NULL,
+  "tried" INTEGER NOT NULL,
   PRIMARY KEY ("timer_id")
 )"#];
 
@@ -26,7 +28,6 @@ pub struct HoldPauses {
     pub first_ms: u64,
     pub after_change_ms: u64,
     pub quiet_ms: u64,
-    pub apart_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -48,13 +49,20 @@ pub struct OverdueAction {
 
 struct Known {
     held: bool,
-    last: Option<u64>,
     attempts: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldTry {
+    pub seen: u64,
+    pub again: u64,
+    pub quiet: u64,
+    pub tried: u64,
+}
+
 enum HoldChange {
-    Keep { seen: u64, again: u64 },
-    Note { seen: u64, again: u64 },
+    Keep(HeldTry),
+    Note(HeldTry),
     Recall { seen: u64 },
     Prune,
 }
@@ -64,7 +72,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         let row = self.conn.query_optional(
             &format!(
-                r#"SELECT h."incarnation",r."incarnation",r."attempts",(SELECT MAX(l."again") FROM "{TIMER_HOLD}" AS l) FROM (SELECT 1) LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=?1 LEFT JOIN "{DUE_RETRY}" AS r ON r."item"=?2"#
+                r#"SELECT h."incarnation",r."incarnation",r."attempts" FROM (SELECT 1) LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=?1 LEFT JOIN "{DUE_RETRY}" AS r ON r."item"=?2"#
             ),
             params![timer_id, timer_item(timer_id)],
             |row| {
@@ -72,11 +80,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     row.get::<Option<i64>>(0)?,
                     row.get::<Option<i64>>(1)?,
                     row.get::<Option<i64>>(2)?,
-                    row.get::<Option<i64>>(3)?,
                 ))
             },
         )?;
-        let (held, tried, attempts, last) = row.unwrap_or_default();
+        let (held, tried, attempts) = row.unwrap_or_default();
         let same = |stored: Option<i64>| {
             crate::timer_hold_core::same_firing(
                 stored.and_then(|value| u64::try_from(value).ok()),
@@ -85,7 +92,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         };
         Ok(Known {
             held: same(held),
-            last: last.map(|value| to_u64(value, "timer hold")).transpose()?,
             attempts: attempts
                 .filter(|_| same(tried))
                 .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
@@ -108,33 +114,40 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if !crate::timer_hold_core::may_change(pending, matches!(change, HoldChange::Prune)) {
             return Ok(());
         }
-        let row = |seen: u64, again: u64| -> Result<Vec<SqlValue>, CellError> {
+        let row = |attempt: &HeldTry| -> Result<Vec<SqlValue>, CellError> {
             Ok(params![
                 timer_id,
                 to_i64(incarnation, "timer incarnation")?,
-                to_i64(seen, "commit_seq")?,
-                to_i64(again, "timer hold")?
+                to_i64(attempt.seen, "commit_seq")?,
+                to_i64(attempt.again, "timer hold")?,
+                to_i64(attempt.quiet, "timer hold")?,
+                to_i64(attempt.tried, "timer hold")?
             ]
             .to_vec())
         };
-        let (sql, values) = match *change {
-            HoldChange::Keep { seen, again } => (
+        let (sql, values) = match change {
+            HoldChange::Keep(attempt) => (
                 format!(
-                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again") VALUES (?1,?2,?3,?4) ON CONFLICT("timer_id") DO UPDATE SET "incarnation"=excluded."incarnation","seen"=excluded."seen","again"=excluded."again""#
+                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again","quiet","tried") VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT("timer_id") DO UPDATE SET "incarnation"=excluded."incarnation","seen"=excluded."seen","again"=excluded."again","quiet"=excluded."quiet","tried"=excluded."tried""#
                 ),
-                row(seen, again)?,
+                row(attempt)?,
             ),
-            HoldChange::Note { seen, again } => (
+            HoldChange::Note(attempt) => (
                 format!(
-                    r#"UPDATE "{TIMER_HOLD}" SET "seen"=?3,"again"=?4 WHERE "timer_id"=?1 AND "incarnation"=?2"#
+                    r#"UPDATE "{TIMER_HOLD}" SET "seen"=?3,"again"=?4,"quiet"=?5,"tried"=?6 WHERE "timer_id"=?1 AND "incarnation"=?2"#
                 ),
-                row(seen, again)?,
+                row(attempt)?,
             ),
             HoldChange::Recall { seen } => (
                 format!(
-                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again") VALUES (?1,?2,?3,?4) ON CONFLICT("timer_id") DO NOTHING"#
+                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again","quiet","tried") VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT("timer_id") DO NOTHING"#
                 ),
-                row(seen, 0)?,
+                row(&HeldTry {
+                    seen: *seen,
+                    again: 0,
+                    quiet: 0,
+                    tried: 0,
+                })?,
             ),
             HoldChange::Prune => (
                 format!(
@@ -192,22 +205,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )
             .ok_or(CellError::OutOfRange("timer hold"))
         };
-        let again = crate::timer_hold_core::spaced(
-            after(hold.pauses.after_change_ms)?,
-            known.last,
-            hold.pauses.apart_ms,
-        );
-        self.pause_retry(
-            timer_id,
-            incarnation,
-            (attempts, after(hold.pauses.quiet_ms)?.max(again)),
-        )?;
+        let again = after(hold.pauses.after_change_ms)?;
+        self.pause_retry(timer_id, incarnation, (attempts, again))?;
         self.change_hold(
             (timer_id, incarnation),
-            &HoldChange::Keep {
+            &HoldChange::Keep(HeldTry {
                 seen: crate::timer_hold_core::seen_commit(hold.head, first),
                 again,
-            },
+                quiet: after(hold.pauses.quiet_ms)?.max(again),
+                tried: hold.now,
+            }),
         )?;
         Ok(Some(first))
     }
@@ -286,10 +293,10 @@ impl<E: SqlEngine> HostStore<E> {
         &self,
         timer_id: &str,
         incarnation: u64,
-        (seen, again): (u64, u64),
+        attempt: HeldTry,
     ) -> Result<(), CellError> {
         self.with_holds(|reader| {
-            reader.change_hold((timer_id, incarnation), &HoldChange::Note { seen, again })
+            reader.change_hold((timer_id, incarnation), &HoldChange::Note(attempt))
         })
     }
 

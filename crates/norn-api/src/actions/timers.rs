@@ -5,7 +5,7 @@ use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
 use norn_cell::store::Consumption;
-use norn_cell::timer_hold::{HoldPauses, TimerHold};
+use norn_cell::timer_hold::{HeldTry, HoldPauses, TimerHold};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -36,8 +36,8 @@ const HOLD_PAUSES: HoldPauses = HoldPauses {
     first_ms: STUCK_RETRY_MS,
     after_change_ms: MAX_STUCK_RETRY_MS,
     quiet_ms: 6 * 60 * 60 * 1_000,
-    apart_ms: 250,
 };
+const HELD_APART_MS: u64 = 250;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DueWork {
@@ -168,7 +168,7 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
     let cell = host.cell()?;
     cell.owner()
         .read()
-        .next_eligible_action_timer()
+        .next_eligible_action_timer(HELD_APART_MS)
         .map_err(Refusal::host)
 }
 
@@ -197,7 +197,11 @@ pub fn run_due<E: SqlEngine>(
     let due_rows = cell
         .owner()
         .read()
-        .eligible_due_action_timers(effective.as_millis(), budget.saturating_add(1))
+        .eligible_due_action_timers(
+            effective.as_millis(),
+            budget.saturating_add(1),
+            HELD_APART_MS,
+        )
         .map_err(Refusal::host)?;
     let (take, more) = norn_kernel::timer_schedule::dispatch_window(due_rows.len(), budget);
     for pending in due_rows.into_iter().take(take) {
@@ -216,7 +220,7 @@ pub fn run_due<E: SqlEngine>(
     let pending = cell
         .owner()
         .read()
-        .next_eligible_action_timer()
+        .next_eligible_action_timer(HELD_APART_MS)
         .map_err(Refusal::host)?;
     work.next =
         norn_kernel::timer_schedule::wake_after_turn(effective.as_millis(), more, pending, None);
@@ -280,7 +284,16 @@ fn fire<E: SqlEngine>(
         )
         .map_err(Refusal::host)?;
     store
-        .note_hold_seen(timer_id, pending.commit_seq, (head, retry.eligible_at))
+        .note_hold_seen(
+            timer_id,
+            pending.commit_seq,
+            HeldTry {
+                seen: head,
+                again: retry.eligible_at,
+                quiet: retry.eligible_at,
+                tried: effective.as_millis(),
+            },
+        )
         .map_err(Refusal::host)?;
     if retry.attempts == 1 {
         work.notices.push((action(), TimerNotice::Delayed));
@@ -468,6 +481,20 @@ fn read_instance_pin<'a>(
 }
 
 impl RetainedActions {
+    fn check_installed<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
+        let installed = cell
+            .owner()
+            .read()
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        if installed.is_none_or(|(version, receipt)| {
+            version != self.version || receipt != self.receipt_sha256
+        }) {
+            return Err(Refusal::host("definitions changed during a timer turn"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
         if let Some(reason) = host.authorizer.authority_failure() {
             return Err(Refusal::host(format!("action authority failed: {reason}")));
@@ -533,6 +560,7 @@ fn dispatch<E: SqlEngine>(
     due: &DueTimer<RuntimeObject>,
     (now, head): (LogicalTime, u64),
 ) -> Result<Firing, Refusal> {
+    retained.check_installed(cell)?;
     retained.check_authority(host)?;
     let orphaned = |cell: &mut ActionCell<E>| {
         consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)

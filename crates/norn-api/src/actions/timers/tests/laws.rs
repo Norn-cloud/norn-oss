@@ -6,9 +6,11 @@ use norn_kernel::{FactKey, FactMutation, FactWrite};
 use norn_testkit::hegel::generators as gs;
 
 use super::*;
-use crate::actions::timers::{HOLD_PAUSES, TimerNotice, run_due};
+use crate::actions::timers::{HELD_APART_MS, HOLD_PAUSES, TimerNotice, run_due};
 use crate::runtime::HttpRequest;
-use crate::timer_service::{CLOCK_JUMP_MS, SAFETY_CHECK_MS, SteadyClock, TimerHooks};
+use crate::timer_service::{
+    CLOCK_JUMP_MS, SAFETY_CHECK_MS, SteadyClock, TimerHooks, refuse_timed_artifacts,
+};
 
 const FIRST_DUE: u64 = 1_781_568_000_000;
 const DAY: u64 = 86_400_000;
@@ -95,7 +97,7 @@ impl Desk {
 }
 
 fn issue(host: &Host, pass: &str, day: u64) -> Checked {
-    let date = if day == 0 { "2026-06-15" } else { "2026-06-16" };
+    let date = format!("2026-06-{}", day.saturating_add(15));
     let _outcome = invoke_input(
         host,
         "clerk",
@@ -242,8 +244,14 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
     for (pass, _) in &passes {
         touch(&host, pass, now)?;
     }
-    let after_change = now.saturating_add(HOLD_PAUSES.after_change_ms);
-    settle(&host, after_change, passes.len().saturating_add(1))?;
+    now = now.saturating_add(HOLD_PAUSES.after_change_ms);
+    let mut turns = passes.len().saturating_mul(2).saturating_add(1);
+    while let Some(next) = turn(&host, now)?.next {
+        now = now.max(next);
+        turns = turns
+            .checked_sub(1)
+            .ok_or("due timers kept the host busy")?;
+    }
     let (_, firings) = receipts(&host)?;
     assert_eq!(firings.len(), passes.len());
     for (pass, _) in &passes {
@@ -327,20 +335,23 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
 fn held_timers_try_one_at_a_time_and_never_delay_an_allowed_one(tc: hegel::TestCase) {
     let held = tc.draw(crate::ints(2_usize, 12));
     let tries = tc.draw(crate::ints(10_usize, 60));
-    held_crowd(held, tries).unwrap();
+    let quiet = tc.draw(crate::ints(0_u64, 3 * DAY));
+    let failed_before = tc.draw(gs::booleans());
+    held_crowd(held, tries, (quiet, failed_before)).unwrap();
 }
 
-fn held_crowd(held: usize, tries: usize) -> Checked {
+fn held_crowd(held: usize, tries: usize, (quiet, failed_before): (u64, bool)) -> Checked {
     let (desk, host) = Desk::new()?;
     for index in 0..held {
         issue(&host, &format!("p{index}"), 0)?;
     }
-    issue(&host, "free", 1)?;
+    issue(&host, "free", 9)?;
     desk.deny.store(true, Ordering::Release);
     let mut now = FIRST_DUE;
     for _ in 0..held {
         assert_eq!(turn(&host, now)?.failed.len(), 1);
     }
+    now = now.saturating_add(quiet);
     let mut last = None;
     for _ in 0..tries {
         touch(&host, "p0", now)?;
@@ -348,12 +359,18 @@ fn held_crowd(held: usize, tries: usize) -> Checked {
         let work = turn(&host, now)?;
         assert_eq!((work.failed.len(), work.committed), (1, false));
         if let Some(before) = last.replace(now) {
-            assert!(now.saturating_sub(before) >= HOLD_PAUSES.apart_ms);
+            assert!(now.saturating_sub(before) >= HELD_APART_MS);
         }
     }
     assert_eq!(receipts(&host)?.0.len(), held);
-    now = now.max(FIRST_DUE + DAY).saturating_add(DAY);
+    now = now.max(FIRST_DUE + 9 * DAY).saturating_add(DAY);
     touch(&host, "p0", now)?;
+    if failed_before {
+        desk.down.store(true, Ordering::Release);
+        assert_eq!(turn(&host, now)?.failed.len(), 1);
+        desk.down.store(false, Ordering::Release);
+        now = now.saturating_add(DAY);
+    }
     let work = turn(&host, now)?;
     assert_eq!((work.timers, work.failed.len()), (1, 0));
     assert!(expired(&host, "free")?);
@@ -708,12 +725,20 @@ fn still_host(declares: bool) -> Checked {
     plain.iter_mut().for_each(without_timers);
     let (_dir, runtime) = runtime(if declares { &timed } else { &plain })?;
     assert_eq!(runtime.next_timer_wake().map_err(refused)?, None);
+    let raw = (if declares { &timed } else { &plain })
+        .iter()
+        .map(serde_json::value::to_raw_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        refuse_timed_artifacts(raw.iter().map(|text| &**text)).is_err(),
+        declares
+    );
     assert_eq!(runtime.refuse_timers().is_err(), declares);
     if !declares {
         assert!(install_day_pass_revision(runtime.host(), &timed, 1, ISSUED).is_err());
         assert!(runtime.refuse_timers().is_ok());
     }
-    assert_eq!(runtime.timers().status(), "ok");
+    assert_eq!(runtime.timers().status(), "off");
     assert_eq!(runtime.leave_timers_off().map_err(refused)?, declares);
     assert_eq!(runtime.timers().status(), "off");
     Ok(())

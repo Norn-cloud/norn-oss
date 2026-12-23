@@ -490,16 +490,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         now: u64,
         limit: usize,
+        apart_ms: u64,
     ) -> Result<Vec<PendingTimer>, CellError> {
         self.check_live()?;
         let rows = self.conn.query(
             &format!(
-                r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND t."due"<=?2 AND (r."item" IS NULL OR r."eligible_at"<=?2 OR (h."again"<=?2 AND {CHANGED})) ORDER BY (r."item" IS NOT NULL OR h."timer_id" IS NOT NULL),COALESCE(h."again",r."eligible_at",t."due"),t."due",t."timer_id" LIMIT ?3"#
+                r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND t."due"<=?2 AND ((h."timer_id" IS NULL AND (r."item" IS NULL OR r."eligible_at"<=?2)) OR ((h."quiet"<=?2 OR (h."again"<=?2 AND {CHANGED})) AND (SELECT MAX(l."tried") FROM "{TIMER_HOLD}" AS l)+?4<=?2)) ORDER BY h."timer_id" IS NOT NULL,r."item" IS NOT NULL,COALESCE(h."again",r."eligible_at",t."due"),t."due",t."timer_id" LIMIT ?3"#
             ),
             params![
                 norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE,
                 to_i64(now, "timer time")?,
-                i64::try_from(limit).unwrap_or(i64::MAX)
+                i64::try_from(limit).unwrap_or(i64::MAX),
+                to_i64(apart_ms, "timer time")?
             ],
         )?;
         let mut out = Vec::with_capacity(rows.len());
@@ -518,26 +520,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
-    pub fn next_eligible_action_timer(&self) -> Result<Option<u64>, CellError> {
+    pub fn next_eligible_action_timer(&self, apart_ms: u64) -> Result<Option<u64>, CellError> {
         self.check_live()?;
         let fresh = self.conn.query_optional(
             &format!(
-                r#"SELECT t."due" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."item" IS NULL ORDER BY t."due",t."timer_id" LIMIT 1"#
+                r#"SELECT t."due" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."item" IS NULL AND h."timer_id" IS NULL ORDER BY t."due",t."timer_id" LIMIT 1"#
             ),
             params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
             |row| to_u64(row.get(0)?, "timer due"),
         )?;
-        let retried = self.conn.query_optional(
+        let waiting = self.conn.query_optional(
             &format!(
-                r#"SELECT MIN(w."at") FROM (SELECT MAX(t."due",r."eligible_at") AS "at" FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} UNION ALL SELECT MAX(t."due",h."again") FROM "{TIMER_HOLD}" AS h JOIN "_norn_timer" AS t ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND {CHANGED}) AS w"#
+                r#"SELECT (SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND h."timer_id" IS NULL),(SELECT MIN(MAX(t."due",CASE WHEN {CHANGED} THEN MIN(h."again",h."quiet") ELSE h."quiet" END)) FROM "{TIMER_HOLD}" AS h JOIN "_norn_timer" AS t ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH}),(SELECT MAX(l."tried") FROM "{TIMER_HOLD}" AS l)"#
             ),
             params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
-            |row| row.get::<Option<i64>>(0),
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
         )?;
-        let retried = match retried.flatten() {
-            Some(value) => Some(to_u64(value, "timer retry")?),
-            None => None,
-        };
+        let [retried, held, last] = waiting
+            .unwrap_or_default()
+            .map(|at: Option<i64>| at.map(|at| to_u64(at, "timer retry")).transpose());
+        let last = last?;
+        let held = held?.map(|at| crate::timer_hold_core::spaced(at, last, apart_ms));
+        let retried = norn_kernel::timer_schedule::earliest(retried?, held);
         Ok(norn_kernel::timer_schedule::earliest(fresh, retried))
     }
 

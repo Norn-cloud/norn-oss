@@ -39,6 +39,20 @@ fn set_declares_timers(canonical_set: &str) -> Result<bool, Refusal> {
         .map_err(Refusal::host)
 }
 
+pub fn refuse_timed_artifacts<'a>(
+    artifacts: impl IntoIterator<Item = &'a serde_json::value::RawValue>,
+) -> Result<(), Refusal> {
+    let set = artifacts
+        .into_iter()
+        .map(serde_json::value::RawValue::get)
+        .collect::<Vec<_>>()
+        .join(",");
+    if set_declares_timers(&format!("[{set}]")).unwrap_or(false) {
+        return Err(cannot_run_timers());
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct TimerPolicy {
     refuses: AtomicBool,
@@ -67,7 +81,7 @@ pub enum HostClock {
 struct LoopState {
     rung: u64,
     stopping: bool,
-    broken: bool,
+    failures: u32,
     off: bool,
 }
 
@@ -102,7 +116,7 @@ impl TimerLoop {
     pub fn open(&self) -> RunningTimers<'_> {
         let mut state = self.state();
         state.stopping = false;
-        state.broken = false;
+        state.failures = 0;
         drop(state);
         RunningTimers(self)
     }
@@ -112,7 +126,7 @@ impl TimerLoop {
         let state = self.state();
         if state.off {
             "off"
-        } else if state.broken {
+        } else if state.failures >= FAILURES_BEFORE_STOPPED {
             "stopped"
         } else {
             "ok"
@@ -124,8 +138,14 @@ impl TimerLoop {
         (!state.stopping).then_some(state.rung)
     }
 
-    fn report(&self, broken: bool) {
-        self.state().broken = broken;
+    pub fn report(&self, worked: bool) -> u32 {
+        let mut state = self.state();
+        state.failures = if worked {
+            0
+        } else {
+            state.failures.saturating_add(1)
+        };
+        state.failures
     }
 
     fn wait(&self, heard: u64, pause: Option<Duration>) {
@@ -205,6 +225,7 @@ impl TimerHooks<'_> {
 
 impl<E: SqlEngine> CellRuntime<E> {
     pub fn refuse_timers(&self) -> Result<NoTimers, Refusal> {
+        self.timers().state().off = true;
         self.host().timers.refuses.store(true, Ordering::Release);
         if self.needs_timers()? {
             return Err(cannot_run_timers());
@@ -285,7 +306,6 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn drive_timers(&self, hooks: &TimerHooks<'_>) {
         let start = self.timer_now().unwrap_or_else(|_| self.clock_ms());
         let mut clock = SteadyClock::starting_at(start);
-        let mut failures = 0_u32;
         let mut failure_pause = FIRST_FAILURE_PAUSE_MS;
         while let Some(heard) = self.timers().heard() {
             let now = clock.sample(hooks.wall);
@@ -303,9 +323,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             .unwrap_or_else(|_panic| Err(Refusal::host("a timer turn panicked")));
             let pause = match turn {
                 Ok((work, pause)) => {
-                    failures = 0;
                     failure_pause = FIRST_FAILURE_PAUSE_MS;
-                    self.timers().report(false);
+                    let _failures = self.timers().report(true);
                     if work.committed {
                         (hooks.committed)();
                     }
@@ -313,15 +332,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                     pause
                 }
                 Err(refusal) => {
-                    failures = failures.saturating_add(1);
-                    if failures == 1 {
+                    (hooks.committed)();
+                    if self.timers().report(false) == 1 {
                         (hooks.log)(&format!(
                             "timed actions are delayed and tried again ({})",
                             refusal.code
                         ));
-                    }
-                    if failures >= FAILURES_BEFORE_STOPPED {
-                        self.timers().report(true);
                     }
                     let pause = failure_pause;
                     failure_pause = double_backoff(pause, LONGEST_FAILURE_PAUSE_MS);

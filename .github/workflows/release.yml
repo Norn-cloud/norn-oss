@@ -226,7 +226,7 @@ jobs:
             printf '## Before you upgrade\n\n'
             printf 'Back up every store first, and keep the backup with the engine that made it. Going back to an older engine is not always possible. '
             printf 'From the version that includes #715 on, a type with more than 10,000 records can gain an optional field; once one has, an engine from before #715 cannot rebuild that store from its history.\n\n'
-            printf 'Action timers now run by themselves in every host. On hosted cells this has not been tried live yet: do not roll this Rivet runner out to hosted cells before the live run described in #733 has passed. A release is not a rollout.\n\n'
+            printf 'Action timers now run by themselves in `norn serve`, `norn dev` and hosted cells. `norn serve drive` does not run them. On hosted cells this has not been tried live yet: do not roll this Rivet runner out to hosted cells before the live run described in #733 has passed. A release is not a rollout.\n\n'
             printf '```\n'
             cat dist/SHA256SUMS
             printf '```\n'

@@ -196,10 +196,9 @@ impl CellActor {
         self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
-                let work = runtime
-                    .run_timer_turn(now)
-                    .map_err(|refusal| refusal.code)?;
-                Ok(work.next)
+                let turn = runtime.run_timer_turn(now);
+                let _failures = runtime.timers().report(turn.is_ok());
+                Ok(turn.map_err(|refusal| refusal.code)?.next)
             })
             .await
             .map_err(|gone| anyhow::anyhow!("timer delivery failed: {gone}"))?
