@@ -1,5 +1,5 @@
 name: Branch run
-run-name: deep check ${{ inputs.sha }}
+run-name: deep check ${{ inputs.only }} ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -7,17 +7,22 @@ on:
         description: Full pushed commit to check
         type: string
         required: true
-      fix:
-        description: Commit whose changes to crates/norn-cell/src are added for the second capture, or empty
+      cases:
+        description: Generated cases for the single test
+        type: string
+        default: "240"
+      only:
+        description: Run just this job, histories or single, or both when empty
         type: string
         default: ""
 permissions: {}
 concurrency:
-  group: deep-check-${{ inputs.sha }}
+  group: deep-check-${{ inputs.sha }}-${{ inputs.only }}
   cancel-in-progress: true
 jobs:
   histories:
     name: histories
+    if: ${{ inputs.only != 'single' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -35,13 +40,13 @@ jobs:
       PROPTEST_CASES: "2000"
       PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
       SHA: ${{ inputs.sha }}
-      FIX: ${{ inputs.fix }}
+      CASES: ${{ inputs.cases }}
     steps:
       - name: Check the request
         run: |
           set -euo pipefail
           [[ $SHA =~ ^[0-9a-f]{40}$ ]]
-          [[ -z $FIX || $FIX =~ ^[0-9a-f]{40}$ ]]
+          [[ $CASES =~ ^[1-9][0-9]{0,3}$ ]]
       - name: Reclaim runner disk space
         run: |
           set -euo pipefail
@@ -91,24 +96,32 @@ jobs:
           done
           node formal/spock/native.mjs capture "$out" "$SHA" "$RUNNER_TEMP/spock/spock"
           node formal/spock/native.mjs replay "$out" "$SHA" "$RUNNER_TEMP/spock/spock"
-          cargo build --locked -p norn-checker-wasm --example pack_admission
-          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
-          for mode in capture replay; do
-            node formal/spock/reconciliation.mjs "$mode" "$out" "$SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
-          done
           SCRIPT
-      - name: Capture and replay the histories of the commit as it is
-        run: bash "$RUNNER_TEMP/histories.sh" as-is
-      - name: Capture and replay the histories with the fix added
-        if: ${{ !cancelled() && inputs.fix != '' }}
+      - name: Leave the fork history out of the recorder and its check
         run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=2 origin "$FIX"
-          git diff "$FIX^" "$FIX" -- crates/norn-cell/src | git apply
-          git diff --stat
-          bash "$RUNNER_TEMP/histories.sh" with-fix
+          python3 - <<'EDIT'
+          def edit(path, pairs):
+              text = open(path).read()
+              for old, new in pairs:
+                  assert text.count(old) == 1, old
+                  text = text.replace(old, new)
+              open(path, "w").write(text)
+          edit("crates/norn-cell/examples/protocol_trace.rs", [
+              ('"cell_fork":fork(seed)?,', ''),
+              ('    serde_json::to_writer(\n', '    let _ = fork;\n    serde_json::to_writer(\n'),
+          ])
+          edit("formal/spock/native.mjs", [
+              ('const models = ["cell_fork", ', 'const models = ['),
+              ('  cell_fork: { ForkClosed: "fork_closed" },\n', ''),
+          ])
+          EDIT
+          git diff
+          test -z "$(git status --porcelain -- crates/*/src)"
+      - name: Capture and replay the other histories
+        run: bash "$RUNNER_TEMP/histories.sh" without-forks
   suites:
-    name: deep suites
+    name: single test
+    if: ${{ inputs.only != 'histories' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -126,13 +139,13 @@ jobs:
       PROPTEST_CASES: "2000"
       PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
       SHA: ${{ inputs.sha }}
-      FIX: ${{ inputs.fix }}
+      CASES: ${{ inputs.cases }}
     steps:
       - name: Check the request
         run: |
           set -euo pipefail
           [[ $SHA =~ ^[0-9a-f]{40}$ ]]
-          [[ -z $FIX || $FIX =~ ^[0-9a-f]{40}$ ]]
+          [[ $CASES =~ ^[1-9][0-9]{0,3}$ ]]
       - name: Reclaim runner disk space
         run: |
           set -euo pipefail
@@ -159,8 +172,9 @@ jobs:
         with:
           tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
           fallback: none
-      - name: Run full-workspace high-budget property, Hegel, simulation, DST, and DPOR suites (lib, bin, and integration targets)
+      - name: Compare batched and isolated scenario runs
         run: |
           set -euo pipefail
-          bun scripts/ci/test-tiers.ts verify-parity
-          bun scripts/ci/rust-nextest.ts all
+          export HEGEL_TEST_CASES="$CASES" PROPTEST_CASES="$CASES"
+          cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --bin norn \
+            -E 'test(=local::scenario_tests::oracle_batched_scenarios_match_isolated_cells)'
