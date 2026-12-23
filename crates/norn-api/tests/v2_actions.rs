@@ -935,6 +935,35 @@ mod confidential_outcome {
         count_stage(&f, "closed");
     }
 
+    #[hegel::test(crate::hegel_cases(12))]
+    fn an_action_over_marked_data_is_refused_or_leaves_its_link_unmarked(tc: hegel::TestCase) {
+        let bound = tc.draw(hegel::generators::booleans());
+        let cents = tc.draw(crate::ints::<u64>(95_000, 105_000));
+        let counted = format!("{}.{:02}", cents / 100, cents % 100);
+        let mut f = counting(true, true);
+        let model = f.cell.owner().model().clone();
+        let catalog = if bound {
+            model.action_catalog()
+        } else {
+            model.action_catalog().with_settings(&[])
+        };
+        let done = count_with_catalog(&mut f, Some(&counted), &catalog);
+        if bound {
+            assert!(
+                matches!(done, Ok(ActionOutcome::Committed { .. })),
+                "{done:?}"
+            );
+        } else {
+            assert_eq!(done.unwrap_err(), "commit.classified_link_mutation");
+        }
+        count_stage(&f, if bound { "closed" } else { "counting" });
+        let read = f.cell.owner().read();
+        for (kind, link) in [("CashCount", "shift"), ("CashShift", "drawer")] {
+            let kind = format!("treasury.{kind}");
+            assert!(!read.stores_link_markings("main", &kind, link).unwrap());
+        }
+    }
+
     #[test]
     fn treasury_commits_only_exact_and_minor_variance_at_both_thresholds() {
         for (observed, variance, band) in [
