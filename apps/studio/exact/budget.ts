@@ -5,7 +5,7 @@ import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
 import { basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
-import { apart, localInstant } from "./record-model.ts"
+import { apart, localDayOf, localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
@@ -107,7 +107,7 @@ async function bookOf(open: OpenWork, page: string) {
     return Object.fromEntries(Object.entries(value.names).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
   }).catch(() => ({}))
   const pageOf = (object: string) => active.pages.find(item => item.source === object)?.id ?? ""
-  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, pages: { lines: pageOf(plan.lines.object), assumptions: pageOf(plan.assumptions.object) }, can: plan.can, actor: active.actor, today: active.clock?.date ?? new Date().toISOString().slice(0, 10) }
+  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, pages: { lines: pageOf(plan.lines.object), assumptions: pageOf(plan.assumptions.object) }, can: plan.can, actor: active.actor, today: localDayOf(active.clock?.asOf ?? new Date().toISOString()) }
   for (const version of versions) for (const line of linesOf(book)) {
     const own = assumptions.filter(item => item.version === version.name && item.line === line.line)
     if (own.length !== 1) throw new Missing("assumptions")

@@ -178,11 +178,11 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
 }
 
 export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {
-  const today = now.slice(0, 10)
-  const opened = started.map(event => event.at?.slice(0, 10) ?? "").filter(Boolean).sort()[0]
-  const later = dates.some(date => date.at && date.at.slice(0, 10) > today)
-  const ahead = dates.filter(date => date.at && (opened === today && later ? date.at.slice(0, 10) > today : date.at.slice(0, 10) >= today)).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
-  const past = (list: readonly DateInput[]) => list.filter(date => date.at && date.at.slice(0, 10) <= today && date.id !== ahead?.id).sort((a, b) => a.at! < b.at! ? -1 : 1)
+  const today = localDayOf(now)
+  const opened = started.map(event => event.at ? localDayOf(event.at) : "").filter(Boolean).sort()[0]
+  const later = dates.some(date => date.at && localDayOf(date.at) > today)
+  const ahead = dates.filter(date => date.at && (opened === today && later ? localDayOf(date.at) > today : localDayOf(date.at) >= today)).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
+  const past = (list: readonly DateInput[]) => list.filter(date => date.at && localDayOf(date.at) <= today && date.id !== ahead?.id).sort((a, b) => a.at! < b.at! ? -1 : 1)
   return ahead ? dateLine({ dates: [...[...past(dates), ...past(started)].slice(0, 1), ahead], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 
