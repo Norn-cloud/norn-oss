@@ -89,7 +89,7 @@ component Preferences
   action askSignOut
     leaving = !leaving
   view
-    scroll max-height="80vh"
+    scroll max-height="88vh"
       column padding=24 gap=22
         row align-items="center" gap=12
           text t("Settings") role="heading" aria-level=2 font="type.stat" flex=1
