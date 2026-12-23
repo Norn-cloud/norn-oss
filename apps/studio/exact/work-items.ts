@@ -152,6 +152,7 @@ export type Offer = {
   primary?: boolean
   recovery?: boolean
   once?: boolean
+  fresh?: string
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
@@ -210,6 +211,7 @@ export type WorkItem = {
   apart?: string
   icon?: string
   initials?: string
+  face?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string

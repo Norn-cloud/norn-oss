@@ -87,13 +87,13 @@ function interrupted(error: unknown) {
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
-type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; page: string; record: string; made: string }
+type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; fresh: string; page: string; record: string; made: string }
 
 const traceLimit = 4000
 
 function traceOf(offer: Offer, command: Command, token: string) {
   const { action, ids, input } = command, guarded = offer.fields?.some(field => field.guarded)
-  const kept = { action, ids, token, page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
+  const kept = { action, ids, token, fresh: offer.fresh ?? "", page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
   const whole = JSON.stringify({ ...kept, input: guarded ? {} : input })
   return whole.length > traceLimit ? JSON.stringify({ ...kept, input: {} }) : whole
 }
@@ -186,7 +186,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const initials = row.initials ?? recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
-  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+  return { id, title, initials, face:row.face ?? "", amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
 }
 
@@ -574,7 +574,6 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 }
 
 const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, ""), page, record, about })
-const undecided = /^(?:authz|action|claim|commit|transport|host|norn)\./
 
 async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, id: string, value: unknown) {
   const locale = formLocale(value), sent = sentBefore(value)
@@ -582,11 +581,12 @@ async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: str
   try {
     const work = await openWork(send, adapters, page, pin, { detail: id, locale, settled: true })
     if (!work.page.bindings.some(binding => binding.action === sent.action)) return traced("unknown")
-    const result = await preflightAction(work.request, sent.action, sent.ids, sent.input, sent.token)
+    if (!sent.fresh || !sent.ids[sent.fresh]) return traced("unknown")
+    const result = await preflightAction(work.request, sent.action, { ...sent.ids, [sent.fresh]: "check-" + crypto.randomUUID() }, sent.input, sent.token)
     if (result.kind === "unknown") return traced("offline")
-    if (result.kind === "ready" ? !result.replay : !clashed(result.code)) {
+    if (result.kind === "ready" || !clashed(result.code)) {
       await work.check()
-      return traced(result.kind === "ready" || !undecided.test(result.code) ? "missing" : "unknown")
+      return traced(result.kind === "ready" ? "open" : "unknown")
     }
     const list = await work.adapter.load(work.context)
     await work.check()

@@ -314,8 +314,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
-  if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
-    f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
+  if (["apps","releases","rules"].includes(section)) panel.leftOut = (host.leftOut ?? []).map(reason => reason.replace(/^The applet /,"The page file "))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
