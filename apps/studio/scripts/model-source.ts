@@ -2,6 +2,7 @@ import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { checkModel, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+export { domainProgram, typeSource } from "./domain-source.ts"
 export { checkModel } from "../exact/record-model.ts"
 
 const quote = (value: string) => JSON.stringify(value)

@@ -1,0 +1,422 @@
+use IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill from "./registry.contract"
+use ReviewAlert from "./review.contract"
+use Line, Title, Tool from "./app-frame.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
+use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
+
+shape Bar
+  received: string
+  due: string
+  id: string
+  label: string
+  amount: string
+  height: number
+  share: number
+
+shape Order
+  reported: string
+  reference: string
+  canReview: bool
+  version: number
+  flagged: bool
+  initials: string
+  id: string
+  customer: string
+  day: string
+  receivedShare: number
+  amount: string
+  received: string
+  due: string
+  open: bool
+  status: string
+  tone: string
+
+shape SavedChoice
+  id: string
+  label: string
+
+shape SavedTile
+  id: string
+  label: string
+  value: string
+  status: string
+
+shape SavedPage
+  id: string
+  pin: string
+  title: string
+  version: string
+  more: bool
+  choices: SavedChoice[]
+  tiles: SavedTile[]
+
+shape Book
+  currency: string
+  pin: string
+  details: bool
+  local: bool
+  range: string
+  connected: bool
+  overview: PreviewScreen[]
+  metrics: MetricBinding[]
+  pins: Applet[]
+  title: string
+  previewRows: number
+  scopes: Options
+  bars: Bar[]
+  id: string
+  spaces: Choice[]
+  share: number
+  pages: Choice[]
+  layouts: Options
+  open: string
+  rows: Order[]
+
+component SavedDashboards
+  props
+    still: bool
+    selected: string
+    pages: SavedPage[]
+    unavailable: bool
+    loading: bool
+    openDashboard: action
+    reloadPage: action
+  resource writing = exactPage() as shape Writing
+  view
+    column gap=16 testId="saved-dashboards"
+      PageHeader(title=t("Saved dashboards"), subtitle="", ltr=false, level=1, tid="saved-title")
+        if selected != ""
+          button class=PillAction press=openDashboard("", "") testId="saved-back"
+            text "All dashboards"
+        button class=PillAction press=reloadPage testId="saved-refresh"
+          text "Refresh"
+      if unavailable
+        ReviewAlert(title=t("Dashboard unavailable"), message=t("Check your Studio session and workspace."), code="", actionLabel=t("Try again"), act=reloadPage, tid="saved-error", actionTid="saved-retry")
+      else if loading
+        Skeleton(still=still, tid="saved-loading")
+          if selected == ""
+            column gap=4
+              for line in [1, 2, 3, 4, 5, 6] key=line
+                row class=RailView pointer-events="none"
+                  SkeletonLine(size="row", width=(line % 3 == 0 ? "34%" : line % 3 == 1 ? "48%" : "41%"))
+          else
+            column gap=16
+              SkeletonLine(size="stat", width="34%")
+              SkeletonLine(size="meta", width="24%")
+              row gap=24 flex-wrap="wrap"
+                for tile in [1, 2, 3] key=tile
+                  column flex=1 min-width=180 gap=6
+                    SkeletonLine(size="strong", width="52%")
+                    SkeletonLine(size="stat", width="64%")
+                    SkeletonLine(size="meta", width="40%")
+      else
+        for p in pages key=p.id
+          if selected == ""
+            if p.choices.length == 0
+              text "No saved dashboards"
+            scroll max-height=500
+              column gap=4
+                for c in p.choices key=c.id
+                  button class=RailView press=openDashboard(c.id, p.pin) testId=`saved-open-${c.id}`
+                    text c.label font="type.row" text-align="start" flex=1
+                    image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
+            if p.more
+              text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
+          else
+            Title(label=p.title, level=2, grow=false, tid="saved-page-title")
+            text `Workspace dashboard · Version ${p.version}` font="type.meta" color="ink.muted" testId="saved-version"
+            if p.tiles.length == 0
+              text "No tiles"
+            row gap=24 flex-wrap="wrap"
+              for m in p.tiles key=m.id
+                column flex=1 min-width=180 gap=6
+                  text m.label font="type.strong"
+                  if m.value != ""
+                    text m.value font="type.stat" testId=`saved-value-${m.id}` direction="ltr"
+                  text m.status font="type.meta" color="ink.muted" testId=`saved-status-${m.id}`
+
+component Operations
+  props
+    book: Book
+    retry: action
+    page: string
+    pick: action
+    inspect: action
+    layout: string
+    changeLayout: action
+  derive rows = book.rows.filter(o => page == "@route.orders" or (page == "@route.outstanding" and o.open) or (page == "@route.paid" and !o.open) or (page == "@route.flagged" and o.flagged))
+  view
+    column gap=16 testId="operations"
+      PageHeader(title=page, subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
+        if page == "@route.summary"
+          button class=PrimaryAction press=pick("@route.outstanding") testId="review"
+            text `Review outstanding (${book.open})`
+      if page == "@route.summary"
+        match first(book.overview.filter(plan => plan.id == layout))
+          case none
+            PageNotice(title=t("Dashboard unavailable"), detail="", urgent=true, tid="layout-error")
+              button class=PillAction press=retry
+                text t("Try again")
+          case some(plan)
+            DashboardContent(plan=plan, book=book, overview=true, layout=layout, changeLayout=changeLayout, pick=pick, inspect=inspect)
+      else
+        OrderRows(limit=book.previewRows, rows=rows, inspect=inspect, pick=pick, destination="")
+
+component DashboardContent
+  props
+    plan: PreviewScreen
+    book: Book
+    overview: bool
+    layout: string
+    changeLayout: action
+    pick: action
+    inspect: action
+  resource writing = exactPage() as shape Writing
+  derive openOrders = book.rows.filter(o => o.open)
+  state traceKey = ""
+  action explain(id: string)
+    traceKey = traceKey == id ? "" : id
+  view
+    column gap=16
+      for band in plan.bands key=band.id
+        row gap=16 flex-wrap="wrap"
+          for block in band.blocks key=block.id
+            column flex="1 1 360px" gap=12 min-width=0
+              if block.kind == "heading"
+                text block.text font="type.strong" role="heading" aria-level=3
+              else if !book.connected and block.kind != "note"
+                text "Purchasing data unavailable" font="type.row" color="ink.muted"
+              else if block.kind == "row"
+                if !overview
+                  text (t("All purchase orders") + " · " + book.range + (book.currency == "" ? "" : " · " + book.currency)) font="type.meta" color="ink.muted" direction="ltr"
+                row gap=16 flex-wrap="wrap"
+                  for tile in block.tiles key=tile.id
+                    match first(book.metrics.filter(m => m.id == tile.id))
+                      case some(metric)
+                        button press=explain(metric.id) aria-label=`Trace ${metric.label} · ${metric.value}` aria-pressed=(traceKey == metric.id) title="Show contributing orders" flex=1 min-width=96 display="flex" text-align="start" background-color="transparent" border-width=0 color="ink.primary" padding=0 cursor="pointer"
+                          :focus-visible
+                            outline="2px solid rail.focus" outline-offset=-2
+                          Metric(label=metric.label, value=metric.value, tone=(tile.tone == "norn" ? metric.tone : tile.tone), share=metric.share, tid=(overview ? metric.id : `${block.id}-${metric.id}`))
+                      case none
+                        text "Metric unavailable" font="type.row" color="ink.muted"
+                for trace in block.tiles.filter(tile => tile.id == traceKey) key=trace.id
+                  column padding=16 gap=10 background-color="surface.well" border-radius=16 testId="metric-trace"
+                    row align-items="center" gap=12
+                      text (trace.id == "total" ? "Total order value" : trace.id == "received" ? "Receipts in the ledger" : trace.id == "due" ? "Order value less recorded receipts" : "Orders with an outstanding balance") flex=1 font="type.strong"
+                      button class=PillAction press=explain("") aria-label="Close breakdown"
+                        text "Done"
+                    scroll max-height=260
+                      column gap=4
+                        for o in book.rows.filter(order => (trace.id == "due" or trace.id == "unpaid") ? order.open : true) key=o.id
+                          button class=RailView press=inspect(o.id) testId=`contribution-${o.id}` height=44 gap=12
+                            text o.customer font="type.row" flex=1
+                            text (trace.id == "due" ? o.amount + " − " + o.received : o.id) color="ink.muted" font="type.meta" direction="ltr"
+                            text (trace.id == "total" ? o.amount : trace.id == "received" ? o.received : o.due) font="type.strong" direction="ltr"
+                            image glyphDir("forward", writing.dir) font-size=14 color="ink.muted" aria-hidden=true
+              else if block.kind == "note"
+                text block.text color="ink.muted" font="type.row"
+              else if block.kind == "review"
+                button class=PillAction press=pick("@route.outstanding")
+                  text "Review outstanding orders"
+              else if block.kind == "chart"
+                OrderChart(bars=book.bars, inspect=inspect, limit=book.previewRows)
+                if overview
+                  row align-items="center" gap=12 flex-wrap="wrap"
+                    text `${book.share}% received · ${book.range}` font="type.meta" color="ink.muted" testId="collection-share" flex=1 direction="ltr"
+                    OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout")
+              else if block.kind == "orders"
+                OrderRows(limit=book.previewRows, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
+
+component OrderChart
+  props
+    bars: Bar[]
+    limit: number
+    inspect: action
+  resource writing = exactPage() as shape Writing
+  state offset = 0
+  derive start = offset < bars.length ? offset : 0
+  action pageTo(i: number)
+    offset = i
+  view
+    column gap=8 padding=4 border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width=1 border-color="line.border" border-style="solid"
+      row padding="6px 12px 2px" gap=8 align-items="center" flex-wrap="wrap"
+        text t("Orders by date") font="type.strong" flex=1
+        view width=7 height=7 border-radius="radius.pill" background-color="viz.indigo"
+        text t("Received") color="ink.muted" font="type.meta"
+        view width=7 height=7 border-radius="radius.pill" background-color="viz.remainder"
+        text t("Outstanding") color="ink.muted" font="type.meta"
+        if bars.length > limit
+          button class=Tool press=pageTo(start - limit) disabled=(start == 0) aria-label="Previous orders"
+            image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
+          button class=Tool press=pageTo(start + limit) disabled=(start + limit >= bars.length) aria-label="Next orders"
+            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
+      row background-color="surface.island" border-radius="radius.well" padding="14px 8px" align-items="flex-end" overflow-x="auto" border-width=1 border-style="solid" border-color="line.well"
+        for bar in bars.slice(start, start + limit) key=bar.id
+          button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
+            :focus-visible
+              outline="2px solid rail.focus" outline-offset=-2
+            column width="55%" max-width=72 height=bar.height gap=(bar.share > 0 and bar.share < 100 ? 1 : 0) border-radius="8px 8px 0 0" overflow="hidden"
+              view flex-grow=(100 - bar.share) flex-basis=0 background-color="viz.remainder"
+              view flex-grow=bar.share flex-basis=0 background-color="viz.indigo"
+            text bar.label color="ink.muted" font="type.meta"
+            text bar.amount direction="ltr" color="ink.primary" font="type.meta" overflow-wrap="anywhere"
+
+component OrderRows
+  props
+    limit: number
+    rows: Order[]
+    inspect: action
+    pick: action
+    destination: string
+  resource writing = exactPage() as shape Writing
+  state term = ""
+  action search(value: string)
+    term = value
+  derive visibleOrders = rows.filter(o => (o.customer + " " + o.id).toLowerCase().includes(term.toLowerCase()))
+  view
+    column gap=10
+      row align-items="center" gap=8 flex-wrap="wrap"
+        text (destination == "@route.flagged" ? "Flagged orders" : destination == "@route.outstanding" ? "Outstanding orders" : "Purchase orders") role="heading" aria-level=2 font="type.strong"
+        text `${visibleOrders.length}` color="ink.muted" font="type.meta" flex=1
+        input class=TextField value=term input=search placeholder="Order or customer" aria-label="Order or customer" width=210 max-width="100%"
+      row gap=12 align-items="center"
+        @media (max-width: 819px)
+          display="none"
+        row flex=1 gap=8
+          text "Customer" font="type.meta" color="ink.muted" flex=1
+          text "Status" width="40%" font="type.meta" color="ink.muted"
+        row width="32%" gap=12
+          text "Order value" flex=1 font="type.meta" color="ink.muted"
+          text "Balance" font="type.meta" color="ink.muted"
+          view width=34
+      HairlineTable()
+        if visibleOrders.length == 0
+          text "No matching orders" font="type.row" testId="empty-orders"
+        for o in (destination == "" ? visibleOrders : visibleOrders.slice(0, limit)) key=o.id
+          button class=Line width="100%" box-sizing="border-box" press=inspect(o.id) testId=`order-${o.id}` display="flex" flex-direction="row" text-align="start" background-color="transparent" color="ink.primary" border-width=0 border-bottom-width=1 cursor="pointer"
+            :hover
+              background-color="fill.hover"
+            :focus-visible
+              outline="2px solid rail.focus" outline-offset=-2
+            row flex=1 gap=8 align-items="center" min-width=0
+              @media (max-width: 819px)
+                flex-basis="100%"
+              row width=32 height=32 align-items="center" justify-content="center" border-radius="radius.pill" background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
+                text o.initials font="type.meta" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
+              column flex=1 min-width=0 gap=4
+                text o.customer font="type.strong"
+                text `${o.id} · ${o.day}` font="type.meta" color="ink.muted" direction="ltr"
+              row width="40%"
+                StatusPill(label=o.status, tone=o.tone, tid=`status-${o.id}`)
+            row gap=12 align-items="center" justify-content="space-between" width="32%"
+              @media (max-width: 819px)
+                width="100%"
+              row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
+                text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
+                text (o.open ? `${o.due} due` : "Paid in full") font="type.meta" color="ink.muted" direction="ltr"
+              row width=34 flex-shrink=0 justify-content="center"
+                image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
+      if destination != "" and visibleOrders.length > limit
+        button class=PillAction press=pick(destination)
+          text (destination == "@route.orders" ? "View all orders" : destination == "@route.flagged" ? "View flagged orders" : "View outstanding orders")
+
+shape ProposedTile
+  id: string
+  title: string
+  kind: string
+
+shape Proposal
+  id: string
+  title: string
+  admitted: bool
+  tiles: ProposedTile[]
+
+shape LocalScreen
+  title: string
+  id: string
+  revision: number
+
+component LocalComposer
+  state title = ""
+  state outstanding = true
+  state charted = true
+  state hidden = false
+  mutation created as shape LocalScreen
+  action write(value: string)
+    title = value
+  action toggleOrders
+    outstanding = !outstanding
+  action toggleChart
+    charted = !charted
+  action create
+    if title != "" and !pending(created)
+      hidden = false
+      send created = compose(title, outstanding, charted)
+  action hide
+    hidden = true
+  view
+    column flex=1 gap=16 padding="12px 0"
+      text "New dashboard" font="type.stat"
+      text "Choose which sample orders to show in your new dashboard." font="type.row" color="ink.muted"
+      input class=TextField value=title input=write placeholder="Dashboard name" aria-label="Dashboard name"
+      row align-items="center" gap=12
+        text "Orders" flex=1 font="type.row"
+        button class=PillAction press=toggleOrders
+          text (outstanding ? "Outstanding only" : "All orders")
+      row align-items="center" gap=12
+        text "Daily chart" flex=1 font="type.row"
+        button class=PillAction press=toggleChart aria-pressed=charted
+          text (charted ? "Included" : "Hidden")
+      button class=PrimaryAction press=create disabled=(title == "" or pending(created))
+        text "Preview page"
+      if failed(created)
+        ActionRefusal(status="invalid", reason="Couldn’t create this screen. Check the name and existing dashboards.", code="", busy=pending(created), again=create, tid="compose-refused")
+      else if !pending(created) and !hidden
+        match created
+          case none
+            view display="none"
+          case some(saved)
+            ActionReceipt(status="confirmed", message=`Added ${saved.title}. Open Work → Dashboards to try it. Save the page there to keep it.`, who="", at="", version=`Revision ${saved.revision}`, receipt="", receiptTid="compose-receipt", linkLabel="", open=hide, dismiss=hide, tid="compose-added")
+
+component DashboardDraft
+  props
+    pin: string
+  state prompt = ""
+  state sent = ""
+  mutation proposal as shape Proposal
+  action write(value: string)
+    prompt = value
+  action propose
+    if prompt != "" and !pending(proposal)
+      sent = prompt
+      send proposal = proposeDashboard(prompt, pin)
+      prompt = ""
+  view
+    column flex=1 min-height=0 gap=14
+      scroll flex=1 min-height=0
+        column gap=16 padding="8px 2px"
+          text "Draft a dashboard" font="type.stat"
+          text "Describe the metrics to include. Studio sends your request through the privacy guard and saves a proposal for review. Model usage counts toward the workspace budget." font="type.row" color="ink.muted"
+          if sent != ""
+            text sent align-self="flex-end" background-color="space.studio" border-radius=18 padding=12 font="type.row" overflow-wrap="anywhere"
+            if pending(proposal)
+              ActionStatus(status="updating", label="Preparing a proposal…", tid="proposal-pending")
+            else if failed(proposal)
+              text "No result available. Check proposals before trying again." font="type.row" color="ink.amber"
+            else
+              match proposal
+                case none
+                  text "No proposal available." font="type.row"
+                case some(p)
+                  column gap=12
+                    text p.title font="type.strong"
+                    ActionStatus(status=(p.admitted ? "confirmed" : "refused"), label=(p.admitted ? t("Ready for review") : t("Needs changes before you can use it")), tid="proposal-status")
+                    for tile in p.tiles key=tile.id
+                      row class=Line
+                        text tile.title flex=1 font="type.row"
+                        text tile.kind font="type.meta" color="ink.muted"
+      column background-color="surface.island" border-radius=22 box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
+        input class=TextField value=prompt input=write placeholder="Describe a dashboard" aria-label="Dashboard request" min-width=0
+        button class=PrimaryAction press=propose disabled=(prompt == "" or pending(proposal))
+          text "Generate proposal"

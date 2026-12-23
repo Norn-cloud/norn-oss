@@ -20,16 +20,46 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     let pol = Policies::compile(CEDAR, &from_str::<Vec<_>>(ACCESS).expect("a"), &sc).expect("p");
     let mut b: Value = from_str(BUNDLE).expect("b");
     let m = b.as_object_mut().expect("obj");
-    m.insert("authoring".into(), from_str(COMPILED).expect("c"));
+    let mut authoring: Value = from_str(COMPILED).expect("c");
+    let contract = authoring
+        .pointer_mut("/definitions/9/payload/contract")
+        .and_then(Value::as_object_mut)
+        .expect("begin_count");
+    contract.insert("global".into(), json!(true));
+    contract.insert("preflightOnly".into(), json!(true));
+    m.insert("authoring".into(), authoring);
     let pk = hex(key.verifying_key().as_bytes());
     m.insert("authz".into(), json!({"key": pk, "policies": pol.hashes()}));
     m.insert("scope".into(), json!(sc));
     (b.to_string(), pol)
 }
+fn installed_action() -> Result<Value, Box<dyn std::error::Error>> {
+    let authoring: Value = from_str(COMPILED)?;
+    let action = authoring
+        .pointer("/definitions/6/payload")
+        .ok_or("reconcile_count")?;
+    let id = "treasury.reconcile_count";
+    Ok(json!({
+        "irVersion": "0.1", "artifactId": format!("{id}.action"), "kind": "action",
+        "namespace": "treasury", "name": format!("{id}.action"), "version": "1.0.0",
+        "lifecycle": "draft", "scope": {}, "dependencies": [],
+        "provenance": {"source": "system"},
+        "payload": {
+            "actionId": id, "idempotent": false, "ledgered": true,
+            "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"},
+            "scopeRequired": [],
+            "writes": [{"change": "created", "entityKind": "treasury.CashCount"}],
+            "extensions": {"norn.v2/1.0.0": {"refusals": [], "action": action}}
+        }
+    }))
+}
+
 pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.extend(from_str::<Vec<ObjectTypeDef>>(TYPES)?);
-    let cs = String::from_utf8(RuntimeValue::from_json_text(SET)?.canonical_json()?)?;
+    let mut set: Vec<Value> = from_str(SET)?;
+    set.push(installed_action()?);
+    let cs = String::from_utf8(RuntimeValue::from_json(json!(set))?.canonical_json()?)?;
     let model = Model::from_definitions(&defs, &[])?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     let i = json!({"canonicalSet": cs, "receiptSha256": "treasury", "diff": {}, "installedAt": 1});

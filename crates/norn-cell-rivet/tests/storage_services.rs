@@ -219,6 +219,7 @@ async fn analytics_only_authorizes_administrators_and_leaves_other_services_unav
         headers.insert("authorization", issue(role).parse()?);
         for (method, path) in [
             (Method::GET, "/v2/analytics/manifest"),
+            (Method::POST, "/v2/analytics/range"),
             (Method::POST, "/v2/search/query"),
             (Method::GET, "/git/org_acme/prod/core-repo/info/refs"),
         ] {
@@ -227,16 +228,21 @@ async fn analytics_only_authorizes_administrators_and_leaves_other_services_unav
             let target = parse_route_target(path, query)?;
             let authorized =
                 norn_cell_rivet::access::authorize(&target, &method, &uri, &headers).await;
-            let analytics = path == "/v2/analytics/manifest";
-            assert_eq!(authorized.is_some(), allowed && analytics, "{role} {path}");
-            if !analytics {
+            let manifest = path == "/v2/analytics/manifest";
+            assert_eq!(authorized.is_some(), allowed && manifest, "{role} {path}");
+            if !manifest {
                 let mut request = Request::builder()
                     .method(method)
                     .uri(uri)
                     .body(Body::empty())?;
                 request.headers_mut().clone_from(&headers);
                 let response = Arc::clone(&router).serve(request).await;
-                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                let refused = if path == "/v2/analytics/range" {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                assert_eq!(response.status(), refused);
             }
         }
     }

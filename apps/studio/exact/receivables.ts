@@ -1,14 +1,17 @@
-import type { CellRow, Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
+import { dayLabel, isCurrency, money, moneyTotals, timestamp } from "./work-items.ts"
+import type { CellRow, Command, Fact, Offer, RefusalStatus, WorkAdapter, WorkContext, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
+import { csvHeader } from "./receivables-import.ts"
 
 type Row = CellRow
 type Source = { credit: Row; source: Row }
 
-export function usd(minor: number) {
-  if (!Number.isSafeInteger(minor) || minor < 0) throw Error("Invalid USD balance")
-  const fraction = minor % 100
-  return "$" + String(Math.floor(minor / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",") +
-    (fraction ? "." + String(fraction).padStart(2, "0") : "")
+function currencyOf(row: Row) {
+  const currency = row.values.currency
+  if (!isCurrency(currency)) throw Error("Missing currency")
+  return currency
 }
+
+const rowMoney = (row: Row, key: string) => money(amount(row, key), currencyOf(row))
 
 function amount(row: Row, key: string) {
   const value = row.values[key]
@@ -48,26 +51,40 @@ export function evidenceLabel(credit: Row) {
   return [text(credit,"source_system"), text(credit,"source_ref"), statementVersion(credit)].join(" · ")
 }
 
-function creditFact(label: string, credit: Row): Fact {
-  return {
-    label, reading: text(credit,"source_system") + " · " + statementVersion(credit),
-    value: [usd(amount(credit,"amount_minor")),text(credit,"source_ref"),text(credit,"booking_date")].join(" · "),
-  }
+function creditFacts(label: string, credit: Row): Fact[] {
+  const id = "credit:" + credit.id
+  return [
+    { id, label, value: rowMoney(credit,"amount_minor"), reading: text(credit,"source_system") + " · " + statementVersion(credit) },
+    { id: id + ":reference", label: "Statement reference", value: text(credit,"source_ref") },
+    { id: id + ":booked", label: "Booking date", value: dayLabel(text(credit,"booking_date")) },
+  ]
 }
 
-function person(actor: string) {
-  return actor.replace(/^user:/,"")
+function person(actor: string, context: WorkContext) {
+  const handle = actor.replace(/^user:/,"")
+  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? handle
 }
 
-function journal(reports: Row[], requests: Row[], credits: Row[], proposals: Row[], order: Row) {
-  const events: { time: string; label: string; value: string }[] = []
-  function add(row: Row, at: string, by: string, label: string, value: string) {
+const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {
+  missing_reference: ["invalid", "A required reference is missing. Check the source and try again."],
+  not_eligible: ["refused", "This entry doesn’t match the order’s customer, account, currency, dates or remaining balance. Check the statement entry and the buyer’s report."],
+  credit_not_current: ["stale", "The statement entry changed or was replaced. Refresh and review the current credit."],
+  credit_used: ["stale", "This statement credit is already allocated. Refresh and choose a credit that is still available."],
+  proposal_expired: ["stale", "The approval request expired. Review the current credit and request a new decision."],
+  already_decided: ["stale", "This request was already decided. Refresh to see the decision."],
+  not_approved: ["stale", "This allocation is not approved. Refresh and check the latest decision."],
+  self_review: ["denied", "You requested this allocation, so a different reviewer must decide it."],
+}
+const refusal = (code: string) => code.startsWith("receivables.") ? refusals[code.slice(12)] : undefined
+
+function journal(context: WorkContext, reports: Row[], requests: Row[], credits: Row[], proposals: Row[], order: Row) {
+  const events: (WorkEvent & { time: string })[] = []
+  function add(row: Row, at: string, by: string, label: string, detail: string, paid = "") {
     const time = text(row, at)
-    const display = time.replace("T", " ").replace(/:\d\d(?:\.\d+)?Z$/, " UTC")
-    events.push({ time, label, value: value + " · " + person(text(row, by)) + " · " + display })
+    events.push({ time, label, value: detail, by: person(text(row, by), context), at: timestamp(time), ...(paid ? { amount: paid } : {}) })
   }
   for (const report of reports)
-    add(report, "recorded_at", "recorded_by", "Buyer report", usd(amount(report, "reported_minor")) + " · " + text(report, "report_reference"))
+    add(report, "recorded_at", "recorded_by", "Buyer report", text(report, "report_reference"), money(amount(report, "reported_minor"), currencyOf(order)))
   for (const request of requests) {
     add(request, "requested_at", "requested_by", "Evidence requested", text(request, "reason"))
     if (request.state === "resolved") {
@@ -79,18 +96,18 @@ function journal(reports: Row[], requests: Row[], credits: Row[], proposals: Row
   for (const credit of credits) {
     add(credit, "recorded_at", "recorded_by", credit.state === "superseded" ? "Superseded entry" :
       credit.values.direction === "credit" ? "Statement credit" : "Statement debit",
-      usd(amount(credit, "amount_minor")) + " · " + evidenceLabel(credit))
+      evidenceLabel(credit), rowMoney(credit, "amount_minor"))
     if (credit.state === "allocated")
-      add(credit, "allocated_at", "allocated_by", "Allocated", usd(amount(credit, "allocated_amount_minor")) + " · " + evidenceLabel(credit))
+      add(credit, "allocated_at", "allocated_by", "Allocated", evidenceLabel(credit), rowMoney(credit, "allocated_amount_minor"))
   }
   if (order.values.selected_credit_by) add(order, "selected_credit_at", "selected_credit_by", "Credit matched",
     String(credits.find(c => c.values.credit_code === order.values.selected_credit_code)?.values.source_ref ?? "Statement entry"))
   for (const proposal of proposals) {
-    add(proposal, "requested_at", "requested_by", "Review requested", usd(amount(proposal, "amount_minor")))
+    add(proposal, "requested_at", "requested_by", "Review requested", "Allocation", money(amount(proposal, "amount_minor"), currencyOf(order)))
     if (proposal.state !== "pending")
       add(proposal, "decided_at", "reviewer", proposal.state === "declined" ? "Declined" : "Approved", text(proposal, "decision_reason"))
   }
-  return events.sort((a,b) => b.time.localeCompare(a.time)).map(({label,value}) => ({label,value}))
+  return events.sort((a,b) => b.time.localeCompare(a.time)).map(({time: _, ...event}) => event)
 }
 
 function offer(name: string, label: string, consequence: string, ids: Command["ids"],
@@ -122,10 +139,12 @@ const receivableMilestones = [
 ]
 
 function progress(row: WorkItem, current: string) {
+  const complete = current === "complete"
   const index = receivableMilestones.findIndex(step => step.id === current)
+  if (!complete && index < 0) throw Error("Unknown receivable milestone")
   row.progress = receivableMilestones.map((step,position) => ({
     ...step,
-    state:position === 0 || index < 0 || position < index ? "done" as const : position === index ? "current" as const : "upcoming" as const,
+    state:complete || position < index ? "done" as const : position === index ? "current" as const : "upcoming" as const,
   }))
 }
 
@@ -134,24 +153,27 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const values = order.values, ref = text(order, "order_ref")
   const total = amount(order, "amount_minor"), received = amount(order, "received_minor")
   const reported = amount(order, "reported_minor"), due = total - received
-  if (values.currency !== "USD" || !total || due < 0 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order.id))
+  const currency = values.currency
+  if (!isCurrency(currency) || !total || due < 0 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order.id))
     throw Error("Inconsistent receivable")
+  const show = (minor: number) => money(minor, currency)
   const pending = reported > received && due > 0
   const offers: Offer[] = []
   const facts: Fact[] = [
-    { label: "Order value", value: usd(total) },
-    { label: "Buyer reported", reading: "Buyer report · " + order.id, value: reported ? usd(reported) + " · " + text(order,"report_reference") : "No report" },
-    { label: "Recorded received", value: usd(received), reading: "Receivable · " + order.id },
-    { label: "Outstanding", value: usd(due) },
+    { id: "ordered", label: "Order value", value: show(total) },
+    { id: "reported", label: "Buyer reported", reading: "Buyer report · " + order.id, value: reported ? show(reported) : "No report" },
+    ...(reported ? [{ id: "report_reference", label: "Report reference", value: text(order,"report_reference") }] : []),
+    { id: "received", label: "Recorded received", value: show(received), reading: "Receivable · " + order.id },
+    { id: "outstanding", label: "Outstanding", value: show(due) },
   ]
   const customer = text(order,"customer"), account = text(order,"account_ref")
   const row: WorkItem = {
-    id: order.id, version: order.version, title: customer, amount: usd(due), attention: pending,
-    highlights:[{id:"3",label:"Outstanding",value:usd(due)},{id:"2",label:"Recorded received",value:usd(received)}],
-    contributions: { ordered: usd(total), ...(received ? {received:usd(received)} : {}), ...(due ? {outstanding:usd(due)} : {}) },
+    id: order.id, version: order.version, title: customer, amount: show(due), attention: pending,
+    highlights:[{id:"outstanding",label:"Outstanding",value:show(due),money:true},{id:"received",label:"Recorded received",value:show(received),money:true}],
+    contributions: { ordered: show(total), ...(received ? {received:show(received)} : {}), ...(due ? {outstanding:show(due)} : {}) },
     owner: pending ? "Collector" : "", reason: !due ? "Paid in full." : "No unresolved deposit report.",
     status: !due ? "Paid" : received ? "Part paid" : "Open", tone: !due ? "emerald" : "indigo",
-    facts, history: journal(reports,requests,credits,proposals,order), offers,
+    facts, history: journal(context,reports,requests,credits,proposals,order), offers,
   }
   const evidence: Source[] = []
   for (const credit of credits) {
@@ -161,16 +183,16 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
       const completed = proposals.find(p => p.state === "applied" && p.values.proposal_code === c.allocated_proposal)
       if (completed) {
         const ids = { receivable: order.id, proposal: completed.id, source: source.id, credit: credit.id }
-        offers.push({ ...offer("apply_allocation", "Retrieve receipt · " + evidenceLabel(credit), "Look up the committed allocation for " + evidenceLabel(credit) + ".",
+        offers.push({ ...offer("apply_allocation", "Retrieve receipt · " + text(credit,"source_ref"), "Look up the committed allocation for " + evidenceLabel(credit) + ".",
           ids, {}, "receipt-" + credit.id), recovery: true })
       }
     }
-    if (credit.state === "current" && c.direction === "credit" && c.currency === "USD" && c.customer === customer &&
+    if (credit.state === "current" && c.direction === "credit" && c.currency === currency && c.customer === customer &&
         c.account_ref === account && amount(credit,"amount_minor") > 0)
       evidence.push({ credit, source })
   }
   if (!pending) {
-    progress(row,due === 0 ? "" : "report")
+    progress(row,due === 0 ? "complete" : "report")
     return row
   }
   const collector = context.roles.includes("collector"), reviewer = context.roles.includes("reviewer")
@@ -203,23 +225,25 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     row.reason = eligible.length > 1 ? "Several credits could match. Check each reference before choosing one."
       : "Compare the independent credit with the buyer’s report before requesting approval."
     for (const {credit,source} of eligible) {
-      const value = usd(amount(credit,"amount_minor")), label = evidenceLabel(credit)
-      facts.push(creditFact("Statement credit",credit))
+      const value = show(amount(credit,"amount_minor")), label = evidenceLabel(credit)
+      facts.push(...creditFacts("Statement credit",credit))
       if (!reviewer) continue
       const pins = { source: source.id, credit: credit.id }
+      const reference = text(credit,"source_ref")
       offers.unshift(request
-        ? offer("resolve_evidence_request", "Confirm evidence · " + label, "Close the evidence request using " + value + " on account " + account + ". No balance change.",
+        ? offer("resolve_evidence_request", "Confirm evidence · " + reference, "Close the evidence request using " + value + " from " + label + " on account " + account + ". No balance change.",
           { request: request.id, ...pins }, {}, "confirm-" + credit.id)
-        : offer("choose_credit", "Match " + value + " · " + label, "Use this entry for the allocation preview. No balance change.",
+        : offer("choose_credit", "Match " + value + " · " + reference, "Use " + label + " for the allocation preview. No balance change.",
           { receivable: order.id, ...pins }, {}, "match-" + credit.id))
     }
     return row
   }
   const { source, credit } = selected
   const minor = amount(credit,"amount_minor")
-  const value = usd(minor), remaining = usd(due - minor)
-  facts.push(creditFact("Matched credit",credit),
-    { label: "Account", value: account }, { label: "If applied", value: usd(received + minor) + " received · " + remaining + " outstanding" })
+  const value = show(minor), remaining = show(due - minor)
+  facts.push(...creditFacts("Matched credit",credit), { id: "account", label: "Account", value: account },
+    { id: "received_after", label: "Received if applied", value: show(received + minor) },
+    { id: "outstanding_after", label: "Outstanding if applied", value: remaining })
   if (!today || !expiry) {
     progress(row,"approval")
     row.status = "Calendar unavailable"
@@ -252,36 +276,38 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     if (reviewer) {
       for (const other of eligible) {
         if (other.credit.id === credit.id) continue
-        const label = evidenceLabel(other.credit), alternative = usd(amount(other.credit,"amount_minor"))
-        facts.push(creditFact("Other eligible credit",other.credit))
-        offers.push(offer("choose_credit", "Match " + alternative + " · " + label,
-          "Replace the current match with this entry. A new review is required. No balance change.",
+        const label = evidenceLabel(other.credit), alternative = show(amount(other.credit,"amount_minor"))
+        facts.push(...creditFacts("Other eligible credit",other.credit))
+        offers.push(offer("choose_credit", "Match " + alternative + " · " + text(other.credit,"source_ref"),
+          "Replace the current match with " + label + ". A new review is required. No balance change.",
           { receivable: order.id, source: other.source.id, credit: other.credit.id }, {}, "match-" + other.credit.id))
       }
     }
     if (collector) {
       const code = "proposal-" + order.id + "-" + (proposals.length + 1)
-      offers.unshift(offer("propose_allocation", "Request approval", "Send the " + value + " allocation for independent review. The request expires after " + expiry + ".",
+      offers.unshift(offer("propose_allocation", "Request approval", "Send the " + value + " allocation for independent review. The request expires after " + dayLabel(expiry) + ".",
         { receivable: order.id, ...pins, proposal: code }, { proposal_code: code, amount_minor: minor, expires_on: expiry }))
     }
   } else {
     const requester = text(latest,"requested_by")
-    facts.push({ label: "Requested by", value: person(requester) + " · Valid through " + text(latest,"expires_on") })
+    const requesterName = person(requester, context)
+    facts.push({ id: "requested_by", label: "Requested by", value: requesterName },
+      { id: "valid_through", label: "Valid through", value: dayLabel(text(latest,"expires_on")) })
     if (latest.state === "approved") {
       progress(row,"allocation")
       row.status = "Approved"
-      row.owner = requester
-      row.reason = "Approved by " + person(text(latest,"reviewer")) + ". Only the requester can apply the payment."
+      row.owner = requesterName
+      row.reason = "Approved by " + person(text(latest,"reviewer"), context) + ". Only the requester can apply the payment."
       if (collector && requester === context.actor)
         offers.unshift(allocation({ receivable: order.id, proposal: latest.id, ...pins }, value, remaining))
     } else {
       progress(row,"approval")
       row.status = "Awaiting decision"
       row.owner = "Reviewer"
-      row.reason = "Approval allows " + person(requester) + " to apply this exact credit. A decision alone leaves the balance unchanged."
+      row.reason = "Approval allows " + requesterName + " to apply this exact credit. A decision alone leaves the balance unchanged."
       if (reviewer && requester !== context.actor) {
         const ids = { proposal: latest.id, receivable: order.id, ...pins }
-        offers.unshift(reviewDecision(true, ids, row.reason), reviewDecision(false, ids, "Return the request to " + person(requester) + " without changing the balance."))
+        offers.unshift(reviewDecision(true, ids, row.reason), reviewDecision(false, ids, "Return the request to " + requesterName + " without changing the balance."))
       }
     }
   }
@@ -289,12 +315,15 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
 }
 
 const importedActions = ["open_receivable", "record_report", "record_credit", "correct_credit"] as const
+const totals = (sums: ReadonlyMap<string,number>) => sums.size ? moneyTotals(sums) : "—"
 
 export const receivables: WorkAdapter = {
   id: "receivables", namespace: "receivables", roles: ["collector","reviewer"],
   origins: { imports: importedActions },
   actions: [...importedActions,"request_evidence","resolve_evidence_request",
     "choose_credit","propose_allocation","decide_allocation","apply_allocation"].map(name => "receivables." + name),
+  refusalMessage: code => refusal(code)?.[1],
+  refusalStatus: code => refusal(code)?.[0],
   async load(context): Promise<WorkList> {
     const [orders, reports, requests, credits, sources, proposals] = await Promise.all([
       context.read("receivables.Receivable"), context.roles.includes("collector") ? context.read("receivables.BuyerReport") : [], context.read("receivables.EvidenceRequest"),
@@ -306,19 +335,22 @@ export const receivables: WorkAdapter = {
     const through = new Date(today + "T00:00:00Z")
     if (today) through.setUTCDate(through.getUTCDate() + 7)
     const expiry = today ? through.toISOString().slice(0,10) : ""
-    let total = 0, received = 0
+    const ordered = new Map<string,number>(), paid = new Map<string,number>(), open = new Map<string,number>()
     const rows = orders.map(order => {
-      const ref = text(order,"order_ref")
-      total += amount(order,"amount_minor")
-      received += amount(order,"received_minor")
+      const ref = text(order,"order_ref"), currency = currencyOf(order)
+      const total = amount(order,"amount_minor"), received = amount(order,"received_minor")
+      ordered.set(currency,(ordered.get(currency) ?? 0) + total)
+      paid.set(currency,(paid.get(currency) ?? 0) + received)
+      open.set(currency,(open.get(currency) ?? 0) + total - received)
       return summarize(context,order,statements,byReport(ref),byRequest(ref),byCredit(ref),byProposal(ref),today,expiry)
     }).sort((a,b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
     return { rows, offers: [], empty: rows.length ? "No reported deposits need attention." : "Start with an order and a buyer report.",
-      importHint: context.roles.includes("collector")
+      importHint: (context.roles.includes("collector")
         ? "Start with orders, then add buyer reports. A report flags a discrepancy and leaves the balance unchanged."
         : orders.length ? "Add the bank statement, then open a reported payment to check the credit."
-          : "Ask the collector to import the orders first. Refresh before adding your bank statement.",
-      metrics: [{id:"ordered",label:"Order value",value:usd(total)}, {id:"received",label:"Received",value:usd(received)},
-        {id:"outstanding",label:"Outstanding",value:usd(total - received)}] }
+          : "Ask the collector to import the orders first. Refresh before adding your bank statement.") +
+        " Header row · " + csvHeader,
+      metrics: [{id:"ordered",label:"Order value",value:totals(ordered)}, {id:"received",label:"Received",value:totals(paid)},
+        {id:"outstanding",label:"Outstanding",value:totals(open)}] }
   },
 }

@@ -1,4 +1,5 @@
-import type { AppDesign, PageBlock } from "./blueprint.ts"
+import type { AppDesign, AppField, PageBlock } from "./blueprint.ts"
+import { displayValue, formatBoolean, formatNumber, stageLabel } from "./record-model.ts"
 
 export type BlockValue = { id: string; kind: string; label: string; value: string; detail: string }
 export type BlockRow = { id: string; values: Record<string, unknown> }
@@ -36,12 +37,15 @@ export function checkBlocks(app: AppDesign): void {
   }
 }
 
-function display(value: unknown): string {
-  if (typeof value === "string") return clean(value, 512) ? value : "Unavailable"
-  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value)
-  if (typeof value === "boolean") return value ? "Yes" : "No"
+function display(value: unknown, field: AppField | undefined): string {
+  if (typeof value === "string") return clean(value, 512) ? (field && displayValue(field, value)) || value : "Unavailable"
+  if (typeof value === "number" && Number.isSafeInteger(value)) return formatNumber(value)
+  if (typeof value === "boolean") return formatBoolean(value)
   return "—"
 }
+
+const listLimit = 25
+const plural = (count: number, noun: string) => formatNumber(count) + " " + noun + (count === 1 ? "" : "s")
 
 export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boolean, selected: string): BlockValue[] {
   checkBlocks(app)
@@ -55,6 +59,7 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
     ids.add(row.id)
   }
   const blocks = app.blocks ?? []
+  const fields = new Map(app.model.fields.map(field => [field.key, field]))
   const selectedRow = selected ? rows.find(row => row.id === selected) : undefined
   const result: BlockValue[] = []
   for (const block of blocks) {
@@ -64,16 +69,16 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
     }
     const matching = rows.filter(row => (!block.stage || row.values.stage === block.stage) &&
       (block.kind !== "count" || !block.field || (row.values[block.field] !== undefined && row.values[block.field] !== null && row.values[block.field] !== "")))
-    const filters = [block.stage ? "Stage · " + block.stage : "All stages",
-      block.kind === "count" && block.field ? "Has " + (app.model.fields.find(field => field.key === block.field)?.label ?? block.field) : ""]
+    const filters = [block.stage ? "Stage · " + stageLabel(block.stage) : "All stages",
+      block.kind === "count" && block.field ? "Has " + (fields.get(block.field)?.label ?? block.field) : ""]
       .filter(Boolean)
     const detail = filters.join(" · ")
     if (block.kind === "field") {
-      const value = selectedRow ? display(selectedRow.values[block.field]) : "Select a record"
+      const value = selectedRow ? display(selectedRow.values[block.field], fields.get(block.field)) : "Select a record"
       result.push({ id:block.key,kind:block.kind,label:block.label,value,detail:selectedRow ? "Selected record" : "Record details" })
     } else if (block.kind === "count") {
       const total = matching.length
-      result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "At least " + total : String(total),
+      result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "At least " + formatNumber(total) : formatNumber(total),
         detail:(incomplete ? "More records may match" : detail) })
     } else if (block.kind === "total") {
       if (incomplete) {
@@ -87,12 +92,13 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
         if (typeof value !== "number" || !Number.isSafeInteger(value) || !Number.isSafeInteger(total + value)) { valid = false; break }
         total += value
       }
-      result.push({ id:block.key,kind:block.kind,label:block.label,value:valid ? String(total) : "Unavailable",
+      result.push({ id:block.key,kind:block.kind,label:block.label,value:valid ? formatNumber(total) : "Unavailable",
         detail:valid ? detail : "Values exceed the exact integer range." })
     } else {
-      const listed = matching.slice(0, 25).map(row => display(row.values[block.field]))
-      result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "Partial list" : listed.length + " records",
-        detail:listed.join(" · ") || "No matching records" })
+      const listed = matching.slice(0, listLimit).map(row => display(row.values[block.field], fields.get(block.field)))
+      const hidden = matching.length - listed.length
+      result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "Partial list" : plural(matching.length, "record"),
+        detail:listed.length ? listed.join(" · ") + (hidden > 0 ? " · +" + formatNumber(hidden) + " more" : "") : incomplete ? "No matches among loaded records" : "No matching records" })
     }
   }
   return result
