@@ -250,7 +250,7 @@ export function sourceRuleChanges(before: readonly SourceRule[], after: readonly
   const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
   const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
-  const place = (rule: SourceRule) => " in " + words(rule.object.slice(rule.object.indexOf(".") + 1)), title = (rule: SourceRule) => "rule " + rule.label + place(rule)
+  const place = (rule: SourceRule) => " in " + (objectOf(rule)?.label ?? words(rule.object.slice(rule.object.indexOf(".") + 1))), title = (rule: SourceRule) => "rule “" + rule.label + "”" + place(rule)
   const sourceLabel = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.sourceLabel ?? rule.label
   const original = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)
   const said = (rule: SourceRule) => ({ label: rule.label, arabic: rule.arabic ?? (rule.label === sourceLabel(rule) ? original(rule)?.sourceArabic ?? "" : "") })
