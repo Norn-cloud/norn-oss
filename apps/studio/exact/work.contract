@@ -1,10 +1,10 @@
 use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, SpaceArtifacts, SpaceChats, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, SpaceArtifacts, SpaceChats, Choice, Well, vizColor, tagInk, softColor, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageGround, PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionReceipt, ActionStatus, actionNext, actionRetry, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
+use ActionReceipt, ActionStatus, actionNext, actionRetry, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft, ActionTool, ReceiptLine from "./action.contract"
 use answerOf, heldText, wholeText, LeftOut, DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
@@ -146,6 +146,7 @@ shape FilledValue
 shape StepName
   id: string
   label: string
+  done: string
 
 shape DayEntry
   today: string
@@ -315,7 +316,8 @@ fn problemText(p: FieldProblem): string = p.rule == "reference" ? t("Enter a ref
 fn settledText(m: string): string = m == "Access recorded. The value is available for this review." ? t("Access recorded. The value is available for this review.") : m == "Sent. You can’t see the result of this one. Someone who can see it can confirm." ? t("Sent. You can’t see the result of this one. Someone who can see it can confirm.") : m == "One of the records you chose can’t be used here. Choose another one." ? t("One of the records you chose can’t be used here. Choose another one.") : m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "This number or name is already in use, or was used before. Enter a new one." ? t("This number or name is already in use, or was used before. Enter a new one.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record, its rules or your access changed. Refresh and review the current details." ? t("The record, its rules or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
 fn importText(m: string): string = m == "This was recorded." ? t("This was recorded.") : m == "Import recorded. Check the updated record details." ? t("Import recorded. Check the updated record details.") : m == "Some rows were recorded and others need review. Check the record before importing the rest." ? t("Some rows were recorded and others need review. Check the record before importing the rest.") : m == "The import wasn’t confirmed. Check the record before importing again." ? t("The import wasn’t confirmed. Check the record before importing again.") : m == "Couldn’t confirm the outcome. Refresh and check the record before retrying." ? t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") : settledText(m)
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
-fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
+fn stepDone(names: StepName[], id: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.done, case none => "" }
+fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? t("Done: {step}", step=now) : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind.startsWith("latest") ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
@@ -453,22 +455,28 @@ component WorkProblem
 component WorkNotice
   props
     message: string
+    about: string
     receipt: string
     status: string
     dismiss: action
     again: action
   state leaving = false
+  state detailed = false
   derive problem = status != "" and status != "confirmed" and status != "partial" and status != "replayed" and status != "accepted" and status != "sent"
   derive settled = status == "confirmed" or status == "replayed"
   action leave
     leaving = true
   action arrive
     leaving = false
+    detailed = false
+  action toggleDetails
+    detailed = !detailed
+    leaving = false
   action finish
     dismiss()
   task fresh when settled key=(receipt + message)
     change(arrive)
-  task fade when settled and !leaving key=(receipt + message)
+  task fade when settled and !leaving and !detailed key=(receipt + message)
     after(8000, leave)
   task clear when settled and leaving key=(receipt + message)
     after(400, finish)
@@ -478,16 +486,31 @@ component WorkNotice
         if problem
           row gap="space.md" align-items="flex-start" min-width=0
             column flex=1 min-width=0
-              WorkProblem(status=status, message=message, busy=false, again=again)
+              WorkProblem(status=status, message=aboutText(about, message), busy=false, again=again)
             button class=WorkIcon press=dismiss aria-label=t("Dismiss message")
               image glyph("close") font-size="size.iconControl" aria-hidden=true
         else
-          ActionReceipt(status=(status == "partial" or status == "accepted" or status == "sent" ? status : receipt != "" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+          ActionReceipt(status=(status == "partial" or status == "accepted" or status == "sent" ? status : receipt != "" ? "confirmed" : ""), message=aboutText(about, message), who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
     else
       column id="work-result" tabindex=-1 outline="none" position="fixed" bottom="space.xl" inset-inline-end="space.xl" z-index=8 width=360 max-width="calc(100vw - 40px)" min-width=0 border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control" opacity=(leaving ? 0 : 1) transition="opacity 300ms ease" testId="work-result"
         @media (max-width: 819px)
           bottom=100
-        ActionReceipt(status=(status == "partial" or status == "replayed" or status == "accepted" ? status : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+        column gap="space.sm" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color=softColor("emerald") testId="work-notice"
+          row align-items="flex-start" gap="space.md" min-width=0 role="status"
+            image glyph("checkmark") class=IconControl color=tagInk("emerald") flex-shrink=0 aria-hidden=true
+            column gap="space.xs" flex=1 min-width=0
+              text (status == "replayed" ? t("Already recorded") : message) font="type.strong" overflow-wrap="anywhere" testId="work-notice-message"
+              if status == "replayed" and message != ""
+                text message font="type.row" overflow-wrap="anywhere"
+              if about != ""
+                text about font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-notice-about"
+              if receipt != ""
+                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" testId="work-notice-details"
+                  text (detailed ? t("Hide details") : t("Details")) font="type.meta" color="ink.primary"
+                if detailed
+                  ReceiptLine(receipt=receipt, receiptTid="work-receipt", tid="work-notice")
+            button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId="work-notice-dismiss"
+              image glyph("close") class=IconMicro aria-hidden=true
 
 component WorkSessionEnded
   props
@@ -871,7 +894,7 @@ component WorkInbox
             HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if !split
             if message != ""
-              WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+              WorkNotice(message=noticeText(message, label, label), about=subject, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if failed(inboxes)
             WorkOffline(pin=pin, place=(active + "/" + currentRow), typing=typing, reloadApp=refreshInbox, reread=rereadInbox, shelf=shelf, shelve=shelve)
           else
@@ -897,7 +920,7 @@ component WorkInbox
               view flex=1
               HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if message != ""
-            WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+            WorkNotice(message=noticeText(message, label, label), about=subject, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if current(inboxes) or typing
             match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
               case some(target)
@@ -1117,6 +1140,7 @@ component WorkBoard
   state notice = ""
   state noticeStep = ""
   state noticeWas = ""
+  state noticeDone = false
   state noticeAbout = ""
   state arriving = ""
   state receipt = ""
@@ -1392,6 +1416,7 @@ component WorkBoard
     notice = message
     noticeStep = step
     noticeWas = was
+    noticeDone = status == "confirmed" and message == stepDone(board.stepNames, step)
     noticeAbout = about
     receipt = hash
     outcome = status
@@ -1461,7 +1486,7 @@ component WorkBoard
           view class=Rule
         if !paned
           if notice != ""
-            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+            WorkNotice(message=(noticeDone and stepDone(board.stepNames, noticeStep) != "" ? stepDone(board.stepNames, noticeStep) : noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), about=noticeAbout, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
           if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
@@ -1530,7 +1555,7 @@ component WorkBoard
       if paned
         column class=Island flex=1
           if notice != ""
-            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+            WorkNotice(message=(noticeDone and stepDone(board.stepNames, noticeStep) != "" ? stepDone(board.stepNames, noticeStep) : noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), about=noticeAbout, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
           if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160

@@ -12,6 +12,7 @@ import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
+import { doneText } from "./work-done.ts"
 import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
@@ -392,7 +393,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const metric = list.metrics.find(m => m.id === filter)
   if (!metric && filter !== "attention" && filter !== "all") throw Error("Unknown queue filter")
   const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || needsYou(row,work)) &&
-    (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
+    (!query || [row.title,row.id,row.code ?? "",row.status,row.owner].some(item => item.toLowerCase().includes(query))))
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
   const measure = metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? metric.id : undefined
@@ -433,7 +434,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const lanes = list.lanes ?? []
   const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
-    days: dayEntry(), stepNames: [...work.adapter.stepNames ?? []],
+    days: dayEntry(), stepNames: (work.adapter.stepNames ?? []).map(name => ({ ...name, done: name.done ?? doneText(name.label, locale) })),
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
@@ -568,7 +569,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return { ...retried && list && !work.incomplete ? response("replayed", offer.label, result.receipt, "", after) :
         response("updating", "A receipt arrived. Refresh to confirm the change.", result.receipt, "", after), ...place }
-    return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
+    return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : (work.adapter.stepNames?.find(name => name.id === offer.id)?.done ?? doneText(offer.label, locale)) || offer.label + " · Confirmed",
       result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }

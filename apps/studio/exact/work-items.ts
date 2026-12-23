@@ -189,6 +189,7 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone
@@ -266,7 +267,7 @@ export type WorkAdapter = {
   roles: readonly string[]
   actions: readonly string[]
   reads?: readonly string[]
-  stepNames?: readonly { id: string; label: string }[]
+  stepNames?: readonly { id: string; label: string; done?: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>

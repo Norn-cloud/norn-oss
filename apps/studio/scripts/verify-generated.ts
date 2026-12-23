@@ -198,7 +198,7 @@ async function verify() {
     const reading: Send = (path, init) => { requests.push(path); return supervisor(path, init) }
     const arabic = /[\u0600-\u06ff]/
     const named = await studioIdentity(reading, "", "", "ar")
-    assert(named.workspaces.some(group => group.title === "المالية") && named.workApps.some(app => app.title === "الأدراج النقدية"),
+    assert(named.workspaces.some(space => space.pins.some(app => app.label === "المالية")) && named.workApps.some(app => app.title === "الأدراج النقدية"),
       "Generated navigation is not in Arabic: " + JSON.stringify(named.workApps.map(app => app.title)))
     const tables = () => requests.filter(path => path.startsWith("/api/work/labels")).map(path => new URL(path, host.url).searchParams.get("area"))
     assert(JSON.stringify(tables()) === JSON.stringify([""]), "Navigation loaded an area's labels: " + JSON.stringify(tables()))
