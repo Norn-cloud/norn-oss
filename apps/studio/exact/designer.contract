@@ -182,7 +182,7 @@ component ReleaseClock
     refresh step
   view
     row gap="space.xs" align-items="baseline" testId="studio-release-clock"
-      text (step.heading != "" ? step.heading : publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
+      text (publishing and pending(step) and seconds > 0 ? t("Publishing…") : step.heading != "" ? step.heading : publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
       text t("{count} s", count=seconds) font="type.row" color="ink.muted" aria-hidden=true
 
 component NoAnswer
