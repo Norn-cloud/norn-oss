@@ -888,11 +888,6 @@ impl Authorizer for PolicyEngine {
         ) && !unscoped
     }
 
-    fn conceals_ids(&self, object_type: &str) -> bool {
-        let snapshot = self.snapshot();
-        snapshot.fail_closed || snapshot.declared_reads.conceals_ids(object_type)
-    }
-
     fn action_read_type(
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,

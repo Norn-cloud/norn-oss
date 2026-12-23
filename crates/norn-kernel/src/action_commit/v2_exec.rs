@@ -61,7 +61,9 @@ mod saved_input;
 #[path = "v2_saved_record.rs"]
 mod saved_record;
 
-use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
+use bind::{
+    Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input, unused_ids,
+};
 pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
@@ -567,7 +569,7 @@ where
         }
         recorded
     };
-    gate.unused_ids(&bound, &claim_reads)?;
+    unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
