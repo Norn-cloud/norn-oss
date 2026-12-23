@@ -1065,7 +1065,7 @@ function logged(model: MemberModel, type: string) {
 
 export function openFilters(model: MemberModel, type: string): ReadonlySet<string> {
   const object = model.objects.find(item => item.type === type), status = object?.fields.find(field => field.key === statusKey(object))
-  const states = !object || !status || status.marking ? [] : object.lifecycle?.states ?? Object.keys(status.values)
+  const states = !object || !status || status.marking ? [] : object.lifecycle?.states ?? declaredStates(object)
   return new Set(["all", "attention", ...states.map(state => "state:" + state)])
 }
 
