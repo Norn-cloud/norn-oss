@@ -448,6 +448,7 @@ mod tests {
     fn depot(version: &str, marked: [bool; 4]) -> Test<Vec<Value>> {
         let mut pack: Vec<Value> =
             serde_json::from_str(include_str!("../../tests/fixtures/marked_flows.json"))?;
+        *found(&mut pack, "depot.close.action", "/version")? = json!(version);
         for ((id, place, unmarked, _), marked) in FLOWS.into_iter().zip(marked) {
             *found(&mut pack, id, "/version")? = json!(version);
             if !marked {
@@ -466,7 +467,6 @@ mod tests {
                 "depot.Mandate.entity",
                 &format!("{OBJECT_FORM}/object/properties/company_id/markings"),
             )? = json!(["depot.private"]);
-            *found(&mut pack, "depot.close.action", "/version")? = json!("1.0.3");
             let action = found(
                 &mut pack,
                 "depot.close.action",
