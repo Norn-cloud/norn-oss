@@ -237,6 +237,7 @@ component App
   derive toolApp = top(nav).name == "appTool" or top(nav).name == "appItem" ? top(nav).params.app : ""
   derive toolSection = toolRoute ? top(nav).params.section : ""
   derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
+  derive inStudio = top(nav).name == "studio" or top(nav).name == "studioPage" or toolRoute
   derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
@@ -654,14 +655,14 @@ component App
     let url = home ? appStudio : app == "" and entry == "" ? path("companyTool", section) : app == "" ? path("companyItem", section, entry) : entry == "" ? path("appTool", app, section) : path("appItem", app, section, entry)
     if toolRoute ? app != toolApp or section != toolSection or entry != toolItem : !home
       peeking = false
-      nav = toolRoute and app == toolApp and section == toolSection and !leavingList ? replace(nav, url) : nav.tab == "studio" and depth(nav) < retainedPageLimit ? go(nav, url) : open(nav, url)
+      nav = toolRoute and app == toolApp and section == toolSection and !leavingList ? replace(nav, url) : inStudio and nav.tab == "studio" and depth(nav) < retainedPageLimit ? go(nav, url) : open(nav, url)
   action leaveTool(page: string)
-    if page == "@studio" and nav.tab == "studio"
+    if page == "@studio" and inStudio
       refresh identity
     else
       openPublished(page)
   action visitWork(page: string, id: string)
-    if nav.tab == "studio"
+    if inStudio
       openPublished(page)
     else
       follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
@@ -789,7 +790,7 @@ component App
               text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
-      else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
+      else if usingApps and (identity.appPin == "" or (inStudio and !identity.designer))
         ShellState(title=(identity.workApps.length > 0 ? t("Studio is not available to you in this workspace.") : t("This workspace has no available apps for this account.")), detail=(identity.workApps.length > 0 ? t("Open a page your access includes.") : t("Ask a workspace designer for access, or switch organization.")), urgent=false, tid="apps-unavailable")
           if orgCanSwitch
             button class=PrimaryAction press=openOrganizations align-self="center" testId="apps-switch-organization"
@@ -812,7 +813,7 @@ component App
           if orgCanSwitch
             button class=PillAction press=openOrganizations testId="app-switch-organization"
               text t("Switch organization")
-      else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
+      else if usingApps and identity.designer and (inStudio or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool, recordPages=(identity.testing == "" ? identity.workApps.map(app => app.id) : []))
       else if usingApps

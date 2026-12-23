@@ -61,7 +61,7 @@ export const spotsIn = (type: string, measure: Measure): Spot[] => measure.kind 
 
 const clock = ["__norn_now", "__norn_today"]
 
-export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string }
+export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string; loose?: boolean }
 export type Path = { property: string; starts: string[]; moves: { from: string; to: string; back: boolean; weight: number }[] }
 export type Trend = { field: string; by: string }
 
@@ -103,6 +103,8 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const names = saved.filter(item => item.binding === binding.name && typeof item.value === "string" && item.value && !rewritten(binding.objectType, item.property))
     return by || at ? [{ action, binding, by, at, names }] : []
   }))
+  const loose = (target: string, by: string, at: string) => !!by && !!at && actions.some(({ evidence }) => evidence.writes.some(write => write.type === target && write.property === at && write.slot &&
+    !evidence.writes.some(other => other.binding === write.binding && other.property === by)))
   const traces = marks.flatMap((mark): Trace[] => {
     const { action, binding, by, at, names } = mark, own = binding.objectType === type
     const owner = own ? binding : action.bindings.find(item => item.objectType === type)
@@ -112,9 +114,16 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const name = names.find(item => rivals.every(rival => rival.names.some(other => other.property === item.property && other.value !== item.value)))
     if (rivals.length && !name) return []
     const state = action.evidence.saved.find(item => item.binding === owner.name && item.property === property)?.value
-    return [{ type: binding.objectType, join, at, by, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "" }]
+    return [{ type: binding.objectType, join, at, by, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "", ...loose(binding.objectType, by, at) ? { loose: true } : {} }]
   })
   return traces.filter(trace => trace.at || !traces.some(other => other.action === trace.action && other.at))
+}
+
+export function makerOf(type: string, actions: readonly Tracked[]): string {
+  const written = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).flatMap(binding =>
+    action.evidence.writes.filter(write => write.binding === binding.name).map(write => ({ property: write.property, signs: binding.mode === "produce" && write.slot?.kind === "actor" }))))
+  const makers = [...new Set(written.flatMap(item => item.signs ? [item.property] : []))].filter(key => written.every(item => item.property !== key || item.signs))
+  return makers.length === 1 ? makers[0]! : ""
 }
 
 export function pathOf(type: string, property: string, actions: readonly Tracked[], fixed: readonly { from: string; to: string }[], first: readonly string[]): Path | null {
