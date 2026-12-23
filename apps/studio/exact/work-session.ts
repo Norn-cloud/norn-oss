@@ -428,7 +428,6 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
-const namesWait = 1_000
 export type ReadGroup = { reading: number; confirmed?: Promise<unknown> | undefined }
 
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
@@ -501,7 +500,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
     if (!asked.length) return settleNames()
     if (group) {
-      await Promise.race([Promise.all(asked), new Promise(resolve => setTimeout(resolve, namesWait))])
+      await Promise.all(asked)
       return settleNames()
     }
     if (reading && !settled) return
