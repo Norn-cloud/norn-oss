@@ -84,8 +84,7 @@ test("the account dialog does not reach into the Work app", () => {
   expect(read("work.contract")).not.toMatch(/^(?:component EntryOption|shape WorkApp|style WorkLink)$/m)
   const preferences = block(account, "component", "Preferences")
   expect(preferences).toContain("if memberships.length > 0\n")
-  expect(preferences).toContain("if canSignOut and leaving\n")
-  expect(preferences).toContain("else if canSignOut\n")
+  expect(preferences).toContain("if canSignOut\n          SignOutChoice(")
 })
 
 test.skipIf(!process.env.EXACT_CHECKOUT)("the second root stages beside Studio and compiles without a diagnostic", () => {
