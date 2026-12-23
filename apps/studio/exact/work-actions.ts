@@ -227,12 +227,13 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const shared: ReadShare = new Map(), turns = [0,1,2,3].map(() => Promise.resolve())
   let turn = 0
   const open = (id: string) => {
-    const read = async () => {
+    const read = async (turn?: Promise<void>) => {
+      await turn
       const work = await openWork(send,adapters,id,pin,{...view,...snapshot.generated.has(id) ? {shared} : {}})
       return {work,list:await work.adapter.load(work.context)}
     }
     if (!snapshot.generated.has(id)) return read()
-    const lane = turn++ % turns.length, result = turns[lane]!.then(read)
+    const lane = turn++ % turns.length, result = read(turns[lane])
     turns[lane] = result.then(() => {},() => {})
     return result
   }
