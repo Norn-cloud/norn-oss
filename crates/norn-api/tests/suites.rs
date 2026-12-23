@@ -52,6 +52,7 @@ mod catalog_counts;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;
+mod live_updates;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;

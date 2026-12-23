@@ -18,6 +18,7 @@ use super::http_wire::{
     HttpRequest, HttpResponse, method_not_allowed, read_http_request, write_http_response,
 };
 use super::pack::PackInput;
+use super::serve::{contained, log};
 use super::serve_live::{
     LiveCaller, LiveHub, LiveRuntime, SUBSCRIBE_PATH, complete_handshake, is_websocket_upgrade,
     prepare_upgrade, serve_live_socket, upgrade_required_response,
@@ -97,6 +98,7 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
 pub(super) struct RoutedResponse {
     pub(super) response: HttpResponse,
     pub(super) committed: bool,
+    pub(super) writer: Option<String>,
 }
 
 impl RoutedResponse {
@@ -104,6 +106,7 @@ impl RoutedResponse {
         Self {
             response,
             committed: false,
+            writer: None,
         }
     }
 }
@@ -129,22 +132,16 @@ struct ConnectionCtx<'env, 'scope> {
     stop: &'env AtomicBool,
 }
 
-fn publish_commit(
+fn announce_commit(
     cell: &LocalCell,
     live_hub: &LiveHub,
-    wal: Option<&WalCheckpointer>,
-    maint_sender: &mpsc::SyncSender<MaintenanceEvent>,
+    writer: Option<&str>,
+    (wal, maint_sender): (
+        Option<&WalCheckpointer>,
+        &mpsc::SyncSender<MaintenanceEvent>,
+    ),
 ) {
-    cell.timers().ring();
-    announce_commit(live_hub, wal, maint_sender);
-}
-
-fn announce_commit(
-    live_hub: &LiveHub,
-    wal: Option<&WalCheckpointer>,
-    maint_sender: &mpsc::SyncSender<MaintenanceEvent>,
-) {
-    live_hub.notify_commit();
+    live_hub.notify_commit(cell, writer);
     if let Some(wal) = wal
         && wal.record_write()
     {
@@ -152,8 +149,14 @@ fn announce_commit(
     }
 }
 
-fn record_committed_write(ctx: &ConnectionCtx<'_, '_>) {
-    publish_commit(ctx.cell, &ctx.live_hub, ctx.hooks.wal, &ctx.maint_sender);
+fn record_committed_write(ctx: &ConnectionCtx<'_, '_>, writer: Option<&str>) {
+    ctx.cell.timers().ring();
+    announce_commit(
+        ctx.cell,
+        &ctx.live_hub,
+        writer,
+        (ctx.hooks.wal, &ctx.maint_sender),
+    );
 }
 
 fn run_maintenance_loop(
@@ -203,7 +206,7 @@ pub(super) fn serve_listener(
                 .spawn_scoped(scope, move || {
                     cell.drive_timers(&TimerHooks {
                         wall: &wall_clock_ms,
-                        committed: &|| announce_commit(&hub, hooks.wal, &sender),
+                        committed: &|| announce_commit(cell, &hub, None, (hooks.wal, &sender)),
                         log: &super::serve::log,
                     });
                 });
@@ -232,7 +235,9 @@ pub(super) fn serve_listener(
                         let Some((stream, deadline)) = next else {
                             break;
                         };
-                        let _handled = handle_connection_by_deadline(stream, &ctx, deadline);
+                        let _handled = contained("answering a request", || {
+                            handle_connection_by_deadline(stream, &ctx, deadline)
+                        });
                     }
                 })
                 .is_ok()
@@ -305,7 +310,7 @@ fn handle_connection_by_deadline(
     }
     let routed = (ctx.hooks.dispatch)(&request);
     if routed.committed {
-        record_committed_write(ctx);
+        record_committed_write(ctx, routed.writer.as_deref());
     }
     write_http_response(&stream, &routed.response)
 }
@@ -320,31 +325,50 @@ fn handle_live_upgrade(
         Ok(caller) => caller,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    let (accept, echo_protocol) = match prepare_upgrade(ctx.cell, request) {
+    let (accept, protocol) = match prepare_upgrade(ctx.cell, request) {
         Ok(pair) => pair,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    let permit = match complete_handshake(&mut stream, &ctx.live_hub, &accept, echo_protocol) {
+    let person = caller.actor.as_ref().map(|actor| actor.user_id.clone());
+    let answer = (accept.as_str(), protocol);
+    let permit = match complete_handshake(&mut stream, &ctx.live_hub, answer, person) {
         Ok(permit) => permit,
         Err(resp) => return write_http_response(&stream, &resp),
     };
     let cell = ctx.cell;
     let hub = Arc::clone(&ctx.live_hub);
-    let wal = ctx.hooks.wal;
-    let maint_sender = ctx.maint_sender.clone();
     let stop = ctx.stop;
-    let _spawned = std::thread::Builder::new()
+    let live_clock = matches!(ctx.clock, HostClock::Live);
+    let live_auth = ctx.hooks.live_auth;
+    let query = request.query.clone();
+    let spawned = std::thread::Builder::new()
         .name("norn-live-ws".to_owned())
         .spawn_scoped(ctx.scope, move || {
-            let on_commit = || publish_commit(cell, &hub, wal, &maint_sender);
+            let authenticate = |token: &str| {
+                let bearer = format!("Bearer {token}");
+                live_auth(&HttpRequest {
+                    method: "GET".to_owned(),
+                    path: SUBSCRIBE_PATH.to_owned(),
+                    query: query.clone(),
+                    headers: [("authorization".to_owned(), vec![bearer])].into(),
+                    body: String::new(),
+                })
+                .ok()
+            };
             let runtime = LiveRuntime {
                 cell,
                 hub: &hub,
                 stop,
-                on_commit: &on_commit,
+                live_clock,
+                authenticate: &authenticate,
             };
-            serve_live_socket(&runtime, stream, initial_bytes, &caller, permit);
+            serve_live_socket(&runtime, stream, initial_bytes, (caller, protocol), permit);
         });
+    if let Err(err) = spawned {
+        log(&format!(
+            "norn serve: no worker for a live connection, it is closed: {err}"
+        ));
+    }
     Ok(())
 }
 
@@ -385,7 +409,10 @@ pub(super) fn route_request_outcome(
         }
         return RoutedResponse::plain(upgrade_required_response());
     }
-    observe_dispatch(cell, req, || cell.dispatch(req, actor))
+    RoutedResponse {
+        writer: actor.map(|actor| actor.user_id.clone()),
+        ..observe_dispatch(cell, req, || cell.dispatch(req, actor))
+    }
 }
 
 pub(super) fn observe_dispatch(
@@ -422,6 +449,7 @@ pub(super) fn observe_dispatch(
     RoutedResponse {
         response,
         committed,
+        writer: None,
     }
 }
 
