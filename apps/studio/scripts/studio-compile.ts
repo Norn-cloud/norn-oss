@@ -396,7 +396,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
       add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
-      add("Add the app " + text(app.title) + " in " + text(app.space) + " for " + text(app.name) + ".")
+      add("Add the app " + text(app.title) + " to " + text(app.space) + " for " + text(app.name) + ".")
       if (app.kind === "records") {
         add([quantity(app.model.fields.length,"field"),
           ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),

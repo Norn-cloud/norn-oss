@@ -742,7 +742,7 @@ export const messages = {
   "New kind of record: {name}.": "نوع سجلات جديد: {name}.",
   "Record history will be saved for {name}.": "سيُحفظ السجل الزمني لـ {name}.",
   "Create company role {name} ({id}).": "إنشاء دور الشركة {name} ({id}).",
-  "Add the app {name} in {space} for {object}.": "إضافة التطبيق {name} في {space} من أجل {object}.",
+  "Add the app {name} to {space} for {object}.": "إضافة التطبيق {name} إلى {space} من أجل {object}.",
   "Binding": "السجل",
   "Write": "تغيير",
   "action": "الإجراء",
