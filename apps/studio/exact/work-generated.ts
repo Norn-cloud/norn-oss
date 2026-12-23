@@ -291,7 +291,7 @@ function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lo
 
 function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string, actions: GeneratedAction[], offers: Offer[]): RecordLifecycle | undefined {
   const cycle = object.lifecycle
-  const offered = actions.filter(action => offers.some(offer => offer.action === action.id))
+  const offered = actions.filter(action => offers.some(offer => offer.action === action.id && !offer.blocked))
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
@@ -324,6 +324,17 @@ function settles(object: GeneratedObject, action: GeneratedAction) {
   const own = action.bindings.find(item => item.mode !== "produce" && item.objectType === object.type)?.name, status = statusKey(object)
   return !!own && !!status && action.needs.some(need => need.binding === own && need.property === status && need.value !== null && !need.not) &&
     action.saved.some(item => item.binding === own && item.property === status && action.input.some(input => input.key === item.input && inner(input.type).kind === "enum"))
+}
+
+function returnBarred(model: MemberModel, object: GeneratedObject, action: GeneratedAction, row: CellRow, actor: string) {
+  const state = stateOf(object, row), to = transitionFor(object, action)?.to
+  if (!to || to === state || !object.standing.includes(state)) return ""
+  return model.actions.flatMap(other => {
+    const back = transitionFor(object, other), own = other.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
+    if (!own || back?.to !== state || !back.from.includes(to)) return []
+    return other.apart.filter(place => place.code && place.binding === own.name && samePerson(row.values[place.property], actor))
+      .flatMap(place => other.refusals.find(refusal => refusal.code === place.code)?.message || [])
+  })[0] ?? ""
 }
 
 const refKey = (binding: string) => "x_ref_" + binding
@@ -679,6 +690,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     ...action.timers.map(timer => ({ kind: "starts" as const, value: humanize(timer.id), detail: timer.daily ? "day-start" : wait(timer.after) })),
   ]
   if (!outcomes.length) outcomes.push({ kind: row ? "updates" : "change", value: "", detail: "" })
+  const barred = row ? returnBarred(model, object, action, row, scope.context.actor) : ""
+  if (barred) outcomes.push({ kind: "return", value: barred, detail: "" })
 
   const typed = (inputs: readonly GeneratedInput[], answers: Readonly<Record<string, string>>) => formInput(inputs.map(input => {
     const members = memberOptions(people, input) ?? (inputKind(input) === "currency" && scope.currencies.length ? scope.currencies : undefined), currency = currencyFor(input, answers)
