@@ -274,9 +274,11 @@ component App
     askReturn()
   task greet when returned and guarded and !posed
     after(1, greetAccount)
+  derive entering = pending(identity)
   action askReturn
     judgedAccess = ""
-    stuck = false
+    if entering
+      refresh identity
     patience = 1000
     askAnew()
   action askLater
@@ -302,7 +304,7 @@ component App
     stuck = true
   derive unreached = posed and failed(presence) and !pending(presence)
   task stuckReturn when returned and !stuck key=unreached
-    after(unreached ? 1 : 15000, tellStuck)
+    after(unreached ? 1 : 5000, tellStuck)
   action markMounted
     mounted = true
   task firstPaint when identityShown and !mounted
@@ -372,6 +374,19 @@ component App
       chooseOrganization(target)
   action restartSession
     reload()
+  state readPause = 5000
+  derive unreadNow = !pending(identity) and (failed(identity) or (current(identity) and identity.unread))
+  action readAgain
+    refresh identity
+  action readLater
+    readPause = readPause < 20000 ? readPause * 2 : 30000
+    refresh identity
+  task keepReading when awake and unreadNow
+    after(readPause, readLater)
+  action endReading
+    readPause = 5000
+  task readAtLast when readPause != 5000 and identityReady and !identity.unread
+    after(1, endReading)
   derive confirmed = match changed { case some(result) => result.confirmed, case none => false }
   action leaveSession
     announce(leaving)
@@ -856,12 +871,17 @@ component App
           text t("The person was changed in another tab. You are now {name}.", name=identity.name) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
           button class=PillAction press=dismissFollowed testId="person-followed-close"
             text t("Close")
+      if painted and identityShown and identity.unread
+        row role="status" align-items="center" flex-shrink=0 min-width=0 padding="space.lg" background-color="space.gold" testId="pages-unread"
+          text t("The pages of this app couldn’t be loaded. Trying again.") font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       if !painted and !failed(identity)
         ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)
         ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
-          button class=PrimaryAction press=restartSession align-self="center" testId="workspace-retry"
+          button class=PrimaryAction press=readAgain align-self="center" testId="workspace-retry"
             text t("Try again")
+          button class=PillAction press=restartSession testId="workspace-reload"
+            text t("Reload")
           button class=PillAction press=openOrganizations testId="workspace-switch-organization"
             text t("Switch organization")
           button class=PillAction press=openPreferences
@@ -925,7 +945,7 @@ component App
         ShellState(title=(identity.testing + " " + t("can’t open this app.")), detail=t("The draft gives this person no role here. Nothing was changed."), urgent=true, tid="test-refused")
           view height=0
       else if directWorkRoute and !installedPageAllowed
-        ShellState(title=t("This app is not available in your current workspace."), detail=t("Open a page your access includes."), urgent=true, tid="app-unavailable")
+        ShellState(title=(identity.unread ? t("The pages of this app couldn’t be loaded. Trying again.") : t("This app is not available in your current workspace.")), detail=(identity.unread ? "" : t("Open a page your access includes.")), urgent=true, tid="app-unavailable")
           button class=PillAction press=openPublished("@inbox") testId="return-my-work"
             text t("Back to My Work")
           if identity.designer
