@@ -40,6 +40,7 @@ pub mod identifier_limits;
 mod integer_text;
 pub mod jdm;
 pub mod labels;
+pub mod lap;
 pub mod limit_profile;
 pub mod lineage;
 pub mod mapping;

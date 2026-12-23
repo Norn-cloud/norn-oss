@@ -118,10 +118,12 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     {
         return Err(CellError::DefinitionSnapshotConflict);
     }
+    norn_ir::lap::lap("store: before");
     let previous = actual_version
         .map(|v| active_install(engine, v))
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
+    norn_ir::lap::lap("store: load the live set, check the receipt");
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let (candidate, cand_set, prev_set) = (
         install.candidate_model,
@@ -129,7 +131,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         previous.as_ref().map(|i| i.canonical_set.as_str()),
     );
     crate::definition_scope::check_candidate_in_scope(cand_set, candidate, &scope_ref)?;
+    norn_ir::lap::lap("store: check the scope");
     candidate.check_governing_laws(cand_set)?;
+    norn_ir::lap::lap("store: compare the laws");
     let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
     if let Some(requests) = &quantity {
         let batch = CommitBatch {
@@ -141,6 +145,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
             crate::quantity::plan(engine, &batch, request)?;
         }
     }
+    norn_ir::lap::lap("store: quantities");
     let migration = crate::migration::preflight_model_migration(
         engine,
         previous_model,
@@ -152,6 +157,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     )?;
     preflight_marking_definition_changes(previous_model, candidate)?;
     preflight_reveal_policy_changes(engine, previous_model, candidate, prev_set, cand_set)?;
+    norn_ir::lap::lap("store: markings and reveals");
     let version = actual_version
         .unwrap_or(0)
         .checked_add(1)
