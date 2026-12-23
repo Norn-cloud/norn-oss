@@ -55,6 +55,8 @@ const placing = "studio_place"
 const places = 4
 const shard = 150
 
+const sortable = new Set(["eq", "ne", "gt", "ge", "lt", "le", "present", "empty"])
+
 export type CaseTest = { field: string; operator: string; value: string; other?: boolean | undefined }
 
 export function casesOf(tests: readonly CaseTest[], fields: readonly Measure[]) {
@@ -62,6 +64,9 @@ export function casesOf(tests: readonly CaseTest[], fields: readonly Measure[]) 
   const base = (key: string): string[] => formulaKeys(parseFormula(known.get(key)?.formula || key)).flatMap(part => part === key ? [part] : base(part))
   const whole = new Set<string>(), bounds = new Map<string, Set<string>>(), spaces = new Set<string>(), pairs: [string, string][] = []
   const plain = (key: string) => known.has(key) && !known.get(key)!.formula
+  const sorted = tests.every(({ field, operator, value, other }) => known.has(field) && (!other || known.has(value)) && sortable.has(operator))
+  let last = 0
+  if (!sorted) return { read: [...known.keys()], same: () => "own " + last++ }
   for (const { field, operator, value, other } of tests) {
     const measure = known.get(field)
     if (other && plain(field) && plain(value)) pairs.push([field, value])

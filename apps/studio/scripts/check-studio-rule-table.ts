@@ -207,20 +207,29 @@ const samples = Array.from({ length: 200 }, () => Object.fromEntries(order.field
   if (field.kind === "bool") return [field.key, pick(["true", "false"])]
   if (field.kind === "date") return [field.key, "2026-0" + pick([1, 2, 3]) + "-1" + pick([0, 1, 2])]
   if (field.kind === "text") return [field.key, pick(["", " ", "EGP", "USD", "egp", "x"])]
+  if (field.key === "unit_cost") return [field.key, pick(["0.00", "1.00", "399.99", "400.00", "400.01", "39999.99", "40000.00", "40000.01"])]
   const bound = pick([1, 100, ...near(field.key)]), step = field.scale ? 0.01 : 1
   return [field.key, Math.max(0, bound + pick([-step, 0, step, 5])).toFixed(field.scale)]
 })))
 let asked = 0, answered = 0
-for (const rows of [order.rows, order.rows.filter(row => row.key !== "over_limit")]) {
+type Checked = (typeof order.rows)[number]
+const first = order.rows[0]!, second = order.rows[1]!, foreign = order.rows.find(row => row.parts.some(part => part.field === "currency"))!
+const both = (left: Checked, right: Checked, either: boolean): Checked => ({ ...left, either, parts: [...left.parts, ...right.parts].map((part, at) => ({ ...part, id: "part" + at })) })
+const unwritten: Checked = { ...foreign, parts: [{ ...foreign.parts[0]!, operator: "empty", value: "" }] }
+for (const rows of [order.rows, order.rows.filter(row => row.key !== "over_limit"), [both(second, limit, false), both(foreign, limit, false), both(first, second, true)], [both(unwritten, limit, true)]]) {
   const { probe, groups } = probeOf(order, rows), { read, same } = casesOf(rows.flatMap(row => row.parts), order.fields)
-  const trials = samples.flatMap(values => groups.map(group => ({ action: group.id, values })))
+  const trials = samples.slice(0, rows.length > 2 ? 200 : 60).flatMap(values => groups.map(group => ({ action: group.id, values })))
   const shared = await onceEach(trials, ({ action, values }) => action + same(values), distinct => {
     asked += distinct.length
     return observeRules({ ...probe, fields: probe.fields.filter(field => read.includes(field.key)) }, distinct)
   })
   assert.deepEqual(shared, await observeRules(probe, trials), "records the rules cannot tell apart get the same answer from the engine")
-  assert.ok(new Set(shared).size > 2, "the shared answers cover allowed and refused records")
+  assert.equal(new Set(shared).size, rows.length + 1, "the answers cover accepted records and every rule")
   answered += trials.length
 }
 assert.ok(asked < answered, "fewer questions than records")
+for (const test of [{ field: "customer.status", operator: "eq", value: "held" }, { field: "units", operator: "matches", value: "1" }, { field: "units", operator: "gt", value: "customer.limit", other: true }]) {
+  const { same } = casesOf([{ field: "units", operator: "gt", value: "1" }, test], order.fields)
+  assert.equal(new Set(samples.map(same)).size, samples.length, "a rule Studio cannot sort into cases is asked for every record")
+}
 console.log("Rule table checks passed: " + answered + " records answered with " + asked + " questions, past records, rules turned off, " + proved + " examples agree with the engine, " + agreed + " calculated or compared ones too, source rules, edits, order, overlaps and saved tests.")
