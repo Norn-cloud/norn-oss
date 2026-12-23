@@ -413,7 +413,14 @@ export const quietNews = { ready: false, page: "", stamp: "", mark: "", whole: t
 
 export const newsAsked = "changes:"
 
+const later = (least: number, spread: number) => least + crypto.getRandomValues(new Uint16Array(1))[0]! % spread
+
 export async function workChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
+  try { return await askChanges(send, adapters, pin, heard) }
+  catch { return { ...quietNews, ready: true, mark: heard, whole: true, wait: later(12_000, 6_000) } }
+}
+
+async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
   const ended = { ...quietNews, mark: heard }, over = (status: number) => status === 401 || status === 403 || status === 409
   const me = await send("/api/me", readOptions)
   if (over(me.status)) return ended
@@ -425,7 +432,7 @@ export async function workChanges(send: Send, adapters: readonly WorkAdapter[], 
   if (over(response.status)) return ended
   if (response.status === 429 || response.status === 503) {
     const asked = Number(response.headers.get("retry-after"))
-    return { ...quietNews, ready: true, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) }
+    return { ...quietNews, ready: true, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) + later(0, 4_000) }
   }
   const answer: unknown = response.ok ? await response.json() : null
   if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128 || typeof answer.whole !== "boolean")

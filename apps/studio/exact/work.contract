@@ -642,6 +642,7 @@ component WorkSpace
   state noted = ""
   state live = false
   derive changed = noted == "" and misses == 0 ? "" : noted + "/" + `${misses}`
+  derive stirred = live ? noted : changed
   derive awake = apps.length > 0 and sight.visibilityState != "hidden"
   resource news = workNews(pin, "changes:" + heard, "", "") when awake as shape WorkNews else empty()
   action hear
@@ -664,12 +665,6 @@ component WorkSpace
     refresh news
   task listenLater when answered and news.wait > 0
     after(news.wait, askAgain)
-  action goQuiet
-    live = false
-  task loseTouch when failed(news) and live
-    after(1, goQuiet)
-  task reconnect when failed(news) and !pending(news)
-    after(15000, askAgain)
   action lookAnyway
     misses = misses + 1
   task lookSlowly when awake
@@ -726,7 +721,7 @@ component WorkSpace
                     text (t("Testing as") + " " + testing + " · " + t("Separate data")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(live=live, changed=changed, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
+                WorkInbox(live=live, changed=changed, stirred=stirred, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -758,11 +753,11 @@ component WorkSpace
                     else if app.view == "counter"
                       CounterPage(changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
                     else if app.view == "stock"
-                      StockPage(changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                      StockPage(changed=changed, stirred=stirred, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else
-                      WorkBoard(live=live, changed=changed, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                      WorkBoard(live=live, changed=changed, stirred=stirred, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
 
 shape InboxGroup
   id: string
@@ -783,6 +778,7 @@ component WorkInbox
   props
     live: bool
     changed: string
+    stirred: string
     pin: string
     compact: bool
     visit: action
@@ -913,7 +909,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(changed=changed, page=group.id, title=group.title, pin=pin, recordId=currentRow, turn=turn, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                    WorkRecord(changed=stirred, page=group.id, title=group.title, pin=pin, recordId=currentRow, turn=turn, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1057,6 +1053,7 @@ component WorkBoard
   props
     live: bool
     changed: string
+    stirred: string
     views: string
     person: string
     rememberView: action
@@ -1148,7 +1145,7 @@ component WorkBoard
     refresh board
   resource attention = exactPage() as shape WorkAttention
   state following = false
-  derive followable = current(board) and board.available and board.all <= 200 and mode != "create" and mode != "import"
+  derive followable = current(board) and board.available and mode != "create" and mode != "import"
   resource pulse = workNews(pin, "", app.id, writing.lang) when following and followable as shape WorkNews else empty()
   action beat
     if !following
@@ -1428,7 +1425,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(changed=changed, page=app.id, title=app.title, pin=pin, recordId=activeId, turn=turn, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(changed=stirred, page=app.id, title=app.title, pin=pin, recordId=activeId, turn=turn, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1758,6 +1755,7 @@ component WorkSummary
 component StockPage
   props
     changed: string
+    stirred: string
     page: string
     title: string
     pin: string
@@ -1816,7 +1814,7 @@ component StockPage
         if !compact
           view class=WorkDivider aria-hidden=true
         if record != "" and detail != ""
-          WorkRecord(changed=changed, page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=keepDraft)
+          WorkRecord(changed=stirred, page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=keepDraft)
         else if !compact
           column flex=1 align-items="center" justify-content="center" padding="page.side" gap="space.md" min-width=0
             image glyph("package") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -2112,18 +2110,22 @@ component WhatIf
   derive changed = match outcome { case some(r) => allowed and !waiting ? r.changes : [], case none => [] }
   derive also = changed.filter(c => !inputs.map(f => f.key).includes(c.key))
   derive calculated = match outcome { case some(r) => allowed and !waiting ? r.calculated : [], case none => [] }
+  state touched: string[] = []
   action begin
-    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
+    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=(touched.includes(f.key) ? answerOf(answers, f.key, f.value) : f.value)))
     round = round + 1
   task follow when step.length > 0 key=(stamp + ":" + step.map(s => s.id).join(""))
     change(begin)
   action choose(id: string)
     picked = id
+    touched = []
     outcome = none
   action editField(key: string, value: string)
+    touched = touched.concat([key])
     answers = answered(answers, inputs, key, value)
     round = round + 1
   action putBack
+    touched = []
     answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
     round = round + 1
   action judge

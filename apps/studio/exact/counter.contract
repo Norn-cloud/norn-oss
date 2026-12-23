@@ -16,6 +16,9 @@ fn counterDone(step: string): string = step == "hold" ? t("The sale is on hold. 
 
 fn lockedText(approval: string): string = approval == "waiting" ? t("The items stay as they are until a manager decides.") : approval == "approved" ? t("The discount was approved for these items. Remove it to change them.") : t("Go back to the sale to change the items.")
 
+shape CounterAttention
+  visibilityState: string
+
 component CounterItem
   props
     good: CounterGood
@@ -314,6 +317,7 @@ component CounterPage
     recheck: action
     changed: string
   resource writing = exactPage() as shape Writing
+  resource attention = exactPage() as shape CounterAttention
   state wants: CounterWant[] = []
   state later = ""
   state due = false
@@ -421,6 +425,8 @@ component CounterPage
       basket = false
   task followPage when true key=page
     change(turnPage)
+  task watch when watching and (stage == "pay" or doubt != "") and attention.visibilityState != "hidden" and !pending(acted) and !pending(saved)
+    every(2000, check)
   task rest when due and !pending(saved)
     after(1, saveRest)
   action set(item: string, now: number, by: number)

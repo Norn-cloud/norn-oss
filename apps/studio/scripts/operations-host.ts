@@ -466,7 +466,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!releaseCurrent()) return json({status:"stale"},409)
           const person=JSON.stringify([origin,workspace.id,workspace.environmentId,reader.user.id])
           const answer=await signals.wait({
-            person,session:session.pin,key:JSON.stringify([person,session.pin,currentRevision,currentRoles]),origin,
+            tabs:browserOrigin.startsWith("https:") ? 16 : 4,person,session:session.pin,key:JSON.stringify([person,session.pin,currentRevision,currentRoles]),origin,
             scope:new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString(),
             types:async () => {
               const found=await installedModel(workspace,session,currentRevision,origin)
