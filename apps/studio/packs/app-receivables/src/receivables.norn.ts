@@ -592,6 +592,9 @@ export const receivablesLabels = Norn.lexicon(receivables, {
   requiredLocales: ["ar"],
   reviewStatus: "needs_review",
   entries: [
+    { target: { kind: "property", objectType: "receivables.BankCredit", property: "id" }, label: { ar: "المعرّف" } },
+    { target: { kind: "property", objectType: "receivables.BuyerReport", property: "id" }, label: { ar: "المعرّف" } },
+    { target: { kind: "property", objectType: "receivables.Receivable", property: "id" }, label: { ar: "المعرّف" } },
     { target: { kind: "objectType", objectType: "receivables.Receivable" }, label: { ar: "مستحق" }, plural: { ar: { other: "المستحقات" } } },
     { target: { kind: "property", objectType: "receivables.Receivable", property: "account_ref" }, label: { ar: "مرجع الحساب" } },
     { target: { kind: "property", objectType: "receivables.Receivable", property: "amount_minor" }, label: { ar: "المبلغ" } },

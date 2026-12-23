@@ -18,6 +18,7 @@ export function ruleHarness() {
     dir, people, store,
     editor: { id: "alex", publish: true, assign: true },
     native: offline,
+    install: offline,
     financePolicy: store.financePolicy,
     current: async () => true,
     test: { impact: { binding: "rules" }, person: "", stamp: "" } as unknown as TestSession,

@@ -342,7 +342,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked != "" ? 36 : 0) - 28 * min(4, drawn.notices.length)), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.locked != ""
               text drawn.locked font="type.meta" color="ink.muted" padding=(compact ? 0 : "0px space.xl") overflow-wrap="anywhere" testId="rule-locked"
             if drawn.notices.length > 0
@@ -537,10 +537,10 @@ component RuleMenu
     if shown
       focus("rule-toggle")
   action flip
-    hidePopover("rule-menu")
+    hidePopover("rule-actions")
     command("set", rule.key, "live", "", "", rule.off ? "true" : "false", "", "")
   action remove
-    hidePopover("rule-menu")
+    hidePopover("rule-actions")
     command("remove", rule.key, "", "", "", "", "", "")
   action keys(k: string, e: KeyboardEvent)
     if k == "ArrowDown" or k == "ArrowUp"
@@ -548,9 +548,9 @@ component RuleMenu
       focus(k == "ArrowDown" ? "rule-remove" : "rule-toggle")
   view
     column flex-shrink=0
-      button class=StudioLink popovertarget="rule-menu" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
+      button class=StudioLink popovertarget="rule-actions" aria-label=t("More for this rule") aria-haspopup="menu" aria-expanded=shown disabled=busy width="page.foot" min-height="page.foot" padding=0 justify-content="center" testId="rule-more"
         image glyph("more") class=IconSmall color="ink.muted" aria-hidden=true
-      column id="rule-menu" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-menu"
+      column id="rule-actions" popover="auto" role="menu" toggle=toggled key=keys aria-label=t("More for this rule") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width=180 box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId="rule-actions"
         button id="rule-toggle" class=StudioLink role="menuitem" press=flip disabled=busy width="100%" testId="rule-toggle"
           text (rule.off ? t("Turn on") : t("Turn off")) font="type.row"
         if !source or state == "added"

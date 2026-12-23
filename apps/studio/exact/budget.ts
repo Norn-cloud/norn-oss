@@ -259,7 +259,7 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
       if (result.kind === "unknown") return answered("unknown", { saved })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
-      const refusal = active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)
+      const refusal = (await Promise.all(active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
       return answered("refused", { saved, code: result.code, message: refusal ?? (result.message || result.explanation) })
     }
     return answered("confirmed", { receipt, saved })

@@ -1,0 +1,4 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "report_reconciliation", "label": { "en": "Report reconciliation", "ar": "تسوية التقارير" } }
+}

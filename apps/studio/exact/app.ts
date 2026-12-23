@@ -1,3 +1,5 @@
+import { isArabic, months } from "./area-text.ts"
+import { pageLocale, spokenAnswer, takesLocale } from "./page-text.ts"
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
@@ -7,7 +9,7 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
+import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -70,7 +72,7 @@ type Snapshot = Awaited<ReturnType<typeof purchasingRead>>
 
 const dateLabel = (iso: string) => {
   const [year, month, day] = iso.split("-")
-  return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
+  return Number(day) + " " + months[Number(month) - 1] + " " + year
 }
 
 function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;purchases?:boolean} = {catalog:false,saved:false},
@@ -329,20 +331,34 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+function importSource(value: unknown) {
+  const source = value as { path?: unknown; contents?: unknown; kind?: unknown } | null
+  if (!source || typeof source.path !== "string" || typeof source.contents !== "string" || typeof source.kind !== "string")
+    throw Error("Invalid import source")
+  return { path: source.path, contents: source.contents, kind: source.kind }
+}
+
+async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, source: unknown, approval: string, language: string) {
+  let { path, contents, kind } = importSource(source)
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
-  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
+  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming",language)
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
   const sample = kind === "sample"
   if (path) {
     if (contents || sample) throw Error("Pick one CSV file")
     contents = await pickedText(storage,path,262144,"CSV")
   }
-  return importData(workSend,adapters,page,pin,contents,sample,approval)
+  return importData(workSend,adapters,page,pin,contents,sample,approval,language)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  const locale = pageLocale(name,args)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage)
+  return isArabic(locale) ? spokenAnswer(name,locale,found) : found
+}
+
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
@@ -378,7 +394,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
         starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
@@ -388,7 +404,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "chats") return chatRead(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
@@ -402,8 +418,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
-  if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
-  if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
+  if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
+  if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")

@@ -160,7 +160,7 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
       entry(
         base + "/" + i,
         i + 1 + ". " + (s.op === "action" ? s.actionId : s.op === "advance_clock" ? s.ms + " ms" : s.type),
-        s.op,
+        { action: "Action", get_object: "Read record", reveal: "Show protected value", advance_clock: "Advance clock" }[s.op],
       ),
     ),
     ...d.declarations.filter((x) => x.kind === "action").map((x) => entry(base + "/+/action/" + x.id, "Run " + x.id)),

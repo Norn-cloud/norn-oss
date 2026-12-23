@@ -135,14 +135,13 @@ component MessageLine
   state words = ""
   action write(value: string)
     words = value
-  action choose(id: string)
-    if id == "edit"
-      words = message.words
-      editing = true
-      removing = false
-    else
-      removing = true
-      editing = false
+  action edit(id: string)
+    words = message.words
+    editing = true
+    removing = false
+  action askRemoval(id: string)
+    removing = true
+    editing = false
   action stop
     editing = false
     removing = false
@@ -191,8 +190,8 @@ component MessageLine
       if message.mine and canChange and !message.deleted and !editing and !removing
         HeadMenu(icon="more", title="", note="", label=t("Message options"), on=false, tid=`chat-more-${message.number}`)
           if message.words != ""
-            HeadOption(menu=`chat-more-${message.number}`, id="edit", icon="compose", label=t("Edit"), note="", chosen=false, busy=busy, pick=choose, tid=`chat-edit-${message.number}`)
-          HeadOption(menu=`chat-more-${message.number}`, id="delete", icon="close", label=t("Delete"), note="", chosen=false, busy=busy, pick=choose, tid=`chat-delete-${message.number}`)
+            HeadOption(menu=`chat-more-${message.number}`, id="", icon="compose", label=t("Edit"), note="", chosen=false, busy=busy, pick=edit, tid=`chat-edit-${message.number}`)
+          HeadOption(menu=`chat-more-${message.number}`, id="", icon="close", label=t("Delete"), note="", chosen=false, busy=busy, pick=askRemoval, tid=`chat-delete-${message.number}`)
 
 component ChatProblem
   props
@@ -302,13 +301,12 @@ component ChatPage
     send altered = submitStep("@chats:" + source, pin, chatId, "delete_message", draft(id, "", "", "", ""), "")
   action retitle(value: string)
     title = value
-  action choose(id: string)
-    if id == "rename"
-      title = info.title
-      renaming = true
-    else
-      posted = none
-      send altered = submitStep("@chats:" + source, pin, chatId, (id == "archive" ? "archive_chat" : "reopen_chat"), draft("", "", "", "", ""), "")
+  action startRename(id: string)
+    title = info.title
+    renaming = true
+  action shelveChat(id: string)
+    posted = none
+    send altered = submitStep("@chats:" + source, pin, chatId, (info.archived ? "reopen_chat" : "archive_chat"), draft("", "", "", "", ""), "")
   action stopRename
     renaming = false
   action rename
@@ -320,8 +318,8 @@ component ChatPage
       view flex=1
       if ready and info.opener and info.canWrite
         HeadMenu(icon="more", title="", note="", label=t("Chat options"), on=false, tid="chat-menu")
-          HeadOption(menu="chat-menu", id="rename", icon="compose", label=t("Rename"), note="", chosen=false, busy=busy, pick=choose, tid="chat-rename")
-          HeadOption(menu="chat-menu", id=(info.archived ? "reopen" : "archive"), icon="package", label=(info.archived ? t("Open again") : t("Archive")), note="", chosen=false, busy=busy, pick=choose, tid="chat-archive")
+          HeadOption(menu="chat-menu", id="", icon="compose", label=t("Rename"), note="", chosen=false, busy=busy, pick=startRename, tid="chat-rename")
+          HeadOption(menu="chat-menu", id="", icon="package", label=(info.archived ? t("Open again") : t("Archive")), note="", chosen=false, busy=busy, pick=shelveChat, tid="chat-archive")
     if failed(info)
       column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("Couldn’t load this chat.") role="alert" font="type.stat" text-align="center"

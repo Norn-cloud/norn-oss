@@ -467,7 +467,7 @@ export function actionForm(
     f.select(
       "status",
       "Category",
-      statuses.map((x) => choice(x)),
+      statuses.map((x) => choice(x, x[0]!.toUpperCase() + x.slice(1))),
       r.status,
     )
     f.field("message", "Builder note", r.message, [], "The runtime returns the refusal code and payload.")

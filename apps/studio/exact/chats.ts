@@ -4,7 +4,7 @@ import { formValue, response } from "./work-actions.ts"
 import { recordInitials, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { localDate, localDayOf } from "./record-model.ts"
 import { clock } from "./timeline.ts"
-import { currentWork, hostRequest, memberNames, openWork, readRows, type Newest, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hostRequest, memberNames, openWork, readRows, readText, RecordsMoved, type Newest, type ReadShare, type Send } from "./work-session.ts"
 
 const shownChats = 8
 const together = 5 * 60_000
@@ -31,8 +31,7 @@ async function room(send: Send, adapters: readonly WorkAdapter[], pin: string, s
   const request = hostRequest(send, active)
   const read = (type: string, newest?: Newest) => readRows(async path => {
     const response = await request(path, {})
-    if (!response.ok) throw response.status >= 500 ? new TypeError("Read unavailable") : Error("Read unavailable")
-    return response.text()
+    return readText(response, response.status >= 500 ? new TypeError("Read unavailable") : Error("Read unavailable"))
   }, active.org + "/" + active.env, type, newest)
   return { active, chats, request, read }
 }
@@ -138,7 +137,7 @@ async function openChat(send: Send, adapters: readonly WorkAdapter[], pin: strin
     shown = { key, at: Date.now(), page }
     return page
   } catch (error) {
-    if (error instanceof TypeError && shown?.key === key && shown.at > Date.now() - keptFor) return shown.page
+    if ((error instanceof TypeError || error instanceof RecordsMoved) && shown?.key === key && shown.at > Date.now() - keptFor) return shown.page
     shown = undefined
     throw error
   }
