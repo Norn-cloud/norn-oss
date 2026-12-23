@@ -1,4 +1,7 @@
 import { strict as assert } from "node:assert"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { AppRule, Blueprint } from "../exact/blueprint.ts"
 import type { SourceRule } from "../exact/studio-schema.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
@@ -12,7 +15,7 @@ import { applySourceRules, readSourceRules, rowTest } from "./source-rules.ts"
 import type { PastSource } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 import { probeOf } from "./studio-source-rules.ts"
-import { casesOf, observeRules, onceEach } from "./studio-trace.ts"
+import { casesOf, observeRules, onceEach, openBench } from "./studio-trace.ts"
 
 const app = makeDesign("records", "Site requests", "People", "site-requests")
 app.model = starterModel()
@@ -228,6 +231,22 @@ for (const rows of [order.rows, order.rows.filter(row => row.key !== "over_limit
   answered += trials.length
 }
 assert.ok(asked < answered, "fewer questions than records")
+const home = mkdtempSync(join(tmpdir(), "norn-bench-"))
+try {
+  const { probe, groups } = probeOf(order, order.rows), trials = samples.slice(0, 40).flatMap(values => groups.map(group => ({ action: group.id, values })))
+  const bench = openBench(home), plain = await observeRules(probe, trials)
+  for (let old = 0; old < 60; old++) mkdirSync(join(bench, "old-" + old))
+  const [one, two] = await Promise.all([observeRules(probe, trials, bench), observeRules(probe, trials, bench)])
+  const own = readdirSync(bench).filter(name => /^[0-9a-f]{64}$/.test(name)), stored = () => readdirSync(join(bench, own[0]!, "answers", "scenario_result"))
+  const first = stored(), again = await observeRules(probe, trials, bench)
+  assert.deepEqual([one, two, again], [plain, plain, plain], "a kept test gives the answers of a new one")
+  assert.deepEqual([own.length, first.length, stored()], [1, 1, first], "the same test asked twice runs once and is found again")
+  assert.ok(readdirSync(bench).length <= 40, "old tests are removed")
+  assert.deepEqual([bench, join(bench, own[0]!)].map(path => statSync(path).mode & 0o777), [0o700, 0o700], "kept tests are private")
+  await observeRules(probe, trials.slice(1), bench)
+  assert.equal(readdirSync(bench).filter(name => /^[0-9a-f]{64}$/.test(name)).length, 2, "other records are another test")
+  assert.deepEqual(readdirSync(openBench(home)), [], "a new start keeps no test")
+} finally { rmSync(home, { recursive: true, force: true }) }
 for (const test of [{ field: "customer.status", operator: "eq", value: "held" }, { field: "units", operator: "matches", value: "1" }, { field: "units", operator: "gt", value: "customer.limit", other: true }]) {
   const { same } = casesOf([{ field: "units", operator: "gt", value: "1" }, test], order.fields)
   assert.equal(new Set(samples.map(same)).size, samples.length, "a rule Studio cannot sort into cases is asked for every record")

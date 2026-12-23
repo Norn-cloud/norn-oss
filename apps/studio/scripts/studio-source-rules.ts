@@ -11,7 +11,7 @@ import { spokenMessage } from "./studio-form-errors.ts"
 import { casesOf, observeRules, onceEach, type RuleProbe } from "./studio-trace.ts"
 import { told } from "./studio-told.ts"
 
-export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
+export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number; bench?: string }
 export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
 
 const listed = 50
@@ -24,16 +24,16 @@ const asked = (object: SourceObject) => object.fields.filter(field => !field.for
 const inForce = (rows: readonly RuleRow[]) => rows.filter(row => !row.off)
 const tested = (row: RuleRow) => ({ ...rowTest(row), label: row.label })
 
-export function probeOf(object: SourceObject, rows: readonly RuleRow[], side = "") {
+export function probeOf(object: SourceObject, rows: readonly RuleRow[]) {
   const active = inForce(rows), groups = new Map<string, { id: string; rows: RuleRow[]; actions: string[] }>()
   for (const action of object.actions) {
     const own = active.filter(row => rowApplies(row, action.id)), same = own.map(row => row.key).join("\u0001")
     if (!own.length) continue
-    const group = groups.get(same) ?? { id: side + "check_" + groups.size, rows: own, actions: [] }
+    const group = groups.get(same) ?? { id: "check_" + groups.size, rows: own, actions: [] }
     group.actions.push(action.id)
     groups.set(same, group)
   }
-  const list = [...groups.values()], code = (row: RuleRow) => side + "r" + active.indexOf(row)
+  const list = [...groups.values()], code = (row: RuleRow) => "r" + active.indexOf(row)
   const probe: RuleProbe = { fields: asked(object), actions: list.map(group => ({ id: group.id, rules: group.rows.map(row => ({ code: code(row), condition: conditionSource(rowTest(row), object.fields, key => "ctx.input." + key) })) })) }
   return { probe, groups: list, keyOf: (answer: string) => active.find(row => "probe." + code(row) === answer)?.key ?? "" }
 }
@@ -48,7 +48,7 @@ function savedText(field: Measure, value: unknown): string | undefined {
 }
 
 export async function tryPast(object: SourceObject, live: SourceObject, source: SourcePast, stamp: string, app: string, fill: (action: string, values: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
-  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows, "live_"), bench = ruleBench(object.fields)
+  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows), bench = ruleBench(object.fields)
   let missing = 0, broken = source.broken
   const known = source.rows.flatMap(row => {
     const values: Record<string, string> = {}
@@ -65,14 +65,16 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
   }).sort((left, right) => String(right.row.values.updated_at).localeCompare(String(left.row.values.updated_at)))
   const records = known.slice(0, Math.floor(workload / Math.max(1, now.groups.length + then.groups.length)))
   const same = JSON.stringify(inForce(rows).map(tested)) === JSON.stringify(inForce(live.rows).map(tested))
-  const sides = same ? [now] : [now, then], groups = sides.flatMap(side => side.groups.map(group => ({ group, keyOf: side.keyOf })))
-  const { read, same: caseOf } = casesOf([...inForce(rows), ...inForce(live.rows)].flatMap(row => row.parts), object.fields)
-  const probe: RuleProbe = { fields: now.probe.fields.filter(field => read.includes(field.key)), actions: sides.flatMap(side => side.probe.actions) }
-  const codes = await onceEach(records.flatMap(({ values }) => groups.map(({ group }) => ({ action: group.id, values }))), ({ action, values }) => action + caseOf(values), trials => observeRules(probe, trials))
-  const said = records.map((_, index) => groups.map(({ group, keyOf }, at) => {
-    const code = codes[index * groups.length + at]
-    return { group, code, key: code ? keyOf(code) : "" }
+  const sides = await Promise.all((same ? [now] : [now, then]).map(async ({ probe, groups, keyOf }) => {
+    const { read, same: caseOf } = casesOf(groups.flatMap(group => group.rows).flatMap(row => row.parts), object.fields)
+    const known: RuleProbe = { fields: now.probe.fields.filter(field => read.includes(field.key)), actions: probe.actions }
+    const codes = await onceEach(records.flatMap(({ values }) => groups.map(group => ({ action: group.id, values }))), ({ action, values }) => action + caseOf(values), trials => observeRules(known, trials, source.bench))
+    return records.map((_, index) => groups.map((group, at) => {
+      const code = codes[index * groups.length + at]
+      return { group, code, key: code ? keyOf(code) : "" }
+    }))
   }))
+  const said = records.map((_, index) => sides.flatMap(side => side[index]!))
   const counts = new Map(inForce(rows).map(row => [row.key, { key: row.key, refused: 0, checked: 0, waiting: 0, elsewhere: 0 }]))
   const shown: PastRecord[] = []
   let refused = 0, checked = 0, added = 0, freed = 0
@@ -255,5 +257,6 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     if (code === undefined) throw Error("The engine gave no answer for this record.")
     return { readOnly: true, message: "", outcome: code ? "refused" : "allowed", stopped: code ? keyOf(code) : "", observed: action }
   }, "quiet")
+  if (inForce(published.rows).length) f.early = async () => tryPast(published, published, await readPast(id), "", f.panel.app, () => [])
   f.action("past", "Try on past records", async () => ({ readOnly: true, message: "", past: await tryPast(object, published, await readPast(id), f.panel.stamp, f.panel.app, fill) }), "quiet")
 }

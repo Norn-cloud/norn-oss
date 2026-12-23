@@ -324,5 +324,5 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? (result.readOnly ? "" : "Saved to your draft."),app:result.app ?? panel.app,
       section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],...(result.past && {past:result.past}),restart:result.restart ?? false}
   }
-  return {panel,submit}
+  return {panel,submit,early:f.early}
 }
