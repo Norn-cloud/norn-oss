@@ -296,7 +296,7 @@ test("records never wait for a name, and a known name is not asked for again", a
   expect(calls.length).toBe(before + 1)
   const waiting = workNames(pin, "")
   arrive(lee())
-  expect(await waiting).toEqual({ ready: true, mark: "" })
+  expect(await waiting).toEqual({ ready: true, mark: "", whole: true, wait: 0 })
   const later = await openWork(send, programs, page.id, pin)
   await later.context.read(objectType)
   expect([later.context.names!.get("user:lee"), later.naming]).toEqual(["Lee", false])
