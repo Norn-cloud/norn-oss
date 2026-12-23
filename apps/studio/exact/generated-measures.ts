@@ -189,11 +189,13 @@ export const onMainPath = (path: Path, state: string) => path.starts.some(start 
 
 const reached = ["completed", "resting"]
 
+export const goalTold = (outcomes: Readonly<Record<string, string>>) => Object.values(outcomes).some(outcome => reached.includes(outcome))
+
 export function movesForward(path: Path, outcomes: Readonly<Record<string, string>>, state: string, to: string): boolean {
   const move = path.moves.find(item => item.from === state && item.to === to)
   if (!move || outcomes[state]) return false
   const ends = [...new Set([...path.moves.map(item => item.to), ...Object.keys(outcomes)])].filter(end => outcomes[end] || !path.moves.some(item => item.from === end))
-  const told = Object.values(outcomes).some(outcome => reached.includes(outcome)), untold = ends.filter(end => !outcomes[end])
+  const told = goalTold(outcomes), untold = ends.filter(end => !outcomes[end])
   const far = (end: string, seen: readonly string[]): number => Math.max(path.starts.includes(end) ? 0 : -Infinity, ...path.moves.flatMap(item => item.to === end && !item.back && !seen.includes(item.from) ? [1 + far(item.from, [...seen, item.from])] : []))
   const asked = (end: string) => Math.max(...path.moves.flatMap(item => item.to === end ? [item.weight] : []), 0)
   const beaten = (end: string) => untold.some(other => far(other, [other]) > far(end, [end]) || far(other, [other]) === far(end, [end]) && asked(other) > asked(end))

@@ -11,7 +11,7 @@ import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
 import { periodOf } from "./cardinality.ts"
-import { onMainPath, movesForward, roundOf, walked, type Measure } from "./generated-measures.ts"
+import { onMainPath, goalTold, movesForward, roundOf, walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const definition = "0".repeat(64)
@@ -929,8 +929,9 @@ function advances(object: GeneratedObject, action: GeneratedAction, state: strin
   if (outcomes[state] || object.lifecycle?.terminal.includes(state) || !approves(object, action) && finished(object, state)) return false
   const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)?.name
   const fixed = transitionFor(object, action)?.to, targets = [...action.moves.filter(move => move.binding === own && move.property === statusKey(object) && move.from === state).map(move => move.to), ...fixed ? [fixed] : []]
-  if (!targets.length || !path) return targets.every(to => outcomes[to] !== "cancelled")
-  if (!Object.keys(outcomes).length && object.standing.includes(state) && endsOnly(action)) return false
+  const standing = object.standing.includes(state)
+  if (!targets.length || !path) return !standing && targets.every(to => outcomes[to] !== "cancelled")
+  if (!goalTold(outcomes) && standing && endsOnly(action)) return false
   return targets.some(to => outcomes[to] !== "cancelled" && (approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))
 }
 
