@@ -2354,12 +2354,15 @@ mod confidential_outcome {
         )
     }
 
-    fn named_by_kim(host: &DevHost<NativeEngine>, actor: &str) -> bool {
+    fn named_by_kim(host: &DevHost<NativeEngine>, actor: &str, key: &str) -> bool {
         let page = get_activity(
             host,
             &super::super::cell_fixture::demo_query(),
             Some(actor),
-            &till(),
+            &ActivityParams {
+                id: Some(key.into()),
+                ..till()
+            },
             &Labelled,
         )
         .unwrap();
@@ -2405,7 +2408,7 @@ mod confidential_outcome {
         }
         let host = dev_host(store, demo_scope(), Shelved).unwrap();
         for actor in ["auditor", "supervisor"] {
-            assert_eq!(named_by_kim(&host, actor), left && now, "{actor}");
+            assert_eq!(named_by_kim(&host, actor, "till"), left && now, "{actor}");
         }
     }
 
@@ -2480,7 +2483,7 @@ mod confidential_outcome {
             }
         };
         let rows = vec![
-            labelled("treasury.Vault", "till", 3),
+            labelled("treasury.Vault", "desk", 3),
             labelled("treasury.Safe", "spare", 8),
             put_row("treasury.Ledger", "l2", [("note", "new".into())]),
             call_by_kim(&store, "treasury.Vault", "spare"),
@@ -2500,14 +2503,7 @@ mod confidential_outcome {
             if wanted {
                 let mut batch = writes("org_demo/dev".into(), day.saturating_mul(DAY_MS), rows);
                 batch.links = links;
-                let marks =
-                    [("treasury.Vault", "other"), ("treasury.Ledger", "l2")].map(|(ty, id)| {
-                        let read = store.read();
-                        let kept = read.fact_occurrence_markings("main", ty, id, None).unwrap();
-                        (id, kept)
-                    });
-                let done = store.commit(&batch);
-                assert!(done.is_ok(), "day {day}: {:?} {marks:?}", done.err());
+                store.commit(&batch).unwrap();
             }
         }
         if held {
@@ -2526,7 +2522,7 @@ mod confidential_outcome {
         let host = dev_host(store, demo_scope(), Shelved).unwrap();
         for actor in ["auditor", "supervisor"] {
             let expected = !held || (!removed && (!here || actor == "auditor"));
-            assert_eq!(named_by_kim(&host, actor), expected, "{actor}");
+            assert_eq!(named_by_kim(&host, actor, "desk"), expected, "{actor}");
         }
     }
 
