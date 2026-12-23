@@ -504,7 +504,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     }
     const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
     if (!asked.length) return settleNames()
-    if (reading && !settled) return
+    if (reading && !settled) return settleNames()
     if (!confirmed) {
       confirmed = confirm()
       confirmed.catch(() => {})

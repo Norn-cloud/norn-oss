@@ -15,6 +15,7 @@ import type { Command, Commits, Fact, FilledValue, WorkFormAnswer, Offer, WorkAd
 import { itemSheets, sinceShown, type ItemSheet, type ItemView } from "./item-rows.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { doneText } from "./work-done.ts"
+import { personWord } from "./work-words.ts"
 import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, readRows, type ReadShare, type Send } from "./work-session.ts"
 
@@ -202,7 +203,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, face:row.face ?? "", amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
-    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
+    owner:personWord(owner,work.context.names,work.context.locale), reason, attention, reference, ...assignedStep(row,work) }
 }
 
 function summary(row: WorkItem, work: Workspace, metric?: string) {
@@ -226,7 +227,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      steps.push({label:happened(entry.step_label),value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at,work.context.locale)})
+      steps.push({label:happened(entry.step_label),value:path,by:personWord(entry.actor_id,work.context.names,work.context.locale),at:timestamp(entry.occurred_at,work.context.locale)})
       expected--
     }
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
