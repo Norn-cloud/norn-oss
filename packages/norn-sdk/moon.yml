@@ -25,6 +25,9 @@ tasks:
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+      - "/scripts/ci/test-report.ts"
+    outputs:
+      - "/target/tests/sdk-test.xml"
     deps:
       - "~:install"
       - "~:lint"
