@@ -5,7 +5,7 @@ const name = T.text({ maxBytes: 64 })
 
 export const Shelf = Norn.object(store, {
   name: "Shelf",
-  implements: ["core.Resource"],
+  implements: ["core.Process"],
   properties: { place: name, units: T.int({ lo: 0, hi: 1000 }) },
 })
 
