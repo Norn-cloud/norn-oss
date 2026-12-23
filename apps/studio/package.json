@@ -22,7 +22,7 @@
     "build:mcp": "bun scripts/emit-mcp.ts",
     "build": "bash scripts/exact-studio.sh release",
     "check:schema": "bun scripts/check-studio-schema.ts",
-    "verify:ontology": "bun scripts/check-studio-migration.ts && bun scripts/check-company-ontology.ts && bun scripts/check-studio-projections.ts && bun scripts/check-studio-finance-duties.ts && bun scripts/check-studio-view-pages.ts && bun scripts/check-work-package.ts && bun scripts/check-studio-packs.ts"
+    "verify:ontology": "bun scripts/check-studio-migration.ts && bun scripts/check-company-ontology.ts && bun scripts/check-studio-projections.ts && bun scripts/check-studio-artifacts.ts && bun scripts/check-studio-finance-duties.ts && bun scripts/check-studio-view-pages.ts && bun scripts/check-work-package.ts && bun scripts/check-studio-packs.ts"
   },
   "dependencies": {
     "@fontsource-variable/cairo": "5.3.0",

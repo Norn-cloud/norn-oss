@@ -200,6 +200,7 @@ export type WorkItem = {
   title: string
   amount: string
   amountLabel?: string
+  worth?: { minor: string; currency: string }
   coded?: boolean
   code?: string
   amountDetailOnly?: boolean
@@ -256,6 +257,8 @@ export type WorkList = {
   records?: CellRow[]
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
+  quiet?: (Fact & { id: string })[]
+  uses?: Readonly<Record<"rows" | "status" | "amount" | "attention" | "search", readonly string[]>>
   empty: string
   emptyCode?: "attention" | "first" | "none"
   importHint?: string
@@ -264,6 +267,8 @@ export type WorkList = {
   lanes?: RecordState[]
   offers: Offer[]
 }
+
+export const metricOf = (list: WorkList, id: string) => list.metrics.find(metric => metric.id === id) ?? list.quiet?.find(metric => metric.id === id)
 
 export type ImportRow = { recordCheck?: "denied" | "conflict" | "duplicate" | "existing" | "rule"; sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; receipt?: string; command?: Command }
 export type ImportState = "ready" | "recorded" | "held" | "unconfirmed" | "unchanged"
@@ -284,6 +289,7 @@ export type WorkAdapter = {
   stepNames?: readonly { id: string; label: string; done?: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
+  priced?: boolean
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
   refusalStatus?: (code: string) => RefusalStatus | undefined
   detailed?: boolean

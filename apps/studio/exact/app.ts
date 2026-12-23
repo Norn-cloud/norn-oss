@@ -11,6 +11,7 @@ import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
 import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { changeArtifact, loadShelf } from "./artifacts.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workNames, workReturn } from "./work-session.ts"
@@ -450,6 +451,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
+  if (name === "artifacts") return loadShelf(workSend,adapters,...args as [string,unknown,string])
+  if (name === "changeArtifact") return changeArtifact(workSend,adapters,...args as [string,unknown])
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])

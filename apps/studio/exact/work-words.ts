@@ -55,7 +55,7 @@ export function spoken(adapter: WorkAdapter, say: Say, locale: string): WorkAdap
     },
     async load(context): Promise<WorkList> {
       const list = await adapter.load(context)
-      return { ...list, rows: list.rows.map(row), offers: list.offers.map(offer), metrics: list.metrics.map(fact), empty: say(list.empty),
+      return { ...list, rows: list.rows.map(row), offers: list.offers.map(offer), metrics: list.metrics.map(fact), ...list.quiet ? { quiet: list.quiet.map(fact) } : {}, empty: say(list.empty),
         ...list.importHint ? { importHint: say(list.importHint) } : {} }
     } }
 }

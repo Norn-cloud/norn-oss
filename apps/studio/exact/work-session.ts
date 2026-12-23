@@ -248,6 +248,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
   const rows: CellRow[] = []
   const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
     encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
+  const gaps = new Set<string>()
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")
@@ -255,7 +256,10 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
     if (!record(data) || data.objectType !== type || !Array.isArray(data.records) ||
         data.records.length > pageSize || !Number.isSafeInteger(data.quarantineCount) ||
         Number(data.quarantineCount) < 0) throw Error("Invalid record page")
-    if (data.quarantineCount !== 0) incomplete = true
+    if (data.quarantineCount !== 0) {
+      incomplete = true
+      gaps.add(type)
+    }
     if (!page) {
       if (!record(data.total) || !Number.isSafeInteger(data.total.count) || Number(data.total.count) < 0 ||
           typeof data.total.approximate !== "boolean") throw Error("Missing record count")
@@ -270,6 +274,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
       seen.add(id)
       if (raw.withheld || raw.suppressed) {
         incomplete = true
+        gaps.add(type)
         continue
       }
       try {
@@ -281,6 +286,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
         const withheld = raw.withheldProperties.map(text)
         if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
         const hidden = new Set([...withheld, ...Object.keys(masked)])
+        for (const key of hidden) gaps.add(type + "." + key)
         const revealable = Object.entries(masked).flatMap(([key, info]) =>
           record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
         const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
@@ -298,14 +304,16 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
       } catch (error) {
         if (!unreadable) throw error
         incomplete = true
+        gaps.add(type)
         unreadable.push(raw)
       }
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
-      return { rows, incomplete: incomplete || approximate, approximate }
+      if (approximate) gaps.add(type)
+      return { rows, incomplete: incomplete || approximate, approximate, gaps }
     }
-    if (timeline !== undefined) return {rows,incomplete:true,approximate}
+    if (timeline !== undefined) return {rows,incomplete:true,approximate,gaps:gaps.add(type)}
     after = text(data.next)
     if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
     cursors.add(after)
@@ -468,6 +476,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   async function read(path: string) {
     return readText(await request(path, {}), Error("Read unavailable"))
   }
+  const gaps = new Set<string>()
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)
   const settleNames = () => {
@@ -538,6 +547,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       reading++
       const data = await pages.finally(() => { reading-- })
       incomplete ||= data.incomplete
+      for (const gap of data.gaps) gaps.add(gap)
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {
           if (!detail) return true
@@ -562,6 +572,6 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     await resolveNames(events.rows)
     return events
   }
-  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete }, get naming() { return waiting.size > 0 },
+  return { active, page, adapter, context, check, request, timeline, detail, gaps, get incomplete() { return incomplete }, get naming() { return waiting.size > 0 },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }

@@ -35,13 +35,13 @@ export const BindingCatalog = Norn.object(studio, {
         : true)),
     signed_in_reads: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAppFile" || op.name === "studioView" || op.name === "workInbox" ||
-        op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport"
+        op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport" || op.name === "artifacts"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
           op.effect === "read"
         : true)),
     signed_in_writes: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioEdit" || op.name === "trySample" || op.name === "recordImport" ||
-        op.name === "submitStep" || op.name === "showProtected"
+        op.name === "submitStep" || op.name === "showProtected" || op.name === "changeArtifact"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
           op.effect === "action"
         : true)),

@@ -1,3 +1,5 @@
+import { titleIn, type ArtifactContent, type ArtifactTitle } from "../exact/artifact-model.ts"
+import { changeArtifact } from "../exact/artifacts.ts"
 import { installedAction } from "../exact/installed.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
@@ -49,6 +51,15 @@ export async function openPerson(url: string, id: string, workspace: string) {
     async explain(step: Step, values: Record<string, string>) {
       const { limit, message } = await prepare(step, values)
       return limit.name ? `${limit.name} would be ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : message
+    },
+    async save(title: ArtifactTitle, space: string, content: ArtifactContent, pinned = false) {
+      const change = async (ask: Record<string, unknown>) => {
+        const done = await changeArtifact(send, adapters, pin, ask)
+        if (done.outcome !== "done") throw Error(`Saving ${titleIn(title, "en")}: ${done.outcome}`)
+        return done
+      }
+      const { id, version } = await change({ ...content, op: content.kind, title, space })
+      if (pinned) await change({ op: "pin", id, version, pinned })
     },
     async records(type: string) {
       const rows: Record<string, unknown>[] = []

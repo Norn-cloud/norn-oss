@@ -35,6 +35,8 @@ routes nav
     viewRecord "/views/:viewName/rows/:rowKey"
     inbox "/my-work"
     installedApp "/apps/:page"
+    artifacts "/artifacts"
+    artifact "/artifacts/:id"
     workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
   tab studio "/studio"
@@ -367,7 +369,7 @@ component App
   derive toolSection = toolRoute ? top(nav).params.section : ""
   derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
   derive inStudio = top(nav).name == "studio" or top(nav).name == "studioPage" or toolRoute
-  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail" or top(nav).name == "artifacts" or top(nav).name == "artifact"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
@@ -810,12 +812,12 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = depth(nav) > 1 ? back(nav) : open(nav, "/")
-  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "artifacts" ? "@artifacts" : top(nav).name == "artifact" ? "@artifact:" + top(nav).params.id : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
   action openPublished(page: string)
-    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
+    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : page == "@artifacts" ? "/artifacts" : page.startsWith("@artifact:") ? path("artifact", page.slice(10)) : path("installedApp", page))
     refresh identity
   derive testPage = installedPageAllowed ? installedPage : match first(identity.workApps) { case some(app) => app.id, case none => installedPage }
   action leaveTest
@@ -848,7 +850,7 @@ component App
     if inStudio
       openPublished(page)
     else
-      follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+      follow(page == "@inbox" ? appInbox : page == "@artifacts" ? "/artifacts" : page.startsWith("@artifact:") ? path("artifact", page.slice(10)) : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
@@ -918,7 +920,7 @@ component App
                 text t("Try again")
               button class=PillAction press=restartSession testId="account-checking-reload"
                 text t("Reload")
-              if !identity.inactive and (hasUnsaved or (usingApps and typedPage != "" and typedPage == installedPage and (installedPage == "@inbox" or installedPageAllowed)))
+              if !identity.inactive and (hasUnsaved or (usingApps and typedPage != "" and typedPage == installedPage and (installedPage == "@inbox" or installedPageAllowed or installedPage.startsWith("@artifact:"))))
                 text t("Reloading will discard your unsaved edits.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId="account-checking-unsaved"
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" margin-top="10vh" margin-bottom="auto" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
