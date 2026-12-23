@@ -3,7 +3,7 @@ import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine
 import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { basisOf, halted, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { apart, localDayOf, localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -264,6 +264,6 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
     }
     return answered("confirmed", { receipt, saved })
   } catch (error) {
-    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { saved })
+    return answered(error instanceof Missing ? "stale" : started ? "unknown" : halted(error), { saved })
   }
 }
