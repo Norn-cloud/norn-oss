@@ -177,6 +177,7 @@ component SchedulePage
   state stop = ""
   state outcome = ""
   state step = ""
+  state attempt = ""
   state receipt = ""
   state message = ""
   state code = ""
@@ -243,13 +244,16 @@ component SchedulePage
   action write(value: string)
     reason = value
   action again
-    forget()
-    chosen = ""
-    answer = ""
-    refresh base
+    if outcome == "unknown" and attempt != ""
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), step, "again", attempt)
+    else
+      forget()
+      chosen = ""
+      answer = ""
+      refresh base
   action make
     if steady and plan.canMake
-      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "solve", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "solve", "", "")
       made = settings
       forget()
   action retry
@@ -260,7 +264,7 @@ component SchedulePage
   action openCost
     if steady
       clearOutcome()
-      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "pay", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "pay", "", "")
   action settleSolve
     match solved
       case some(r)
@@ -287,7 +291,7 @@ component SchedulePage
           days = event.days
     if event.kind == "move" and steady
       checking = event.id
-      send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "move", `${event.id} ${event.row} ${event.start}`)
+      send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "move", `${event.id} ${event.row} ${event.start}`, "")
   action settleMove
     checking = ""
     match moved
@@ -307,16 +311,20 @@ component SchedulePage
         outcome = "failed"
   action perform(id: string)
     if steady
+      let same = step == id ? attempt : ""
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), id, "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), id, "", same)
   action settleAct
     match acted
       case some(r)
-        outcome = r.status
+        outcome = r.status == "replayed" ? "confirmed" : r.status
+        attempt = r.attempt
         receipt = r.receipt
         code = r.code
-        message = r.status == "refused" ? (r.rule.rule == "" and r.message != "" ? r.message : ruleText(r.rule)) : ""
-        if r.status == "confirmed"
+        message = r.status == "refused" ? (r.rule.rule == "" and r.message != "" ? r.message : ruleText(r.rule)) : r.status == "replayed" ? [t("Already recorded"), stepDone(r.step)].join(" · ") : r.status == "confirmed" ? stepDone(r.step) : ""
+        if r.status == ""
+          refresh base
+        if r.status == "confirmed" or r.status == "replayed"
           week = plan.week
           chosen = ""
           cells = ""
@@ -445,4 +453,4 @@ component SchedulePage
                 text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 text stop font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="schedule-stop-code"
       if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? stepDone(step) : outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")
+        ActionToast(status=outcome, message=(outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")

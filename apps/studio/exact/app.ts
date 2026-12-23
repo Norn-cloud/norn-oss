@@ -410,7 +410,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "previewPlanning") return previewPlanning(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actPlanning") return actPlanning(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "actPlanning") return actPlanning(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])

@@ -119,7 +119,7 @@ component BudgetPage
   action perform(id: string)
     if steady
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[]), id, id == "note" ? note : "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[]), id, id == "note" ? note : "", "")
   action settle
     match acted
       case some(r)
