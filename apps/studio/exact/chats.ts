@@ -1,7 +1,7 @@
 import { chatAction, type ChatVerb, type GeneratedChats } from "./generated-model.ts"
 import { installedAction } from "./installed.ts"
 import { formValue, response } from "./work-actions.ts"
-import { recordInitials, type CellRow, type WorkAdapter } from "./work-items.ts"
+import { type CellRow, type WorkAdapter } from "./work-items.ts"
 import { localDate, localDayOf } from "./record-model.ts"
 import { clock } from "./timeline.ts"
 import { currentWork, hostRequest, memberNames, openWork, readRows, readText, RecordsMoved, type Newest, type ReadShare, type Send } from "./work-session.ts"
@@ -45,9 +45,9 @@ async function chatList(send: Send, adapters: readonly WorkAdapter[], pin: strin
   const open = (await read(chats.chat)).rows.filter(row => every || text(row, "status") === "open")
     .map(row => ({ row, at: moment(row, "last_at") })).sort((a, b) => b.at - a.at || a.row.id.localeCompare(b.row.id))
   const shown = every ? open : open.slice(0, shownChats), now = new Date()
-  const name = await memberNames(send, active, shown.flatMap(({ row }) => text(row, "last_sender") || []))
+  const name = await memberNames(send, active, shown.flatMap(({ row }) => text(row, "last_sender") || text(row, "opened_by") || []))
   return { canStart: chats.canStart, more: open.length - shown.length, rows: shown.map(({ row, at }) => ({
-    id: row.id, title: text(row, "title"), lastSender: name(text(row, "last_sender")), when: whenName(new Date(at), now, locale),
+    id: row.id, title: text(row, "title"), lastSender: name(text(row, "last_sender")), starter: text(row, "last_sender") ? "" : name(text(row, "opened_by")), when: whenName(new Date(at), now, locale),
     page: pageOf(active, text(row, "about_type")), number: count(row, "messages"), mine: text(row, "last_sender") === active.actor, archived: text(row, "status") === "archived",
   })) }
 }
@@ -155,7 +155,7 @@ async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: strin
   const messages = await Promise.all(rows.map(async (row, index) => {
     const at = moment(row, "sent_at"), before = rows[index - 1], sender = text(row, "sender"), day = dayName(new Date(at), now, locale), kind = text(row, "attached")
     const joined = !!before && text(before, "sender") === sender && at - moment(before, "sent_at") < together && dayName(new Date(moment(before, "sent_at")), now, locale) === day
-    const line = { id: row.id, number: count(row, "number"), sender: name(sender), initials: recordInitials(name(sender)), mine: sender === active.actor, lead: !joined,
+    const line = { id: row.id, number: count(row, "number"), sender: name(sender), who: sender, mine: sender === active.actor, lead: !joined,
       time: clock(at), words: text(row, "words"), edited: text(row, "edited_at") !== "", deleted: row.values.deleted === true,
       cards: kind === "record" || kind === "page" ? [await card({ kind, type: text(row, "attached_type"), id: text(row, "attached_id") })] : [] }
     return { day, line }

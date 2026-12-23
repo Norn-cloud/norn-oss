@@ -118,7 +118,7 @@ component PageHead
         button id="chat-back" class=HeadAction press=openView("@chats") aria-label=(t("Back to") + " " + t("Chats")) gap="space.xs" padding-inline-end="space.md" testId="back-to-chats"
           image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
           text t("Chats") font="type.row"
-      column flex="0 1 auto" min-width="min-content" margin-inline-end=(compact ? 0 : "space.md") flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "baseline") justify-content="center" gap=(compact ? 0 : "space.md")
+      column flex="0 1 auto" min-width="min-content" margin-inline-end=(compact ? 0 : "space.md") padding-top=(inChat ? "space.sm" : "0px") padding-bottom=(inChat ? "space.sm" : "0px") flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "baseline") justify-content="center" gap=(compact ? 0 : "space.md")
         row role="heading" aria-level=level testId=`page-title-${selected}` min-width=0 max-width="100%"
           if titled
             HeadMenu(icon="", title=title, note=note, label=(note == "" ? t("{name}, choose a page", name=title) : `${t("{name}, choose a page", name=title)}. ${note}`), on=false, tid="page-menu")
