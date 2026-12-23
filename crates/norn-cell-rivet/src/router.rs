@@ -303,7 +303,7 @@ impl Router {
             return actor_unavailable("the actor is unavailable");
         };
         let cell = async { handle.web_socket(&path, None).await.ok() };
-        relay(request, opening, cell, &headers, scope)
+        Box::pin(relay(request, opening, cell, &headers, scope))
             .await
             .unwrap_or_else(|| actor_unavailable("the actor did not answer"))
     }
