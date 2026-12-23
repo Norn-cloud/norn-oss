@@ -463,7 +463,9 @@ component SchedulePage
                   ScheduleFact(label=t("Open places"), value=`${plan.shown.open}`, note=[t("now {value}", value=`${plan.current.open}`), plan.gapReason].filter(x => x != "").join(" · "), tid="schedule-sent-open")
                   ScheduleFact(label=t("Shifts that break a rule"), value=`${plan.problems.length}`, note=t("now {value}", value=`${plan.nowBroken}`), tid="schedule-sent-broken")
                 if plan.canReturn
-                  WorkField(field=reasonField("schedule-return-reason", t("Why it goes back")), unit="", entry=DayEntry(today="", yesterday=""), value=reason, from="", busy=busy, problem="", edit=write)
+                  column gap="space.xs" min-width=0
+                    text t("Why it goes back") font="type.row" color="ink.muted" aria-hidden=true
+                    WorkField(field=reasonField("schedule-return-reason", t("Why it goes back")), unit="", entry=DayEntry(today="", yesterday=""), value=reason, from="", busy=busy, problem="", edit=write)
             if plan.outcome == "impossible" and cells == ""
               ScheduleClash(plan=plan, take=take)
             else if plan.outcome == "solved" and plan.stage != "sent"
