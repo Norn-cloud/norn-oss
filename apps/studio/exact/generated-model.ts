@@ -1,6 +1,5 @@
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
-import { decodeStrict } from "./studio-schema.ts"
 import { workTints, type WorkPage } from "./studio-boundary.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
@@ -858,8 +857,21 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
   }))
 }
 
+export class UnknownEntry extends Error {}
+
+const readApplet = (raw: unknown): AppletSpec => Schema.decodeUnknownSync(AppletSpecSchema)(raw)
+
+function unknownEntries(raw: unknown, read: unknown, path = ""): string[] {
+  if (Array.isArray(raw) && Array.isArray(read)) return raw.flatMap((item, at) => unknownEntries(item, read[at], path + "[" + at + "]"))
+  if (!dict(raw) || !dict(read)) return []
+  return Object.entries(raw).flatMap(([key, value]) => {
+    const place = path ? path + "." + key : key
+    return Object.hasOwn(read, key) ? unknownEntries(value, read[key], place) : [place]
+  })
+}
+
 export function unknownIcons(raw: unknown) {
-  return Object.entries(decodeStrict(AppletSpecSchema, raw).objects ?? {}).flatMap(([type, { icon, detail }]) => [
+  return Object.entries(readApplet(raw).objects ?? {}).flatMap(([type, { icon, detail }]) => [
     ...icon && !iconWords.includes(icon) ? [type + ": " + icon] : [],
     ...Object.entries(detail?.icons ?? {}).filter(([, word]) => !fieldIconWords.includes(word)).map(([field, word]) => type + "." + field + ": " + word)])
 }
@@ -918,7 +930,7 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
 }
 
 export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { spec: AppletSpec; problems: Error[] } {
-  const given = knownIcons(decodeStrict(AppletSpecSchema, raw)), problems: Error[] = [], plans = new Set<string>()
+  const read = readApplet(raw), given = knownIcons(read), problems: Error[] = unknownEntries(raw, read).map(entry => new UnknownEntry("The applet has an entry this version doesn’t know: " + entry)), plans = new Set<string>()
   const refuse = (problem: Error) => { problems.push(problem) }
   const once = ({ id }: { id: string }) => !plans.has(id) && !!plans.add(id) || void refuse(Error("The applet names a plan twice"))
   const spec: Draft<AppletSpec> = { ...given, ...given.decisions ? { decisions: given.decisions.filter(once) } : {}, ...given.budgets ? { budgets: given.budgets.filter(once) } : {} }
