@@ -501,12 +501,17 @@ component WorkOffline
     kept: bool
     unsaved: bool
     reloadApp: action
+    shelve: action
   resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   derive renewing = !unsaved and current(back) and back.gate == "updated"
   action restart
     reload()
   task renewal when renewing
     after(50, restart)
+  action forget
+    shelve("")
+  task forgetOther when kept and current(back) and back.gate == "changed"
+    after(1, forget)
   view
     if renewing or (!current(back) and !failed(back))
       WorkLoadingRows(label=t("Loading records"), lead="")
@@ -801,7 +806,7 @@ component WorkInbox
             if message != ""
               WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if failed(inboxes)
-            WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and shelf == ""), reloadApp=refreshInbox)
+            WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and shelf == ""), reloadApp=refreshInbox, shelve=shelve)
           else
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
               if !current(inboxes)
@@ -1345,7 +1350,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
         if offline
-          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp)
+          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp, shelve=shelve)
         else
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -1907,7 +1912,7 @@ component WorkRecord
                 text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
-          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp)
+          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp, shelve=shelve)
         else if !current(info)
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
