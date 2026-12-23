@@ -398,7 +398,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
       const organization = session?.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }
       if (standing === "inactive" && profile && session) return json({ user: session.user, organization, environmentId: session.environmentId,
-        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
+        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", ...signOutPath ? { signOutPath } : {}, roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
       if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
