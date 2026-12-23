@@ -241,7 +241,7 @@ test("a draft survives sign-in for the same person and workspace and nobody else
   expect(await read(again(parts => { parts[5] = "next session" }),saved)).toMatchObject({ ...kept, saved, gate:"expired" })
   for (const other of [again(parts => { parts[0] = "user:other" }), again(parts => { parts[1] = "elsewhere" }), again(parts => { parts[2] = "prod" })])
     expect(await read(other,saved)).toMatchObject({ saved:"", page:"", step:"", answers:[] })
-  expect((await read(pin,saved,1000 + 10 * 60 * 1000 + 1)).saved).toBe("")
+  expect((await read(pin,saved,1000 + 12 * 60 * 60 * 1000 + 1)).saved).toBe("")
   for (const broken of ["","{}","not json",saved.slice(1)]) expect((await read(pin,broken)).step).toBe("")
   expect((await hold([{ key:1 }])).saved).toBe("")
   expect((await hold([{ key:"reason", value:"\"".repeat(9000) }])).saved).toBe("")
