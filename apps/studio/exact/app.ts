@@ -6,6 +6,7 @@ import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
+import { withWords } from "./behavior-locale.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
@@ -397,9 +398,9 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "drawGraph") return layoutGraph(...args as Parameters<typeof layoutGraph>)
-    if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
-    if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
-    if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
+    if (name === "ruleView") return withWords(args[0], () => ruleView(...args as Parameters<typeof ruleView>))
+    if (name === "ruleSheet") return withWords(args[0], () => ruleSheet(...args as Parameters<typeof ruleSheet>))
+    if (name === "ruleValue") return withWords(args[3], () => ruleValue(...args as Parameters<typeof ruleValue>))
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
