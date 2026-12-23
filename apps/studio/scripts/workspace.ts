@@ -55,6 +55,9 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
 
 const [mode, path, first, second, ...rest] = process.argv.slice(2)
 if (!path || !first || !second) throw Error(usage)
-if (mode === "run") await run(readWorkspace(path), first, second, rest)
+if (mode === "run") await run(readWorkspace(path), first, second, rest).catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
+})
 else if (mode === "serve" && /^[1-9]\d{1,4}$/.test(rest[0] ?? "")) await serve(readWorkspace(path), first, second, Number(rest[0]), rest.slice(1))
 else throw Error(usage)

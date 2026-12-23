@@ -6,6 +6,7 @@ import type { AppDesign } from "../exact/blueprint.ts"
 import { designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
+import { stopsWork } from "../exact/release-review.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
@@ -36,6 +37,7 @@ import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 import { installer } from "./source-modules.ts"
+import { ours, told } from "./studio-told.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -101,13 +103,13 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
 }
 
 function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+  if (f.panel.item === "+step") return f.heading(store.step(editor.id))
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
   const {stamp,stale,saved} = f.panel
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
-    ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,
       h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member",h.revision === live.revision ? "Live" : "",h.at)),
@@ -124,15 +126,13 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     })
     return
   }
-  if (id === "details" && review) {
-    f.heading("Check details","Static checks describe the definitions under review. Test with the assigned people to confirm who can act.")
-    f.panel.releaseGroups = [releaseGroup("Findings",review.details),releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")].filter(group=>group.rows.length)
-    return
-  }
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
-    f.heading("Release " + id,previous.titles.join(" · "))
-    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),...store.releasedChanges(previous.revision),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    f.heading("Release " + id,"")
+    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    const check = store.applied(previous.revision), told = store.released(previous.revision)
+    f.panel.story = told.story
+    f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...told.groups)
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -159,13 +159,13 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   }
   else if (!saved) f.heading("Up to date","Make a change to an app to prepare another release.")
   else if (review) {
-    f.heading("Review release " + (live.revision+1),"The checked plan is tied to this draft and the current workspace.")
+    f.heading("Review release " + (live.revision+1))
     f.panel.review = review.digest
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
-  } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  } else f.heading("Draft changes","Review the release to see what this does before you publish.")
   const refused = store.refusedInstall()
   if (refused) {
-    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    f.note(told("An updated source is waiting. This workspace keeps running release {release}. {reason}",{release:String(live.revision),reason:ours(refused)}))
     if (editor.publish) f.action("install","Try the update again",async () => {
       await install()
       const reason = store.refusedInstall()
@@ -173,28 +173,28 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       return {readOnly:true,restart:true,message:"The updated source is installed."}
     },"quiet")
   }
-  let compared = true
-  if (saved && !stale) try {
-    const groups = store.draftGroups(editor.id,project)
-    if (!review) f.panel.releaseGroups = groups
-  } catch {
-    compared = false
-    f.note("This draft could not be compared with what is live, so it can’t be published. Reload the page. If it still fails, ask the person who maintains the model.")
-  }
+  const story = saved && !stale ? store.story(editor.id,project,test.impact.binding) : undefined
+  if (story) f.panel.story = story
+  if (story && !story.failed && !review) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (compared && review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
-    const waited = !!store.refusedInstall()
-    if (waited) await install()
-    const installed = waited && !store.refusedInstall()
-    return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
-  })
+  const stops = review ? stopsWork("en",review) : []
+  if (review && editor.publish && !test.person && story && !story.failed) {
+    if (stops.length) f.select("anyway","Publish anyway",[choice("no","Keep the draft"),choice("confirm","Publish anyway")])
+    f.action("publish","Publish release",async v => {
+      if (stops.length && fieldValue(v,"anyway") !== "confirm") throw Error(stops.join(" ") + " Confirm that you want to publish it.")
+      const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,test)
+      const waited = !!store.refusedInstall()
+      if (waited) await install()
+      const installed = waited && !store.refusedInstall()
+      return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
+    })
+  }
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
-      await store.review(editor,stamp,native,test.impact)
-      return {readOnly:true,message:"Review the changes, replay coverage and limits below."}
+      await store.review(editor,stamp,native,test.impact,test)
+      return {readOnly:true,message:""}
     },review ? "quiet" : "primary")
     f.select("discard","Discard draft",[choice("keep","Keep changes"),choice("confirm","Discard all changes")])
     f.action("discard","Discard draft",v => {
