@@ -48,13 +48,13 @@ shape Viewport
 
 fn stopTitle(stop: VersionStop): string = stop.step != "" and stop.step != "Created" ? stop.step : stop.version == 1 ? t("Created") : stop.source != "" ? t("Imported from source") : t("Updated")
 fn stopName(stop: VersionStop): string = stopTitle(stop) + " · " + stop.at
-fn stopWho(stop: VersionStop): string = stop.by != "" ? stop.by : t("Who made this change isn’t shown here")
 fn fieldName(field: VersionField): string = field.kind == "stage" ? t("Stage") : field.label
-fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Not available") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
+fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Changed later") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
 fn known(field: VersionField): bool = field.state == "value" or field.state == "empty"
 fn fieldAt(stop: VersionStop[], id: string): VersionField[] = match first(stop) { case some(s) => s.fields.filter(f => f.id == id), case none => [] }
 fn differs(before: VersionField[], after: VersionField, at: number, low: number, high: number): bool = match first(before) { case some(b) => known(b) and known(after) ? b.value != after.value : high == at ? after.touched > low : b.touched > low, case none => after.touched == at and after.state != "empty" }
-fn beforeText(before: VersionField[]): string = match first(before) { case some(b) => fieldText(b), case none => t("Not available") }
+fn beforeText(before: VersionField[]): string = match first(before) { case some(b) => fieldText(b), case none => "" }
+fn paired(before: VersionField[], after: VersionField): bool = known(after) and before.filter(b => known(b)).length > 0
 fn figure(kind: string): string = ["money", "number", "date", "instant"].includes(kind) ? "ltr" : "auto"
 
 component RecordVersions
@@ -151,7 +151,8 @@ component VersionSlider
               text stopTitle(stop) font="type.strong" overflow-wrap="anywhere"
               if stop.to != ""
                 text (stop.from != "" ? stop.from + (dir == "rtl" ? " ← " : " → ") + stop.to : stop.to) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            text stopWho(stop) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="version-who"
+            if stop.by != ""
+              text stop.by font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="version-who"
           if at > 1
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"
@@ -181,7 +182,10 @@ component VersionLine
         grid-template-columns="minmax(0, 1fr)"
       text fieldName(field) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
       row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
-        if changed
+        if changed and paired(before, field)
           text beforeText(before) aria-label=(was + ": " + beforeText(before)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
           image glyphDir("forward", dir) font-size="size.iconControl" color="ink.muted" align-self="center" aria-hidden=true
-        text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
+        if known(field) or !changed
+          text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
+        if changed and !paired(before, field)
+          text t("Changed") font="type.row" color="ink.muted"
