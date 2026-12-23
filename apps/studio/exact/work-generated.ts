@@ -813,7 +813,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
-    ...landing ? { lands: landing } : {}, told,
+    ...landing ? { lands: landing } : {}, marks: action.moves.length > 0 || action.bindings.some(binding => binding.mode !== "pin"), told,
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
