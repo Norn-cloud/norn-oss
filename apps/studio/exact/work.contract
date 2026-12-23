@@ -660,27 +660,31 @@ component WorkSpace
   resource sight = exactPage() as shape Sight
   state heard = ""
   state misses = 0
-  derive changed = heard == "" ? "" : heard + "/" + `${misses}`
+  state noted = ""
+  derive changed = noted == "" and misses == 0 ? "" : noted + "/" + `${misses}`
   resource news = workNames(pin, "changes:" + heard) when counting and apps.length > 0 and sight.visibilityState != "hidden" as shape NamesReady else empty()
   action hear
     if news.ready and news.mark != heard
       heard = news.mark
     else
       refresh news
+  action note
+    noted = news.mark
+  task noteChange when current(news) and !failed(news) and news.ready and news.mark != noted
+    after(1, note)
   task listen when current(news) and !failed(news)
-    after(news.ready ? 50 : 5000, hear)
+    after(news.ready ? 1000 : 15000, hear)
   action checkAccess
     recheck()
   task loseTouch when current(news) and !failed(news) and !news.ready
     after(1, checkAccess)
   action askAgain
-    misses = misses + 1
     refresh news
   task reconnect when failed(news)
     after(15000, askAgain)
   action lookAnyway
     misses = misses + 1
-  task lookSlowly when heard != "" and !failed(news) and sight.visibilityState != "hidden"
+  task lookSlowly when counting and apps.length > 0 and sight.visibilityState != "hidden"
     every(30000, lookAnyway)
   state counted = ""
   action countChange
