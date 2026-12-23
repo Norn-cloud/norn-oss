@@ -33,7 +33,7 @@ struct Field {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shelf {
-    one_shelf: bool,
+    single: bool,
     one_crate: bool,
     note: Option<Field>,
 }
@@ -64,7 +64,7 @@ fn yard(tc: &TestCase) -> Yard {
         parent_key: flag(tc),
         child_key: flag(tc),
         shelf: flag(tc).then(|| Shelf {
-            one_shelf: flag(tc),
+            single: flag(tc),
             one_crate: flag(tc),
             note: field(tc).map(|held| Field {
                 default: false,
@@ -154,7 +154,7 @@ impl Yard {
             let end = |one: bool| if one { "one" } else { "many" };
             vec![json!({
                 "id": "shelf", "target": TARGET,
-                "cardinality": {"to": end(shelf.one_shelf), "from": end(shelf.one_crate)},
+                "cardinality": {"to": end(shelf.single), "from": end(shelf.one_crate)},
                 "properties": shelf.note.map(|note| note.declared("note")).into_iter().collect::<Vec<_>>(),
             })]
         });
