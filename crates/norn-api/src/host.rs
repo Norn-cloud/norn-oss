@@ -782,6 +782,7 @@ impl<E: SqlEngine> DevHost<E> {
         self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
         self.timers.admit(&input.canonical_set)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
+        norn_ir::lap::lap("install: seal and lock");
         let installed = if let Some(snapshot) = snapshot {
             cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
         } else if riding.is_empty() {
@@ -790,11 +791,13 @@ impl<E: SqlEngine> DevHost<E> {
             cell.install_definitions_riding(candidate_model, &input, expected_version, riding)
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
+        norn_ir::lap::lap("install: commit to disk");
         self.model_changed(&cell);
         self.accepted_sets.forget_other_than(
             &installed.canonical_set,
             installed.admission_receipt.as_deref(),
         );
+        norn_ir::lap::lap("install: tell the readers");
         Ok(installed)
     }
 

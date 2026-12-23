@@ -439,10 +439,14 @@ fn candidate<E: SqlEngine>(
     mode: review::Mode,
     now_ms: u64,
 ) -> Result<(Candidate, review::Guard), Refusal> {
+    norn_ir::lap::lap("begin");
     let (request, tenant) = submission(host.scope(), body)?;
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
+    norn_ir::lap::lap("read the request");
     let active = active_set(host)?;
+    norn_ir::lap::lap("load the live set");
     let accepted = admit_submission(host, &active, &tenant)?;
+    norn_ir::lap::lap("model check, rest");
     let admitted = accepted.admitted();
     let as_of = request
         .impact_context
@@ -453,6 +457,7 @@ fn candidate<E: SqlEngine>(
         .transpose()
         .map_err(Refusal::from_compute)?
         .unwrap_or_default();
+    norn_ir::lap::lap("law dates");
     let guard = review::Guard::capture(
         host,
         actor,
@@ -461,6 +466,7 @@ fn candidate<E: SqlEngine>(
         (admitted.receipt_sha256(), &dates),
         mode,
     )?;
+    norn_ir::lap::lap("snapshot");
     let mut prepared = prepare_change(
         host,
         active,
@@ -486,6 +492,7 @@ fn candidate<E: SqlEngine>(
         prepared.plan.checked_objects = None;
         prepared.plan.impact_snapshot = Some(snapshot.handle().to_owned());
     }
+    norn_ir::lap::lap("snapshot again");
     Ok((prepared, guard))
 }
 
@@ -504,12 +511,15 @@ fn prepare_change<E: SqlEngine>(
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(admitted.canonical_set()).map_err(Refusal::host)?;
+    norn_ir::lap::lap("parse the live and new set");
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
+    norn_ir::lap::lap("compare old and new");
     let mut diagnostics = if include_advisory {
         admission_diagnostics(tenant, accepted)?
     } else {
         Vec::new()
     };
+    norn_ir::lap::lap("advice");
     let mut input = install_input(admitted, &active);
     if let Some(at) = as_of {
         input.installed_at = at;
@@ -525,9 +535,11 @@ fn prepare_change<E: SqlEngine>(
             &same,
         )?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
+        norn_ir::lap::lap("disclosure catalogue");
         let serving = serves_actions(store.model());
         let model = reopen_model(&input.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
+        norn_ir::lap::lap("build the served model");
         let unchanged = input.canonical_set == active.canonical_set
             && !kernel_set::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
@@ -539,6 +551,7 @@ fn prepare_change<E: SqlEngine>(
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
             diagnostics.extend(marking_advice(&changes));
         }
+        norn_ir::lap::lap("store check, rest");
         let new_object_types = unserved_object_types(store.model(), &model);
         (
             model,
@@ -557,6 +570,7 @@ fn prepare_change<E: SqlEngine>(
             "previousReceiptSha256": active.receipt_sha256,
         });
     }
+    norn_ir::lap::lap("upgrade check");
     Ok(Candidate {
         disclosure_catalog,
         plan: DefinitionsPlan {
@@ -817,6 +831,7 @@ impl DefinitionInstall<'_> {
         if plan.unchanged {
             return Ok(None);
         }
+        norn_ir::lap::lap("before the install");
         self.input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
         host.install_reopened_definitions(
             self.model.clone(),
@@ -826,6 +841,7 @@ impl DefinitionInstall<'_> {
             self.snapshot,
         )
         .map(Some)
+        .inspect(|_| norn_ir::lap::lap("drop the old model"))
     }
 }
 

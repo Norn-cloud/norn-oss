@@ -279,6 +279,7 @@ pub fn check_artifact_set_with_receipt(
     context: &EntityArtifactSetContext<'_>,
     limits: &ResourceLimitProfile,
 ) -> Result<CheckedArtifactSet, ReceiptError> {
+    norn_ir::lap::lap("check: identify the sources");
     let context = artifacts.validated_context(context)?;
     check_artifact_set_with_profile(ReceiptCheckRequest {
         artifacts: &artifacts.artifacts,
@@ -353,6 +354,7 @@ fn check_artifact_set_with_profile(
 ) -> Result<CheckedArtifactSet, ReceiptError> {
     let limit_profile = req.limits.reference()?;
     let mut diagnostics = (req.check)(req.artifacts, req.context);
+    norn_ir::lap::lap("check: the rules");
     if let Some(spans) = req.source_spans {
         crate::expression_diagnostics::attach_source_spans(&mut diagnostics, spans);
     }

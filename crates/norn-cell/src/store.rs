@@ -1851,7 +1851,9 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
                 crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
                 installed_law_checked.set(Some(preflight.migration.law_checked));
+                norn_ir::lap::lap("commit: policy and scope");
                 crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration)?;
+                norn_ir::lap::lap("commit: change the tables");
                 let version = preflight.installed.version;
                 let mut event_batch = batch.clone();
                 crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
@@ -2049,7 +2051,9 @@ impl<E: SqlEngine> HostStore<E> {
             }
             let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                 record.installed.commit_seq = commit_seq;
+                norn_ir::lap::lap("commit: prepare");
                 persist_definition_rows(&self.conn, version, commit_seq, &record, install.candidate_model.ddl_hash())?;
+                norn_ir::lap::lap("commit: write the definitions");
                 committed_install.replace(Some(record.installed.clone()));
                 Some(record)
             } else {
@@ -2155,6 +2159,9 @@ impl<E: SqlEngine> HostStore<E> {
                 &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
+            if installation.is_some() {
+                norn_ir::lap::lap("commit: receipt and history");
+            }
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
             moved_counts.replace(counted.and_then(|before| {
                 let written = writer.counting_reader(commit_model);

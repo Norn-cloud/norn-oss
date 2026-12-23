@@ -234,6 +234,7 @@ fn check_partition(
         }
         all_values.push(rv);
     }
+    norn_ir::lap::lap("check: encode each artifact");
     let checked = check_artifact_set_with_receipt(
         &ReceiptSources::new(&candidate_values, &base_values)
             .map_err(|e| invalid("receipt sources")(&e))?,
@@ -260,11 +261,14 @@ fn admitted_set(
     checked: CheckedValues,
 ) -> Result<AdmittedSet, KernelRefusal> {
     let (checked, all_values) = admitted(checked)?;
+    norn_ir::lap::lap("check: receipt body");
     let model = kernel_model(artifacts)?;
     if let Some(reason) = access_conflict(&model, artifacts) {
         return Err(KernelRefusal::Invalid(reason));
     }
+    norn_ir::lap::lap("check: build the model");
     check_principal_catalog(artifacts, &model)?;
+    norn_ir::lap::lap("check: principal catalogue");
     let receipt = checked
         .receipt
         .canonical_json()
@@ -916,6 +920,7 @@ pub fn admit_over(
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     let mut artifacts = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    norn_ir::lap::lap("check: parse the live set");
     let base = match receipt {
         Some(stored) => resolved_base_ids(stored, &artifacts).map_err(KernelRefusal::Invalid)?,
         None if artifacts.is_empty() => BTreeSet::new(),
