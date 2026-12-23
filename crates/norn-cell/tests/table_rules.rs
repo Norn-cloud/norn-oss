@@ -77,7 +77,7 @@ impl Field {
             declared["constraints"] = json!({"nullable": true});
         }
         if self.default {
-            declared["default"] = self.value(0);
+            declared["default"] = json!(if self.number { "0" } else { "v0" });
         }
         declared
     }
