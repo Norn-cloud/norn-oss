@@ -267,6 +267,7 @@ shape SchedulePlan
   planable: bool
   canOpen: bool
   besideOpen: string
+  besideWeek: string
 
 shape RosterChoice
   id: string

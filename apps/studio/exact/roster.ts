@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { arabic, clock, dateAfter, findLost, lostKey, noRule, readLost, readStart, spoken, startNow, weekDays, type Answered, type ScheduleResult, type Start, type Week } from "./assign.ts"
+import { arabic, clock, dateAfter, findLost, lastWeek, lostKey, noRule, readLost, readStart, spoken, startNow, weekDays, type Answered, type ScheduleResult, type Start, type Week } from "./assign.ts"
 import type { SetupStep } from "./assign-model.ts"
 import { localeText, Missing, openWork } from "./decide.ts"
 import { installedAction } from "./installed.ts"
@@ -20,7 +20,7 @@ export type RosterView = {
 }
 export const blankRoster = (): RosterView => ({ state: "missing", site: "", weeks: [], week: "", title: "", past: false, sources: [], source: "", days: [], lines: [], total: 0, noRide: false, until: "" })
 
-const lastWeek = 56, pastWeeks = 12, empty = "empty"
+const pastWeeks = 12, empty = "empty"
 const today = () => new Date().toISOString().slice(0, 10)
 const span = (monday: string, locale: string) => {
   const say = (date: string) => date.slice(0, 4) === today().slice(0, 4) ? localShortDate(date, locale) : localDate(date, locale)
@@ -33,7 +33,7 @@ function mondays(site: Site) {
 
 function chooseWeek({ site, weeks }: { site: Site; weeks: readonly Week[] }, ask: Ask) {
   const taken = new Set(weeks.map(week => week.firstDay)), now = today(), all = mondays(site), over = all.filter(item => dateAfter(item.monday, 6) < now).length
-  const free = all.slice(Math.max(0, over - pastWeeks)).filter(item => !taken.has(item.number * 7))
+  const free = all.filter((item, at) => (at >= over - pastWeeks || String(item.number) === ask.week) && !taken.has(item.number * 7))
   const chosen = free.find(item => String(item.number) === ask.week) ?? free.find(item => dateAfter(item.monday, 6) >= now) ?? free.at(-1)
   const held = [...weeks].sort((a, b) => a.firstDay - b.firstDay).filter(week => week.places.length)
   const source = ask.source === empty ? undefined : held.find(week => week.id === ask.source) ?? (chosen ? held.findLast(week => week.firstDay < chosen.number * 7) : undefined) ?? held.at(-1)
@@ -71,8 +71,9 @@ async function openWeek(send: Send, adapters: readonly WorkAdapter[], page: stri
     if (!seen.site || !start.site) return { status: "stale" }
     const { chosen, source } = chooseWeek({ site: seen.site, weeks: seen.weeks }, ask)
     if (!chosen) return { status: "refused", block: "week", message: "none" }
-    const taken = (weeks: readonly Week[]) => weeks.some(week => week.firstDay === chosen.number * 7)
-    if (taken(start.weeks)) return { status: "refused", block: "week", message: "taken" }
+    const taken = (weeks: readonly Week[]) => weeks.find(week => week.firstDay === chosen.number * 7)
+    const before = taken(start.weeks)
+    if (before) return { status: "refused", block: "week", message: "taken", answer: before.id }
     if (JSON.stringify([seen.site.calendar, seen.site.shifts, source]) !== JSON.stringify([start.site.calendar, start.site.shifts, start.weeks.find(week => week.id === source?.id)])) return { status: "stale" }
     const places = source?.places ?? [], ids = { site: start.site.id, week: "week-" + chosen.monday }
     const input = { code: chosen.monday, number: chosen.number, monday: chosen.monday, places, starts: places.map(place => place.starts), ends: places.map(place => place.ends), rides: source?.rides ?? [] }
@@ -84,7 +85,8 @@ async function openWeek(send: Send, adapters: readonly WorkAdapter[], page: stri
     if (result.kind === "committed") return { status: result.replayed ? "replayed" : "confirmed", receipt: result.receipt, answer: ids.week }
     if (result.kind === "unknown") return { status: "unknown", code: result.code, attempt }
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return { status: "denied", code: result.code }
-    if (taken((await startNow(open, page)).start.weeks)) return { status: "refused", block: "week", message: "taken", code: result.code }
+    const since = taken((await startNow(open, page)).start.weeks)
+    if (since) return { status: "refused", block: "week", message: "taken", answer: since.id, code: result.code }
     if (/\.not_monday$/.test(result.code)) return { status: "refused", block: "week", message: "calendar", code: result.code }
     if (/snapshot_moved|\.stale$/.test(result.code)) return { status: "stale", code: result.code }
     return { status: "refused", code: result.code, message: await spoken(open, result.code, ask.locale) }

@@ -1,18 +1,20 @@
 use PrimaryAction, PillAction, Panel, Writing from "./controls.contract"
-use OptionPicker, PickItem from "./registry.contract"
+use OptionPicker, PickItem, WorkLink from "./registry.contract"
 use ActionRefusal from "./action.contract"
 use RosterAsk, RosterChoice, RosterLine, RosterView, PlanningAsk, PlanningView, PlanningResult from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
-use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
+use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, GridScreen, gridRow from "./grid.contract"
 
 fn planHead(id: string, label: string, width: number, numeric: bool): GridColumn = GridColumn(id=id, label=label, note="", kind=(numeric ? "number" : "text"), width=width, numeric=numeric, sortable=false, sort="", press=false)
 fn planCell(id: string, text: string, note: string, width: number, numeric: bool): GridCell = GridCell(id=id, label="", kind=(numeric ? "number" : "text"), text=text, full=text, note=note, tone="", icon="", ref="", width=width, numeric=numeric, value="", editor="", options=[], mark="", disabled=false, reason="")
 fn planGrid(columns: GridColumn[], rows: GridRow[], width: number): GridData = GridData(state="ready", text="", retry=false, columns=columns, rows=rows, foot=[], total=rows.length, shown=rows.length, start=0, extent=rows.length, hasMore=false, sortBy="", sortDir="asc", width=width, fit="content", pin=true, tree=false, movable=false, row="", column="")
+fn halfDays(room: number): number = max(1, floor(room / 64 - 0.5)) + 0.5
+fn dayWidth(room: number): number = room >= 448 ? 64 : max(48, floor(room / halfDays(room)))
 fn tableHeight(head: number, line: number, count: number): number = head + line * count
 
 fn placeItems(sources: RosterChoice[]): PickItem[] = sources.map(s => PickItem(id=s.id, label=t("Same as {week}", week=s.label), note="")).concat([PickItem(id="empty", label=t("Start with no places"), note="")])
 fn weekRefusal(message: string): string = message == "taken" ? t("Somebody opened this week in the meantime. Choose another week.") : message == "calendar" ? t("This week isn’t in the site’s calendar. Choose another week.") : message == "none" ? t("Every week in the site’s calendar is already open.") : message
-fn lineLabel(l: RosterLine): string = `${l.shift}, ${l.skill}`
+fn lineLabel(l: RosterLine): string = t("{shift}, {skill}", shift=l.shift, skill=l.skill)
 
 component RosterField
   props
@@ -33,16 +35,20 @@ component OpenWeekPanel
     pin: string
     facts: string
     narrow: bool
+    asked: string
+    reveal: action
     close: action
     done: action
     renew: action
   resource writing = exactPage() as shape Writing
-  state week = ""
+  resource screen = exactViewport() as shape GridScreen
+  state week = asked
   state source = ""
   state outcome = ""
   state block = ""
   state message = ""
   state attempt = ""
+  state held = ""
   derive ask = RosterAsk(week=week, source=source, locale=writing.lang)
   resource answered = previewPlanning(facts, PlanningAsk(budget=[], schedule=[], roster=[ask])) as shape PlanningView else empty()
   derive form = answered.roster
@@ -50,13 +56,14 @@ component OpenWeekPanel
   derive busy = pending(opened)
   derive ready = form.state == "ready"
   derive first = narrow ? 128 : 220
-  derive day = narrow ? 64 : 80
+  derive day = narrow ? dayWidth(screen.width - 58 - first) : 80
   derive heads = [planHead("shift", t("Shift and skill"), first, false)].concat(form.days.map((name, at) => planHead(`d${at}`, name, day, true)))
   derive rows = form.lines.map(l => gridRow(l.id, lineLabel(l), [planCell("shift", lineLabel(l), l.hours, first, false)].concat(l.counts.map((count, at) => planCell(`d${at}`, count, "", day, true)))))
   action clear
     outcome = ""
     block = ""
     message = ""
+    held = ""
   action pickWeek(id: string)
     week = id
     clear()
@@ -66,9 +73,11 @@ component OpenWeekPanel
   action ignore(e: GridEvent)
     outcome = outcome
   action confirm
-    if ready and !busy
+    if ready and !busy and block != "week"
       clear()
       send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "", attempt)
+  action showHeld
+    reveal(held)
   action again
     if outcome == "unknown" and attempt != ""
       send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "again", attempt)
@@ -85,6 +94,7 @@ component OpenWeekPanel
           block = r.block
           message = r.message
           attempt = r.attempt
+          held = r.answer
       case none
         outcome = "unknown"
   view
@@ -105,6 +115,9 @@ component OpenWeekPanel
             OptionPicker(items=form.weeks.map(w => PickItem(id=w.id, label=w.label, note="")), selected=form.week, label=t("Week"), empty=t("Choose a week"), entry=true, optional=false, typed=false, busy=busy, hintId=(block == "week" ? "roster-week-problem" : ""), pick=pickWeek, tid="roster-week")
           RosterField(label=t("Places to fill"), problem="", tid="roster-source")
             OptionPicker(items=placeItems(form.sources), selected=form.source, label=t("Places to fill"), empty=t("Start with no places"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=pickSource, tid="roster-source")
+        if block == "week" and held != ""
+          button class=WorkLink press=showHeld align-self="flex-start" testId="roster-show-week"
+            text t("Show that week")
         if form.past
           text t("This week is already over. Open it to record who worked.") font="type.row" role="status" overflow-wrap="anywhere" testId="roster-past"
         if form.total > 0
@@ -119,7 +132,7 @@ component OpenWeekPanel
         ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The site or the week you copy from changed while you had this open. Nothing was saved. Load it again to go on.") : message), code="", busy=busy, again=again, tid="roster-refused")
       row gap="space.md" align-items="center" flex-wrap="wrap"
         if ready and form.weeks.length > 0
-          button class=PrimaryAction press=confirm disabled=busy testId="roster-confirm"
+          button class=PrimaryAction press=confirm disabled=(busy or block == "week") testId="roster-confirm"
             text (busy ? t("Opening the week…") : t("Open the week")) aria-live="polite"
         button class=PillAction press=close disabled=busy testId="roster-cancel"
           text t("Cancel")

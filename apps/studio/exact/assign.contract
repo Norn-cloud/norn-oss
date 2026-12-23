@@ -165,6 +165,7 @@ component SchedulePage
   state out: string[] = []
   state counted = false
   state setup = ""
+  state beside = ""
   state most = -1
   state answer = ""
   state made = ""
@@ -199,13 +200,22 @@ component SchedulePage
     trouble = ""
   action openSetup(id: string)
     clearOutcome()
+    beside = ""
     setup = id
+  action openBeside
+    openSetup("openWeek")
+    beside = plan.besideWeek
+  action showOpened(id: string)
+    show(id)
+    setup = ""
+    from = ""
+    refresh base
   action closeSetup
     setup = ""
   action reloadSetup
     refresh base
   action finishSetup(r: PlanningResult)
-    show(r.answer)
+    show(beside == "" ? r.answer : plan.week)
     setup = ""
     from = ""
     step = r.step
@@ -383,7 +393,7 @@ component SchedulePage
                   button class=PrimaryAction press=perform("publish") disabled=!steady testId="schedule-publish"
                     text (pending(acted) and step == "publish" ? t("Publishing…") : t("Publish the week"))
           if setup == "openWeek"
-            OpenWeekPanel(page=page, pin=pin, facts=base.facts, narrow=compact, close=closeSetup, done=finishSetup, renew=reloadSetup)
+            OpenWeekPanel(page=page, pin=pin, facts=base.facts, narrow=compact, asked=beside, reveal=showOpened, close=closeSetup, done=finishSetup, renew=reloadSetup)
           else if base.state == "missing"
             column gap="space.md" padding="size.row 0" align-items="center"
               text t("A schedule needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
@@ -411,7 +421,11 @@ component SchedulePage
             if plan.noBase
               text t("No schedule can be made yet: the week before has no published schedule to compare with. Publish it first.") font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-base"
             if plan.besideOpen != ""
-              text t("No schedule can be made yet: a week is checked against the weeks on both sides. Open the week of {date} too.", date=plan.besideOpen) font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-beside-open"
+              row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+                text t("No schedule can be made yet: a week is checked against the weeks on both sides. Open the week of {date} too.", date=plan.besideOpen) font="type.row" color="ink.primary" flex="0 1 auto" min-width=0 overflow-wrap="anywhere" role="status" testId="schedule-beside-open"
+                if plan.besideWeek != ""
+                  button class=PillAction press=openBeside disabled=!steady testId="schedule-open-beside"
+                    text t("Open that week")
             if plan.canMake
               row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
                 column gap="space.sm" flex="1 1 18rem" min-width=0
