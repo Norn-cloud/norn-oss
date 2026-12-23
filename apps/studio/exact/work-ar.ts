@@ -2,6 +2,7 @@ export const messages = {
   "Cash count": "جرد النقدية",
   "Receivables": "المستحقات",
   "Finance": "المالية",
+  "Work": "العمل",
   "Collector": "المحصّل",
   "Reviewer": "المراجع",
   "Supervisor": "المشرف",
