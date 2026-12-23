@@ -367,7 +367,7 @@ async function workGate(send: Send, expected: string) {
   } catch { return "changed" }
 }
 
-const draftLife = 10 * 60 * 1000
+const draftLife = 12 * 60 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
