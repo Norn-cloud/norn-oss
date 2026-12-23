@@ -1,5 +1,3 @@
-import { Schema } from "effect"
-
 export type Check =
   | { readonly kind: "string"; readonly minLength?: number; readonly maxLength?: number; readonly pattern?: string }
   | { readonly kind: "boolean" }
@@ -122,9 +120,9 @@ const matches = (pattern: string, value: string): boolean => {
 }
 const length = (value: string): number => Array.from(value).length
 
-const isCount = Schema.is(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
-const isBoolean = Schema.is(Schema.Boolean)
-const isText = Schema.is(Schema.String)
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean"
+const isText = (value: unknown): value is string => typeof value === "string"
 
 function admits(check: Check, value: unknown): boolean {
   switch (check.kind) {

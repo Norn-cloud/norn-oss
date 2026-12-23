@@ -46,6 +46,7 @@ const [mode, ...files] = process.argv.slice(2)
 if (mode === "collect") {
   const [revision, binary, examples] = files
   assert.match(revision, /^[a-f0-9]{40}$/)
+  const crowd = readFileSync("live-crowd.json", "utf8")
   const data = {
     schema,
     revision,
@@ -59,6 +60,10 @@ if (mode === "collect") {
       bun: Bun.version,
     },
     ...read("loopback.json"),
+    fanout: read("live.json"),
+    crowd: crowd.trim() ? JSON.parse(crowd) : null,
+    split: read("live-split.json"),
+    slowLink: read("slow-link.json"),
   }
   if (examples) {
     for (const name of ["core", "checker", "cell", "olap"]) {
@@ -104,6 +109,32 @@ if (mode === "collect") {
   }
   line(["Metric", ...reports.map((r) => r.revision.slice(0, 10))])
   line(["---", ...reports.map(() => "---:")])
+  const sizes = ref.fanout.ownRecord[0].records
+  for (const [index, level] of (ref.fanout.largeType ?? []).entries())
+    for (const p of ["p50", "p99"])
+      metrics["Write to last update, same page × " + level.subscriptions + ", " + level.records + " records " + p + " (ms)"] =
+        "fanout.largeType." + index + ".lastUpdateMs." + p
+  for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
+    for (const [path, count] of [["fanout." + name + ".0", 1], ["fanout." + name + ".1", 50], ["crowd." + name + ".0", 500]])
+      for (const p of ["p50", "p99"])
+        metrics["Write to last update, " + label + " × " + count + ", " + sizes + " records " + p + " (ms)"] =
+          path + ".lastUpdateMs." + p
+  for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
+    for (const [field, what] of [["frameBytes", "Largest update frame (B)"], ["heldKiB.before", "Memory before subscribing (KiB)"], ["heldKiB.afterWrites", "Memory with subscribers after writes (KiB)"]])
+      metrics[what + ", " + label + " × 500"] = "crowd." + name + ".0." + field
+  for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"]])
+    for (const [index, count] of [1, 50].entries())
+      for (const [part, what] of [["beforeSync", "Before the disk sync"], ["diskSync", "Disk sync"], ["afterSync", "Disk sync to reply"], ["syncedToLastScreen", "Disk sync to last screen"]])
+        for (const p of ["p50", "p99"])
+          metrics[what + ", " + label + " × " + count + " " + p + " (ms)"] = "split." + name + "." + index + ".splitMs." + part + "." + p
+  Object.assign(metrics, {
+    "Request without rules or saving p50 (ms)": "split.withoutSavingMs.requestOnly.p50",
+    "Request with rules and access, not saved p50 (ms)": "split.withoutSavingMs.requestRulesAndAccess.p50",
+    "Slow link, wire bytes per write": "slowLink.bytesPerWrite",
+    "Slow link, write to update median (ms)": "slowLink.updateMs.p50",
+    "Slow link, caught up after the last write (ms)": "slowLink.settledMs",
+    "Slow link, full answers sent": "slowLink.messages.snapshot",
+  })
   for (const name of ["core", "checker", "cell", "olap"])
     metrics[name + " peak RSS (KiB)"] = name + ".process.peakRssKiB"
   for (const [label, path] of Object.entries(metrics)) {
@@ -130,13 +161,7 @@ if (mode === "collect") {
       )
   }
 } else if (mode === "budget") {
-  const { live, publish } = read(files[0])
-  assert.equal(publish.publications, 10)
-  const limits = { peakPrivateKiB: 160 * 1024, settledPrivateKiB: 48 * 1024, settledRssKiB: 100 * 1024 }
-  const missed = Object.entries(limits)
-    .filter(([key, limit]) => !(publish[key] > 0 && publish[key] <= limit))
-    .map(([key, limit]) => `${key} missed: ${publish[key]} of ${limit} KiB`)
-  assert.deepEqual(missed, [])
+  const { live, fanout, crowd, slowLink, publish } = read(files[0])
   assert.equal(live.n, 128)
   assert.ok(
     live.usedBytesPerCommit > 0 && live.usedBytesPerCommit <= 8192,
@@ -155,4 +180,13 @@ if (mode === "collect") {
       key + " payload exceeds " + limit + " B or is missing",
     )
   }
+  for (const level of [fanout, crowd ?? {}].flatMap((run) => Object.values(run)).flat())
+    assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
+  assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
+  assert.equal(publish.publications, 10)
+  const limits = { peakPrivateKiB: 160 * 1024, settledPrivateKiB: 48 * 1024, settledRssKiB: 100 * 1024 }
+  const missed = Object.entries(limits)
+    .filter(([key, limit]) => !(publish[key] > 0 && publish[key] <= limit))
+    .map(([key, limit]) => `${key} missed: ${publish[key]} of ${limit} KiB`)
+  assert.deepEqual(missed, [])
 } else throw new Error("Use collect <revision> <binary> [examples], summary <reports...> or budget <report>")
