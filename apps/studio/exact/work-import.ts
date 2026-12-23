@@ -5,7 +5,7 @@ import type { ImportRow, WorkAdapter } from "./work-items.ts"
 import { digest, importState } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
 import { bindCommand } from "./work-pages.ts"
-import { identity, permit } from "./work-actions.ts"
+import { permit } from "./work-actions.ts"
 
 type Outcome = "review" | "recorded" | "partial" | "unchanged" | "held" | "unconfirmed" | "failed"
 
@@ -49,6 +49,8 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
 export async function transferRecords(send: Send, adapters: readonly WorkAdapter[], page:string, pin:string, approval:string, incoming=false) {
   return reviewRows(send,adapters,page,pin,approval,null,incoming)
 }
+
+const rowKey = ({ active: { org, env, actor } }: Awaited<ReturnType<typeof openWork>>, command: unknown) => digest([org, env, actor, command])
 
 async function linkedRows(send: Send, adapters: readonly WorkAdapter[], work:Awaited<ReturnType<typeof openWork>>, incoming:boolean) {
   const {active,page,context}=work
@@ -98,7 +100,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       } else if (row.afterOrder && command.ids.receivable) {
         row.reason += " Checked after the order on row " + newOrders.get(row.afterOrder) + " is recorded."
       } else {
-        const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
+        const check = await preflightAction(work.request,command.action,command.ids,command.input,await rowKey(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
           row.reason = check.kind === "refused" ? heldReason(check,work.adapter) : "Couldn’t check this row. Nothing was recorded. Review the rows again."
@@ -122,7 +124,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         entry.reason = "Import paused. Check the earlier row before trying again."
         continue
       }
-      const key = await identity(work,command)
+      const key = await rowKey(work,command)
       if (!csv && !entry.sourceVersion) throw Error("Missing source version")
       let submitted = false
       const request: Send = (path,init) => {

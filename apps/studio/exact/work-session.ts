@@ -373,7 +373,7 @@ function draftOwner(pin: string) {
 }
 
 function draftFields(raw: unknown) {
-  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 33) throw Error("Invalid draft")
   return { value: raw.value, answers: raw.answers.map(item => {
     if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
     return { key: item.key, value: item.value }

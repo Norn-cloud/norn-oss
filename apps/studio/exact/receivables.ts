@@ -127,7 +127,7 @@ function reviewDecision(approved: boolean, ids: Command["ids"], consequence: str
 }
 
 function allocation(ids: Command["ids"], value: string, remaining: string) {
-  return offer("apply_allocation", "Apply " + value, "Record " + value + " received and leave " + remaining + " outstanding.", ids)
+  return { ...offer("apply_allocation", "Apply " + value, "Record " + value + " received and leave " + remaining + " outstanding.", ids), once: true }
 }
 
 const receivableMilestones = [
