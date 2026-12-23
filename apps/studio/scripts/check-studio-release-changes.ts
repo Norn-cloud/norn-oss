@@ -2,12 +2,13 @@ import { join } from "node:path"
 import type * as AST from "effect/SchemaAST"
 import { readFileSync } from "node:fs"
 import { BlueprintSchema, type Blueprint } from "../exact/studio-schema.ts"
+import { reviewStory, type ReleaseStory } from "../exact/release-review.ts"
 import { messages } from "./exact-strings.ts"
 import { sampleStudio } from "../test/studio-walk.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { accessText, changedUnits, releaseChanges, type ReleaseChanges, type Sides } from "./studio-release-changes.ts"
-import { impact } from "./studio-compile.ts"
 import { readSourceRules, rowTest } from "./source-rules.ts"
+import { listedChanges } from "./studio-release-story.ts"
 
 type Plain = Record<string, any>
 type Put = (value: unknown) => Blueprint
@@ -67,7 +68,7 @@ function repaired(project: Blueprint, live: Blueprint): Blueprint {
   const next = structuredClone(project), duty = live.duties[0]!.id
   for (const object of next.objects) if (!live.objects.some(item => item.source === object.source) && object.source === "extra") object.kind = "records"
   for (const app of next.apps) if (app.source === "extra") app.source = live.objects.find(item => item.kind === "records")!.source
-  for (const rule of next.sourceRules ?? []) for (const test of rule.conditions) test.field = test.field.replaceAll(" ", "_")
+  for (const rule of next.sourceRules ?? []) for (const test of [rule, rule.source, rule.next, rule.before].flatMap(item => item?.conditions ?? [])) Object.assign(test, { field: test.field.replaceAll(" ", "_"), value: test.value.replaceAll(" ", "_") })
   for (const object of next.objects) {
     const keys = object.model.roles.map(role => role.key)
     for (const key of keys) object.bindings[key] ??= duty
@@ -94,7 +95,7 @@ const full = (live: Blueprint): Blueprint => {
 }
 
 const access = /^(?:(?:assignments|groups|duties|modules)(?! order)|domains\[\]\.(?:access|scope|readerRoles)|objects\[\]\.bindings|.*\.(?:markings?\b|roles\[\] \((?:new|gone)|(?:create|edit)$|steps\[\]\.role$))/
-const generic = / order$|^sourceRules\[\](?:$|\.(?:object|source|next|before|by|at|conditions\[\]\.other$))/
+const generic = / order$|^sourceRules\[\](?:$|\.(?:object|source|next|before|by|at))/
 const kept = new Set(["objects[] (gone)", "objects[].source", "objects[].kind", "apps[].source", "objects[].bindings.*"])
 const studio = await sampleStudio()
 try {
@@ -104,7 +105,7 @@ try {
   const live = full(studio.project())
   live.sourceRules = [{ object: ruled.id, key: row.key, label: row.label, ...test, off: true, by: "alex", at: "2026-01-01T00:00:00.000Z" }]
   live.modules = [{ namespace: "stock_room", digest: "a".repeat(64), roles: ["stock_clerk"], objects: [] }]
-  const compare = (sides: Sides) => releaseChanges(sides, people, "alex", { before: policy, after: policy }, each => impact(each.live, each.project, Infinity))
+  const compare = (sides: Sides) => releaseChanges(sides, people, "alex", { before: policy, after: policy }, each => listedChanges(each, modules))
   const found = new Map<string, { silent: string[]; told: number; refused: string[]; quiet: boolean }>()
   for (const { path, project: raw } of changes(BlueprintSchema.ast, live, "", value => value as Blueprint)) {
     const project = repaired(raw, live), sides = { live, project }, key = path.replace(/ \(new\)$/, "")
@@ -134,5 +135,12 @@ try {
     const says = (list: string[], start: string) => list.some(line => line.startsWith(start) && line.includes(named(duty)))
     return says(given, "You are giving yourself ") && says(given, "Kim is given ") && says(swapped, "You are giving yourself ") && swapped.some(line => /^(?:You are taking |.* is taken from )/.test(line)) ? [] : [duty]
   }))
+  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], concerns: [] }
+  const page = (story: Partial<ReleaseStory>) => { const { others, parts } = reviewStory("en", { ...base, ...story }); return [...others, ...parts.flatMap(part => part.lines)].map(line => line.text) }
+  none("The review page hides an access change, an unknown change or a failed comparison.", [
+    ...(page({}).includes(quiet) ? [] : ["nothing changed"]),
+    ...([{ access: compare({ live, project: { ...live, assignments: [] } }).access }, { unknown: Array.from({ length: 40 }, (_, at) => "Part " + at) }, { failed: true }] as Partial<ReleaseStory>[])
+      .flatMap((story, at) => page(story).includes(quiet) || page(story).length < (story.access ?? story.unknown ?? [1]).length ? ["case " + at] : []),
+  ])
   console.log("The review page names every change: " + found.size + " kinds of change, " + sentences.length + " sentences about access.")
 } finally { studio.close() }
