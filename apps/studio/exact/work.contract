@@ -678,6 +678,7 @@ component WorkSpace
     rememberView: action
     noteTyped: action
     apps: WorkApp[]
+    unread: bool
     spaces: Choice[]
     groups: PublishedSpace[]
     tint: string
@@ -801,8 +802,9 @@ component WorkSpace
                       column class=WorkCanvas align-items="center" justify-content="center"
                         if apps.length == 0
                           image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
-                          text t("No apps assigned") font="type.stat" role="heading" aria-level=1
-                          text t("An app will appear here when someone assigns you a role in it.") font="type.row" color="ink.muted" text-align="center"
+                          if !unread
+                            text t("No apps assigned") font="type.stat" role="heading" aria-level=1
+                            text t("An app will appear here when someone assigns you a role in it.") font="type.row" color="ink.muted" text-align="center"
                           if spaces.map(s => s.id).includes("studio")
                             button class=WorkPrimary press=switchSpace("studio")
                               text t("Open Studio")
