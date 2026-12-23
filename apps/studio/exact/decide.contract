@@ -328,6 +328,10 @@ shape PlanHeld
   chosen: string
   spent: number
 
+fn noPlans(): PlanHeld[] = []
+fn heldPlan(sets: PlanHeld[], page: string): PlanHeld = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+fn withPlan(sets: PlanHeld[], next: PlanHeld): PlanHeld[] = sets.filter(s => s.page != next.page).concat([next])
+
 component DecidePage
   props
     page: string
@@ -341,8 +345,8 @@ component DecidePage
     shelf: string
     shelve: action
   resource writing = exactPage() as shape Writing
-  state sets: PlanHeld[] = []
-  derive own = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+  state sets = noPlans()
+  derive own = heldPlan(sets, page)
   derive goal = own.goal
   derive budget = own.budget
   derive typed = own.typed
@@ -418,7 +422,7 @@ component DecidePage
   task takeBackChoice when wantedId != "" and !returning and current(plan) and plan.weeks > 0
     after(1, takeChoice)
   action hold(next: PlanHeld)
-    sets = sets.filter(s => s.page != next.page).concat([next])
+    sets = withPlan(sets, next)
   action clearOutcome
     dropped = []
     outcome = ""
