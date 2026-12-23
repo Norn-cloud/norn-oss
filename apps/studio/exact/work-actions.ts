@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, workNames, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, draftOwner, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, workNames, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -429,7 +429,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
       transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
-    offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
+    offers, stamp: await stamp(work,list,selected), basis: await digest([draftOwner(work.active.pin), page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }

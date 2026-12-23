@@ -172,7 +172,7 @@ component App
     after(1, forgetLoss)
   state renewed = ""
   state renewing = false
-  derive onTill = identity.workApps.filter(app => app.id == installedPage and app.view == "counter").length > 0
+  derive onTill = identity.workApps.filter(app => app.id == installedPage and (app.view == "counter" or app.view == "stock")).length > 0
   action renewRelease
     renewed = presence.workPin
     renewing = false
