@@ -14,7 +14,7 @@ use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessPage, AccessView from "./access.contract"
-use ModelHome, ModelLibrary, kindName from "./model-home.contract"
+use ModelCreate, ModelHome, ModelLibrary, kindName from "./model-home.contract"
 use ReleaseGroup, ReleaseDetails, ReleaseReview, ReleaseStop, ReviewStory from "./release-review.contract"
 
 fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : raw == "Add interface" ? t("Add interface") : raw == "Add key field" ? t("Add key field") : raw == "Add member" ? t("Add member") : raw == "Add numbering series" ? t("Add numbering series") : raw == "Add object" ? t("Add object") : raw == "Add owned collection" ? t("Add owned collection") : raw == "Add relationship" ? t("Add relationship") : raw == "Add setting" ? t("Add setting") : raw == "Add unique key" ? t("Add unique key") : raw == "Check model" ? t("Check model") : raw == "Create domain" ? t("Create domain") : raw == "Create interface" ? t("Create interface") : raw == "Create object" ? t("Create object") : raw == "Delete domain" ? t("Delete domain") : raw == "Delete field" ? t("Delete field") : raw == "Delete interface" ? t("Delete interface") : raw == "Delete object" ? t("Delete object") : raw == "Delete setting" ? t("Delete setting") : raw == "Edit nested type" ? t("Edit nested type") : raw == "Edit type" ? t("Edit type") : raw == "Implement interface" ? t("Implement interface") : raw == "Install a pack" ? t("Install a pack") : raw == "Remove collection" ? t("Remove collection") : raw == "Remove interface" ? t("Remove interface") : raw == "Remove key" ? t("Remove key") : raw == "Remove last field" ? t("Remove last field") : raw == "Remove numbering series" ? t("Remove numbering series") : raw == "Remove relationship" ? t("Remove relationship") : raw == "Save collection" ? t("Save collection") : raw == "Save domain" ? t("Save domain") : raw == "Save field" ? t("Save field") : raw == "Save interface" ? t("Save interface") : raw == "Save key" ? t("Save key") : raw == "Save properties" ? t("Save properties") : raw == "Save relationship" ? t("Save relationship") : raw == "Save series" ? t("Save series") : raw == "Save setting" ? t("Save setting") : raw == "Save type" ? t("Save type") : raw
@@ -497,6 +497,7 @@ component Designer
   action showModelPane(id: string)
     modelPane = id
   derive surveyed = panel.home.length > 0
+  derive surveying = surveyed and panel.item != "" and panel.item != "@"
   derive directory = !canvas and !sheeted and !surveyed and panel.section != "access"
   derive withDirectory = directory and !compact
   derive listTitle = ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
@@ -504,7 +505,7 @@ component Designer
   derive named = listTitle != pageName
   derive silent = !named and panel.group == panel.title
   derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
-  derive fullHeight = (surveyed and !compact) or withDirectory or splitCanvas or (sheeted and !compact)
+  derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.key != "anyway" and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
   derive ruling = board != "" and panel.item.startsWith(board + "/guards/")
@@ -794,6 +795,8 @@ component Designer
     sendAccess("change", value)
   action undoAccess
     sendAccess("undo", "")
+  action createModel
+    goTo("", "ontology", "+")
   action openRole(id: string)
     if !busy
       visitTool(panel.app, "roles", "company:" + id)
@@ -871,11 +874,22 @@ component Designer
                 if late
                   NoAnswer(message=t("This is taking longer than usual. Keep waiting, or try again."), act=tryAgain)
                 SkeletonPage(kind="page", still=true, tid="studio-loading")
+        else if surveyed and !compact and !failed(panel) and atSection == "ontology"
+          column flex=1 min-width=0 min-height=0 gap="space.md" padding-top="space.md" padding-bottom="space.md" padding-inline-end="space.md"
+            if late or missed or outdated
+              NoAnswer(message=(missed ? t("Studio’s answer didn’t arrive.") : outdated ? t("This page couldn’t be refreshed. It may be out of date.") : t("This is taking longer than usual. Keep waiting, or try again.")), act=tryAgain)
+            if panel.stale
+              text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
+            match first(panel.home)
+              case none
+                view display="none"
+              case some(home)
+                ModelLibrary(home=home, opened=surveying, compact=false, slim=(screenWidth < 1190), busy=busy, state=studioState(panel.state), review=panel.saved, pages=recordPages, go=goTo, records=work, retry=retry)
         else
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             @media (max-width: 819px)
               padding-top="env(safe-area-inset-top)"
-            PageHead(title=pageName, note="", level=(mobileCanvas or sheeted or (withDirectory and silent) or (heading == pageName and !fullHeight and !ontology) ? 1 : 2), testing="", manageTest=retry)
+            PageHead(title=(surveyed ? t("Models") : pageName), note="", level=((surveyed and !surveying) or mobileCanvas or sheeted or (withDirectory and silent) or (heading == pageName and !fullHeight and !ontology) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose page") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
                   text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
@@ -892,6 +906,8 @@ component Designer
                 if panel.apps.length > 0 and !making and panel.section != "test" and testing == "" and (!compact or !panel.saved)
                   button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app"
                     text t("Test page")
+                if surveyed and !surveying
+                  ModelCreate(busy=busy, create=createModel)
                 if panel.saved and panel.section != "releases"
                   button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review"
                     text t("Review")
@@ -970,7 +986,7 @@ component Designer
                         view display="none"
                     match first(panel.home)
                       case some(home)
-                        ModelLibrary(home=home, opened=(panel.item != "" and panel.item != "@"), compact=compact, busy=busy, pages=recordPages, go=goTo, records=work, retry=retry)
+                        ModelLibrary(home=home, opened=surveying, compact=compact, slim=false, busy=busy, state=studioState(panel.state), review=panel.saved, pages=recordPages, go=goTo, records=work, retry=retry)
                       case none
                         view display="none"
                     row display=(panel.section == "access" or surveyed ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")

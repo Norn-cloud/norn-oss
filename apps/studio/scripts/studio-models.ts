@@ -1,13 +1,15 @@
 import type { Blueprint, DraftDomain } from "../exact/studio-schema.ts"
-import type { ModelEntry, ModelField, ModelHome, ModelType } from "../exact/studio-view.ts"
-import { enumValues, generatedPageId, localizeModel, projectModel, type AppletSpec, type GeneratedField, type MemberModel } from "../exact/generated-model.ts"
+import type { ModelEntry, ModelField, ModelHome, ModelRule, ModelType } from "../exact/studio-view.ts"
+import { enumValues, generatedPageId, localizeModel, projectModel, type AppletSpec, type GeneratedAction, type GeneratedField, type MemberModel } from "../exact/generated-model.ts"
 import { pickText } from "../exact/generated-labels.ts"
 import { domainTitle, objectTitle, plainName } from "../exact/model-graph.ts"
 import { stageLabel } from "../exact/record-model.ts"
+import { ruleWords } from "../exact/rule-grid.ts"
+import { rowApplies, usedMeasures, type RulePart } from "../exact/rule-table.ts"
 import type { AppMark } from "../exact/navigation.ts"
 import { iconOf } from "../exact/work-generated.ts"
 import { roleName, declarationName } from "./studio-action-overview.ts"
-import { readSourceRules } from "./source-rules.ts"
+import { readSourceRules, type SourceObject } from "./source-rules.ts"
 import { rootOf, type SourceModule } from "./source-modules.ts"
 import { sourceApp } from "./studio-source-rules.ts"
 
@@ -34,6 +36,45 @@ function readModel(published: Published, locale: string): Reading {
 const plain = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? plain(type.inner) : type
 const listed = (items: readonly string[], most: number) => items.slice(0, most).join(" · ") + (items.length > most ? " · …" : "")
 
+const setOf = (field: GeneratedField) => [...enumValues(field.type)].sort().join("\n")
+
+function inOrder(values: readonly string[], moves: GeneratedAction["moves"], first: readonly string[]) {
+  const after = (from: string, passed: readonly string[]) => values.filter(to => !passed.includes(to) && moves.some(move => move.from === from && move.to === to && !move.back))
+  const reach = (value: string, passed: readonly string[]): number => 1 + Math.max(0, ...after(value, passed).map(next => reach(next, [...passed, next])))
+  const placed: string[] = []
+  const place = (value: string) => {
+    if (placed.includes(value) || !values.includes(value)) return
+    placed.push(value)
+    for (const next of after(value, placed).sort((left, right) => reach(right, [...placed, right]) - reach(left, [...placed, left]))) place(next)
+  }
+  for (const value of [...first, ...values.filter(value => moves.some(move => move.from === value) && !moves.some(move => move.to === value && !move.back))]) place(value)
+  return placed.length ? [...placed, ...values.filter(value => !placed.includes(value))] : values
+}
+
+const filled = (part: RulePart): RulePart => part.value || part.other || (part.operator !== "eq" && part.operator !== "ne") ? part : { ...part, operator: part.operator === "eq" ? "empty" : "present" }
+
+function rulesOf(own: readonly GeneratedAction[], fields: readonly GeneratedField[], hidden: ReadonlySet<string>, table: SourceObject | undefined, locale: string): ModelRule[] {
+  const named = new Map(fields.map(field => [field.key, field]))
+  const words = ruleWords(locale, (table?.fields ?? []).map(measure => {
+    const field = named.get(measure.key), values = measure.values?.map(value => ({ ...value, label: field?.values[value.id] ?? value.label, arabic: "" }))
+    return { ...measure, label: field?.label ?? measure.label, ...(values ? { values } : {}) }
+  }))
+  const rows = (table?.rows ?? []).filter(row => !row.off), codeOf = (key: string) => key.split("#")[0]!
+  const steps = (table?.actions ?? []).map(action => ({ id: action.id, label: own.find(item => item.id.split(".").at(-1) === action.id)?.label ?? action.label }))
+  const told = (row: typeof rows[number]) => steps.every(step => rowApplies(row, step.id)) ? "" : listed(steps.filter(step => rowApplies(row, step.id)).map(step => step.label), 3)
+  const labels = new Map([...table?.locked ?? [], ...rows].map(item => [codeOf(item.key), item.label]))
+  const rules = rows.flatMap((row): ModelRule[] => {
+    const used = usedMeasures([row]), unread = locale === "ar" && used.some(key => !/[\u0600-\u06ff]/.test(words.measured(key).label))
+    if (!row.parts.length || unread || used.some(key => hidden.has(key)) || (row.either && row.parts.some(part => !part.need))) return []
+    const needs = row.parts.map(part => words.allowed(filled(part)))
+    return [{ id: row.key, label: row.either ? needs.join(" ") : needs.map(text => text.replace(/\.$/, "")).join(" " + words.say("or") + " ") + ".", refusal: false, note: told(row) }]
+  })
+  const shown = new Set(rules.map(rule => codeOf(rule.id))), open = new Set([...table?.locked ?? [], ...rows.filter(row => !rules.some(rule => rule.id === row.key))].map(item => codeOf(item.key)))
+  const refused = own.flatMap(action => action.refusals).filter(({ code }) => { const key = code.split(".").at(-1)!; return !shown.has(key) || open.has(key) })
+    .map(({ code, message }): ModelRule => ({ id: code, label: message || labels.get(code.split(".").at(-1)!) || plainName(code.split(".").at(-1)!), refusal: true, note: "" }))
+  return [...new Map([...rules, ...refused].map(rule => [rule.label + "\n" + rule.note, rule])).values()]
+}
+
 function installedGroups(project: Blueprint, { published, roles, locale, sources }: ModelReader): Group[] {
   const modules = new Set((project.modules ?? []).map(module => module.namespace))
   if (!modules.size || !published) return []
@@ -47,10 +88,14 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
     used.add(icon)
     return icon
   }
+  const orders = new Map(model.objects.flatMap(object => object.fields.flatMap(field => {
+    const moves = model.actions.flatMap(action => action.moves.filter(move => move.property === field.key && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))
+    return moves.length ? [[setOf(field), inOrder(enumValues(field.type), moves, object.lifecycle?.property === field.key ? object.lifecycle.initial : [])] as const] : []
+  })))
   return model.domains.filter(domain => modules.has(rootOf(domain.id))).map(domain => ({
     id: domain.id, label: domain.label, count: domain.objects.length, icon: chosen(domain.id) ?? mark(domain.objects), drafted: false,
     types: () => {
-      const ruled = new Set(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => object.id))
+      const ruled = new Map(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => [object.id, object]))
       return domain.objects.map((type): ModelType => {
         const object = objects.get(type)!, bound = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
         const locked = !holds(access.reads.get(type)) && !bound.some(action => action.roles.some(role => roles.includes(role)))
@@ -58,15 +103,16 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
         if (locked) return { ...base, fields: [], actions: [], rules: [], links: [], pages: [] }
         const own = bound.filter(action => action.bindings.some(binding => binding.objectType === type && (binding.mode !== "pin" || action.writes.includes(binding.name))))
         const lead = [object.title, ...object.columns], place = (field: GeneratedField) => field.technical ? lead.length + 1 : lead.includes(field.key) ? lead.indexOf(field.key) : lead.length
+        const hidden = new Set(object.fields.filter(field => field.marking && !holds(access.reveals.get(field.marking))).map(field => field.key))
         const fields = [...object.fields].sort((left, right) => place(left) - place(right)).map((field): ModelField => {
-          const kind = plain(field.type).kind, hidden = !!field.marking && !holds(access.reveals.get(field.marking))
-          return { id: field.key, label: field.label, kind: field.money ? "money" : field.person ? "person" : kind, locked: hidden,
-            note: hidden ? "" : listed(enumValues(field.type).map(value => field.values[value] ?? stageLabel(value)), 4) }
+          const kind = plain(field.type).kind, locked = hidden.has(field.key)
+          return { id: field.key, label: field.label, kind: field.money ? "money" : field.person ? "person" : kind, locked,
+            note: locked ? "" : listed((orders.get(setOf(field)) ?? enumValues(field.type)).map(value => field.values[value] ?? stageLabel(value)), 4) }
         })
         const links = object.links.map((link): ModelField => ({ id: link.name, label: link.label, kind: link.many ? "links" : "link", locked: false, note: objects.get(link.target)?.label ?? plainName(link.target) }))
         return { ...base, fields: [...fields, ...links],
           actions: own.map(action => ({ id: action.id, label: action.label, people: listed(action.roles.map(said), 3) })),
-          rules: [...new Map(own.flatMap(action => action.refusals.map(({ code, message }) => [message, { id: code, label: message }] as const))).values()],
+          rules: rulesOf(own, object.fields, hidden, ruled.get(type), locale),
           links: [...ruled.has(type) ? [{ id: "rules", app: sourceApp(type), section: "rules", item: "" }] : []],
           pages: [...object.desk ? [object.desk] : [], generatedPageId(type)] }
       })
@@ -87,7 +133,7 @@ const draftGroup = (project: Blueprint, domain: DraftDomain): Group => ({
         ...object.links.map(link => ({ id: link.name, label: plainName(link.name), kind: ["many", "oneOrMore"].includes(link.cardinality) ? "links" : "link", locked: false,
           note: places.get(link.target) ?? places.get(domain.namespace + "." + link.target) ?? plainName(link.target) }))],
       actions: domain.declarations.filter(item => item.kind === "action" && touches(item.spec, names)).map(item => ({ id: item.id, label: declarationName(item), people: "" })),
-      rules: own.filter(item => checks.has(item.kind)).map(item => ({ id: item.kind + "/" + item.id, label: declarationName(item) })),
+      rules: own.filter(item => checks.has(item.kind)).map(item => ({ id: item.kind + "/" + item.id, label: declarationName(item), refusal: false, note: "" })),
       links: [{ id: "type", app: "", section: "ontology", item: domain.namespace + "/object/" + object.name }] }
   }),
 })
@@ -100,7 +146,7 @@ const companyGroup = (project: Blueprint): Group => ({
     return { id: object.source, label: object.name, icon: "document", locked: false, pages: uses.map(item => item.id),
       fields: object.model.fields.map(field => ({ id: field.key, label: field.label, kind: field.kind, note: "", locked: false })),
       actions: object.model.steps.map(step => ({ id: step.key, label: step.label, people: labels[step.role] ?? "" })),
-      rules: object.model.rules.filter(rule => !rule.off).map(rule => ({ id: rule.key, label: rule.label })),
+      rules: object.model.rules.filter(rule => !rule.off).map(rule => ({ id: rule.key, label: rule.label, refusal: true, note: "" })),
       links: [{ id: "rules", app, section: "rules", item: "" }, ...uses.slice(0, 1).map(item => ({ id: "builder", app: item.id, section: "page", item: "@" })),
         ...records ? [{ id: "type", app, section: "model", item: "" }] : []] }
   }),

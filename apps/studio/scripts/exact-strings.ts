@@ -13,6 +13,7 @@ export const isolateSlots = (text: string) => text.replace(/\{[a-z]+\}/g, "\u206
 
 export const messages = {
   "2 fields": "حقلان",
+  "Refusal: {message}": "الرفض: {message}",
   "fields (few)": "حقول",
   "fields (many)": "حقلًا",
   "fields": "حقل",

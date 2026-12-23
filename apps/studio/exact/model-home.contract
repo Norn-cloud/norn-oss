@@ -1,5 +1,7 @@
 use glyph, glyphDir, iconSource, counted, IconSmall, IconControl, IconAction, PrimaryAction, Writing from "./controls.contract"
 use StudioLink, StudioPress from "./intent.contract"
+use Island from "./app-frame.contract"
+use PageHead from "./page-head.contract"
 use ReviewAlert, ReviewRow, ReviewSearch from "./review.contract"
 
 shape ModelEntry
@@ -23,6 +25,8 @@ shape ModelAction
 shape ModelRule
   id: string
   label: string
+  refusal: bool
+  note: string
 
 shape ModelLink
   id: string
@@ -138,17 +142,32 @@ component ModelTypeCard
                 text t("No rules yet") font="type.row" color="ink.muted"
               column min-width=0
                 for rule in rules key=rule.id
-                  text rule.label font="type.row" padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" overflow-wrap="anywhere"
+                  column gap="space.xs" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                    text (rule.refusal ? t("Refusal: {message}", message=rule.label) : rule.label) font="type.row" overflow-wrap="anywhere"
+                    if rule.note != ""
+                      text rule.note font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if item.rules.length > short
                 button class=StudioLink press=showEvery aria-expanded=every align-self="flex-start" testId=`model-rules-all-${item.id}`
                   text (every ? t("Show fewer") : t("Show all {count}", count=formatNumber(item.rules.length, "decimal"))) font="type.row"
+
+component ModelCreate
+  props
+    busy: bool
+    create: action
+  view
+    button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
+      image glyph("plus") class=IconSmall aria-hidden=true
+      text t("Create")
 
 component ModelLibrary
   props
     home: ModelHome
     opened: bool
     compact: bool
+    slim: bool
     busy: bool
+    state: string
+    review: bool
     pages: string[]
     go: action
     records: action
@@ -173,29 +192,27 @@ component ModelLibrary
   action toggle(id: string)
     picked = shown == id ? "" : id
   view
-    row flex=1 min-width=0 min-height=0 width="100%" align-items="stretch" testId="model-home"
+    row flex=1 min-width=0 min-height=0 width="100%" align-items="stretch" gap=(compact ? 0 : "space.md") testId="model-home"
       if listing
-        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
-          row align-items="center" gap="space.md" min-width=0
-            text t("Models") font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
-            button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
-              image glyph("plus") class=IconSmall aria-hidden=true
-              text t("Create")
-          if home.models.length > 6
-            ReviewSearch(query=query, placeholder=t("Find a model"), label=t("Find a model"), update=find, busy=busy, tid="model-search")
-          if home.models.length > 0 and found.length == 0
-            text t("No matches") font="type.row" color="ink.muted" role="status"
-          column gap="space.xs" min-width=0
-            for model in found key=model.id
-              ReviewRow(itemId=model.id, title=modelName(model), subtitle=typesWord(model.count, writing.lang), icon=glyph(model.icon), tone="emerald", accent="emerald", complete=false, active=(!compact and model.id == home.chosen), busy=busy, select=pick, tid=`model-${model.id}`)
-          if compact and home.problem != ""
-            ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
-          if compact and home.problem == "" and home.models.length == 0
-            text t("No models yet. Create one to describe your records.") font="type.row" color="ink.muted" role="status" testId="model-empty"
-      if !compact
-        view width="space.hair" flex-shrink=0 background-color="line.hairline" aria-hidden=true
+        column class=Island width=(compact ? "100%" : slim ? "size.listSlim" : "size.list") flex-shrink=0
+          if !compact
+            PageHead(title=t("Models"), note="", level=1, testing="", manageTest=create)
+              view flex=1
+              ModelCreate(busy=busy, create=create)
+          column flex=1 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "space.md") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
+            if home.models.length > 6
+              ReviewSearch(query=query, placeholder=t("Find a model"), label=t("Find a model"), update=find, busy=busy, tid="model-search")
+            if home.models.length > 0 and found.length == 0
+              text t("No matches") font="type.row" color="ink.muted" role="status"
+            column gap="space.xs" min-width=0
+              for model in found key=model.id
+                ReviewRow(itemId=model.id, title=modelName(model), subtitle=typesWord(model.count, writing.lang), icon=glyph(model.icon), tone="emerald", accent="emerald", complete=false, active=(!compact and model.id == home.chosen), busy=busy, select=pick, tid=`model-${model.id}`)
+            if compact and home.problem != ""
+              ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
+            if compact and home.problem == "" and home.models.length == 0
+              text t("No models yet. Create one to describe your records.") font="type.row" color="ink.muted" role="status" testId="model-empty"
       if reading
-        column flex=1 min-width=0 min-height=0 gap="space.xl" padding=(compact ? 0 : "1.4rem 1.6rem 2.2rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
+        column class=Island flex=1 padding=(compact ? 0 : "1.4rem 1.6rem 2.2rem") gap="space.xl" box-sizing="border-box" overflow=(compact ? "visible" : "auto")
           if compact
             button class=StudioLink press=leave disabled=busy align-self="flex-start" padding=0 testId="model-back-home"
               image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
@@ -204,9 +221,15 @@ component ModelLibrary
             ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
           match first(home.models.filter(model => model.id == home.chosen))
             case some(model)
-              column gap="space.xs" min-width=0
-                text modelName(model) font="type.hero" role="heading" aria-level=2 overflow-wrap="anywhere"
-                text typesWord(model.count, writing.lang) font="type.row" color="ink.muted"
+              row align-items="flex-start" gap="space.lg" min-width=0
+                column flex=1 gap="space.xs" min-width=0
+                  text modelName(model) font="type.hero" role="heading" aria-level=2 overflow-wrap="anywhere"
+                  text typesWord(model.count, writing.lang) font="type.row" color="ink.muted"
+                if !compact
+                  text state font="type.meta" color="ink.muted" padding-top="space.sm" testId="model-state"
+                if !compact and review
+                  button class=StudioPress press=go("", "releases", "@") disabled=busy testId="model-review"
+                    text t("Review")
               if home.types.length == 0
                 text t("No record types yet") font="type.row" color="ink.muted" role="status"
               for item in home.types key=item.id

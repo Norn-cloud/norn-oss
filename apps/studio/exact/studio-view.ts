@@ -50,7 +50,8 @@ export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"gr
 export type ModelEntry = Pick & { icon: string; count: number }
 export type ModelField = Pick & { kind: string; note: string; locked: boolean }
 export type ModelAction = Pick & { people: string }
-export type ModelType = Pick & { icon: string; locked: boolean; fields: ModelField[]; actions: ModelAction[]; rules: Pick[]; links: (Selection & { id: string })[]; pages: string[] }
+export type ModelRule = Pick & { refusal: boolean; note: string }
+export type ModelType = Pick & { icon: string; locked: boolean; fields: ModelField[]; actions: ModelAction[]; rules: ModelRule[]; links: (Selection & { id: string })[]; pages: string[] }
 export type ModelHome = { models: ModelEntry[]; chosen: string; drafted: boolean; types: ModelType[]; problem: string }
 export type StudioPanel = Selection & {
   home?: ModelHome[]
