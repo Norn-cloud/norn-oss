@@ -1170,7 +1170,7 @@ component Designer
                             if graph.facts.length > 0 and !panel.item.includes("/transition/")
                               FlowFacts(graph=graph)
                           for told in panel.stories.filter(s => s.locale == locale) key=told.locale
-                            ReleaseReview(story=told, open=goTo, busy=busy, compact=compact)
+                            ReleaseReview(story=told, open=goTo, busy=(busy or lost), compact=compact)
                           if flowing and !running
                             StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
                           if flowing and !running and panel.notes.length > 0

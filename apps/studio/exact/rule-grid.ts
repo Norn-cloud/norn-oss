@@ -126,11 +126,11 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
     const who = origin && { name: origin.person, date: localInstant(origin.at, locale) }
     const source = origin?.source.length ? stated(origin.source, row.either) : "", field = row.parts[0]?.field ?? ""
-    const first = origin?.source.length ? firstly(origin.source, row.either, field) : "", before = origin?.before.length ? firstly(origin.before, row.either, field) : ""
+    const now = row.parts.length ? firstly(row.parts, row.either, field) : "", first = origin?.source.length ? firstly(origin.source, row.either, field) : "", before = origin?.before.length ? firstly(origin.before, row.either, field) : ""
     return {
       row: row.key, state: origin?.state ?? "", needs: sole ? allowed(only) : "",
       story: !origin || origin.state === "source" ? "" : origin.state === "clash" ? source ? say("The source changed this rule too. It now says: {rule}. Publishing waits until you choose.", { rule: source }) : say("The source no longer has this rule. Publishing waits until you choose.")
-        : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (first ? " " + say("Originally: {rule}.", { rule: first }) : "") + (before && before !== first ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
+        : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (first && first !== now ? " " + say("Originally: {rule}.", { rule: first }) : "") + (before && before !== first && before !== now ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
       money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.") : "",
     }
   })
