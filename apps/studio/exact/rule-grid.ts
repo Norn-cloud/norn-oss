@@ -3,6 +3,7 @@ import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
 import { localDate, localInstant } from "./record-model.ts"
+import { messageDrift } from "./rule-message.ts"
 import { ordered, ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type PastReport, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
@@ -78,6 +79,10 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const notices: RuleNotice[] = [
     ...sheet.blocked.map(action => ({ row: "", wrong: true, text: say("Nothing can pass {action}. Together these rules refuse every record.", { action: actionName(action) }) })),
     ...[...sheet.findings].sort((left, right) => Number(left.kind === "partial") - Number(right.kind === "partial")).map(item => ({ row: item.key, wrong: item.kind !== "partial", text: say("Row {row}", { row: place.get(item.key)! }) + " · " + finding(item) })),
+    ...sheet.messages.flatMap(({ row: key, english, arabic }) => {
+      const row = sheet.rows.find(item => item.key === key)
+      return !row || row.off ? [] : [...new Set(messageDrift({ ...row, label: english, arabic }, sheet.measures).map(({ says, limit, field }) => say("The message says {value}, but the limit is {limit}.", { value: says, limit: shownValue(measured(field), limit) })))].map(text => ({ row: key, wrong: true, text: say("Row {row}", { row: place.get(key)! }) + " · " + text }))
+    }),
     ...(sheet.complete ? [] : [{ row: "", wrong: false, text: say("There are too many combinations to look for overlaps here. Test the records you care about.") }]),
   ]
   const answer = proof.outcome ? {
