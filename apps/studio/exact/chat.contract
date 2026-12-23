@@ -1,6 +1,6 @@
 use glyph, glyphDir, Writing, IconSmall, IconControl, IconAction, IconHero, HeadAction, PrimaryAction, PillAction, TextField, Dot, WorkMark from "./controls.contract"
 use GridField, writingCell from "./grid.contract"
-use Choice, RailView, Well, vizColor, labelDirection from "./registry.contract"
+use Choice, PersonFace, RailView, Well, vizColor, labelDirection from "./registry.contract"
 use WorkFormAnswer, WorkFormValue from "./action.contract"
 use WorkResult from "./work-answer.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
@@ -15,6 +15,7 @@ shape ChatLine
   id: string
   title: string
   lastSender: string
+  starter: string
   when: string
   page: string
   number: number
@@ -38,7 +39,7 @@ shape ChatMessage
   id: string
   number: number
   sender: string
-  initials: string
+  who: string
   mine: bool
   lead: bool
   time: string
@@ -161,7 +162,10 @@ component MessageLine
     row gap="space.lg" align-items="flex-start" min-width=0 padding-top=(message.lead ? "space.lg" : "space.xs") testId=`chat-message-${message.number}`
       if message.lead
         view aria-hidden=true flex-shrink=0
-          WorkMark(initials=message.initials, icon=(message.initials == "" ? "person" : ""), large=false)
+          if message.sender.trim() == ""
+            WorkMark(initials="", icon="person", large=false)
+          else
+            PersonFace(name=message.sender, id=message.who, size=32)
       else
         view width="segment.desktop" flex-shrink=0
       column flex=1 min-width=0 gap="space.xs"
@@ -209,6 +213,14 @@ component ChatProblem
     if message != ""
       text message role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId="chat-problem"
 
+component ReadersLine
+  props
+    spaceTitle: string
+    shown: bool
+  view
+    if shown
+      text readersOf(spaceTitle) role="status" font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere" flex-shrink=0 padding="space.sm space.lg" testId="chat-readers"
+
 component UnsentWords
   props
     words: string
@@ -241,6 +253,7 @@ component ChatPage
   state renaming = false
   state title = ""
   state shownFor = ""
+  state writeOn = false
   resource attached = chats(source, pin, "", ChatAsk(ask="card", page=page, record=record, locale=writing.lang)) when page != "" as shape ChatAnswer else empty()
   mutation posted as shape WorkResult then sent
   mutation altered as shape WorkResult then settled
@@ -271,10 +284,15 @@ component ChatPage
     toEnd()
   task openChat when ready and (shownFor != chatId or info.lastMine) key=`${chatId}:${info.last}`
     after(1, arrive)
+  task nextWords when writeOn and !busy
+    after(1, startNext)
   task tellList when ready key=info.last
     after(1, tell)
   action tell
     changed()
+  action startNext
+    writeOn = false
+    focus("chat-words")
   action write(value: string)
     words = value
     keep(value)
@@ -300,6 +318,7 @@ component ChatPage
           keep("")
           page = ""
           record = ""
+          writeOn = true
           changed()
           refresh info
       case none
@@ -338,12 +357,13 @@ component ChatPage
   action leaveRename(stay: bool)
     stopRename()
   view
-    PageHead(title=(ready ? info.title : t("Chat")), note=readersOf(spaceTitle), level=1)
+    PageHead(title=(ready ? info.title : t("Chat")), note=(compact ? "" : readersOf(spaceTitle)), level=1)
       view flex=1
       if ready and info.opener and info.canWrite
         HeadMenu(icon="more", title="", note="", label=t("Chat options"), on=false, tid="chat-menu")
           HeadOption(menu="chat-menu", id="", icon="compose", label=t("Rename"), note="", chosen=false, busy=busy, pick=startRename, tid="chat-rename")
           HeadOption(menu="chat-menu", id="", icon="package", label=(info.archived ? t("Open again") : t("Archive")), note="", chosen=false, busy=busy, pick=shelveChat, tid="chat-archive")
+    ReadersLine(spaceTitle=spaceTitle, shown=compact)
     if failed(info)
       column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("Couldn’t load this chat.") role="alert" font="type.stat" text-align="center"
@@ -437,6 +457,8 @@ component NewChat
     about: ChatPlace
     visit: action
     opened: action
+  inject
+    compact: bool
   resource writing = exactPage() as shape Writing
   resource attached = chats(source, pin, "", ChatAsk(ask="card", page=about.page, record=about.record, locale=writing.lang)) when about.record != "" as shape ChatAnswer else empty()
   state title = ""
@@ -465,7 +487,8 @@ component NewChat
   task ready when true key=about.record
     after(1, begin)
   view
-    PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1)
+    PageHead(title=t("New chat"), note=(compact ? "" : readersOf(spaceTitle)), level=1)
+    ReadersLine(spaceTitle=spaceTitle, shown=compact)
     column flex=1 width="100%" max-width="32rem" margin-inline="auto" box-sizing="border-box" gap="space.xl" padding="space.xl" min-width=0
       if about.record != ""
         column gap="space.sm" min-width=0

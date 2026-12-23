@@ -57,6 +57,7 @@ export const messages = {
   "Couldn’t load the chats.": "تعذر تحميل المحادثات.",
   "No chats yet.": "لا توجد محادثات بعد.",
   "Archived": "مؤرشفة",
+  "Started by {name}": "بدء المحادثة: {name}",
   "No messages yet": "لا توجد رسائل بعد",
   "Discuss": "مناقشة",
   "After {value}": "بعد {value}",
