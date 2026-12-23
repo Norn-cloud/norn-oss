@@ -280,8 +280,14 @@ fn answers(marked: Marked, values: Values, asked: Values) -> Result<Answers, Fai
             linked("yard.Entry", "vault", entry, ("yard.Vault", vault)),
         ]);
     }
-    filled(&stored, &documents(marked)?, &batch)?;
-    let runtime = opened(&stored, &[])?;
+    let linkable = std::array::from_fn(|at| marked[at] && PLACES[at].field != WHOLE);
+    filled(&stored, &documents(linkable)?, &batch)?;
+    let marked_later = if linkable == marked {
+        Vec::new()
+    } else {
+        documents(marked)?
+    };
+    let runtime = opened(&stored, &marked_later)?;
     let mut answers = Answers::new();
     let mut keep = |question: String, told: Vec<(u16, Value)>| {
         let told = told
