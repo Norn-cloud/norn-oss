@@ -1085,6 +1085,8 @@ component WorkBoard
   state mode = ""
   state setup = ""
   state draftOf = ""
+  state draftBasis = ""
+  state draftFor = ""
   state draft: WorkFormAnswer[] = []
   state finding = false
   state sortColumn = ""
@@ -1144,10 +1146,15 @@ component WorkBoard
     after(1, resumeForm)
   action carryForm
     let own = board.basis + ":" + setup
-    if mode == "create" and draftOf != "" and draftOf != own
+    if draftOf != "" and (draftFor != person + "/" + app.id or draftOf != draftBasis + ":" + setup)
+      draftOf = ""
+      draft = []
+    else if mode == "create" and draftOf != "" and draftOf != own
       draft = draft.filter(a => a.key != "@record" and a.key != "@ready" and a.key != "@rules").concat([WorkFormAnswer(key="@rules", value="changed")])
       draftOf = own
-  task followBasis when current(board) and board.available key=board.basis
+    draftBasis = board.basis
+    draftFor = person + "/" + app.id
+  task followBasis when current(board) and board.available key=(person + "/" + app.id + ":" + board.basis)
     change(carryForm)
   action clearMode
     mode = ""
