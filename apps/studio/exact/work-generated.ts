@@ -30,19 +30,21 @@ const personName = (value: string, values: Readonly<Record<string, unknown>> = {
 
 const codedPeople = /(^|_)(person|employee|worker|owner|assignee|approver|reviewer|requester|manager|reports_to)_code$/
 
-function namedCode(field: GeneratedField, code: unknown, held: readonly unknown[], names: ReadonlyMap<string, string> | undefined, locale?: string) {
+function namedCode(field: GeneratedField, code: unknown, held: readonly unknown[], names: ReadonlyMap<string, string> | undefined) {
   if (typeof code !== "string" || !code) return []
   const account = "user:" + code
   return held.includes(account) || field.technical && /^[a-z]+(?:_[a-z]+)*$/.test(code)
-    ? [["shown." + field.key, { of: code, text: personWord(account, held.includes(account) ? names : undefined, locale) }] as const] : []
+    ? [["shown." + field.key, { of: code, text: names?.get(account) ?? "" }] as const] : []
 }
+
+const unsaid = (row: CellRow, field: { key: string }) => (row.values["shown." + field.key] as { text: string } | undefined)?.text === ""
 
 function named(object: GeneratedObject | undefined, rows: readonly CellRow[], names: ReadonlyMap<string, string> | undefined, locale?: string): CellRow[] {
   const people = object?.fields.filter(field => field.person) ?? []
   const codes = object?.fields.filter(field => !field.person && inner(field.type).kind === "text" && codedPeople.test(field.key)) ?? []
   if (!object || !people.length && !codes.length) return [...rows]
   const shared = new Set([...names?.values() ?? []].filter((name, at, all) => name !== pendingName && all.indexOf(name) !== at))
-  return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(codes.flatMap(field => namedCode(field, row.values[field.key], people.map(person => row.values[person.key]), names, locale))),
+  return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(codes.flatMap(field => namedCode(field, row.values[field.key], people.map(person => row.values[person.key]), names))),
     ...Object.fromEntries(people.flatMap(field => {
       const id = row.values[field.key]
       if (typeof id !== "string" || !id) return []
@@ -295,7 +297,7 @@ function hiddenOf(object: GeneratedObject, row: CellRow) {
 const detailOrder = ["amounts", "dates", "references", "people", "other", "identity"] as const
 
 function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup, headed: ReadonlySet<string>, locale?: string) {
-  const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key)).map(field => surfaceField(model, object, field))
+  const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key) && !unsaid(row, field)).map(field => surfaceField(model, object, field))
   const links: Record<string, SurfaceLink> = {}, homes: Record<string, string> = {}
   for (const field of fields) {
     const named = object.links.find(other => other.name + "_code" === field.key), target = named && model.objects.find(entry => entry.type === named.target)
@@ -1238,7 +1240,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const attention = forward.length > 0
   const amountField = money_(object)
   const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values, context.locale) : ""
-  const facts: Fact[] = object.fields.filter(field => field.key !== object.title && !arabicKeys(object).includes(field.key)).map(field => ({
+  const facts: Fact[] = object.fields.filter(field => field.key !== object.title && !arabicKeys(object).includes(field.key) && !unsaid(row, field)).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
       : placeText(object, model.actions, field, row.values[field.key], row.values, context.locale) || "—",

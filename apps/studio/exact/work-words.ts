@@ -1,8 +1,10 @@
 import { phraseBook } from "./phrase.ts"
 import { messages } from "./work-ar.ts"
+import type { AppDesign } from "./blueprint.ts"
+import { modelNamespace } from "./blueprint.ts"
 import type { MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
-import { signedText } from "./record-model.ts"
+import { happened, humanize, signedText, stageLabel } from "./record-model.ts"
 import type { Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
 
 export type Say = (text: string) => string
@@ -15,6 +17,24 @@ const wordsFor = (locale: string) => Object.entries(pageWords).find(([tag]) => s
 export const pageWord = (locale: string, text: string) => wordsFor(locale)?.[text] ?? text
 export const personWord = (id: string, names: ReadonlyMap<string, string> | undefined, locale = "en") =>
   names?.get(id) ?? (id.startsWith("user:") ? pageWord(locale, "Name unavailable") : id)
+
+export function standardWords(model: MemberModel, designs: readonly AppDesign[], locale: string): MemberModel {
+  const word = (text: string) => pageWord(locale, text), standard = new Set(["id", "code", "label", "reference", "stage", "revision", "created_by", "updated_by", "updated_at"])
+  const made = new Map(designs.filter(app => app.model.initial).map(app => [modelNamespace(app), app.model]))
+  if (!made.size) return model
+  const partOf = (id: string) => id.slice(id.lastIndexOf(".") + 1), appOf = (id: string) => made.get(id.slice(0, id.lastIndexOf(".")))
+  const acted = (id: string, own: string) => word(["create", "edit"].includes(partOf(id)) ? humanize(partOf(id)) : appOf(id)?.steps.find(step => step.key === partOf(id))?.label ?? own)
+  return { ...model,
+    objects: model.objects.map(object => {
+      const app = object.type.endsWith(".Record") ? appOf(object.type) : undefined
+      if (!app) return object
+      const stages = Object.fromEntries([app.initial, ...app.steps.flatMap(step => [step.from, step.to])].map(stage => [stage, word(stageLabel(stage))]))
+      return { ...object,
+        fields: object.fields.map(field => !standard.has(field.key) ? field : { ...field, label: field.label === humanize(field.key) ? word(field.label) : field.label, ...field.key === "stage" ? { values: { ...stages, ...field.values } } : {} }),
+        traces: sameLanguage(locale, "en") ? object.traces : object.traces.map(trace => appOf(trace.action) ? { ...trace, label: ["create", "edit"].includes(partOf(trace.action)) ? word(happened(humanize(partOf(trace.action)))) : acted(trace.action, trace.label) } : trace) }
+    }),
+    actions: sameLanguage(locale, "en") ? model.actions : model.actions.map(action => appOf(action.id) ? { ...action, label: acted(action.id, action.label) } : action) }
+}
 
 export function speaker(locale: string, own: MemberModel, shown: MemberModel): Say {
   if (sameLanguage(locale, "en")) return text => text

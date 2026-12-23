@@ -14,7 +14,7 @@ import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
 import { hasLocale, localizeModel, ownedModel, withDesks, type GeneratedApp, type GeneratedDecision, type GeneratedSpace, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
-import { speaker, spoken } from "./work-words.ts"
+import { speaker, standardWords, spoken } from "./work-words.ts"
 
 const deskKind = (id: string) => id === "receivables" || id === "cash-count" ? id : "records"
 
@@ -210,6 +210,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
       built = build(shown)
     }
   }
+  shown = standardWords(shown, active.designs, view.locale)
   const mine = owned(shown), desked = withDesks(mine, desks), say = speaker(view.locale, model, shown)
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
