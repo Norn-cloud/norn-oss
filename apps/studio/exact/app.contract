@@ -1,9 +1,10 @@
-use IconControl, PillAction, PrimaryAction from "./controls.contract"
+use PillAction, PrimaryAction from "./controls.contract"
 use Designer, TestBar from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
-use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, FrameSpaces, RailFind, PreviewScreen, Applet, Choice, OrgTrigger, SwitchResult from "./registry.contract"
+use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, RailFind, PreviewScreen, Applet, Choice, PublishedSpace, SwitchResult from "./registry.contract"
+use PageHead from "./page-head.contract"
 use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
 use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
 use ActionRefusal from "./action.contract"
@@ -22,6 +23,7 @@ font "Geist" = "assets/geist.woff2"
 
 font "Geist Mono" = "assets/geist-mono.woff2"
 
+fn spaceFace(space: Choice, groups: PublishedSpace[]): Choice = match first(groups.filter(g => g.id == space.id and g.id != "inbox")) { case some(g) => match first(g.pins) { case some(p) => Choice(space, icon=p.icon, tone=p.tone, owner=p.id), case none => space }, case none => space }
 fn workSpaceLabel(id: string, label: string): string = id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label
 
 fn spaceLabel(id: string, label: string): string = id == "studio" ? "@space.studio.label" : id == "operations" ? "@space.operations.label" : label
@@ -75,11 +77,11 @@ component App
   derive accountOnly = painted and !failed(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
   derive watchingOrders = identityShown and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
   derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
-  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
+  resource locale = exactPage() as shape Language
+  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails, locale.lang) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookKnown = !failed(b) and (b.local or (b.pin != "" and b.pin == identity.workspacePin))
-  resource locale = exactPage() as shape Language
   resource window = exactPage() as shape Attention
   derive arabic = locale.lang.startsWith("ar")
   state railCollapsed = false persist
@@ -366,7 +368,7 @@ component App
   derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
-  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -376,7 +378,7 @@ component App
   derive canLaunch = canInspect or identity.designer
   derive workspaceHome = accessKnown ? access.home : "@route.datasets"
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
-  derive workSpaces = identity.spaces.map(s => Choice(s, label=workSpaceLabel(s.id, s.label)))
+  derive workSpaces = identity.spaces.map(s => spaceFace(Choice(s, label=workSpaceLabel(s.id, s.label)), identity.workspaces))
   derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
   action retryAccess
     refresh identity
@@ -452,7 +454,7 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin) when showingViews as shape InstalledPage[] else empty()
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, locale.lang) when showingViews as shape InstalledPage[] else empty()
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -561,7 +563,7 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
+  resource pages = saved(chosenDashboard, identity.workspacePin, locale.lang) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
@@ -618,7 +620,8 @@ component App
     visitTool(installedPage, "test", "")
   action choosePublishedSpace(id: string)
     if id == "studio" and canLaunch
-      follow(appStudio)
+      peeking = false
+      nav = open(nav, appStudio)
     else
       match first(identity.workspaces.filter(group => group.id == id))
         case some(group)
@@ -629,10 +632,8 @@ component App
     let home = section == ""
     let url = home ? appStudio : app == "" and entry == "" ? path("companyTool", section) : app == "" ? path("companyItem", section, entry) : entry == "" ? path("appTool", app, section) : path("appItem", app, section, entry)
     if toolRoute ? app != toolApp or section != toolSection or entry != toolItem : !home
-      if toolRoute and app == toolApp and section == toolSection
-        nav = replace(nav, url)
-      else
-        follow(url)
+      peeking = false
+      nav = toolRoute and app == toolApp and section == toolSection ? replace(nav, url) : nav.tab == "studio" and depth(nav) < retainedPageLimit ? go(nav, url) : open(nav, url)
   action leaveTool(page: string)
     if page == "@studio" and nav.tab == "studio"
       refresh identity
@@ -651,7 +652,7 @@ component App
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
   derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
-  resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
+  resource sampleTypes = ontology(identity.pin, locale.lang) when exploring and c.work.local as shape OntologyIndex else empty()
   derive typesReady = c.work.local ? current(sampleTypes) : scoped
   action retryTypes
     if c.work.local
@@ -792,7 +793,7 @@ component App
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
-        WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
+        WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
             if coreShell
               FrameRail()
@@ -819,7 +820,7 @@ component App
                           if (identity.appPin != "" and (!compact or e.name == "order")) or (compact and exploring)
                             row gap=8 padding="8px 12px" align-items="center" flex-shrink=0
                               if compact and exploring
-                                OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact-explorer")
+                                PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2, testing="", manageTest=openOrganizations)
                               view flex=1
                               if identity.appPin != ""
                                 ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
@@ -835,7 +836,7 @@ component App
                                 column class=PageCanvas
                                   if compact and e.name != "order"
                                     row gap=8 align-items="center" testId="shell-header"
-                                      OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
+                                      PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2, testing="", manageTest=openOrganizations)
                                       view flex=1
                                       if identity.appPin != ""
                                         ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
@@ -925,4 +926,3 @@ component App
                                       else if inspectingData and (e.name == "studio" or e.params.page == data)
                                         Studio(inventory=(c.work.local ? c.datasets : access.datasets), connect=studioPages.map(p => p.id).includes("@route.connectors"), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
           FrameOverview()
-            FrameSpaces(panels="panel-")

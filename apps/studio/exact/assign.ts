@@ -36,7 +36,7 @@ const AskSchema = Schema.Struct({
   out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })),
   answer: Text.check(Schema.isMaxLength(900000)), reason: Text.check(Schema.isMaxLength(300)),
   from: Text.check(Schema.isMaxLength(10)), days: Schema.Literals([1, 7, 14]),
-  words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text }), locale: localeText,
+  words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text, purpose: Text }), locale: localeText,
 })
 type Ask = typeof AskSchema.Type
 
@@ -121,10 +121,10 @@ function ratesFor(token: string) {
   return held && held.until >= Date.now() ? held.byPerson : null
 }
 
-async function openPay(open: OpenWork, plan: GeneratedAssign, book: Book) {
+async function openPay(open: OpenWork, plan: GeneratedAssign, book: Book, purpose: string) {
   const token = await digest([open.active.pin, book.pay])
   if (ratesFor(token)) return token
-  const byPerson = new Map<number, number>(), purpose = "Cost a week of shifts"
+  const byPerson = new Map<number, number>()
   for (const row of book.pay) {
     const response = await open.request("/v1/objects/" + encodeURIComponent(plan.pay) + "/" + encodeURIComponent(row.id) + "/reveal", { method: "POST", headers: { "content-type": "application/json", "if-match": `"${row.version}"` },
       body: JSON.stringify({ property: "hourly_minor", expectedVersion: row.version, purpose, idempotencyKey: crypto.randomUUID() }) })
@@ -295,7 +295,7 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
   try {
     const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
     if (!sameFacts(book, facts)) return { status: "stale", answer: "" }
-    const week = pick(book, ask.week), token = book.seesPay ? await openPay(open, plan, book) : ""
+    const week = pick(book, ask.week), token = book.seesPay ? await openPay(open, plan, book, ask.words.purpose) : ""
     const answer = (result: string) => JSON.stringify({ week: week.id, revision: week.revision, places: week.places.length, token, result } satisfies typeof Answer.Type)
     if (payOnly) return { status: "opened", answer: answer("") }
     if (!book.can.includes("send")) return { status: "denied", answer: "" }
@@ -335,7 +335,7 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
     if (start.slice(0, 10) !== say.iso(p.places[placeAt]!.day)) return answered("elsewhere", { rule: { ...noRule(), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
     const next = [...cells.filter(cell => cell.place !== placeAt), ...(person === null ? [] : [{ person, place: placeAt }])]
     const old = new Set(breaks(p, cells).filter(item => item.rule !== "every_place_counted" && item.place !== placeAt).map(item => item.place)), judged = next.filter(cell => !old.has(cell.place))
-    const open = await openWork(send, adapters, pin, ask.locale), plan = planOf(open, page), { ids, input } = sending(book, week, p, judged, "Checking one move")
+    const open = await openWork(send, adapters, pin, ask.locale), plan = planOf(open, page), { ids, input } = sending(book, week, p, judged, ask.words.changes)
     const checked = await preflightAction(open.request, plan.actions.send, ids, input, crypto.randomUUID())
     if (checked.kind === "ready") return answered("allowed", { cells: keepCells(next) })
     if (checked.kind === "unknown") return answered("unknown")
@@ -364,7 +364,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    return answered("refused", { code: result.code, message: open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean) ?? "", rule: broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
+    return answered("refused", { code: result.code, message: (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean) ?? "", rule: broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
     return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed")
   }

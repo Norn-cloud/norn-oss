@@ -42,7 +42,7 @@ export async function trySample(send: Send, id: unknown) {
   if (!response.ok) throw Error("Sample unavailable")
   const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = me.ok ? await me.json() : null
-  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null)
+  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
   return { confirmed: true }
 }
@@ -92,8 +92,10 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
-  const plans = [...active.schedules.map(item => ({...item,view:"schedule"})),...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
-    space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "schedule" ? "calendar" : view === "budget" ? "chart" : "flows"}))
+  const plans = [...active.schedules.map(item => ({...item,view:"schedule"})),...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => {
+    const home = active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))
+    return {id,title:label,accent:home?.accent ?? "indigo",initialFilter:"",view,space:home?.space ?? label,icon:view === "schedule" ? "calendar" : view === "budget" ? "chart" : "flows"}
+  })
   const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
@@ -107,7 +109,30 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 
-export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
+const passing = new Set([502, 503, 504])
+
+function steady(once: Send): Send {
+  let spare = true
+  const again = async (path: string, init: RequestInit) => {
+    spare = false
+    await new Promise(done => setTimeout(done, 400))
+    init.signal?.throwIfAborted()
+    return once(path, init)
+  }
+  return async (path, init) => {
+    if ((init.method ?? "GET") !== "GET") return once(path, init)
+    let response: Response
+    try { response = await once(path, init) }
+    catch (error) {
+      if (!spare || !(error instanceof TypeError)) throw error
+      return again(path, init)
+    }
+    return spare && passing.has(response.status) ? again(path, init) : response
+  }
+}
+
+export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en") {
+  const send = steady(once)
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
   const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""

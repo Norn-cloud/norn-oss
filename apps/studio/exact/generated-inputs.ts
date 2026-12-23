@@ -71,12 +71,13 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
       const written = { binding: text(write.binding), type: text(write.objectType), property: text(write.property), slot: program?.slot(program.result) ?? null }
       found.writes.push(written)
       const { saved, sum } = savedValue(written.binding, written.property, write.rule, types)
-      found.saved.push(saved)
+      found.saved.push(sum ? { ...saved, sum } : saved)
       if (sum && "op" in sum && sum.op === "sub" && "binding" in sum.left && "binding" in sum.right) found.differences.push({ left: sum.left, right: sum.right })
       sums.push({ type: written.type, property: written.property, sum })
       if (written.slot?.kind === "field") join(written.type + "." + written.property, written.slot.key)
     }
     for (const limit of found.limits) {
+      if (limit.held) continue
       const { value, bound } = limit
       const same = sums.find(item => sameSum(item.sum, value)) ?? ("input" in value && "value" in bound && typeof bound.value === "string"
         ? found.writes.find(item => item.slot?.kind === "input" && item.slot.key === value.input) : undefined)

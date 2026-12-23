@@ -100,7 +100,7 @@ function checkProblem(p: AssignProblem) {
   for (const bad of [{ ...p, places: [] }, { ...p, base: [{ person: 9, place: 0 }] }, { ...p, extra: 1 }, { ...p, rest: -1 }, { ...p, people: [...p.people, p.people[0]] }]) must(refuses(() => read(bad)), "An unsound problem is refused", bad)
 }
 
-const words = { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift" }
+const words = { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift", purpose: "Cost a week" }
 function checkScreen(p: AssignProblem) {
   const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
   const ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]

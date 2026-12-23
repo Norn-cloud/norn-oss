@@ -55,7 +55,7 @@ export async function workRoutes(browser:Browser,errors:string[]) {
             if (builder) {
               await currentSection(page,item.id).waitFor()
               await page.getByTestId("studio-loading").waitFor({state:"hidden"})
-            } else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
+            } else await visible(page,inbox ? "inbox-refresh" : "work-more").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
         }

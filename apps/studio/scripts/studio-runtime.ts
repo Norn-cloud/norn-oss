@@ -13,20 +13,26 @@ import { Outdated, Unanswered, type InstalledCatalog, type NativeRequest, type T
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
-import { readRows, record as isRecord, type Send } from "../exact/work-session.ts"
+import { readRows, readText, record as isRecord, type Send } from "../exact/work-session.ts"
 import { scopedPath } from "../exact/installed.ts"
 import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
-import { openStudioStore } from "./studio-store.ts"
+import { sourceObject } from "./studio-source-rules.ts"
+import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
+import { isArabic } from "../exact/area-text.ts"
+import { openStudioStore, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
+import type { MemberModel } from "../exact/generated-model.ts"
+import { limitsFor } from "./value-limits.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
+  pageProblems:PageProblems
   reports?:ReportCatalog
   sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
@@ -58,11 +64,11 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds,pageProblems}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()
   let closing = false
@@ -178,8 +184,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
             method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
           })
-          if (!response.ok) throw Error("The records could not be read. Try again.")
-          return response.text()
+          return readText(response,Error("The records could not be read. Try again."))
         },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
         if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
         return {rows:page.rows,unreadable}
@@ -329,20 +334,33 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
-      {app:param("app"),section:param("section"),item:param("item")})
-    if (!body) return view.panel
+    const speak = isArabic(param("locale")), words = () => {
+      const {project}=store.draft(editor.id)
+      return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
+    }
+    const attempt = async <T>(work: () => T | Promise<T>) => {
+      try { return await work() }
+      catch (error) {
+        if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+        throw error
+      }
+    }
+    const leftOut = body ? [] : await store.leftOut()
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
+      {app:param("app"),section:param("section"),item:param("item")}))
+    if (!body) return speak ? panelText(view.panel,words()) : view.panel
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }
-    return view.submit(command.stamp,command.input)
+    const outcome = await attempt(() => view.submit(command.stamp,command.input))
+    return speak ? outcomeText(outcome,words()) : outcome
   }
   async function close() {
     closing = true
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }
-  return {context,handle,close,beginWrite:store.beginWrite,blocked:store.blocked}
+  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked}
 }
 
 export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>

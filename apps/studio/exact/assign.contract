@@ -3,6 +3,7 @@ use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
+use PageHead from "./page-head.contract"
 use Chart from "./chart.contract"
 use PlanCount, PlanBase from "./decide.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
@@ -42,6 +43,7 @@ fn planCell(id: string, text: string, note: string, width: number, numeric: bool
 fn nowNote(from: string, open: number, broken: number): string = [from == "last" ? t("Last week repeated") : "", open == 0 ? "" : open == 1 ? t("1 open place") : t("{count} open places", count=open), broken == 0 ? "" : broken == 1 ? t("1 shift breaks a rule now") : t("{count} shifts break a rule now", count=broken)].filter(x => x != "").join(" · ")
 fn nowLine(o: ScheduleOption, broken: number, paid: bool, narrow: bool): GridRow = GridRow(key="now", kind="data", label=t("Now"), note="", tag="", level=0, fold="", lit=false, movable=false, cells=[GridCell(id="plan", label=t("Schedule"), kind="text", text=t("Now"), full=t("Now"), note=nowNote(o.id, o.open, broken), tone="", icon="", ref="", width=(narrow ? 128 : 250), numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")].concat(planFigures(o, "", paid, narrow)))
 fn planPick(o: ScheduleOption, paid: bool, narrow: bool): GridCell = GridCell(id="plan", label=t("Schedule"), kind=(o.edited ? "text" : "reference"), text=wayName(o.id, paid), full=wayName(o.id, paid), note=[standingText(o), narrow ? "" : wayNote(o.id, paid)].filter(x => x != "").join(" · "), tone="", icon="", ref=(o.edited ? "" : o.id), width=(narrow ? 128 : 250), numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")
+fn tableHeight(head: number, line: number, count: number): number = head + line * count
 fn planFigures(o: ScheduleOption, costNote: string, paid: bool, narrow: bool): GridCell[] = (paid ? [planCell("cost", o.cost, costNote, (narrow ? 116 : 185), false)] : []).concat([planCell("changes", `${o.changes}`, "", (narrow ? 112 : 125), true), planCell("overtime", o.overtime, "", 125, true), planCell("wishes", `${o.wishes - o.refused} / ${o.wishes}`, "", 105, true), planCell("burden", `${o.burden}`, "", 150, true)])
 fn planLine(o: ScheduleOption, paid: bool, narrow: bool): GridRow = GridRow(key=o.id, kind="data", label=wayName(o.id, paid), note="", tag="", level=0, fold="", lit=o.chosen, movable=false, cells=[planPick(o, paid, narrow)].concat(planFigures(o, (o.costMore != "" ? (narrow ? t("{money} more", money=o.costMore) : t("{money} more than now", money=o.costMore)) : o.costLess != "" ? (narrow ? t("{money} less", money=o.costLess) : t("{money} less than now", money=o.costLess)) : t("same as now")), paid, narrow)))
 fn planGrid(columns: GridColumn[], rows: GridRow[], width: number): GridData = GridData(state="ready", text="", retry=false, columns=columns, rows=rows, foot=[], total=rows.length, shown=rows.length, start=0, extent=rows.length, hasMore=false, sortBy="", sortDir="asc", width=width, fit="content", pin=true, tree=false, movable=false, row="", column="")
@@ -57,7 +59,7 @@ component ScheduleOptions
     if e.kind == "open"
       choose(e.value)
   view
-    Grid(grid=planGrid(heads, [nowLine(plan.current, plan.nowBroken, plan.paid, narrow)].concat(shown.map(o => planLine(o, plan.paid, narrow))), (plan.paid ? (narrow ? 736 : 940) : (narrow ? 620 : 755))), label=t("Schedules to choose from"), height=(132 + 68 * shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
+    Grid(grid=planGrid(heads, [nowLine(plan.current, plan.nowBroken, plan.paid, narrow)].concat(shown.map(o => planLine(o, plan.paid, narrow))), (plan.paid ? (narrow ? 736 : 940) : (narrow ? 620 : 755))), label=t("Schedules to choose from"), height=tableHeight(132, 68, shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
 
 component ScheduleClash
   props
@@ -131,7 +133,7 @@ component ScheduleProof
           button class=PillAction press=copy testId="schedule-model-copy"
             text (copied ? t("Copied") : t("Copy the model")) aria-live="polite"
       if steps and plan.phases.length > 0
-        Grid(grid=planGrid(heads, lines, 930), label=t("Each aim the solver finished"), height=(48 + 42 * lines.length), selectable=false, emptyLabel="", act=ignore, tid="schedule-phases")
+        Grid(grid=planGrid(heads, lines, 930), label=t("Each aim the solver finished"), height=tableHeight(48, 42, lines.length), selectable=false, emptyLabel="", act=ignore, tid="schedule-phases")
       if steps and plan.families.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(14rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rows by rule")
           for f in plan.families key=f.rule
@@ -143,7 +145,7 @@ component ScheduleProof
       if open
         scroll max-height="24rem" min-width=0 border-radius="radius.well" background-color="surface.well" padding="space.lg" tabindex=0 role="region" aria-label=t("The model in LP format") testId="schedule-model"
           :focus-visible
-            outline="focus.ring solid rail.focus" outline-offset=-2
+            outline="focus.ring solid rail.focus" outline-offset="focus.inset"
           text plan.model font="type.mono" white-space="pre" direction="ltr"
 
 component SchedulePage
@@ -153,6 +155,8 @@ component SchedulePage
     pin: string
     compact: bool
     record: string
+    testing: string
+    manageTest: action
   resource writing = exactPage() as shape Writing
   state week = ""
   state from = ""
@@ -175,7 +179,7 @@ component SchedulePage
   state receipt = ""
   state message = ""
   state code = ""
-  derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"))
+  derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"), purpose=t("Cost a week of shifts"))
   derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, from=from, days=days, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[ask])) as shape PlanningView else empty()
@@ -321,12 +325,12 @@ component SchedulePage
         outcome = "unknown"
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
       scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="schedule"
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="110rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
           row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
-            text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
             if ready
               StatusPill(label=weekStage(plan.stage), tone=weekTone(plan.stage), tid="schedule-stage")
               OptionControl(options=Options(items=plan.weeks.map(w => Choice(owner="", short="", tone="", id=w.id, label=w.label, icon="")), pills=true), selected=plan.week, label=t("Week to show"), pick=show, tabs=false, tid="schedule-week")
