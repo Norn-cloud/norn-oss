@@ -13,7 +13,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
     CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS, Outgoing,
-    PULSE_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
+    PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -32,6 +32,8 @@ const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const PULSE: Duration = Duration::from_millis(PULSE_MS);
+const QUIET: Duration = Duration::from_millis(QUIET_MS);
+const SIGNED_OUT: (u16, &str) = (4401, "token expired");
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 fn jwt_expires_at_ms(authorization: &str) -> Option<u64> {
@@ -428,6 +430,17 @@ impl Socket<'_> {
         }
     }
 
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
+        let runtime = self.runtime;
+        let held = self.caller.actor.as_ref().map(|actor| &actor.user_id);
+        let caller = (runtime.authenticate)(token)
+            .filter(|caller| caller.actor.as_ref().map(|actor| &actor.user_id) == held)?;
+        let actor = caller.actor.clone();
+        self.caller = caller;
+        let reads = &runtime.hub.reads;
+        Some(self.session.renew(reads, runtime.cell, actor))
+    }
+
     fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
         let packed = (self.changes && text.len() >= COMPRESS_FROM)
             .then(|| deflated(text.as_bytes()))
@@ -442,12 +455,43 @@ impl Socket<'_> {
     }
 }
 
+pub(super) trait Connection {
+    fn signed_in(&self) -> bool;
+    fn write(&mut self, text: &str) -> bool;
+    fn close(&mut self, code: u16, reason: &str);
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>>;
+}
+
+struct Open<'c, 'r> {
+    socket: &'c mut Socket<'r>,
+    stream: &'c mut TcpStream,
+}
+
+impl Connection for Open<'_, '_> {
+    fn signed_in(&self) -> bool {
+        !caller_expired(&self.socket.caller)
+    }
+
+    fn write(&mut self, text: &str) -> bool {
+        self.socket.write_text(self.stream, text).is_ok()
+    }
+
+    fn close(&mut self, code: u16, reason: &str) {
+        let _closed = write_ws_close(self.stream, code, reason);
+    }
+
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
+        self.socket.renew(token)
+    }
+}
+
 fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mailbox) {
     let runtime = socket.runtime;
     let mut seen_epoch = runtime.hub.reads.epoch();
     let mut pulsed = Instant::now();
     let mut fragmented: Option<Vec<u8>> = None;
     let mut settle: Option<Instant> = None;
+    let mut looked = Instant::now();
     let mut kept_up = Instant::now();
 
     loop {
@@ -456,7 +500,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
             break;
         }
         if caller_expired(&socket.caller) {
-            let _closed = write_ws_close(stream, 4401, "token expired");
+            let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
             break;
         }
         let current_epoch = runtime.hub.reads.epoch();
@@ -470,7 +514,8 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
         let pulse = now.duration_since(pulsed) >= PULSE;
         let committed = current_epoch != seen_epoch;
         let settled = settle.is_some_and(|at| at <= now);
-        if (committed || pulse || settled) && socket.session.keeps_up() {
+        let quiet = socket.session.behind() && now.duration_since(looked) >= QUIET;
+        if (committed || pulse || settled || quiet) && socket.session.keeps_up() {
             socket.advance_clock();
             let reads = &runtime.hub.reads;
             let out = if pulse {
@@ -478,6 +523,8 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 socket.session.pulse(reads, runtime.cell)
             } else if committed {
                 socket.session.refresh_likely(reads, runtime.cell)
+            } else if quiet {
+                socket.session.refresh_behind(reads, runtime.cell)
             } else {
                 socket.session.refresh_oldest(reads, runtime.cell)
             };
@@ -487,11 +534,20 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 .or_else(|| Instant::now().checked_add(wait))
                 .filter(|_| socket.session.overdue(reads));
             seen_epoch = current_epoch;
-            if !send_live_messages(socket, stream, out) {
+            if committed || pulse || quiet {
+                looked = Instant::now();
+            }
+            if !send_live_messages(&mut Open { socket, stream }, out) {
                 break;
             }
         }
+        let retry = looked
+            .checked_add(QUIET)
+            .filter(|_| socket.session.behind());
         let longest = settle
+            .into_iter()
+            .chain(retry)
+            .min()
             .filter(|_| socket.session.keeps_up())
             .map_or(STOP_CHECK, |at| {
                 at.saturating_duration_since(Instant::now())
@@ -605,7 +661,7 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
         return false;
     };
     if caller_expired(&socket.caller) {
-        let _closed = write_ws_close(stream, 4401, "token expired");
+        let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
         return false;
     }
     socket.advance_clock();
@@ -613,42 +669,34 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
     let out = socket
         .session
         .receive(&runtime.hub.reads, runtime.cell, message);
-    send_live_messages(socket, stream, out)
+    send_live_messages(&mut Open { socket, stream }, out)
 }
 
-fn send_live_messages(socket: &mut Socket<'_>, stream: &mut TcpStream, out: Vec<Outgoing>) -> bool {
+pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outgoing>) -> bool {
     for outgoing in out {
-        let sent = match outgoing {
-            Outgoing::Message(text) => socket.write_text(stream, &text).is_ok(),
-            Outgoing::Close { code, reason } => {
-                let _closed = write_ws_close(stream, code, reason);
-                false
+        let (code, reason) = match outgoing {
+            Outgoing::Message(text) if connection.signed_in() => {
+                if connection.write(&text) {
+                    continue;
+                }
+                return false;
             }
-            Outgoing::Renew { token, .. } => renew(socket, stream, &token),
+            Outgoing::Message(_) => SIGNED_OUT,
+            Outgoing::Close { code, reason } => (code, reason),
+            Outgoing::Renew { token, .. } => match connection.renew(&token) {
+                Some(out) => {
+                    if send_live_messages(connection, out) {
+                        continue;
+                    }
+                    return false;
+                }
+                None => SIGNED_OUT,
+            },
         };
-        if !sent {
-            return false;
-        }
+        connection.close(code, reason);
+        return false;
     }
     true
-}
-
-fn renew(socket: &mut Socket<'_>, stream: &mut TcpStream, token: &str) -> bool {
-    let runtime = socket.runtime;
-    let same_person = |caller: &LiveCaller| {
-        let held = socket.caller.actor.as_ref().map(|actor| &actor.user_id);
-        caller.actor.as_ref().map(|actor| &actor.user_id) == held
-    };
-    let Some(caller) = (runtime.authenticate)(token).filter(same_person) else {
-        let _closed = write_ws_close(stream, 4401, "token expired");
-        return false;
-    };
-    let actor = caller.actor.clone();
-    socket.caller = caller;
-    let out = socket
-        .session
-        .renew(&runtime.hub.reads, runtime.cell, actor);
-    send_live_messages(socket, stream, out)
 }
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {
