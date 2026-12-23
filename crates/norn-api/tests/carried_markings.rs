@@ -337,7 +337,7 @@ fn holds(value: &Value, wanted: i64) -> bool {
     }
 }
 
-const DEFINING: [&str; 3] = ["/v1/definitions", "/v1/defs", "/v1/labels"];
+const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
 const OUTSIDE_THIS_RUNTIME: [&str; 6] = [
     "/git/",
@@ -639,19 +639,27 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
     assert!(!admitted(&documents(statements, true, direct)?)?);
     let carried = answers(&documents(statements, false, direct)?, secret, amount)?;
     let own = answers(&documents(&plain, false, direct)?, secret, amount)?;
-    for (question, answer) in &own {
-        if DEFINING.iter().any(|path| question.0.contains(path)) {
-            continue;
-        }
-        assert_eq!(carried.get(question), Some(answer), "{question:?}");
-    }
+    let mut wrong: Vec<String> = own
+        .iter()
+        .filter(|(question, _)| !DEFINING.iter().any(|path| question.0.contains(path)))
+        .filter_map(|(question, answer)| {
+            let given = carried.get(question);
+            (given != Some(answer))
+                .then(|| format!("{question:?} answers {given:?} and not {answer:?}"))
+        })
+        .collect();
     assert_eq!(carried.len(), own.len());
     for role in ["operator", "visitor"] {
         for paid in 0..=2 {
             let value = secret.saturating_sub(amount.saturating_mul(paid));
-            assert_eq!(told(&carried, role, value), Vec::<String>::new());
+            let told = told(&carried, role, value);
+            wrong.extend(
+                told.iter()
+                    .map(|question| format!("{question} tells {value}")),
+            );
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let cleared = statements
         .iter()
         .all(|statement| statement.marking == 0 && !statement.whole);
