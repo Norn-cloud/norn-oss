@@ -1020,13 +1020,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   }
   const attention = forward.length > 0
   const amountField = money_(object)
-<<<<<<< HEAD
-  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : "", worth = worthOf(amountField, row.values)
-||||||| 02e6f8dd3
-  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
-=======
-  const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
->>>>>>> oss/product/next
+  const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : "", worth = worthOf(amountField, row.values)
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"

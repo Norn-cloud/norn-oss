@@ -619,7 +619,6 @@ component WorkSpace
     returnToList: action
     shelf: string
     shelve: action
-<<<<<<< HEAD
   resource stored = artifacts(pin, noSources(), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
   state lastPage = ""
   derive aside = page.startsWith("@artifact")
@@ -636,15 +635,8 @@ component WorkSpace
     change(keepPage)
   action refreshShelf
     refresh stored
-  state opened = shelf
-||||||| 02e6f8dd3
-  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
-  state opened = shelf
-=======
-  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
   derive mine = shelf.split("|").filter(e => e.startsWith(person + "/")).map(e => e.slice(person.length + 1)).join("|")
   state opened = heldText(shelf, person + "/" + page + "/" + selected)
->>>>>>> oss/product/next
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
@@ -701,25 +693,13 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-<<<<<<< HEAD
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=artifactLinks(stored.items.filter(i => i.space == group.id)), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=place, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
-||||||| 02e6f8dd3
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
-=======
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
->>>>>>> oss/product/next
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=[], artifacts=artifactLinks(stored.items.filter(i => i.space == group.id)), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-<<<<<<< HEAD
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain)
-              else if page.startsWith("@artifact") and apps.length > 0
-                WorkArtifacts(list=stored.items, loading=(!current(stored) and !failed(stored)), unavailable=failed(stored), again=refreshShelf, views=views, person=person, rememberView=rememberView, apps=apps, pin=pin, page=page, space=spaceId, spaces=homes, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
-||||||| 02e6f8dd3
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain)
-=======
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
->>>>>>> oss/product/next
+              else if page.startsWith("@artifact") and apps.length > 0
+                WorkArtifacts(list=stored.items, loading=(!current(stored) and !failed(stored)), unavailable=failed(stored), again=refreshShelf, views=views, person=person, rememberView=rememberView, apps=apps, pin=pin, page=page, space=spaceId, spaces=homes, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -753,8 +733,7 @@ component WorkSpace
                       column class=Island flex=1
                         BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else
-<<<<<<< HEAD
-                      WorkBoard(saved=blankArtifact(), space=spaceId, spaces=homes, keptArtifact=refreshShelf, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(saved=blankArtifact(), space=spaceId, spaces=homes, keptArtifact=refreshShelf, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
 
 component WorkArtifacts
   props
@@ -779,7 +758,6 @@ component WorkArtifacts
     shelve: action
     testing: string
     manageTest: action
-    recount: action
     explain: action
     recordsOpened: number
   mutation changed as shape ArtifactResult then settle
@@ -827,7 +805,7 @@ component WorkArtifacts
         case some(item)
           match first(apps.filter(a => a.id == item.page and item.kind == "view"))
             case some(app)
-              WorkBoard(saved=item, space=item.space, spaces=spaces, keptArtifact=again, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected="", compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
+              WorkBoard(saved=item, space=item.space, spaces=spaces, keptArtifact=again, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected="", compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
             case none
               column class=Island flex=1
                 ArtifactPage(pin=pin, item=item, spaces=spaces, busy=pending(changed), problem=problem, settled=settled, open=openList, submit=submit, testing=testing, manageTest=manageTest)
@@ -843,11 +821,6 @@ component WorkArtifacts
                   text (unavailable ? t("Try again") : t("Show all"))
     if said.op != ""
       ArtifactNotice(news=said, compact=compact, busy=pending(changed), problem="", undo=undo, open=openArtifact, dismiss=dismiss)
-||||||| 02e6f8dd3
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
-=======
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
->>>>>>> oss/product/next
 
 shape InboxGroup
   id: string
@@ -1482,8 +1455,6 @@ component WorkBoard
     outcome = status
     focus("work-result")
     refresh board
-<<<<<<< HEAD
-    recount()
   derive picked = activeMetric != "" ? activeMetric : filter == "attention" ? filterTerm("attention", board.incomplete, board.waiting, board.all) : ""
   derive draftArtifact = Artifact(blankArtifact(), space=space, title=[(saved.id != "" ? saved.title : app.title), (saved.id != "" ? "" : picked), (saved.id != "" ? "" : term)].filter(p => p != "").join(" · ").slice(0, 80), page=app.id, filter=filter, term=term, layout=shownView, sort=sortColumn, down=sortDown)
   action startSave(id: string)
@@ -1503,13 +1474,7 @@ component WorkBoard
     said = noNews()
   action openSaved(id: string)
     visit("@artifact:" + id, "")
-  derive paned = (!offline or typingRecord) and shownView == "list-detail" and (!compact or showPane)
-||||||| 02e6f8dd3
-    recount()
-  derive paned = (!offline or typingRecord) and shownView == "list-detail" and (!compact or showPane)
-=======
   derive paned = (!offline or typingRecord) and !vacant and shownView == "list-detail" and (!compact or showPane)
->>>>>>> oss/product/next
   derive split = paned and !compact
   derive roomy = wide and !split
   derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
