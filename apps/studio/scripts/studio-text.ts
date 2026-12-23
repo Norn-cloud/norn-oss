@@ -18,6 +18,7 @@ import { sourceLabels } from "./source-rules.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as panelMessages } from "./studio-text-ar.ts"
+import { toldArabic } from "./studio-told.ts"
 
 export type Place = "ours" | "named"
 type Visit = (text: string, place: Place) => string
@@ -40,7 +41,8 @@ const graphs = (graph: GraphInput, visit: Visit): GraphInput => ({
     foot: visit(card.foot, "ours"), footValue: visit(card.footValue, "named"),
     facts: card.facts.map(fact => ({ ...fact, label: visit(fact.label, "named"), value: visit(fact.value, "named"), note: visit(fact.note, "named") })),
   })),
-  links: graph.links.map(link => ({ ...link, label: visit(link.label, "named") })),
+  links: graph.links.map(link => ({ ...link, label: visit(link.label, "named"), insertLabel: visit(link.insertLabel, "named") })),
+  forks: graph.forks.map(fork => ({ ...fork, label: visit(fork.label, "named"), insertLabel: visit(fork.insertLabel, "named") })),
 })
 
 const flows = (graph: FlowGraph, visit: Visit): FlowGraph => ({
@@ -68,6 +70,7 @@ const preview = (layout: LayoutPreview, visit: Visit): LayoutPreview => ({
   ...layout, subtitle: visit(layout.subtitle, "ours"),
   blocks: layout.blocks.map(block => ({ ...block, label: visit(block.label, "named"), detail: visit(block.detail, "ours"), text: visit(block.text, "named"), location: visit(block.location, "ours") })),
   quickAdds: layout.quickAdds.map(item => ({ ...item, label: visit(item.label, "ours") })),
+  words: layout.words.map(word => ({ ...word, value: visit(word.value, "named") })),
 })
 const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample => ({ ...sample, line: visit(sample.line, "ours"), error: visit(sample.error, "ours") }))
 
@@ -108,6 +111,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
     ...(panel.story ? { story: story(panel.story, visit) } : {}),
+    ...(panel.leftOut ? { leftOut: panel.leftOut.map(line => visit(line, "named")) } : {}),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     layouts: panel.layouts.map(layout => preview(layout, visit)),
     ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),
@@ -130,7 +134,8 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
 }
 
 
-const given = Object.entries(starterModel()).flatMap(([key, items]) => (key === "roles" || key === "steps") && Array.isArray(items) ? items.map(item => item.label) : [])
+const given = [starterModel(), starterModel(undefined, false)].flatMap(({ fields, roles, steps, initial }) =>
+  [...[...fields, ...roles, ...steps].map(item => item.label), ...[initial, ...steps.flatMap(step => [step.from, step.to])].map(stageLabel)])
 
 export function authored(project: Blueprint) {
   const found = new Set<string>()
@@ -169,8 +174,9 @@ export function panelWords(project: Blueprint, dir: string, modules: readonly So
   }
 }
 
-const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
-export const arabicText = phraseBook(table)
+const { "{name} is {value}.": _reading, "{field} is {value}": _test, ...ownMessages } = messages
+const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...ownMessages, ...panelMessages }
+export const arabicText = phraseBook(table, toldArabic)
 
 const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/
 const visitor = (words: Words): Visit => (text, place) => {

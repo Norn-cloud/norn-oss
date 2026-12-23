@@ -4,10 +4,12 @@ import { isRecordDate } from "../exact/record-model.ts"
 import { checkedPart, reviewRows, rowApplies, ruleBench, ruleMessage, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
+import { followLimit } from "../exact/rule-message.ts"
 import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
 import { observeRules, type RuleProbe } from "./studio-trace.ts"
+import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
 export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
@@ -118,7 +120,7 @@ const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", boo
 export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
   const own = project.sourceRules ?? []
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
-  if (!object || !published) throw Error("The source of this object is not installed in this workspace.")
+  if (!object || !published) throw Error(told("The source of this object is not installed in this workspace.",{}))
   const later = waiting.length ? readSourceRules(waiting, own).find(item => item.id === id) : undefined
   const editOf = (key: string) => own.find(edit => edit.object === id && edit.key === key)
   const offered = new Map<string, SourceTest | null>()
@@ -199,7 +201,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     const part = condition(v), known = row.parts.findIndex(entry => entry.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: true, ...part })
     else row.parts[known] = { ...row.parts[known]!, ...part }
-    return row
+    return followLimit(target(v), row, fields)
   }))
   f.action("clear", "Remove condition", v => change(v, row => ({ ...row, parts: row.parts.filter(part => part.id !== v["edit.part"]) })), "quiet")
   f.action("set", "Save", v => change(v, row => {

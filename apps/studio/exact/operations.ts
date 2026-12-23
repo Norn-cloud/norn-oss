@@ -15,7 +15,7 @@ export function sessionOwner(pin: string) {
   return Array.isArray(owner) && typeof owner[0] === "string" && typeof owner[1] === "string" ? JSON.stringify(owner.slice(0,2)) : ""
 }
 
-type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
+type SamplePerson = { id: string; name: string; note: string; noteArabic: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
 export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
@@ -55,7 +55,9 @@ const leavingPath = (path: unknown) => typeof path === "string" && /^\/[a-z][a-z
 export async function signOutAt(send: Send, path: string) {
   if (!leavingPath(path)) throw Error("No sign-out address")
   const response = await send(path, { cache: "no-store", credentials: "same-origin", redirect: "manual" })
-  if (response.type !== "opaqueredirect") throw Error("Sign out unconfirmed")
+  if (response.type === "opaqueredirect") return { confirmed: true }
+  const people = response.status === 200 ? await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "manual" }) : null
+  if (people?.status !== 401) throw Error("Sign out unconfirmed")
   return { confirmed: true }
 }
 
@@ -65,7 +67,7 @@ async function samplePeople(send: Send): Promise<{ people: SamplePerson[]; signO
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
   const people = data.people.map((person: unknown) => {
     if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
-    return { id: person.id, name: person.name, note: person.note, mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
+    return { id: person.id, name: person.name, note: person.note, noteArabic: typeof person.noteArabic === "string" ? person.noteArabic : "", mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
   })
   return { people, signOutPath: leavingPath(data.signOutPath) }
 }

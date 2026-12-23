@@ -24,7 +24,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "", ask: "", own: false, named: false }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", trace: "", limit: noLimit, changes: [], calculated: [], ...review }
@@ -64,8 +64,10 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
   const answer = await refused(result, adapter, locale)
   const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
   if (!found) return answer
-  const { written, ...limit } = found
-  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
+  const { written, ...limit } = found, whole = written ? answer.message.trim() : ""
+  const [, said = whole, ask = ""] = /^(.*?[.!?؟])\s+(\S.*)$/s.exec(whole) ?? []
+  const named = [limit.bound, limit.bound.replace(/\.0+(?!\d)/, "")].some(bound => said.includes(bound))
+  return { ...answer, limit: { ...limit, said, ask, named } }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -88,13 +90,13 @@ function interrupted(error: unknown) {
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
-type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; page: string; record: string; made: string }
+type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; fresh: string; page: string; record: string; made: string }
 
 const traceLimit = 4000
 
 function traceOf(offer: Offer, command: Command, token: string) {
   const { action, ids, input } = command, guarded = offer.fields?.some(field => field.guarded)
-  const kept = { action, ids, token, page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
+  const kept = { action, ids, token, fresh: offer.fresh ?? "", page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
   const whole = JSON.stringify({ ...kept, input: guarded ? {} : input })
   return whole.length > traceLimit ? JSON.stringify({ ...kept, input: {} }) : whole
 }
@@ -187,7 +189,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const initials = row.initials ?? recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
-  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+  return { id, title, initials, face:row.face ?? "", amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
 }
 
@@ -575,7 +577,6 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 }
 
 const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, ""), page, record, about })
-const undecided = /^(?:authz|action|claim|commit|transport|host|norn)\./
 
 async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, id: string, value: unknown) {
   const locale = formLocale(value), sent = sentBefore(value)
@@ -583,11 +584,13 @@ async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: str
   try {
     const work = await openWork(send, adapters, page, pin, { detail: id, locale, settled: true })
     if (!work.page.bindings.some(binding => binding.action === sent.action)) return traced("unknown")
-    const result = await preflightAction(work.request, sent.action, sent.ids, sent.input, sent.token)
+    if (!sent.fresh || !sent.ids[sent.fresh]) return traced("unknown")
+    const ask: Send = (path, init) => path.endsWith("/preflight") ? work.request(path, init) : Promise.reject(Error("A look-up only checks"))
+    const result = await preflightAction(ask, sent.action, { ...sent.ids, [sent.fresh]: "check-" + crypto.randomUUID() }, sent.input, sent.token)
     if (result.kind === "unknown") return traced("offline")
-    if (result.kind === "ready" ? !result.replay : !clashed(result.code)) {
+    if (result.kind === "ready" || !clashed(result.code)) {
       await work.check()
-      return traced(result.kind === "ready" || !undecided.test(result.code) ? "missing" : "unknown")
+      return traced(result.kind === "ready" ? "open" : "unknown")
     }
     const list = await work.adapter.load(work.context)
     await work.check()

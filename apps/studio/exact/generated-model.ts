@@ -907,7 +907,7 @@ function labelKeys(model: MemberModel, area: string): LabelKey[] {
     for (const link of object.links) add("property:" + object.type + "." + link.name, link.label)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state, object.lifecycle!.labels[state] ?? state)
   }
-  for (const start of model.actions) if (start.bindings.some(binding => binding.mode === "produce" && mentioned.has(binding.objectType))) add("action:" + start.id)
+  for (const start of model.actions) if (start.bindings.some(binding => binding.mode === "produce" && mentioned.has(binding.objectType))) add("action:" + start.id, start.label)
   for (const action of actions) {
     add("action:" + action.id, action.label)
     for (const input of action.input) {
@@ -997,7 +997,11 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 }
 
 export class UnknownEntry extends Error {
-  constructor(entry: string) { super("The applet has an entry this version doesn’t know: " + entry) }
+  readonly cosmetic: boolean
+  constructor(entry: string) {
+    super("The applet has an entry this version doesn’t know: " + entry)
+    this.cosmetic = /(^|\.)(id|icon)$/.test(entry)
+  }
 }
 
 const readApplet = (raw: unknown): AppletSpec => Schema.decodeUnknownSync(AppletSpecSchema)(raw)

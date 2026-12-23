@@ -27,3 +27,5 @@ export async function areaText<K extends string>(language: string,
   const area = await load().catch(() => undefined)
   return area ? arabic(area.messages) : english
 }
+
+export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")

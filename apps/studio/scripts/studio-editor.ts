@@ -40,6 +40,7 @@ import { apps, definitions, page } from "./studio-pages.ts"
 import { emptyData, emptyWorkflow } from "./studio-empty.ts"
 import { ownSource } from "./source-access.ts"
 import { installer } from "./source-modules.ts"
+import { ours, told } from "./studio-told.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -171,7 +172,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   } else f.heading("Draft changes","Review the release to see what this does before you publish.")
   const refused = store.refusedInstall()
   if (refused) {
-    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    f.note(told("An updated source is waiting. This workspace keeps running release {release}. {reason}",{release:String(live.revision),reason:ours(refused)}))
     if (editor.publish) f.action("install","Try the update again",async () => {
       await install()
       const reason = store.refusedInstall()
@@ -312,8 +313,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
-  if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
-    f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
+  if (["apps","releases","rules"].includes(section)) panel.leftOut = (host.leftOut ?? []).map(reason => reason.replace(/^The applet /,"The page file "))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
