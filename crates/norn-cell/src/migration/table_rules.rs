@@ -496,7 +496,7 @@ pub(crate) fn refuse_repeats<E: SqlEngine>(
         .map(|table| table.table)
         .collect();
     for table in declared_tables(candidate) {
-        let carried = !table.derived || known.contains(table.table);
+        let carried = !table.derived || known.contains(table.table) || !known.is_empty();
         for unique in table.indexes.iter().filter(|index| is_unique(index)) {
             let kept = carried
                 && stored
