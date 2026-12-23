@@ -21,7 +21,7 @@ export type CheckedEffect = RuleEffect & { hits: string[] }
 export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
 
 const alike = (left: RuleRow | undefined, right: RuleRow | undefined) => JSON.stringify(left && bare(left)) === JSON.stringify(right && bare(right))
-const bare = ({ key, label, on, person, either, off, parts }: RuleRow) => [key, label, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]
+const bare = ({ key, label, arabic = "", on, person, either, off, parts }: RuleRow) => [key, label, arabic, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]
 
 function changedRules(live: Blueprint, project: Blueprint, modules: readonly SourceModule[]): Changed[] {
   const compare = (before: readonly RuleRow[], after: readonly RuleRow[], rest: Omit<RuleChange, "before" | "after">): RuleChange[] =>

@@ -23,7 +23,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
@@ -59,8 +59,10 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
 
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
-  const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  return limit ? { ...answer, limit } : answer
+  const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
+  if (!found) return answer
+  const { written, ...limit } = found
+  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")

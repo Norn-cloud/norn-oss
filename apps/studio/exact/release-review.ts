@@ -2,7 +2,7 @@ import { isolate } from "./area-text.ts"
 import type { AccessLine } from "./access-matrix.ts"
 import type { Measure } from "./formula.ts"
 import { ruleWords } from "./rule-grid.ts"
-import type { PastReport, RuleRow } from "./rule-table.ts"
+import { ruleMessage, type PastReport, type RuleRow } from "./rule-table.ts"
 
 export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null; source: boolean; arabic?: Record<string, string> }
 export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
@@ -22,6 +22,7 @@ export type ReviewPart = { id: "failed" | "access" | "same" | "effect" | "people
 export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
 
 const named = 6
+const settled = ({ on, person, either, off, parts }: RuleRow) => JSON.stringify([on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])])
 const shown = 6
 
 export const refusesAll = ({ past }: RuleEffect) => !!past?.checked && past.refused === past.checked
@@ -40,7 +41,7 @@ function inWords(locale: string, story: ReleaseStory): ReleaseStory {
     ...story,
     rules: story.rules.map(rule => {
       const word = said(rule.arabic)
-      const row = (item: RuleRow | null) => item && { ...item, label: word(item.label) }
+      const row = (item: RuleRow | null) => item && { ...item, label: item.arabic || word(item.label) }
       return { ...rule, before: row(rule.before), after: row(rule.after), object: word(rule.object), measures: rule.measures.map(measure => ({ ...measure, label: word(measure.label) })), actions: rule.actions.map(action => ({ ...action, label: word(action.label) })) }
     }),
     effects: story.effects.map(effect => {
@@ -57,20 +58,24 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", names: "", ...rest })
   const joined = (names: string[]) => names.length <= named ? series(locale, names) : say("{names} and {count} more", { names: series(locale, names.slice(0, named)), count: amount(names.length - named) })
   const people: Record<string, string> = { creator: say("Who created it"), updater: say("Who last changed it"), both: say("Who created or changed it") }
-  const changes = story.rules.map(({ app, object, measures, actions, before, after, source }, index): ReviewChange => {
-    const words = ruleWords(locale, measures), row = after ?? before!
+  const changes = story.rules.flatMap(({ app, object, measures, actions, before, after, source }, index): ReviewChange[] => {
+    const words = ruleWords(locale, measures), row = after ?? before!, { before: old, after: next } = given.rules[index]!
     const steps = (rule: RuleRow) => rule.on === "all" ? say("Every change") : series(locale, rule.on.split("+").map(id => say(actions.find(action => action.id === id)?.label ?? id)))
     const told = (rule: RuleRow | null) => {
       if (!rule) return say("No rule")
       if (rule.off) return say("Turned off")
       const parts = [...(rule.person ? [say("And the person is") + ": " + people[rule.person]] : []), ...(rule.parts.length ? [words.stated(rule.parts, rule.either)] : [])]
-      return [...(before && after && before.label !== after.label ? [isolate(rule.label)] : []), ...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
+      return [...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
     }
     const base = { id: String(index), app, item: after?.key ?? "" }, fields = [...new Set(row.parts.map(part => words.measured(part.field).label))]
-    const [from] = before?.parts ?? [], [to] = after?.parts ?? [], same = before && after && before.on === after.on && before.label === after.label && !before.off && !after.off && !before.person && !after.person
+    const place = fields.length ? say("Rule on {name}", { name: series(locale, fields) }) : object, was = old && ruleMessage(old), now = next && ruleMessage(next)
+    const said = !now || now.english === was?.english && now.arabic === was.arabic ? [] : ([["english", "Refusal message in English", "Not written. People see the Arabic message."], ["arabic", "Refusal message in Arabic", "Not written. People see the English message."]] as const).flatMap(([key, title, missing]): ReviewChange[] =>
+      now[key] && now[key] === was?.[key] ? [] : [{ ...base, id: index + "/" + key, title: say(title), place, before: was ? was[key] ? isolate(was[key]) : say("Not written") : say("No rule"), after: now[key] ? isolate(now[key]) : say(missing) }])
+    if (old && next && said.length && settled(old) === settled(next)) return said
+    const [from] = before?.parts ?? [], [to] = after?.parts ?? [], same = before && after && before.on === after.on && !before.off && !after.off && !before.person && !after.person
     if (same && from && to && before.parts.length === 1 && after.parts.length === 1 && from.field === to.field && from.operator === to.operator && !from.other && !to.other && ["gt", "ge", "lt", "le"].includes(to.operator))
-      return { ...base, title: say("{name}: {before} → {after}", { name: say("{name} limit", { name: object }), before: words.shownValue(words.measured(from.field), from.value), after: words.shownValue(words.measured(to.field), to.value) }), place: fields.join(""), before: "", after: "" }
-    return { ...base, title: source && fields.length ? say("Rule on {name}", { name: series(locale, fields) }) : isolate(row.label), place: object, before: told(before), after: told(after) }
+      return [{ ...base, title: say("{name}: {before} → {after}", { name: say("{name} limit", { name: object }), before: words.shownValue(words.measured(from.field), from.value), after: words.shownValue(words.measured(to.field), to.value) }), place: fields.join(""), before: "", after: "" }, ...said]
+    return [{ ...base, title: source && fields.length ? say("Rule on {name}", { name: series(locale, fields) }) : isolate(row.label), place: object, before: told(before), after: told(after) }, ...said]
   })
   const effect = story.effects.flatMap(({ app, object, past, problem, waiting, blocked }): ReviewLine[] => {
     const at = (key: string) => app + "/" + key
@@ -99,7 +104,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
     ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
   ]
-  const settled = !story.released && !access.length && !story.access.length && !story.unknown.length && !story.failed
+  const steady = !story.released && !access.length && !story.access.length && !story.unknown.length && !story.failed
   const roles = story.access.map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
   const concerns = [
     ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
@@ -122,7 +127,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     { id: "access", label: say("Access"), lines: [...roles, ...access] },
     { id: "effect", label: say("What it does"), lines: effect },
     { id: "people", label: say("Who it affects"), lines: reach },
-    { id: "same", label: say("Access"), lines: settled ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [] },
+    { id: "same", label: say("Access"), lines: steady ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [] },
     { id: "concerns", label: say("Look at this first"), lines: concerns },
     { id: "unusable", label: say("Not usable yet: no access rule"), lines: unusable },
     { id: "differs", label: say("Not published. The records changed, and the check gives a different result now."), lines: differs },
