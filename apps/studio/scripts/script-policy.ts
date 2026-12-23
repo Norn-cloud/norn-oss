@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { designTokens, firstPaint } from "./first-paint.ts"
 
 const policyFile = "script-policy.json"
 const digest = /^sha256-[A-Za-z0-9+/]{43}=$/
@@ -39,7 +40,7 @@ if (import.meta.main) {
   if (!dist) throw Error("Pass the built client directory")
   for (const name of ["index.html","shell.html"]) {
     const page = join(dist,name)
-    writeFileSync(page,signedInManifest(readFileSync(page,"utf8")))
+    writeFileSync(page,firstPaint(signedInManifest(readFileSync(page,"utf8")),designTokens()))
   }
   const hashes = admitScripts(inlineScripts(readFileSync(join(dist,"index.html"),"utf8")))
   writeFileSync(join(dist,policyFile),JSON.stringify(hashes) + "\n")
