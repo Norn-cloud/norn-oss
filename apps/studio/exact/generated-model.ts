@@ -716,7 +716,10 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     }
     for (const decision of model.decisions) add("decision:" + decision.id)
     for (const budget of model.budgets) add("budget:" + budget.id)
-    for (const schedule of model.schedules) add("schedule:" + schedule.id)
+    for (const schedule of model.schedules) {
+      add("schedule:" + schedule.id)
+      if (schedule.decides) add("action:" + schedule.actions.publish)
+    }
     return { format: "norn-member-labels/1", revision, area, locale, labels }
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
@@ -767,7 +770,8 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     domains: model.domains.map(domain => ({ ...domain, label: word("domain:" + domain.id, domain.label) })),
     decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
-    schedules: model.schedules.map(schedule => ({ ...schedule, label: word("schedule:" + schedule.id, schedule.label) })),
+    schedules: model.schedules.map(schedule => ({ ...schedule, label: word("schedule:" + schedule.id, schedule.label),
+      decides: schedule.decides && word("action:" + schedule.actions.publish, schedule.decides) })),
     objects: model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
