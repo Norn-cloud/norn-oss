@@ -52,7 +52,9 @@ const leavingPath = (path: unknown) => typeof path === "string" && /^\/[a-z][a-z
 export async function signOutAt(send: Send, path: string) {
   if (!leavingPath(path)) throw Error("No sign-out address")
   const response = await send(path, { cache: "no-store", credentials: "same-origin", redirect: "manual" })
-  if (response.type !== "opaqueredirect") throw Error("Sign out unconfirmed")
+  if (response.type === "opaqueredirect") return { confirmed: true }
+  const people = response.status === 200 ? await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "manual" }) : null
+  if (people?.status !== 401) throw Error("Sign out unconfirmed")
   return { confirmed: true }
 }
 
