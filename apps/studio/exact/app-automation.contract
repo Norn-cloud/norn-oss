@@ -209,7 +209,7 @@ component Automation
         if expected == ""
           SampleChip()
         if expected == ""
-          PillSwitch(items=[pillAs("automation-mappings", "Mappings", t("Mappings")), pillAs("automation-worlds", "Forks", t("Simulation"))], selected=(section == "Forks" ? "Forks" : "Mappings"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
+          PillSwitch(touch=false, items=[pillAs("automation-mappings", "Mappings", t("Mappings")), pillAs("automation-worlds", "Forks", t("Simulation"))], selected=(section == "Forks" ? "Forks" : "Mappings"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
       else if expected == ""

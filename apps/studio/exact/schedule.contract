@@ -1,5 +1,5 @@
 use IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, Writing, glyph, glyphDir from "./controls.contract"
-use Choice, Options, OptionControl from "./registry.contract"
+use Choice, Options, OptionControl, OptionPicker, PickItem from "./registry.contract"
 use Identity, IdentityMark, hasMark, identityFill, identityInk, identitySoft from "./identity.contract"
 use moveReason from "./record-surface.contract"
 use ActionStatus from "./action.contract"
@@ -489,6 +489,8 @@ component Schedule
         propose(b, row, b.start + day, "")
       case none
         asked = ""
+  action pickDay(id: string)
+    showDay(match first(schedule.days.filter(d => `${d.col}` == id)) { case some(d) => d.col, case none => phoneAt })
   action showDay(col: number)
     phoneCol = col
     said = ""
@@ -515,15 +517,7 @@ component Schedule
               image glyphDir("forward", page.dir) class=IconControl aria-hidden=true
         if compact
           if !single
-            row gap="space.xs" min-width=0 flex-shrink=0 overflow-x="auto" role="group" aria-label=t("Day") testId=`${tid}-strip`
-              for d in schedule.days key=d.day
-                button press=showDay(d.col) aria-pressed=(d.col == phoneAt) aria-label=[d.full, d.counted ? `${filledWord(schedule)} ${needWord(seatOf(d))}` : "", shortWord(seatOf(d))].filter(part => part != "").join(", ") aria-current=(d.today ? "date" : "false") display="flex" flex-direction="column" align-items="center" gap="focus.ring" flex="1 0 44px" min-height="segment.compact" box-sizing="border-box" padding="space.sm 0px" border-width=0 border-radius="radius.row" cursor="pointer" background-color=(d.col == phoneAt ? "surface.selection" : "transparent") testId=`${tid}-pick-${d.day}`
-                  :focus-visible
-                    outline="focus.ring solid rail.focus" outline-offset="-2px"
-                  text d.name font="type.meta" color="ink.muted" white-space="nowrap"
-                  text d.label font=(d.today ? "type.label" : "type.row") color="ink.primary" font-variant-numeric="tabular-nums"
-                  if d.short > 0
-                    image glyph("alert") class=IconSmall color="viz.rose" aria-hidden=true
+            OptionPicker(items=schedule.days.map(d => PickItem(id=`${d.col}`, label=[d.full, shortWord(seatOf(d))].filter(part => part != "").join(" · "), note="")), selected=`${phoneAt}`, label=t("Day"), empty=t("Day"), entry=false, optional=false, typed=false, busy=false, touch=true, hintId="", pick=pickDay, tid=`${tid}-strip`)
           row gap="space.md" align-items="center" justify-content="space-between" flex-shrink=0 min-width=0
             for d in schedule.days.slice(phoneAt, phoneAt + 1) key=d.day
               row gap="space.xs" align-items="center" flex-wrap="wrap" min-width=0

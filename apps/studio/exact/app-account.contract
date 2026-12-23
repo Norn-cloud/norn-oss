@@ -118,7 +118,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("moon") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
-          PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
+          PillSwitch(touch=false, items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
           text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
@@ -130,7 +130,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
-          PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
+          PillSwitch(touch=false, items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
         if canSignOut and leaving
           column gap=10 testId="preferences-sign-out-confirm"
             text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"

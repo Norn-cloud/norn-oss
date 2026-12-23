@@ -17,6 +17,8 @@ function distinct(taken: Set<string>) {
   return icon
 }
 
+export const landing = (workspaces: readonly { home: string }[], apps: number) => apps ? workspaces[0]?.home ?? "" : ""
+
 export function workNavigation(apps: AuthorizedApp[],designer: boolean,labels: WorkLabels = {work:"My work",studio:"Studio"}) {
   const inbox = choice(labels.work,"inbox","indigo",labels.work,"@inbox")
   const taken = new Set(["inbox",...(designer ? ["layers"] : []),...apps.map(app => app.icon)])

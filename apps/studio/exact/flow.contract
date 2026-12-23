@@ -91,7 +91,7 @@ component FlowCanvas
   view
     column flex=(compact ? "none" : "1") gap=(compact ? 12 : 0) min-width=0 min-height=0
       row gap=10 align-items="center" flex-wrap="wrap" padding=(compact ? "0" : "10px 12px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
-        PillSwitch(items=[PillItem(id="steps", label=t("Steps"), icon=glyph("list"), tone="", tid="flow-view-steps"), PillItem(id="diagram", label=t("Diagram"), icon=glyph("layers"), tone="", tid="flow-view-diagram")], selected=(showSteps ? "steps" : "diagram"), label=t("Flow view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="flow-mobile-view")
+        PillSwitch(touch=false, items=[PillItem(id="steps", label=t("Steps"), icon=glyph("list"), tone="", tid="flow-view-steps"), PillItem(id="diagram", label=t("Diagram"), icon=glyph("layers"), tone="", tid="flow-view-diagram")], selected=(showSteps ? "steps" : "diagram"), label=t("Flow view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="flow-mobile-view")
       if showSteps
         column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label=t("Choose a step") border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
           for node in graph.nodes key=node.id

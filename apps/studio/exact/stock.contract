@@ -1,4 +1,5 @@
 use glyph, IconControl, PillAction, TextField, Writing from "./controls.contract"
+use PillSwitch, pill, pillAs from "./registry.contract"
 use Skeleton, SkeletonRows from "./shell.contract"
 use ActionRefusal from "./action.contract"
 use Identity from "./identity.contract"
@@ -88,7 +89,7 @@ component StockList
   action find(value: string)
     search = value
   action narrowTo(value: string)
-    category = value == category ? "" : value
+    category = value
   action toggle(id: string)
     open = open.includes(id) ? open.filter(o => o != id) : open.concat([id])
   view
@@ -108,10 +109,7 @@ component StockList
         column gap="space.md" padding="space.lg" min-width=0 flex-shrink=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
           text title font="type.strong" role="heading" aria-level=1
           input class=TextField value=search input=find min-height="segment.compact" aria-label=t("Find or scan an item") placeholder=t("Find or scan an item") testId="stock-search"
-          row gap="space.sm" min-width=0 flex-wrap="wrap" role="group" aria-label=t("Kinds of item")
-            for c in view.categories key=c.id
-              button class=PillAction min-height="segment.compact" press=narrowTo(c.id) aria-pressed=(category == c.id) background-color=(category == c.id ? "surface.selection" : "surface.island") testId=`stock-kind-${c.id}`
-                text c.label
+          PillSwitch(items=[pillAs("stock-kind-all", "", t("All"))].concat(view.categories.map(c => pill(c.id, c.label))), selected=category, label=t("Kinds of item"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=narrowTo, tid="stock-kind")
         scroll flex=1 min-height=0 min-width=0 testId="stock-items"
           if view.full
             text t("There is more stock than this screen can load. The totals may be too low.") font="type.meta" color="ink.amber" padding="space.md space.lg" role="alert"

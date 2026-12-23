@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { recordInitials } from "../exact/work-items.ts"
-import { workNavigation } from "../exact/workspace-navigation.ts"
+import { landing, workNavigation } from "../exact/workspace-navigation.ts"
 
 const dir = join(import.meta.dir, "../exact")
 const read = (file: string) => readFileSync(join(dir, file), "utf8")
@@ -149,7 +149,9 @@ test("an app passes its pages to workNavigation and lands on the attention queue
   expect(model.spaces.map(space => space.id)).toEqual(["inbox", "group-claims", "group-visits", "studio"])
   expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
   expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
-  expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
+  expect(landing(model.workspaces, 3)).toBe("@inbox")
+  expect(landing([{ home: "till" }, ...model.workspaces.slice(1)], 1)).toBe("till")
+  expect(landing(workNavigation([], false).workspaces, 0)).toBe("")
 })
 
 test("bottom tabs wrap long page names instead of cutting them", () => {

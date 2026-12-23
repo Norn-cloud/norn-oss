@@ -1,5 +1,5 @@
 use glyph, glyphDir, IconControl, IconHero, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
-use StatusPill from "./registry.contract"
+use PillSwitch, StatusPill, pill, pillAs from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Identity, IdentityMark from "./identity.contract"
@@ -101,24 +101,6 @@ component CounterReceipt
       button class=PrimaryAction press=fresh align-self="stretch" min-height="segment.compact" testId="counter-new"
         text t("New sale")
 
-shape CounterOption
-  id: string
-  label: string
-
-component CounterPick
-  props
-    items: CounterOption[]
-    selected: string
-    label: string
-    wide: bool
-    pick: action
-    tid: string
-  view
-    row gap="space.sm" min-width=0 flex-wrap="wrap" role="group" aria-label=label testId=tid
-      for o in items key=o.id
-        button class=PillAction flex=(wide ? "1 1 0" : "0 1 auto") min-height="segment.compact" press=pick(o.id) aria-pressed=(selected == o.id) background-color=(selected == o.id ? "surface.selection" : "surface.island") testId=`${tid}-${o.id}`
-          text o.label
-
 component CounterPay
   props
     view: CounterView
@@ -139,7 +121,7 @@ component CounterPay
       CounterSums(sale=view.sale, exact=view.exact)
       if doubt
         text t("The payment was not recorded. You can confirm it again.") font="type.row" role="status" overflow-wrap="anywhere" testId="counter-not-recorded"
-      CounterPick(items=[CounterOption(id="card", label=t("Card")), CounterOption(id="cash", label=t("Cash"))], selected=ask.method, label=t("How they pay"), wide=true, pick=method, tid="counter-method")
+      PillSwitch(items=[pill("card", t("Card")), pill("cash", t("Cash"))], selected=ask.method, label=t("How they pay"), tabs=false, panel="", fill=true, rail=false, busy=false, touch=true, hintId="", pick=method, tid="counter-method")
       if ask.method == "cash"
         column gap="space.sm" min-width=0
           text t("Cash received") font="type.meta" color="ink.muted"
@@ -172,9 +154,7 @@ component CounterDiscount
   view
     column gap="space.md" padding="space.lg" border-radius="radius.well" background-color="surface.well" min-width=0 testId="counter-discount-panel"
       row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
-        for n in ["5", "10", "15", "20", "25"] key=n
-          button class=PillAction min-height="segment.compact" press=percent(n) aria-pressed=(ask.percent == n) border-color=(ask.percent == n ? "rail.focus" : "line.border") testId=`counter-percent-${n}`
-            text `${n}%` direction="ltr"
+        PillSwitch(items=["5", "10", "15", "20", "25"].map(n => pillAs(`counter-percent-${n}`, n, `${n}%`)), selected=ask.percent, label=t("Discount in percent"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=percent, tid="counter-percents")
         input class=TextField value=ask.percent input=percent inputmode="numeric" direction="ltr" width="4.5rem" min-height="segment.compact" maxlength=3 aria-label=t("Discount in percent") placeholder="%" testId="counter-percent"
       if over
         text counterRule("over_discount_limit", view.limit) font="type.row" overflow-wrap="anywhere" role="alert" testId="counter-over"
@@ -301,7 +281,7 @@ component CounterReturn
           text t("All sales")
       column gap="space.sm" min-width=0
         text t("Why it comes back") font="type.meta" color="ink.muted"
-        CounterPick(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => CounterOption(id=w, label=whyName(w))), selected=why, label=t("Why it comes back"), wide=false, pick=explain, tid="counter-why")
+        PillSwitch(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => pill(w, whyName(w))), selected=why, label=t("Why it comes back"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=explain, tid="counter-why")
         if why == "faulty"
           text t("Faulty items do not go back on the shelf.") font="type.meta" color="ink.muted"
       for line in view.lines key=line.id
@@ -379,7 +359,7 @@ component CounterPage
   action find(value: string)
     search = value
   action narrowTo(value: string)
-    category = value == category ? "" : value
+    category = value
   action write(value: string)
     percent = value
     over = false
@@ -601,10 +581,7 @@ component CounterPage
                   @media (max-width: 819px)
                     padding="space.lg space.xl space.md"
                   input class=TextField value=search input=find submit=scan min-height="segment.compact" aria-label=t("Find or scan an item") placeholder=t("Find or scan an item") testId="counter-search"
-                  row gap="space.sm" min-width=0 flex-wrap="wrap" role="group" aria-label=t("Kinds of item")
-                    for c in view.categories key=c.id
-                      button class=PillAction min-height="segment.compact" press=narrowTo(c.id) aria-pressed=(category == c.id) background-color=(category == c.id ? "surface.selection" : "surface.island") testId=`counter-kind-${c.id}`
-                        text c.label
+                  PillSwitch(items=[pillAs("counter-kind-all", "", t("All"))].concat(view.categories.map(c => pill(c.id, c.label))), selected=category, label=t("Kinds of item"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=narrowTo, tid="counter-kind")
                 scroll flex=1 min-height=0 min-width=0 testId="counter-goods"
                   if view.goods.length == 0
                     text t("No item matches. Try another word or scan it.") font="type.row" color="ink.muted" padding="page.side" role="status"

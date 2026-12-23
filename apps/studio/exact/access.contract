@@ -208,7 +208,7 @@ component RoleGrid
       row gap="space.lg" align-items="center" flex-wrap="wrap"
         OptionControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tabs=false, tid="access-scope")
         if rest.length > 0
-          OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
+          OptionPicker(touch=false, items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
         if page.risks.length > 0
           button class=PillAction press=toggleRisks aria-expanded=risksOpen testId="access-risks"
             row gap="space.sm" align-items="center"
@@ -323,7 +323,7 @@ component PersonAccessView
               if role.change != ""
                 text (role.change == "added" ? t("Added in this draft") : t("Removed in this draft")) font="type.meta" color=(role.change == "added" ? "ink.emerald" : "ink.rose")
             if editable and role.groups.length > 0
-              OptionPicker(items=[PickItem(id=role.id, label=(role.direct ? t("Remove the direct role") : t("Give it directly as well")), note="")], selected="", label=t("More for {role}", role=role.label), empty=(saving == role.id ? t("Saving…") : t("More")), entry=true, optional=false, typed=false, busy=false, hintId="", pick=more, tid=`access-role-more-${role.id}`)
+              OptionPicker(touch=false, items=[PickItem(id=role.id, label=(role.direct ? t("Remove the direct role") : t("Give it directly as well")), note="")], selected="", label=t("More for {role}", role=role.label), empty=(saving == role.id ? t("Saving…") : t("More")), entry=true, optional=false, typed=false, busy=false, hintId="", pick=more, tid=`access-role-more-${role.id}`)
             else if editable
               button class=PillAction id=`access-role-${role.id}` press=change(role.id, `access-role-${role.id}`) aria-disabled=busy aria-label=(role.direct ? t("Remove {role}", role=role.label) : t("Give {role}", role=role.label)) testId=`access-role-${role.id}`
                 text (saving == role.id ? t("Saving…") : role.direct ? t("Remove") : t("Give"))

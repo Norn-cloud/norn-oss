@@ -1,4 +1,4 @@
-import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
+import { landing, workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
@@ -119,7 +119,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const workApps = listed.map(({icon: _,source: __,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
-    environment: active.env, workHome: only ? tiles[0]!.workspace.home : workApps.length ? "@inbox" : "", workApps }
+    environment: active.env, workHome: landing(navigation.workspaces, workApps.length), workApps }
 }
 
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
