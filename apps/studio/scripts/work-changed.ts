@@ -8,6 +8,7 @@ type Follower = {
   known: () => boolean
   downFor: (now: number) => number
   closed: () => boolean
+  brake: (since: string) => number
   waiting: () => number
   asked: () => number
   sockets: () => number
@@ -15,8 +16,8 @@ type Follower = {
   close: () => void
 }
 
-const settleMs = 30, idleMs = 60_000, holdMs = 20_000, lookMs = 500, graceMs = 5_000
-const tabsPerPerson = 16, followersPerPerson = 2, socketsPerEngine = 48, pageSize = 200, backoff = [50, 250, 1_000, 5_000]
+const settleMs = 30, idleMs = 60_000, holdMs = 20_000, lookMs = 500, graceMs = 5_000, restMs = 5_000, brakeMs = 1_000
+const tabsPerPerson = 16, followersPerPerson = 2, socketsPerEngine = 56, marksKept = 32, pageSize = 200, backoff = [50, 250, 1_000, 5_000]
 const passing = new Set([408, 409, 425, 429, 500, 502, 503, 504])
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const freshMark = () => randomBytes(12).toString("base64url")
@@ -24,10 +25,16 @@ const freshMark = () => randomBytes(12).toString("base64url")
 function follower(target: Followed, room: () => boolean): Follower {
   const seen = new Map<string, string>(), long = new Set<string>(), left = new Set<string>(), unanswered = new Set<string>()
   const waiting = new Set<() => void>(), sockets = new Set<WebSocket>()
+  const issued = new Map<string, number>()
   let mark = freshMark(), asked = Date.now(), down = Date.now(), up = false, known = false, closed = false, tries = 0
   let settling: ReturnType<typeof setTimeout> | undefined, again: ReturnType<typeof setTimeout> | undefined
+  const renew = () => {
+    issued.set(mark, 0)
+    for (const old of [...issued.keys()].slice(0, -marksKept)) issued.delete(old)
+    mark = freshMark()
+  }
   const wake = () => { for (const tell of [...waiting]) tell() }
-  const moved = () => { settling ??= setTimeout(() => { settling = undefined; mark = freshMark(); wake() }, settleMs) }
+  const moved = () => { settling ??= setTimeout(() => { settling = undefined; renew(); wake() }, settleMs) }
   const settle = () => {
     if (up || closed || unanswered.size) return
     up = known = true
@@ -99,6 +106,13 @@ function follower(target: Followed, room: () => boolean): Follower {
     known: () => known,
     downFor: now => up ? 0 : now - down,
     closed: () => closed,
+    brake(since) {
+      if (since === "" || since === mark) return 0
+      const times = issued.get(since)
+      if (times === undefined || times >= tabsPerPerson) return brakeMs
+      issued.set(since, times + 1)
+      return 0
+    },
     waiting: () => waiting.size,
     asked: () => asked,
     sockets: () => Math.max(1, sockets.size),
@@ -117,7 +131,7 @@ function follower(target: Followed, room: () => boolean): Follower {
   }
 }
 
-export type ChangeAnswer = { status: 200; mark: string; whole: boolean } | { status: 409 | 429 | 499 | 503 }
+export type ChangeAnswer = { status: 200; mark: string; whole: boolean; changed: boolean } | { status: 409 | 429 | 499 | 503 }
 type Rights = { steady: () => boolean; confirm: () => Promise<boolean> }
 
 export function changeSignals() {
@@ -133,7 +147,8 @@ export function changeSignals() {
     const { person, session, key, origin } = target, held = followers.get(key)
     if (held) return held
     for (const old of [...followers.values()]) if (old.target.person === person && old.target.session === session) drop(old)
-    const resting = (all: Follower[]) => all.filter(one => !one.waiting()).sort((a, b) => a.asked() - b.asked())[0]
+    const now = Date.now()
+    const resting = (all: Follower[]) => all.filter(one => !one.waiting() && now - one.asked() >= restMs).sort((a, b) => a.asked() - b.asked())[0]
     const own = [...followers.values()].filter(one => one.target.person === person)
     if (own.length >= followersPerPerson) {
       const spare = resting(own)
@@ -157,22 +172,23 @@ export function changeSignals() {
       let wake = () => {}
       const leave = one.ask(() => wake())
       if (!leave) return { status: 429 }
-      const stop = () => wake()
+      const stop = () => wake(), due = started + one.brake(since)
       gone.addEventListener("abort", stop)
       try {
         for (;;) {
           const now = Date.now()
           if (gone.aborted) return { status: 499 }
           if (!steady()) return { status: 409 }
-          if (one.closed() || one.downFor(now) >= graceMs) return { status: 503 }
-          if (one.known() && (one.mark() !== since || now - started >= holdMs)) break
+          if (one.closed()) return { status: 409 }
+          if (one.downFor(now) >= graceMs) return { status: 503 }
+          if (one.known() && (one.mark() !== since && now >= due || now - started >= holdMs)) break
           await new Promise<void>(done => {
             const timer = setTimeout(done, lookMs)
             wake = () => { clearTimeout(timer); done() }
           })
           wake = () => {}
         }
-        const answer = { status: 200, mark: one.mark(), whole: one.whole() } as const
+        const answer = { status: 200, mark: one.mark(), whole: one.whole(), changed: one.mark() !== since } as const
         return await confirm() ? answer : { status: 409 }
       } finally { gone.removeEventListener("abort", stop); leave() }
     },

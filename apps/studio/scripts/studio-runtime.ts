@@ -323,7 +323,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   }
   function standing(session: StudioSession) {
     const test = trials.get(session.pin), live = store.active()
-    return JSON.stringify([store.blocked(),live.revision,live.digest,test?.id ?? "",test?.person.id ?? ""])
+    return JSON.stringify(test ? [test.id,test.person.id] : [store.blocked(),live.revision,live.digest])
   }
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
