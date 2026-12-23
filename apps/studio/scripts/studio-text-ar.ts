@@ -2005,6 +2005,8 @@ export const messages = {
   "The page file groups an object that is not installed: {type}": "يضع ملف الصفحة في مجموعة كائنًا غير مثبّت: {type}",
   "The applet names an action that is not installed: {action}": "يذكر ملف الصفحة إجراءً غير مثبّت: {action}",
   "The page file names an action that is not installed: {action}": "يذكر ملف الصفحة إجراءً غير مثبّت: {action}",
+  "The applet has an entry this version doesn’t know: {name}": "في ملف الصفحة إدخال لا يعرفه هذا الإصدار: {name}",
+  "The page file has an entry this version doesn’t know: {name}": "في ملف الصفحة إدخال لا يعرفه هذا الإصدار: {name}",
   "The applet names a plan twice": "يذكر ملف الصفحة الخطة نفسها مرتين",
   "The page file names a plan twice": "يذكر ملف الصفحة الخطة نفسها مرتين",
   "The applet names a space twice": "يذكر ملف الصفحة المساحة نفسها مرتين",
