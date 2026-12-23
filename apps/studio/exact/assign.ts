@@ -371,7 +371,7 @@ async function findLost(send: Send, adapters: readonly WorkAdapter[], pin: strin
 
 async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: AssignStep, earlier: string): Promise<Answered> {
   const reason = ask.reason.trim()
-  const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, ...more })
+  const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => earlier && (status === "stale" || status === "failed") ? { status: "unknown", ...more, attempt: earlier } : { status, ...more }
   let started = false, attempt = earlier
   try {
     const open = await openWork(send, adapters, pin, ask.locale), { plan, book: live } = await bookOf(open, page)
