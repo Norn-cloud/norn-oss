@@ -35,6 +35,7 @@ import { limitsFor } from "./value-limits.ts"
 import { Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
+import { told } from "./studio-told.ts"
 
 type Runtime = {
   pageProblems:PageProblems
@@ -68,7 +69,7 @@ async function answered(url:string,init:RequestInit) {
   try {
     const response=await fetch(url,init)
     return {response,data:await response.json() as Record<string,unknown>}
-  } catch (cause) { throw Error("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
+  } catch (cause) { throw Error(told("The workspace did not answer in time. Your draft is saved. Try again.",{}),{cause}) }
 }
 
 export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,openPages,applets}: Runtime) {

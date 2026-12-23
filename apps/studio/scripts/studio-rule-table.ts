@@ -1,6 +1,7 @@
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { fieldMeasures } from "../exact/formula.ts"
 import { checkedPart, reviewRows, rowRule, ruleBench, ruleMessage, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
+import { followLimit } from "../exact/rule-message.ts"
 import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
@@ -89,7 +90,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     const part = condition(v), known = row.parts.findIndex(item => item.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: row.either, ...part })
     else row.parts[known] = { ...row.parts[known]!, ...part }
-    return row
+    return followLimit(rows[target(v)]!, row, measures)
   }))
   f.action("clear", "Remove condition", v => change(v, row => ({ ...row, parts: row.parts.filter(part => part.id !== v["edit.part"]) })), "quiet")
   f.action("set", "Save", v => change(v, row => {

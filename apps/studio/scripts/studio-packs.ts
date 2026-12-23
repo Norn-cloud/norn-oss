@@ -7,6 +7,7 @@ import type { AppDesign } from "../exact/blueprint.ts"
 import { placeFields, savePlace } from "./studio-places.ts"
 import { blank, checkBlueprint, safeName } from "./studio-project.ts"
 import { choice, fieldValue, type Context, type Form } from "./studio-form.ts"
+import { ours, told } from "./studio-told.ts"
 import { StudioPackManifestSchema, checkPackProject, packIds, projectFile, workModule } from "./work-sources.ts"
 
 export function studioPacks(dir:string) {
@@ -52,7 +53,7 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
   const {first,object,apps}=pack
   f.heading("Set up "+first.title,pack.summary)
   f.note("Company object · "+object.name,
-    "Pages · "+apps.map(app=>app.title+" in "+app.space).join(", "),
+    ...apps.map(app=>"Page · "+app.title+" in "+app.space),
     "Norn pack · "+pack.id)
   if (!editor.assign) return
   placeFields(f,ctx,{...first,kind:object.kind} as AppDesign)
@@ -66,8 +67,8 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
   })
   for (const role of roles) {
     if (duties.length)
-      f.select("bind/"+role.key,role.label+" permission",[choice("","Create a role"),...duties])
-    f.select("person/"+role.key,role.label+" · first person for a new role",peopleOptions)
+      f.select("bind/"+role.key,told("{name} permission",{name:ours(role.label)}),[choice("","Create a role"),...duties])
+    f.select("person/"+role.key,told("{name} · first person for a new role",{name:ours(role.label)}),peopleOptions)
   }
   f.note("An existing role gives this permission to everyone who holds it, including group members. Review access before publishing.")
   f.action("create","Add to draft",values=>{

@@ -234,7 +234,7 @@ component App
   action dropDraft
     workDraft = ""
   task expireDraft when workDraft != "" key=workDraft
-    after(600000, dropDraft)
+    after(43200000, dropDraft)
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
