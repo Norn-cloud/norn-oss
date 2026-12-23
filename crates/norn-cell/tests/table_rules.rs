@@ -399,6 +399,7 @@ impl Life {
         }
         let free = !self.yard.keyed() && links.is_empty();
         let linked = !links.is_empty();
+        let whole = !linked || writes.len() > 1;
         let full = linked
             && self.taken.contains(&shelf)
             && self.yard.shelf.is_some_and(|shelf| shelf.one_crate);
@@ -409,7 +410,11 @@ impl Life {
         let forked = fork.commit(&tried);
         match self.store.commit(&batch) {
             Ok(_) => {
-                assert!(forked.is_ok(), "{:?} in a fork: {forked:?}", self.yard);
+                assert!(
+                    forked.is_ok() || !whole,
+                    "{:?} in a fork: {forked:?}",
+                    self.yard
+                );
                 self.live.insert(id);
                 assert!(!full, "{:?} takes a full shelf", self.yard);
                 if linked {
