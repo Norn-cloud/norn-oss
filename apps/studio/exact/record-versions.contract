@@ -156,7 +156,7 @@ component VersionSlider
           if at > 1
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"
-              OptionPicker(items=stops.filter(s => s.position != at).map(s => PickItem(id=`${s.position}`, label=stopName(s), note="")), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
+              OptionPicker(items=stops.filter(s => s.position != at).map(s => PickItem(id=`${s.position}`, label=stopName(s), note=(stops.filter(other => stopName(other) == stopName(s)).length > 1 ? s.moment : ""))), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
           column min-width=0 aria-label=t("Fields in the two versions") role="group" testId="version-fields"
             for field in shown key=field.id
               VersionLine(field=field, before=fieldAt(before, field.id), changed=moved.map(f => f.id).includes(field.id), was=was, now=stopName(stop), dir=dir)
