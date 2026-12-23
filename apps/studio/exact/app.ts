@@ -435,7 +435,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
-  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0],args[1] === true)
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, beat: Number(args[1].slice(1)), refusals }
