@@ -27,7 +27,7 @@ const until = async (what, ready, seconds = 120) => {
 let runner, runs = 0
 const start = async (exe) => {
   const path = root + "/runner-" + ++runs + ".log", log = openSync(path, "a")
-  const child = Bun.spawn([exe], { stdout: log, stderr: log, env: { PATH: process.env.PATH, HOME: root, RIVET_ENDPOINT: "http://default:" + admin + "@127.0.0.1:6420", RIVET_TOKEN: admin, NORN_LISTEN: "127.0.0.1:8787", NORN_JWT_ISSUER: "check", NORN_JWKS_URL: "http://127.0.0.1:" + keys.port + "/jwks" } })
+  const child = Bun.spawn([exe], { stdout: log, stderr: log, env: { PATH: process.env.PATH, HOME: root, RIVET_ENDPOINT: "http://default:" + admin + "@127.0.0.1:6420", NORN_LISTEN: "127.0.0.1:8787", NORN_JWT_ISSUER: "check", NORN_JWKS_URL: "http://127.0.0.1:" + keys.port + "/jwks" } })
   runner = { child, path }
   await until("runner", async () => (await fetch("http://127.0.0.1:8787/health").then(() => true)))
 }
