@@ -4,6 +4,7 @@ export type Cardinality =
   | { kind: "fixed"; size: number }
   | { kind: "collection"; has?: readonly Trait[] }
   | { kind: "series" }
+  | { kind: "groups"; series: number }
   | { kind: "tree" }
   | { kind: "graph" }
   | { kind: "rules" }
@@ -12,7 +13,7 @@ export type Cardinality =
   | { kind: "file"; many: boolean }
   | { kind: "history" }
 export type Shape = Cardinality["kind"]
-export type Presentation = "metric" | "chart" | "pills" | "cards" | "picker" | "grouped-list" | "table" | "list-detail" | "board" |
+export type Presentation = "metric" | "chart" | "bars" | "pills" | "cards" | "picker" | "grouped-list" | "table" | "list-detail" | "board" |
   "calendar" | "timeline" | "gallery" | "map" | "tree-table" | "graph" | "rule-table" | "grid" | "form" | "steps" | "viewer" | "versions"
 export type Limits = Readonly<{ pills: number; cards: number; preview: number; graph: number }>
 
@@ -61,7 +62,7 @@ const collectionViews: readonly Presentation[] = ["list-detail", "table", ...tra
 export const builtCollectionViews: readonly Presentation[] = ["list-detail", "table", "board"]
 const plainShapes: readonly string[] = ["scalar", "collection", "series", "tree", "graph", "rules", "cross", "history"]
 const flags: Readonly<Record<string, string>> = { form: "staged", file: "many" }
-const views: readonly Presentation[] = ["metric", "chart", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board",
+const views: readonly Presentation[] = ["metric", "chart", "bars", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board",
   "calendar", "timeline", "gallery", "map", "tree-table", "graph", "rule-table", "grid", "form", "steps", "viewer", "versions"]
 
 function validTraits(value: unknown) {
@@ -77,6 +78,8 @@ function validateCardinality(source: Cardinality): Cardinality {
   if (source.kind === "collection" && exactDataKeys(source, ["kind", "has"]) && validTraits(source.has)) return source
   if (source.kind === "fixed" && exactDataKeys(source, ["kind", "size"]) &&
       Number.isSafeInteger(source.size) && source.size >= 0) return source
+  if (source.kind === "groups" && exactDataKeys(source, ["kind", "series"]) &&
+      Number.isSafeInteger(source.series) && source.series > 0) return source
   const flag = Object.hasOwn(flags, source.kind) ? flags[source.kind]! : ""
   if (flag && exactDataKeys(source, ["kind", flag]) &&
       typeof (source as unknown as Record<string, unknown>)[flag] === "boolean") return source
@@ -98,6 +101,7 @@ export function presentations(source: Cardinality, limits: Limits = uiLimits()):
       return ["list-detail", "table", ...traitViews.flatMap(([trait, view]) => has.has(trait) ? [view] : []), "picker"]
     }
     case "series": return ["chart", "table"]
+    case "groups": return shape.series === 1 ? ["bars", "chart", "table"] : ["chart", "table"]
     case "tree": return ["tree-table", "graph", "list-detail", "table"]
     case "graph": return ["graph", "table"]
     case "rules": return ["rule-table"]

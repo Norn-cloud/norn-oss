@@ -18,6 +18,7 @@ type Fits = {
   fixed: "pills" | "cards" | "picker" | "grouped-list" | "table"
   collection: "list-detail" | "table" | "board" | "calendar" | "timeline" | "gallery" | "map" | "picker"
   series: "chart" | "table"
+  groups: "bars" | "chart" | "table"
   tree: "tree-table" | "graph" | "list-detail" | "table"
   graph: "graph" | "table"
   rules: "rule-table"

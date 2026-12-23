@@ -35,6 +35,8 @@ routes nav
     viewRecord "/views/:viewName/rows/:rowKey"
     inbox "/my-work"
     installedApp "/apps/:page"
+    artifacts "/artifacts"
+    artifact "/artifacts/:id"
     workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
   tab studio "/studio"
@@ -248,7 +250,7 @@ component App
   derive toolApp = top(nav).name == "appTool" or top(nav).name == "appItem" ? top(nav).params.app : ""
   derive toolSection = toolRoute ? top(nav).params.section : ""
   derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
-  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail" or top(nav).name == "artifacts" or top(nav).name == "artifact"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
@@ -674,12 +676,12 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = depth(nav) > 1 ? back(nav) : open(nav, "/")
-  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "artifacts" ? "@artifacts" : top(nav).name == "artifact" ? "@artifact:" + top(nav).params.id : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
   action openPublished(page: string)
-    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
+    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : page == "@artifacts" ? "/artifacts" : page.startsWith("@artifact:") ? path("artifact", page.slice(10)) : path("installedApp", page))
     refresh identity
   action leaveTest
     openPublished("@studio")
@@ -710,7 +712,7 @@ component App
     if nav.tab == "studio"
       openPublished(page)
     else
-      follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+      follow(page == "@inbox" ? appInbox : page == "@artifacts" ? "/artifacts" : page.startsWith("@artifact:") ? path("artifact", page.slice(10)) : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))

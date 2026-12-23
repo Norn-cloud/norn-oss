@@ -16,18 +16,18 @@ component ViewChart
     valueLabel: string
   derive signed = kind == "waterfall"
   view
-    column gap=10 min-width=0 min-height=(kind == "bar" ? 0 : 212) role="img" aria-label=valueLabel testId=`view-chart-${kind}`
+    column gap=10 min-width=0 min-height=(kind == "bar" ? 0 : 212) role=(kind == "bar" and points.length > 0 ? "list" : "img") aria-label=valueLabel testId=`view-chart-${kind}`
       if points.length == 0
         column flex=1 min-height=(kind == "bar" ? 120 : 212) align-items="center" justify-content="center" gap=6 border-radius="radius.well" background-color="surface.well" testId="view-chart-empty"
           text t("No visible rows") font="type.row" color="ink.muted" text-align="center"
       else if kind == "bar"
         column gap=8 min-width=0
           for point in points key=point.id
-            row gap=10 align-items="center" min-width=0 testId=`chart-point-${point.id}`
-              text point.label flex="0 1 32%" min-width=0 font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=point.label
+            row gap=10 align-items="center" min-width=0 role="listitem" testId=`chart-point-${point.id}`
+              text point.label flex="0 0 32%" max-width="12rem" min-width=0 font="type.row" color="ink.muted" overflow-wrap="anywhere"
               row class=Track flex=1 min-width=0 height=10 overflow="hidden"
-                view class=Track width=`${point.share}%` height=10 background-color=vizColor(point.value < 0 ? "rose" : point.tone)
-              text point.display flex-shrink=0 max-width="30%" font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+                view class=Track width=`${point.share}%` min-width=(point.value == 0 ? 0 : "space.xs") height=10 background-color=vizColor(point.value < 0 ? "rose" : point.tone)
+              text point.display flex-shrink=0 min-width="2.5rem" max-width="30%" font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" text-align="end"
       else
         row height=172 gap=4 align-items="stretch" min-width=0 padding-inline=2 border-bottom-width=(signed ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline"
           for point in points key=point.id

@@ -49,6 +49,10 @@ export function phrase(labels: readonly string[], locale = "en", article: "a" | 
   return new Intl.ListFormat(locale, { type: "conjunction" }).format(words)
 }
 const statusKey = (object: GeneratedObject) => object.lifecycle?.property ?? stateField(object)
+function declaredStates(object: GeneratedObject) {
+  const field = object.fields.find(item => item.key === statusKey(object)), type = field && inner(field.type)
+  return type?.kind === "enum" ? type.values : []
+}
 const stateWord = (object: GeneratedObject, state: string) => object.lifecycle?.labels[state] ??
   object.fields.find(field => field.key === statusKey(object))?.values[state] ?? humanize(state)
 
@@ -60,6 +64,12 @@ function currencyIn(field: GeneratedField | undefined, values: Record<string, un
 }
 
 const minorOf = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? value : typeof value === "string" && /^-?\d+$/.test(value) ? BigInt(value) : undefined
+
+function worthOf(field: GeneratedField | undefined, values: Record<string, unknown>) {
+  const currency = currencyIn(field, values), raw = field && values[field.key]
+  const minor = !field || !currency ? undefined : inner(field.type).kind === "int" ? minorOf(raw) : minorUnits(raw, currency)
+  return minor === undefined ? undefined : { minor: String(minor), currency }
+}
 
 function gatheredText(field: GeneratedField | undefined, value: object, values: Record<string, unknown>, locale: string): string {
   const type = field && inner(field.type)
@@ -1014,7 +1024,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const held = waiting.length > 0 && tasks.every(closes)
   const attention = forward.length > 0
   const amountField = money_(object)
-  const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
+  const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : "", worth = worthOf(amountField, row.values)
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
@@ -1032,7 +1042,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const headed = new Set([...retold(object), ...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
-    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
+    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...worth ? { worth } : {}, coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(model, object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...held ? { waiting: waiting[0]!.label, waitingWhy: waiting[0]!.why } : {},
     attention, open: openLines(model, object, row, rowsOf, todayOf(context)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
@@ -1062,7 +1072,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       ids: generated.bindings.map(binding => binding.name), inputs: [] }
   }
   return {
-    id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
+    id: generatedPageId(object.type), priced: !!money_(object)?.money, namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
     reads: referenced, actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
     refusalMessage: code => {
       const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)
@@ -1108,7 +1118,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || Number(ongoing.has(b.id)) - Number(ongoing.has(a.id)) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
-      const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
+      const seen = new Set(rows.map(row => stateOf(object, row)).filter(Boolean)), states = object.lifecycle?.states ?? [...new Set([...declaredStates(object).filter(state => seen.has(state)), ...seen])]
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
       const offers = listActions.filter(action => !typedRows(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
@@ -1280,6 +1290,12 @@ export function logged(model: MemberModel, type: string) {
   if (object.group) return false
   const steps = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
   return object.sign === "history" || steps.length > 0 && steps.every(action => action.bindings.every(binding => binding.objectType !== type || binding.mode === "produce") && action.bindings.some(binding => binding.objectType !== type))
+}
+
+export function openFilters(model: MemberModel, type: string): ReadonlySet<string> {
+  const object = model.objects.find(item => item.type === type), status = object?.fields.find(field => field.key === statusKey(object))
+  const states = !object || !status || status.marking ? [] : object.lifecycle?.states ?? declaredStates(object)
+  return new Set(["all", "attention", ...states.map(state => "state:" + state)])
 }
 
 function pageParts(model: MemberModel, object: GeneratedObject): { adapter: WorkAdapter; bindings: WorkBinding[]; problem: string } {

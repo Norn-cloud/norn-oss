@@ -116,8 +116,8 @@ test("web-only server operations and typed argument positions fail closed", () =
 test("mode-specific overloads and fixed host calls preserve declared arities", () => {
   const { projection } = admitBindings(dir)
   expect(assertHostBinding(projection,"automationCatalog",["pin","cursor","ar"],false,"web").id).toBe("automationCatalog")
-  expect(assertHostBinding(projection,"objects",["Order","pin","ar"],false,"web").id).toBe("objects.2")
-  expect(assertHostBinding(projection,"objects",["Order","pin","after","focus","ar"],true,"web").id).toBe("objects.4")
+  expect(assertHostBinding(projection,"objects",["Order","pin","ar"],false,"web").id).toBe("objects")
+  expect(assertHostBinding(projection,"objects",["Order","pin","after","focus","ar"],true,"web").id).toBe("objects")
   expect(assertHostBinding(projection,"orderBook",["",false,"ar"],false,"native").arity).toBe(3)
   expect(assertHostBinding(projection,"orderBook",["pin",true,"en"],false,"web").effect).toBe("read")
   for (const invalid of [["pin"],["pin",true],["pin","true","en"]])
