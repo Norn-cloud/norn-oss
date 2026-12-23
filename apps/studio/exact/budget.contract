@@ -1,9 +1,9 @@
 use PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use ActionToast, ActionRefusal from "./action.contract"
+use answerOf, ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use PlanBase, PlanSlider, PlanOffline from "./decide.contract"
+use LeftOut, PlanBase, PlanSlider, PlanOffline from "./decide.contract"
 use PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
@@ -182,6 +182,10 @@ component BudgetPage
     visit: action
     testing: string
     manageTest: action
+    resume: HeldDraft
+    resumed: action
+    shelf: string
+    shelve: action
   resource writing = exactPage() as shape Writing
   state version = ""
   state against = ""
@@ -206,10 +210,31 @@ component BudgetPage
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
   derive unsaved = changes.length > 0 or note != ""
+  state dropped: WorkFormAnswer[] = []
+  derive returning = resume.page == page and resume.step == "@budget"
+  derive wanted = answerOf(resume.answers, "@version", "")
+  derive refused = outcome != "" and outcome != "confirmed"
+  derive unsure = outcome == "unknown" or (refused and saved > 0)
+  derive edits = [WorkFormAnswer(key="@version", value=plan.version), WorkFormAnswer(key="@against", value=against), WorkFormAnswer(key="@line", value=line)].concat(changes.map(c => WorkFormAnswer(key=c.line, value=c.text))).concat(changes.map(c => WorkFormAnswer(key="@label:" + c.line, value=plan.sliders.filter(s => s.line == c.line).map(s => s.label).join(""))))
   derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
-  derive troubled = !gone and (failed(base) or failed(plan) or outcome == "failed")
+  derive troubled = !gone and (failed(base) or failed(plan) or refused)
   derive steady = open and current(base) and !busy
+  action takeBack
+    if plan.version != wanted and plan.versions.map(v => v.id).includes(wanted)
+      version = wanted
+    else
+      let typed = resume.answers.filter(a => !a.key.startsWith("@"))
+      let lines = plan.version == wanted and plan.canSet ? plan.sliders.map(s => s.line) : []
+      changes = typed.filter(a => lines.includes(a.key)).map(a => BudgetChange(line=a.key, text=a.value))
+      against = plan.versions.map(v => v.id).filter(id => id == answerOf(resume.answers, "@against", "")).join("")
+      line = plan.rows.map(r => r.line).filter(id => id == answerOf(resume.answers, "@line", "")).join("")
+      note = plan.version == wanted and plan.canNote ? resume.value : ""
+      dropped = typed.filter(a => !lines.includes(a.key)).map(a => WorkFormAnswer(key=answerOf(resume.answers, "@label:" + a.key, a.key), value=a.value + "%")).concat(resume.value == "" or (plan.version == wanted and plan.canNote) ? [] : [WorkFormAnswer(key=t("Note"), value=resume.value)])
+      resumed()
+  task takeBackEdits when returning and base.state == "ready" and plan.state == "ready" and current(base) and current(plan) key=plan.version
+    after(1, takeBack)
   action clearOutcome
+    dropped = []
     outcome = ""
     receipt = ""
     message = ""
@@ -236,6 +261,7 @@ component BudgetPage
     refresh base
   action perform(id: string)
     if steady
+      clearOutcome()
       step = id
       send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "")
   action settle
@@ -252,8 +278,11 @@ component BudgetPage
           if r.step == "note"
             note = ""
           refresh base
+        if r.status != "confirmed"
+          scrollIntoView("plan-problem", block="nearest")
       case none
         outcome = "unknown"
+        scrollIntoView("plan-problem", block="nearest")
   action ask_about(id: string)
     aboutLine = id
     aboutMonth = ""
@@ -318,8 +347,15 @@ component BudgetPage
                 if plan.canApprove
                   button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
                     text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
-          if troubled
-            PlanOffline(pin=pin, unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, tid="budget-failed")
+          column id="plan-problem" gap="space.lg" min-width=0 display=(troubled or dropped.length > 0 ? "flex" : "none")
+            if unsure
+              ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
+            else if troubled
+              PlanOffline(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
+                if refused
+                  ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-done")
+            if dropped.length > 0
+              LeftOut(title=t("This plan changed. These changes no longer fit, so they were left out:"), items=dropped, tid="budget-left-out")
           if base.state == "missing"
             column gap="space.md" padding="size.row 0" align-items="center"
               text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
@@ -327,7 +363,8 @@ component BudgetPage
               button class=PillAction press=again
                 text t("Check again")
           else if gone
-            PlanOffline(pin=pin, unsaved=false, lost=true, again=again, tid="budget-failed")
+            PlanOffline(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=false, lost=true, again=again, shelf=shelf, shelve=shelve, tid="budget-failed")
+              view height=0
           else if !open
             Skeleton(still=false, tid="budget-loading")
               SkeletonBlock(kind="field", width="100%")
@@ -426,7 +463,7 @@ component BudgetPage
                         input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
-      if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
+      if outcome == "confirmed"
+        ActionToast(message=doneText(step, saved), receipt=receipt, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")
