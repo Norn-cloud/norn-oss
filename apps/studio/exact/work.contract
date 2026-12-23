@@ -1,4 +1,4 @@
-use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted, WorkInput from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 
@@ -11,6 +11,7 @@ use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use waitingText, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use OriginValue, OriginRef, ValueOriginPanel from "./value-origin.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
+use ItemRows, ItemColumn, ItemSheet, FieldProblem, problemText from "./item-rows.contract"
 
 shape Membership
   id: string
@@ -99,6 +100,9 @@ shape WorkFormField
   code: string
   detail: string
   options: WorkFieldOption[]
+  columns: ItemColumn[]
+  sheet: string
+  most: number
 
 shape WorkFormAnswer
   key: string
@@ -160,13 +164,6 @@ shape DayEntry
   today: string
   yesterday: string
 
-shape FieldProblem
-  code: string
-  field: string
-  rule: string
-  low: string
-  high: string
-
 shape LimitText
   kind: string
   name: string
@@ -182,6 +179,7 @@ shape ChangeText
   after: string
 
 shape WorkResult
+  sheets: ItemSheet[]
   limit: LimitText
   changes: ChangeText[]
   calculated: string[]
@@ -284,8 +282,9 @@ fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOpti
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
-fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value).length == 0)
-fn implied(field: WorkFormField, value: string): bool = field.code == "own" and onlyOption(field, value)
+fn sheetAsk(inputs: WorkFormField[], answers: WorkFormAnswer[], lang: string): WorkFormValue = WorkFormValue(value="", answers=inputs.filter(f => f.kind == "rows").map(f => [WorkFormAnswer(key=`step-${f.key}`, value=f.sheet), WorkFormAnswer(key="unit", value=unitOf(f, inputs, answers)), WorkFormAnswer(key="rows", value=answerOf(answers, f.key, f.value))]).flat(), locale=lang)
+fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value and f.code != "entry").length == 0)
+fn implied(field: WorkFormField, value: string): bool = field.code == "entry" or field.code == "own" and onlyOption(field, value)
 fn noteText(draft: WorkFormAnswer[], recordId: string): string = answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
@@ -312,9 +311,6 @@ fn filterTerm(id: string, partial: bool, waiting: number, all: number): string =
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
 fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
-fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : t("Enter")
-fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
-fn problemText(p: FieldProblem): string = p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" ")
 fn settledText(m: string): string = m == "Access recorded. The value is available for this review." ? t("Access recorded. The value is available for this review.") : m == "One of the records you chose can’t be used here. Choose another one." ? t("One of the records you chose can’t be used here. Choose another one.") : m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "A record with this number already exists. Use a different number." ? t("A record with this number already exists. Use a different number.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record, its rules or your access changed. Refresh and review the current details." ? t("The record, its rules or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
 fn importText(m: string): string = m == "Import recorded. Check the updated record details." ? t("Import recorded. Check the updated record details.") : m == "Some rows were recorded and others need review. Check the record before importing the rest." ? t("Some rows were recorded and others need review. Check the record before importing the rest.") : m == "The import wasn’t confirmed. Check the record before importing again." ? t("The import wasn’t confirmed. Check the record before importing again.") : m == "Couldn’t confirm the outcome. Refresh and check the record before retrying." ? t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") : settledText(m)
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
@@ -356,16 +352,6 @@ style WorkIcon
     opacity=0.4
   @media (max-width: 819px)
     width="segment.compact" height="segment.compact"
-
-style WorkInput
-  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
-  border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 min-height="size.row" box-sizing="border-box"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=1
-  :disabled
-    background-color="action.inactive" color="ink.muted"
-  @media (max-width: 819px)
-    min-height="segment.compact" font-size=16
 
 style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box"
@@ -2059,6 +2045,8 @@ component WhatIf
   derive counts = ["int", "decimal", "quantity", "money"]
   derive calendar = ["date", "instant"]
   derive inputs = listed.filter(f => counts.includes(f.kind)).concat(listed.filter(f => calendar.includes(f.kind))).concat(listed.filter(f => !counts.includes(f.kind) and !calendar.includes(f.kind)))
+  resource tallied = checkStep("", "", "", "", sheetAsk(inputs, answers, writing.lang), "") as shape WorkResult
+  derive sheets = tallied.sheets
   derive moved = inputs.filter(f => answerOf(answers, f.key, f.value) != f.value)
   derive missing = step.map(s => missingFields(s, answers)).flat()
   derive waiting = pending(outcome) or asked != round
@@ -2125,7 +2113,7 @@ component WhatIf
           column flex=1 min-width=0
             @media (max-width: 1039px)
               flex="none"
-            WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, edit=editField)
+            WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, tried=false, sheets=sheets, edit=editField)
       if inputs.length > 0
         button class=WorkButton press=putBack disabled=(moved.length == 0) align-self="flex-start" testId="what-if-reset"
           text t("Put the real values back")
@@ -2159,6 +2147,7 @@ component WorkSteps
   state answers: WorkFormAnswer[] = []
   state showFilled = false
   state gate = ""
+  state tried = false
   state seenLang = ""
   state renewing = false
   state doubtful = false
@@ -2183,6 +2172,8 @@ component WorkSteps
   derive final = finalStep(step.effects)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
   derive confirming = ready and !step.reveal
+  resource tallied = checkStep("", "", "", "", sheetAsk(step.inputs, answers, writing.lang), "") as shape WorkResult
+  derive sheets = tallied.sheets
   derive missing = missingFields(step, answers)
   derive needs = step.inputs.length > 0 ? missing.map(f => f.label) : step.field != "" and entry.trim() == "" ? [step.field] : []
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
@@ -2196,6 +2187,7 @@ component WorkSteps
     prepared = none
     applied = none
     gate = ""
+    tried = false
     renewing = false
   action remember(notes: WorkFormAnswer[])
     keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(notes))
@@ -2286,7 +2278,8 @@ component WorkSteps
       focus("work-form")
       scrollIntoView("work-form", block="nearest")
     else
-      focus("work-check")
+      tried = true
+      focus(match prepared { case some(r) => r.problem.cell == "" ? "work-check" : `step-${r.problem.cell}-trigger`, case none => "work-check" })
       doubt()
   action revise
     if !busy
@@ -2354,7 +2347,7 @@ component WorkSteps
                 for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
                   row gap="space.lg" min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                     text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-                    text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
+                    text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 white-space="pre-line" overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
               else
                 row gap="space.lg" min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                   text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
@@ -2382,16 +2375,21 @@ component WorkSteps
                   text effectText(effect, step.effectSummary) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       else if step.inputs.length > 0
         for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
-          row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
-            @media (max-width: 1039px)
-              flex-direction="column" gap=7 align-items="stretch"
-            text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" width="31%" max-width=195 padding-top=11 overflow-wrap="anywhere"
+          if arg.kind == "rows"
+            column gap="space.md" min-width=0
+              text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, tried=tried, sheets=sheets, edit=editField)
+          else
+            row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
               @media (max-width: 1039px)
-                padding-top=0 width="100%" max-width="none"
-            column flex=1 min-width=0
-              @media (max-width: 1039px)
-                flex="none"
-              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, edit=editField)
+                flex-direction="column" gap=7 align-items="stretch"
+              text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" width="31%" max-width=195 padding-top=11 overflow-wrap="anywhere"
+                @media (max-width: 1039px)
+                  padding-top=0 width="100%" max-width="none"
+              column flex=1 min-width=0
+                @media (max-width: 1039px)
+                  flex="none"
+                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, tried=tried, sheets=sheets, edit=editField)
         if step.supplied != ""
           text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
       else if step.field != ""
@@ -2709,6 +2707,8 @@ component WorkField
     value: string
     from: string
     busy: bool
+    tried: bool
+    sheets: ItemSheet[]
     edit: action
   resource writing = exactPage() as shape Writing
   derive name = field.label
@@ -2731,8 +2731,8 @@ component WorkField
         WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
       else if field.code == "source"
         text t("Not entered") font="type.row" color="ink.muted" padding-top=11 testId=`step-${field.key}`
-      else if field.kind == "json"
-        textarea id=`step-${field.key}-trigger` class=WorkInput rows=4 value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" spellcheck=false testId=`step-${field.key}`
+      else if field.kind == "rows"
+        ItemRows(columns=field.columns, value=value, label=name, unit=unit, sumLabel=field.detail, sheets=sheets, most=field.most, tried=tried, busy=busy, put=put, tid=`step-${field.key}`)
       else if numeric
         row position="relative" align-items="center" min-width=0 direction="ltr"
           input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=value input=put aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`

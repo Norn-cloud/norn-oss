@@ -104,6 +104,16 @@ style TextField
   @media (max-width: 819px)
     min-width=44 min-height=44 font-size=16
 
+style WorkInput
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
+  border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 min-height="size.row" box-sizing="border-box"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=1
+  :disabled
+    background-color="action.inactive" color="ink.muted"
+  @media (max-width: 819px)
+    min-height="segment.compact" font-size=16
+
 style Dot
   width=7 height=7 flex-shrink=0 border-radius="radius.pill"
 

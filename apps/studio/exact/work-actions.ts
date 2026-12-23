@@ -11,6 +11,7 @@ import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
+import { itemSheets, type ItemSheet } from "./item-rows.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
@@ -19,14 +20,18 @@ type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
 export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
 
-const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
+const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "", row: "", cell: "" }
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: "", ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], sheets: [] as ItemSheet[], fixes: "", ...review }
+}
+
+export function countItems(value: unknown) {
+  return { ...response("counted", ""), sheets: itemSheets(value) }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -84,9 +89,9 @@ function interrupted(error: unknown) {
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
-export async function identity(work: Workspace, command: Command) {
+export async function identity(work: Workspace, command: Command, entry = "") {
   const { org, env, actor } = work.active
-  return digest([org, env, actor, command])
+  return digest([org, env, actor, command, ...entry ? [entry] : []])
 }
 
 export function permit(work: Workspace, action: string, scope: WorkScope) {
@@ -116,8 +121,11 @@ function people(choices: Offer["choices"]) {
   })))
 }
 
+const entryKey = "x_entry"
+
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
   ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+    columns: field.columns ?? [], sheet: field.columns ? JSON.stringify({ columns: field.columns, summed: field.summed ?? "" }) : "", most: field.most ?? 0,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -125,7 +133,7 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const direct = allowed.filter(o => !o.recovery && !o.optional)
   const primary = direct.find(o => o.primary)?.id ?? (direct.length === 1 ? direct[0]!.id : undefined)
   return allowed.map(o => ({
-    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
+    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.numbered ? [...o.fields ?? [], { key: entryKey, label: "", kind: "text", required: false, value: crypto.randomUUID(), code: "entry" }] : o.fields), choices: people(o.choices),
     recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
     outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "),
   }))
@@ -440,10 +448,11 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   const command = offer.commandFields ? await offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = offer.bind ? offer.bind(command) : work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
-  const token = await identity(work, command)
+  if (offer.numbered && !answers[entryKey]) throw Error("Unavailable input")
+  const token = await identity(work, command, offer.numbered ? answers[entryKey] : "")
   const proof = await digest([current, id, key, token])
   await work.check()
-  return { current, proof, offer, command, token, binding, row, answers, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
+  return { current, proof, offer, command, token, binding, row, answers, before: new Set(list.rows.map(item => item.id)), review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -462,9 +471,10 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   } catch (error) { return interrupted(error) }
 }
 
-function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>) {
+function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>, before: ReadonlySet<string>) {
+  const added = offer.numbered ? list?.rows.filter(item => !before.has(item.id)) ?? [] : []
   const named = [...Object.values(command.ids), ...Object.values(command.input).filter(value => typeof value === "string")]
-  const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
+  const made = row ? undefined : added.length === 1 ? added[0] : list?.rows.find(item => Object.values(command.ids).includes(item.id))
   const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
   const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
   const shown = row ?? made ?? near
@@ -480,7 +490,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   let started = false
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
-    const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
+    const { proof, offer, command, token, binding, row, answers, before } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
       if (!path.endsWith("/preflight")) started = true
@@ -491,7 +501,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     const list = await work.adapter.load(work.context).catch(() => null)
-    const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
+    const place = landed(work, list, offer, command, row, answers, before), after = place.record ? "record" : binding.after
     if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)

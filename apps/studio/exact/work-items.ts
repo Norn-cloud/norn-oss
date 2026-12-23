@@ -113,8 +113,10 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json" | "money"
+  "currency" | "quantity" | "reference" | "json" | "money" | "rows"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
+export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: { id: string; label: string; note: string }[] }
 
 export type WorkFormField = {
   key: string
@@ -129,6 +131,9 @@ export type WorkFormField = {
   code?: string
   detail?: string
   options?: WorkFieldOption[]
+  columns?: WorkColumn[]
+  summed?: string
+  most?: number
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
@@ -155,6 +160,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  numbered?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
