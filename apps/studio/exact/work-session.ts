@@ -381,12 +381,17 @@ const draftLife = 12 * 60 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
+const accountPin = (parts: unknown[]) => parts.length === 3
+
 function draftOwner(pin: string) {
-  const [actor, org, env] = JSON.parse(pin) as unknown[]
-  return JSON.stringify([text(actor), text(org), text(env)])
+  const parts = JSON.parse(pin) as unknown[]
+  return JSON.stringify(parts.slice(0, accountPin(parts) ? 2 : 3).map(text))
 }
 
-const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
+function draftRules(pin: string) {
+  const parts = JSON.parse(pin) as unknown[]
+  return text(parts[accountPin(parts) ? 2 : 4])
+}
 
 function draftFields(raw: unknown) {
   if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 128) throw Error("Invalid draft")
