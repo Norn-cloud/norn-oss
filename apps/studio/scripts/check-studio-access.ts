@@ -67,15 +67,15 @@ project.assignments.pop()
 const inherited = personAccess(project,live,directory[1]!,readPolicy)
 assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Approve")?.sources,[{role:reviewer,label:"Reviewer · Requests",group:"Review team"}])
 assert.deepEqual(inherited.objects[0]?.actions.find(action=>action.label==="Create records")?.givers,["Editor · Requests"])
-assert.match(togglePerson(project,directory,"u2",reviewer),/now has/)
-assert.match(togglePerson(project,directory,"u2",reviewer),/still has Reviewer through Review team/)
+assert.match(togglePerson(project,project,directory,"u2",reviewer),/now has/)
+assert.match(togglePerson(project,project,directory,"u2",reviewer),/still has Reviewer through Review team/)
 assert.deepEqual(project,live)
 
 const counted = structuredClone(live)
 assert.equal(countChanges(live,counted,readPolicy),0)
 toggleAccess(counted,directory,cellKey(object.source,"create",outside))
 toggleAccess(counted,directory,cellKey(object.source,"approve",editor))
-togglePerson(counted,directory,"u3",editor)
+togglePerson(counted,counted,directory,"u3",editor)
 assert.equal(countChanges(live,counted,readPolicy),3)
 
 const viewer: Active = {...ctx,editor:{...ctx.editor,assign:false}}
@@ -89,15 +89,15 @@ for (const item of ["people","person:u2"]) {
 const duties = form(panel(requests.id,"roles","company:"+reviewer))
 modelRoles(duties,ctx)
 const give = (members: string) => duties.submit({command:"give",digest:"",values:duties.panel.fields.map(field=>field.key==="members" ? members : field.value)})
-await assert.rejects(give("Sam Lee"),/matches more than one person/)
-await assert.rejects(give("u3\nu2"),/already has/)
+await assert.rejects(give("Sam Lee"),/Choose distinct values/)
+await assert.rejects(give("u3,u2"),/Choose distinct values/)
 assert.deepEqual(project,live)
 await give("u3")
 assert(project.assignments.some(grant=>grant.user==="u3" && grant.duty===reviewer))
 
 const cash = makeDesign("cash-count","Cash count","Finance","")
 const till = projectOf([cash],[{user:"u1",duty:dutyOf(cash,"cashier")}])
-assert.throws(()=>togglePerson(till,directory,"u1","supervisor"),/different people/)
+assert.throws(()=>togglePerson(till,till,directory,"u1","supervisor"),/different people/)
 
 type Policy = {policyId:string;grants:Record<string,string[]>}
 function matchesInstalled(sample: Blueprint,label: string) {

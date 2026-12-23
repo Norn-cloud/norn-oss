@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { FormRefusal } from "../scripts/studio-form-errors.ts"
+import { refusalText } from "../scripts/studio-text.ts"
 import { ruleHarness } from "./rule-harness.ts"
 
 const passive = ["publish", "review", "discard", "start", "stop", "export", "undo", "rebase", "restore", "try", "keep", "past"]
@@ -13,7 +14,7 @@ async function setup() {
   return studio
 }
 
-test("no Studio form shows a raw schema or pattern error", async () => {
+test("no Studio form shows a raw schema or pattern error, or refuses without Arabic", async () => {
   const studio = await setup()
   const raws: string[] = []
   let refused = 0
@@ -31,7 +32,8 @@ test("no Studio form shows a raw schema or pattern error", async () => {
         } catch (error) {
           refused++
           const { message } = error as Error
-          if (raw.test(message)) raws.push(section + "/" + item + " " + control.id + ": " + message)
+          const said = refusalText(message).replace(/[\u2066-\u2069]|9 Bad@Key|x{4,}|site_visit|Site requests|Amount|\b(?:Name|a|z|CSV|Work|Studio|YAML|JSON)\b/g, "")
+          if (raw.test(message) || /[A-Za-z]{2}/.test(said)) raws.push(section + "/" + item + " " + control.id + ": " + message)
           if (error instanceof FormRefusal && error.field) expect(panel.fields.some((field) => field.key === error.field)).toBe(true)
         }
       }
@@ -47,8 +49,8 @@ test("an empty name or message is refused on its own field", async () => {
     studio.run(section, item, command, changes, "site-requests").then(() => undefined, (error) => [error.field, error.message])
   try {
     expect(await refusal("rules", "", "add", { "edit.row": "create", "edit.column": "amount", "edit.operator": "gt", "edit.value": "5", "edit.label": "" })).toEqual(["edit.label", "Write the message people will see."])
-    expect(await refusal("apps", "+records", "create", { title: "" })).toEqual(["title", "Write the app name."])
-    expect(await refusal("apps", "+records", "create", { title: "Visits", space: "" })).toEqual(["space", "Write the space."])
+    expect(await refusal("apps", "+records", "create", { title: "" })).toEqual(["title", "Write the page name."])
+    expect(await refusal("apps", "+records", "create", { title: "Visits", space: "Studio" })).toEqual(["space", "Choose another app name. “Studio” is already used by Norn."])
   } finally { studio.close() }
 })
 

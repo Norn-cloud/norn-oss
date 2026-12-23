@@ -21,6 +21,7 @@
     "scripts/check-flow-graph.ts",
     "scripts/check-layout-preview.ts",
     "scripts/check-pipeline.ts",
+    "scripts/check-packs-together.ts",
     "scripts/check-record-blocks.ts",
     "scripts/check-scenario.ts",
     "scripts/check-template-*.ts",

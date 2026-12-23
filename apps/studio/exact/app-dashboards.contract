@@ -84,9 +84,9 @@ component SavedDashboards
       PageHeader(title=t("Saved dashboards"), subtitle="", ltr=false, level=1, tid="saved-title")
         if selected != ""
           button class=PillAction press=openDashboard("", "") testId="saved-back"
-            text "All dashboards"
+            text t("All dashboards")
         button class=PillAction press=reloadPage testId="saved-refresh"
-          text "Refresh"
+          text t("Refresh")
       if unavailable
         ReviewAlert(title=t("Dashboard unavailable"), message=t("Check your Studio session and workspace."), code="", actionLabel=t("Try again"), act=reloadPage, tid="saved-error", actionTid="saved-retry")
       else if loading
@@ -118,12 +118,12 @@ component SavedDashboards
                     text c.label font="type.row" text-align="start" flex=1
                     image glyphDir("forward", writing.dir) font-size="size.iconControl" aria-hidden=true
             if p.more
-              text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
+              text t("Showing the first 50 dashboards") font="type.meta" color="ink.muted"
           else
             Title(label=p.title, level=2, grow=false, tid="saved-page-title")
-            text `Workspace dashboard · Version ${p.version}` font="type.meta" color="ink.muted" testId="saved-version"
+            text t("Workspace dashboard · Version {count}", count=p.version) font="type.meta" color="ink.muted" testId="saved-version"
             if p.tiles.length == 0
-              text "No tiles"
+              text t("No tiles")
             row gap=24 flex-wrap="wrap"
               for m in p.tiles key=m.id
                 column flex=1 min-width=180 gap=6
@@ -144,7 +144,7 @@ component Operations
   derive rows = book.rows.filter(o => page == "@route.orders" or (page == "@route.outstanding" and o.open) or (page == "@route.paid" and !o.open) or (page == "@route.flagged" and o.flagged))
   view
     column gap=16 testId="operations"
-      PageHeader(title=pageTitle(page), subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
+      PageHeader(title=pageTitle(page), subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=false, level=1, tid="work-title")
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
             text `${t("Review outstanding")} (${book.open})`
@@ -182,10 +182,10 @@ component DashboardContent
               if block.kind == "heading"
                 text block.text font="type.strong" role="heading" aria-level=3
               else if !book.connected and block.kind != "note"
-                text "Purchasing data unavailable" font="type.row" color="ink.muted"
+                text t("Purchasing data unavailable") font="type.row" color="ink.muted"
               else if block.kind == "row"
                 if !overview
-                  text (book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + t("All purchase orders")) font="type.meta" color="ink.muted" direction="ltr" align-self="flex-start"
+                  text (book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + t("All purchase orders")) font="type.meta" color="ink.muted" align-self="flex-start"
                 row gap=16 flex-wrap="wrap"
                   for tile in block.tiles key=tile.id
                     match first(book.metrics.filter(m => m.id == tile.id))
@@ -268,7 +268,7 @@ component OrderRows
       row align-items="center" gap="space.md" flex-wrap="wrap"
         text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
         input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%" testId="order-search"
-      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=(term != "" ? t("No matching orders") : blank), act=act, tid="order")
+      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, flush=false, emptyLabel=(term != "" ? t("No matching orders") : blank), act=act, tid="order")
       if destination != "" and found.length > limit
         button class=PillAction press=all
           text (destination == "@route.orders" ? t("View all orders") : destination == "@route.flagged" ? t("View flagged orders") : t("View outstanding orders"))
@@ -352,7 +352,7 @@ component LocalComposer
           case none
             view display="none"
           case some(saved)
-            ActionReceipt(status="confirmed", message=`Added ${saved.title}. Open Work → Dashboards to try it. Save the page there to keep it.`, who="", at="", version=`Revision ${saved.revision}`, receipt="", receiptTid="compose-receipt", linkLabel="", open=hide, dismiss=hide, tid="compose-added")
+            ActionReceipt(status="confirmed", message=t("Added {name}. Open Dashboards in Work to try it. Save the page there to keep it.", name=saved.title), who="", at="", version=t("Revision {count}", count=saved.revision), receipt="", receiptTid="compose-receipt", linkLabel="", open=hide, dismiss=hide, tid="compose-added")
 
 component DashboardDraft
   props
@@ -371,18 +371,18 @@ component DashboardDraft
     column flex=1 min-height=0 gap=14
       scroll flex=1 min-height=0
         column gap=16 padding="8px 2px"
-          text "Draft a dashboard" font="type.stat"
-          text "Describe the metrics to include. Studio sends your request through the privacy guard and saves a proposal for review. Model usage counts toward the workspace budget." font="type.row" color="ink.muted"
+          text t("Draft a dashboard") font="type.stat"
+          text t("Describe the metrics to include. Studio sends your request through the privacy guard and saves a proposal for review. Model usage counts toward the workspace budget.") font="type.row" color="ink.muted"
           if sent != ""
             text sent align-self="flex-end" background-color="space.studio" border-radius="radius.panel" padding=12 font="type.row" overflow-wrap="anywhere"
             if pending(proposal)
-              ActionStatus(status="updating", label="Preparing a proposal…", tid="proposal-pending")
+              ActionStatus(status="updating", label=t("Preparing a proposal…"), tid="proposal-pending")
             else if failed(proposal)
-              text "No result available. Check proposals before trying again." font="type.row" color="ink.amber"
+              text t("No result available. Check proposals before trying again.") font="type.row" color="ink.amber"
             else
               match proposal
                 case none
-                  text "No proposal available." font="type.row"
+                  text t("No proposal available.") font="type.row"
                 case some(p)
                   column gap=12
                     text p.title font="type.strong"
@@ -392,6 +392,6 @@ component DashboardDraft
                         text tile.title flex=1 font="type.row"
                         text tile.kind font="type.meta" color="ink.muted"
       column background-color="surface.island" border-radius="radius.sheet" box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
-        input class=TextField value=prompt input=write placeholder="Describe a dashboard" aria-label="Dashboard request" min-width=0
+        input class=TextField value=prompt input=write placeholder=t("Describe a dashboard") aria-label=t("Dashboard request") min-width=0
         button class=PrimaryAction press=propose disabled=(prompt == "" or pending(proposal))
-          text "Generate proposal"
+          text t("Generate proposal")

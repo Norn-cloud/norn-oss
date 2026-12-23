@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -23,7 +23,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
@@ -42,8 +42,8 @@ const generic: [RegExp, string, string][] = [
   [/^the request is invalid/i, "Check the values and try again.", "invalid"],
 ]
 
-function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
-  const domain = adapter?.refusalMessage?.(code)
+async function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, locale?: string) {
+  const domain = await adapter?.refusalMessage?.(code, locale)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
@@ -57,10 +57,12 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
-function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command) {
-  const answer = refused(result, adapter)
-  const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  return limit ? { ...answer, limit } : answer
+async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
+  const answer = await refused(result, adapter, locale)
+  const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
+  if (!found) return answer
+  const { written, ...limit } = found
+  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -76,7 +78,7 @@ function interrupted(error: unknown) {
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
   if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
   if (message === "Session expired") return signedOut()
-  if (error instanceof TypeError) return offline()
+  if (cutOff(error)) return offline()
   if (changed.test(message)) return stale()
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
@@ -114,7 +116,7 @@ function people(choices: Offer["choices"]) {
 }
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: field.guarded ?? false,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -178,7 +180,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      steps.push({label:entry.step_label,value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
+      steps.push({label:entry.step_label,value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at,work.context.locale)})
       expected--
     }
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
@@ -312,6 +314,22 @@ export function unavailableQueue() {
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
+const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
+
+export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
+  const key = JSON.stringify(args)
+  try {
+    const queue = await loadQueue(send, adapters, ...args)
+    lastRead.delete(key)
+    if (!queue.hideAfter) lastRead.set(key, queue)
+    for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
+    return queue
+  } catch (error) {
+    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
+    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+  }
+}
+
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
   const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
@@ -438,7 +456,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
@@ -471,7 +489,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
     if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
@@ -512,7 +530,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
     if (message === "Session expired") return toQueue(signedOut())
     if (answered === 401 || answered === 403)
       return response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
-    if (error instanceof TypeError) return toQueue(offline())
+    if (cutOff(error)) return toQueue(offline())
     return response("denied", "Couldn’t open the protected value, so it stays hidden. Select the record and try again.", "", "", "queue")
   }
 }

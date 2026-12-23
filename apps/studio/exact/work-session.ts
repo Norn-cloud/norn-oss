@@ -52,7 +52,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
       if (!block) throw Error("Missing page block")
       return block
     })
-    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,icon:page.icon,size:page.size,
+    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,place:page.place,app:page.app,mark:page.mark ?? "app",icon:page.icon,size:page.size,
       titleField:page.titleField,summaryField:page.summaryField,blocks,sourceId:app.id,initialFilter:page.view ? "view:" + page.view : "all"})
   }
   return designs
@@ -94,7 +94,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
-      ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
+      ? {...base,refusalMessage: (code,language) => templateRefusal(app,code) ?? base.refusalMessage?.(code,language)}
       : app.views?.length && app.kind === "records" ? {...base,async load(context) {
       const result = await base.load(context)
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
@@ -137,7 +137,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], say:(text: string) => text }
+    memberModel:me.memberModel===true,model:null as MemberModel | null,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -204,13 +204,32 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
-  return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
+  return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, apps: shown.apps, spaces: shown.spaces, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+export class RecordsMoved extends Error {}
+const movedWait = 5_000, longestPause = 200
+
+export async function readText(response: Response, unavailable: Error) {
+  if (response.ok) return response.text()
+  const refusal: unknown = response.status === 409 ? await response.json().catch(() => null) : null
+  throw record(refusal) && refusal.code === "object.snapshot_moved" ? new RecordsMoved(unavailable.message) : unavailable
+}
+
+export async function readRows(...args: Parameters<typeof readOnce>) {
+  const until = Date.now() + movedWait
+  for (let pause = 50;; pause = Math.min(pause * 2, longestPause)) {
+    try { return await readOnce(...args) }
+    catch (error) { if (!(error instanceof RecordsMoved) || Date.now() >= until) throw error }
+    await new Promise(resolve => setTimeout(resolve, pause))
+  }
+}
+
+async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+  unreadable?.splice(0)
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
@@ -323,6 +342,9 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const cutOff = (error: unknown) => error instanceof TypeError ||
+  error instanceof Error && error.name === "FetchError" && (!("kind" in error) || error.kind !== "Refused")
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
@@ -351,7 +373,7 @@ async function workGate(send: Send, expected: string) {
   } catch { return "changed" }
 }
 
-const draftLife = 12 * 60 * 60 * 1000
+const draftLife = 10 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
@@ -363,7 +385,7 @@ function draftOwner(pin: string) {
 const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
 
 function draftFields(raw: unknown) {
-  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 128) throw Error("Invalid draft")
   return { value: raw.value, answers: raw.answers.map(item => {
     if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
     return { key: item.key, value: item.value }
@@ -385,7 +407,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
   try {
     const next = JSON.stringify({ owner: draftOwner(pin), rules: draftRules(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
-    if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
+    if (draftFields(form).answers.some(item => item.key === "@guarded") || new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
     return { gate: "", ...heldDraft(pin, next, now) }
   } catch { return { gate: "", ...noDraft } }
 }
@@ -422,9 +444,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
-    return response.text()
+    return readText(await request(path, {}), Error("Read unavailable"))
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)

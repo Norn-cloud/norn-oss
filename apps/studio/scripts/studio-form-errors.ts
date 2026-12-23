@@ -7,6 +7,13 @@ export class FormRefusal extends Error {
 const raw = /RegExp|^Expected |^Missing key|^Unexpected key|^JSON Parse|is not a function|is not an object|undefined|\n\s+at \[/
 const named = /^[\w$]+(?:\[\d+\]|\.[\w$-]+)*\.?\b(?=: )/
 export const emptyMessage = "Write the message people will see."
+export const spokenMessage = (english: string, arabic: string) => ({ label: messageText(english || arabic), arabic: arabic && messageText(arabic, "edit.arabic") })
+export function messageText(value: string, field = "edit.label") {
+  if (!value) throw new FormRefusal(emptyMessage, field)
+  if (/[{}\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value)) throw new FormRefusal("Take the curly brackets and hidden characters out of the message.", field)
+  if (new TextEncoder().encode(value).length > 256) throw new FormRefusal("Write a shorter message.", field)
+  return value
+}
 const asks: Record<string, string> = { "Refusal message": emptyMessage }
 const titles = ["label", "title", "name"]
 const keys = ["key", "id", "objectKey"]
@@ -23,8 +30,18 @@ function placeOf(text: string) {
   return path ?? named.exec(text)?.[0].split(/[.[\]]+/).filter(part => part && !/^\d+$/.test(part)).at(-1) ?? ""
 }
 
+const unpublished = {
+  changed: "Not published. The rules, this draft or your access changed after your check. Review the release again.",
+  recheck: "Not published. Review the release again before you publish it.",
+  differs: "Not published. The check gives a different result now. Review what is different before you publish.",
+  moving: "Not published. Records kept changing during the check. Publish again.",
+}
+export class Unpublished extends Error {
+  constructor(readonly outcome: keyof typeof unpublished) { super(unpublished[outcome]) }
+}
+
 export function formRefusal(error: unknown, panel: StudioPanel, input: unknown): Error {
-  if (error instanceof FormRefusal) return error
+  if (error instanceof FormRefusal || error instanceof Unpublished) return error
   const text = error instanceof Error ? error.message : ""
   const values = (input as { values?: unknown[] } | null)?.values
   const typed = (field: Input) => String(Array.isArray(values) ? values[field.index] ?? "" : field.value).trim()
@@ -46,7 +63,7 @@ export function formRefusal(error: unknown, panel: StudioPanel, input: unknown):
     const said = text.toLowerCase()
     const mentioned = fields.filter(item => said.includes(item.label.toLowerCase()))
     field = mentioned.find(item => !typed(item) && !optional(item)) ?? mentioned.find(typed)
-    if (!field && /\bunique (?:lowercase )?(?:key|app address|route)\b/.test(said)) {
+    if (!field && /\bunique (?:lowercase )?(?:key|page address|route)\b/.test(said)) {
       const key = find(...keys)
       field = key && typed(key) ? key : title
     }

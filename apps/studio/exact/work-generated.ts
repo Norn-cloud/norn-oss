@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
+import { formatBoolean, formatNumber, humanize, listed, localDate, localDayOf, localInstant, namedPart, shortList, spread, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -9,10 +9,9 @@ import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
-import { walked } from "./generated-measures.ts"
-import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { walked, type Measure } from "./generated-measures.ts"
+import { brokenLimit, exactOf, type ChangeText, type FoundLimit } from "./rule-limits.ts"
 
-const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
 const optionLimit = 200
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
@@ -66,11 +65,18 @@ function worthOf(field: GeneratedField | undefined, values: Record<string, unkno
   return minor === undefined ? undefined : { minor: String(minor), currency }
 }
 
+function gatheredText(field: GeneratedField | undefined, value: object, values: Record<string, unknown>, locale: string): string {
+  const type = field && inner(field.type)
+  const typed = (type: CoreType | undefined) => field && type ? { ...field, type } : undefined
+  if (!Array.isArray(value)) return Object.entries(value).map(([key, part]) => namedPart(key, part, cellText(typed(type?.kind === "record" ? type.members[key] : undefined), part, values, locale))).filter(Boolean).join(" · ")
+  return shortList(value.map(part => cellText(typed(type?.kind === "list" ? type.elem : undefined), part, values, locale)).filter(Boolean))
+}
+
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>, locale = "en") {
   if (value === undefined || value === null || value === "") return ""
   const type: CoreType = field ? inner(field.type) : { kind: "text" }
   const currency = currencyIn(field, values)
-  if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
+  if (type.kind === "bool") return typeof value === "boolean" ? formatBoolean(value, locale) : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
     return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
@@ -85,8 +91,8 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "instant" && typeof value === "string") return localInstant(value, locale)
   if (type.kind === "enum" && typeof value === "string") return field?.values[value] ?? humanize(value)
   if (field?.person && typeof value === "string") return personName(value, values)
-  if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
-  if (typeof value === "object") return Object.keys(value as object).length + " values"
+  const whole = !field || type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? spread(value) : value
+  if (typeof whole === "object" && whole) return gatheredText(field, whole, values, locale)
   return field?.values[String(value)] ?? String(value)
 }
 
@@ -131,19 +137,25 @@ function stateOf(object: GeneratedObject, row: CellRow) {
   return typeof value === "string" ? value : ""
 }
 
-function toneOf(object: GeneratedObject, state: string): Tone {
+const hintTones: Record<string, Tone> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo", neutral: "neutral" }
+const endingTones: Record<string, Tone> = { completed: "emerald", compensated: "amber", resting: "neutral", cancelled: "rose", breached_visible: "rose" }
+
+function toneOf(model: MemberModel, object: GeneratedObject, state: string): Tone {
+  const told = object.type.endsWith(".StepEvent") ? model.objects.find(item => object.links.some(link => link.name === "record" && link.target === item.type)) : undefined
+  if (told) return toneOf(model, told, state)
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
-  if (hint === "positive") return "emerald"
-  if (hint === "critical") return "rose"
-  if (hint === "warning") return "amber"
-  if (object.lifecycle?.terminal.includes(state)) return "emerald"
+  const known = hintTones[hint ?? ""] ?? endingTones[object.lifecycle?.endings[state] ?? ""]
+  if (known) return known
+  if (object.lifecycle?.terminal.includes(state)) return object.lifecycle.terminal.length > 1 && object.path && !onMainPath(object.path, state) ? "rose" : "emerald"
   if (!state) return "neutral"
   const onward = object.path?.moves.filter(move => move.from === state && !move.back) ?? []
   if (object.path?.starts.includes(state)) return onward.length ? "neutral" : "indigo"
   if (object.lifecycle || !object.path || onward.length === 1) return "indigo"
   if (onward.length) return "amber"
-  return object.path.starts.some(start => walked(object.path, start).includes(state)) ? "emerald" : "rose"
+  return onMainPath(object.path, state) ? "emerald" : "rose"
 }
+
+const onMainPath = (path: NonNullable<GeneratedObject["path"]>, state: string) => path.starts.some(start => walked(path, start).includes(state))
 
 const toneNames: Record<string, string> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo" }
 const stepId = (action: string) => action.replace(/\./g, "-")
@@ -274,7 +286,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
     due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
   const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
-  const claims = object.consumption ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
+  const claims = object.consumption && !cycle ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: listed(consumers) }] : []
   const states = cycle?.states.length ? lifecycleStates(cycle.states.map(id => ({ id, label: stateWord(object, id) })), cycle.initial[0] ?? "", cycle.terminal, state) : []
   return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
@@ -307,6 +319,9 @@ function measureOf(object: GeneratedObject) {
   const { visual } = object.detail
   return visual === "none" ? undefined : object.measures.find(measure => !visual || measure.kind === visual)
 }
+
+const figureField = (object: GeneratedObject, measure: Measure | undefined) => !measure ? "" : measure.kind === "limit" ? measure.field : measure.kind === "part" ? measure.of
+  : [measure.actual, measure.expected].find(spot => spot.type === object.type)?.property ?? ""
 
 function secretsOf(model: MemberModel, object: GeneratedObject, row: CellRow, rows: (type: string) => readonly CellRow[]) {
   const measure = measureOf(object)
@@ -344,7 +359,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
+  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
   const used = new Set([...retold(object), ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
@@ -369,10 +384,10 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
-  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
+  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: !locked && shown.visual ? figureField(object, measure) : "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
     lines: incoming.lines,
-    facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
+    facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, explained: true, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
       trend: trend?.field === key ? trend.data : emptyFigures.trend }))].slice(0, detailLimits.facts),
     events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward: onwardOf(model, object, row, held, context) }
 }
@@ -420,7 +435,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
     const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     const ahead = dates.filter(date => date.at > today)
     const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
-    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
+    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(model, from, state),
       note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
   })
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
@@ -428,7 +443,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
   const trend = same ? detailTrend(from, newest, found.rows, (item, field) => currencyIn(field, item.values), locale) : null
   const field = from.fields.find(item => item.key === trend?.field)
   return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
-    trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
+    trend: trend && field ? { id: from.type + ":" + field.key, explained: false, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
 }
 
 const days = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => (object?.fields ?? []).flatMap(field => {
@@ -516,10 +531,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const held = (binding: string, answers: Readonly<Record<string, string>>) => binding === own?.name ? row!.values
     : lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "")?.find(option => option.id === answers[refKey(binding)])?.values
   const auto = action.input.filter(automatic)
-  const fixedCurrency = (input: GeneratedInput) => input.money && !input.money.input && input.money.binding === own?.name ? row!.values[input.money.property] : undefined
+  const fixedCurrency = (input: GeneratedInput) => input.money?.code ?? (input.money && !input.money.input && input.money.binding === own?.name ? row!.values[input.money.property] : undefined)
   const currencyFor = (input: GeneratedInput, answers: Readonly<Record<string, string>>) => {
     if (!input.money) return undefined
-    const code = input.money.input ? answers[input.money.input]?.trim().toUpperCase() : held(input.money.binding, answers)?.[input.money.property]
+    const code = input.money.code ?? (input.money.input ? answers[input.money.input]?.trim().toUpperCase() : held(input.money.binding, answers)?.[input.money.property])
     return isCurrency(code) && (!scope.currencies.length || scope.currencies.some(option => option.id === code)) ? code : undefined
   }
   const fields: WorkFormField[] = []
@@ -569,6 +584,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     if (from && inner(from.type).kind !== "bool") field.now = cellText(from, row.values[from.key], row.values, scope.context.locale)
   }
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
+  for (const field of fields) if (action.input.some(input => input.key === field.key && input.guarded)) field.guarded = true
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
   const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
@@ -646,7 +662,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     return !input.money ? formatNumber(String(value)) : minor === undefined ? "" : money(minor, currency!)
   }
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
-  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
+  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): FoundLimit | undefined => {
+    const written = !!action.refusals.find(item => item.code === code)?.message
     const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
     const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
@@ -671,11 +688,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (!name || !value || !bound) continue
       if (rule.held) {
         const way = step && model.actions.find(item => item.id !== action.id && item.moves.some(other => other.property === step.property && other.from === step.from && other.to !== step.to && item.bindings.some(binding => binding.name === other.binding && binding.objectType === object.type)))
-        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
+        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "", written }
       }
       const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
       const pass = other ? amountText(other, broken.pass!.value, answers) : ""
-      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass) }
+      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass), written }
     }
     return undefined
   }
@@ -705,7 +722,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
     const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
-    const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
+    const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && inner(field.type).kind !== "enum" && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
     const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
     return [amount, reference === title ? "" : reference, title]
   }
@@ -763,7 +780,7 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
     const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && !field?.money && text !== row.id && !coded(text)) return text
+    if (text && !field?.money && (!field || inner(field.type).kind !== "bool") && text !== row.id && !coded(text)) return text
   }
   return ""
 }
@@ -825,13 +842,13 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...worth ? { worth } : {}, coded: unnamed(object, row.id),
-    status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
+    status: state ? stateWord(object, state) : "", tone: toneOf(model, object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
-    activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 
@@ -973,7 +990,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
     page: { ...page, bindings: [...page.bindings, ...bindings] },
     adapter: { ...adapter, reads: [...adapter.reads ?? [], ...generated.reads ?? []], actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
-      refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
+      refusalMessage: async (code, language) => await adapter.refusalMessage?.(code, language) ?? await generated.refusalMessage?.(code, language),
       async load(context) {
         const reads = new Map<string, Promise<CellRow[]>>()
         const shared: WorkContext = { ...context, read: type => {
@@ -1034,6 +1051,7 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
   return chosen
 }
 
+
 function logged(model: MemberModel, type: string) {
   const object = model.objects.find(item => item.type === type)!
   if (object.group) return false
@@ -1047,20 +1065,32 @@ export function openFilters(model: MemberModel, type: string): ReadonlySet<strin
   return new Set(["all", "attention", ...states.map(state => "state:" + state)])
 }
 
-export function generatedPages(model: MemberModel, used: readonly string[] = []) {
-  const shown = model.domains.flatMap((domain, index) => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type, accent: accents[index % accents.length]! })))
-  markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
-  return shown.flatMap(({ domain, type, accent }) => {
-    const object = model.objects.find(item => item.type === type)!
-    if (object.desk) return []
+function pageParts(model: MemberModel, object: GeneratedObject): { adapter: WorkAdapter; bindings: WorkBinding[]; problem: string } {
+  try {
     const adapter = generatedAdapter(model, object)
-    const bindings = bindingsFor(model, adapter, type)
+    return { adapter, bindings: bindingsFor(model, adapter, object.type), problem: "" }
+  } catch (cause) {
+    const problem = cause instanceof Error ? cause.message : String(cause)
+    return { bindings: [], problem, adapter: { id: generatedPageId(object.type), namespace: object.domain, roles: [], reads: [], actions: [],
+      load: () => Promise.reject(Error("This page does not fit the published rules: " + problem, { cause })) } }
+  }
+}
+
+export const shownApps = (model: MemberModel) => [...new Set(generatedPages(model).map(({ app }) => model.apps.find(item => item.id === app.app)?.label ?? app.space))]
+
+export function generatedPages(model: MemberModel, used: readonly string[] = []) {
+  const shown = model.domains.flatMap(domain => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type })))
+  markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
+  return shown.flatMap(({ domain, type }) => {
+    const object = model.objects.find(item => item.type === type)!, accent = object.tint
+    if (object.desk) return []
+    const { adapter, bindings, problem } = pageParts(model, object)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
     const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, app: model.apps.find(app => app.objects.includes(type))?.id ?? domain.id, icon: iconOf(model, object),
       tasks: !model.decisions.some(decision => decision.plan.object === type) && model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
         (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
-    return [{ adapter, page, app }]
+    return [{ adapter, page, app, problem }]
   })
 }

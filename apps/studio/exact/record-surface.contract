@@ -2,6 +2,7 @@ use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextFiel
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
+use OriginValue, OriginLinkAction from "./value-origin.contract"
 use LimitBar, PartsBar, TwoMarks, TrendLine, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
@@ -47,6 +48,7 @@ shape DetailStep
 
 shape DetailFact
   id: string
+  explained: bool
   label: string
   value: string
   icon: string
@@ -89,6 +91,8 @@ shape DetailLayers
   icon: string
   lead: string
   leadLabel: string
+  leadField: string
+  figureField: string
   visual: string
   label: string
   other: string
@@ -226,6 +230,7 @@ component RecordFieldValue
     openLink: action
     reveal: action
     revealable: bool
+    explain: action
   view
     if item.state == "withheld"
       text t("Not shared with you") font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -241,18 +246,20 @@ component RecordFieldValue
     else if item.kind == "reference" and item.linkType != ""
       button class=WorkLink margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
-    else if item.kind == "bool"
-      text cellWord(item.value) font="type.row" color="ink.primary"
-    else if item.kind == "enum" and item.tone != ""
-      row gap="space.sm" align-items="center" min-width=0
-        view class=Dot background-color=vizColor(item.tone) aria-hidden=true
-        text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
-    else if ["money", "number", "date", "instant"].includes(item.kind)
-      text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
-    else if item.kind == "json"
-      text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
     else
-      text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
+      OriginValue(label=(item.label + ": " + item.value), press=explain(item.id), tid=`origin-of-${item.id}`)
+        if item.kind == "bool"
+          text cellWord(item.value) font="type.row" color="ink.primary"
+        else if item.kind == "enum" and item.tone != ""
+          row gap="space.sm" align-items="center" min-width=0
+            view class=Dot background-color=vizColor(item.tone) aria-hidden=true
+            text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
+        else if ["money", "number", "date", "instant"].includes(item.kind)
+          text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+        else if item.kind == "json"
+          text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
+        else
+          text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
 
 component RecordFields
   props
@@ -260,6 +267,7 @@ component RecordFields
     openLink: action
     reveal: action
     canReveal: string[]
+    explain: action
   derive unset = groups.filter(g => g.code == "unset")
   derive shown = groups.filter(g => g.code != "unset")
   view
@@ -277,7 +285,7 @@ component RecordFields
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
                     text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   dd display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 margin=0
-                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id))
+                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id), explain=explain)
         for group in unset key=group.id
           text (t("Not filled in:") + " " + group.values.map(item => item.label).join(t(", ")) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-unset"
 
@@ -315,6 +323,7 @@ component RecordFigure
     layers: DetailLayers
     canReveal: string[]
     reveal: action
+    explain: action
   view
     if layers.visual == "limit"
       LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
@@ -333,6 +342,8 @@ component RecordFigure
                 text t("Reveal")
             else
               text (secret.held ? t("Protected") : t("Shown to you")) font="type.meta" color="ink.muted"
+    if layers.figureField != ""
+      OriginLinkAction(label=layers.label, press=explain(layers.figureField), tid="origin-of-figure")
     if layers.dates.ready
       DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
 
@@ -341,6 +352,7 @@ component RecordFact
     fact: DetailFact
     openLink: action
     reveal: action
+    explain: action
     dir: string
   view
     row gap="space.lg" align-items="flex-start" min-width=0 grid-column=(fact.trend.ready ? "1 / -1" : "auto") testId=`fact-${fact.id}`
@@ -354,7 +366,9 @@ component RecordFact
           TrendLine(data=fact.trend, label=fact.label, tid=`fact-trend-${fact.id}`)
         else
           text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        if fact.trend.ready
+        if fact.trend.ready and fact.explained
+          OriginLinkAction(label=fact.label, press=explain(fact.id), tid=`origin-of-${fact.id}`)
+        else if fact.trend.ready
           view height=0
         else if fact.kind == "protected"
           button class=WorkLink margin="-5px -7px" align-self="flex-start" color="ink.primary" press=reveal(fact.id) aria-label=(t("Reveal") + " " + fact.label) testId=`reveal-${fact.id}`
@@ -368,7 +382,7 @@ component RecordFact
             text fact.value font="type.strong" min-width=0 overflow-wrap="anywhere"
             image glyphDir("forward", dir) class=IconSmall color="ink.muted" aria-hidden=true
         else
-          row gap="space.sm" align-items="center" min-width=0
+          OriginValue(label=(fact.label + ": " + cellWord(fact.value)), press=explain(fact.id), tid=`origin-of-${fact.id}`)
             if fact.tone != ""
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
@@ -379,6 +393,7 @@ component RecordDetails
     openLink: action
     reveal: action
     canReveal: string[]
+    explain: action
   slot
   state open = false
   state term = ""
@@ -400,7 +415,7 @@ component RecordDetails
           input type="search" value=term input=search class=TextField aria-label=t("Search details") placeholder=t("Search details") testId="record-details-search"
           if found.length == 0
             text t("No details match this search.") role="status" font="type.row" color="ink.muted"
-          RecordFields(groups=found, openLink=openLink, reveal=reveal, canReveal=canReveal)
+          RecordFields(groups=found, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
           if term.trim() == ""
             children
 
@@ -448,6 +463,7 @@ component RecordOverview
     reveal: action
     canReveal: string[]
     seeAll: action
+    explain: action
     dir: string
   slot
   derive told = layers.facts.map(f => f.id)
@@ -464,14 +480,14 @@ component RecordOverview
           row gap="space.md" align-items="center" min-width=0 role="status"
             image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
             text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
-        RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+        RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
         RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(148px, 1fr))" gap="16px 14px" grid-auto-flow="dense" align-content="start" min-width=0 testId="record-facts"
           @media (min-width: 1190px)
             grid-template-columns="minmax(0, 1fr)" grid-column=2 grid-row="1 / span 3"
           for fact in layers.facts key=fact.id
-            RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
+            RecordFact(fact=fact, openLink=openLink, reveal=reveal, explain=explain, dir=dir)
       if layers.events.count > 0 or entries.length > 0
         column gap="space.sm" min-width=0
           row align-items="center" min-width=0
@@ -484,7 +500,7 @@ component RecordOverview
               view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
-      RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal)
+      RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
         children
 
 component RecordLifecycle

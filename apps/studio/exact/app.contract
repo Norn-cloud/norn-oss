@@ -78,11 +78,11 @@ component App
   derive accountOnly = painted and !failed(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
   derive watchingOrders = identityShown and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
   derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
-  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
+  resource locale = exactPage() as shape Language
+  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails, locale.lang) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookKnown = !failed(b) and (b.local or (b.pin != "" and b.pin == identity.workspacePin))
-  resource locale = exactPage() as shape Language
   resource window = exactPage() as shape Attention
   derive arabic = locale.lang.startsWith("ar")
   state railCollapsed = false persist
@@ -105,6 +105,7 @@ component App
   state workDraft = "" persist window
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
   state routeOwner = "" persist window
+  state shownAddress = "" persist window
   derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
   derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
   state mounted = false
@@ -115,6 +116,9 @@ component App
   state rechecking = false
   state watching = false
   state judged = ""
+  state overheard = false
+  state followed = ""
+  state followedOrg = false
   state slept = false
   state leaving = false
   state restarting = false
@@ -144,6 +148,10 @@ component App
       watching = true
   action hearNotice
     noticed = sessionNotice
+    overheard = true
+    if sessionNotice % 2 == 1
+      choosing = true
+      workDraft = ""
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -165,9 +173,11 @@ component App
     after(1, tellSession)
   action loseAccess
     judged = presenceMark
+    overheard = true
     announce(presence.signedOut)
     if presence.signedOut
       tabSession = "out"
+      choosing = true
     rechecking = true
     refresh identity
   task followLoss when presenceKnown and !agreed and presenceMark != judged
@@ -196,15 +206,33 @@ component App
   task firstPaint when identityShown and !mounted
     after(1, markMounted)
   action claimRoute
+    let address = top(nav).url
+    let samePerson = first(routeOwner.split("\",\"")) == first(identity.owner.split("\",\""))
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
       workDraft = ""
+      if address != shownAddress
+        nav = open(nav, address)
+      if overheard
+        followed = identity.owner
+        followedOrg = samePerson
+    overheard = false
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
     after(1, claimRoute)
+  action dismissFollowed
+    followed = ""
+  action noteAddress
+    shownAddress = top(nav).url
+  task followAddress when ownerKnown and routeOwner == identity.owner and shownAddress != top(nav).url
+    after(1, noteAddress)
   action shelveDraft(value: string)
     workDraft = value
+  action dropDraft
+    workDraft = ""
+  task expireDraft when workDraft != "" key=workDraft
+    after(600000, dropDraft)
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
@@ -234,6 +262,7 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       leaving = target == ""
+      workDraft = ""
       tabSelection = ""
       close("preferences")
       if usingApps and identity.org != ""
@@ -369,7 +398,7 @@ component App
   derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
-  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -455,7 +484,7 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin) when showingViews as shape InstalledPage[] else empty()
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, locale.lang) when showingViews as shape InstalledPage[] else empty()
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -564,7 +593,7 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
+  resource pages = saved(chosenDashboard, identity.workspacePin, locale.lang) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
@@ -653,7 +682,7 @@ component App
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
   derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
-  resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
+  resource sampleTypes = ontology(identity.pin, locale.lang) when exploring and c.work.local as shape OntologyIndex else empty()
   derive typesReady = c.work.local ? current(sampleTypes) : scoped
   action retryTypes
     if c.work.local
@@ -716,6 +745,11 @@ component App
           width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
         if organizationsOpen
           OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, standalone=false, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=organizationSettings, signOut=signOutEverywhere)
+      if painted and ownerKnown and followed == identity.owner
+        row role="status" align-items="center" gap="space.lg" flex-shrink=0 min-width=0 padding="space.lg" background-color="space.gold" testId="person-followed"
+          text (followedOrg ? t("The organization was changed in another tab. You are now in {name}.", name=identity.org) : t("The person was changed in another tab. You are now {name}.", name=identity.name)) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+          button class=PillAction press=dismissFollowed testId="person-followed-close"
+            text t("Close")
       if !painted and !failed(identity)
         ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)

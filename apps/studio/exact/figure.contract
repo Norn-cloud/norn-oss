@@ -177,7 +177,7 @@ component TrendLine
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text p.label font="type.meta" color="ink.muted" white-space="nowrap"
               text p.shown font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(p => p.label + " " + p.shown).join(", ")}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(p => p.label + " " + p.shown).join(t(", "))}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           view position="absolute" inset="space.sm 0px" scale=(page.dir == "rtl" ? "-1 1" : "1 1") aria-hidden=true
@@ -271,7 +271,7 @@ component DateLine
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text dateWord(s.place) font="type.meta" color="ink.muted" white-space="nowrap"
               text s.shown font="type.label" color="ink.primary" white-space="nowrap"
-        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(s => s.label + " " + s.shown).join(", ")}. ${t("Today")} ${data.now}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(s => s.label + " " + s.shown).join(t(", "))}. ${t("Today")} ${data.now}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           view position="absolute" inset="0px space.md" aria-hidden=true

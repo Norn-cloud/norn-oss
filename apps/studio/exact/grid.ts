@@ -1,8 +1,9 @@
+import { months } from "./area-text.ts"
 import { chartTones, checkFormat, formatValue, type ValueFormat } from "./chart.ts"
 
 export type GridKind = "text" | "number" | "quantity" | "currency" | "date" | "status" | "reference" | "action"
 export type GridEditor = "" | "text" | "number" | "date" | "choice" | "switch" | "custom"
-export type GridMark = "" | "added" | "removed" | "saving" | "off"
+export type GridMark = "" | "added" | "removed" | "saving" | "off" | "quiet"
 export type GridOption = { value: string; label: string }
 export type GridColumnInput = {
   id: string; label: string; kind: GridKind; note?: string; unit?: string; currency?: string; digits?: number; width?: number
@@ -47,9 +48,8 @@ const kinds: readonly GridKind[] = ["text", "number", "quantity", "currency", "d
 const widths: Record<GridKind, number> = { text: 200, number: 120, quantity: 132, currency: 148, date: 124, status: 140, reference: 168, action: 168 }
 const numericKinds = new Set<GridKind>(["number", "quantity", "currency"])
 const editors: readonly GridEditor[] = ["", "text", "number", "date", "choice", "switch", "custom"]
-const marks: readonly GridMark[] = ["", "added", "removed", "saving", "off"]
+const marks: readonly GridMark[] = ["", "added", "removed", "saving", "off", "quiet"]
 export const contentRows = 500
-const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 const decimal = /^[-−]?(0|[1-9]\d*)(\.\d+)?$/
 const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|category|priority|severity)$/
 

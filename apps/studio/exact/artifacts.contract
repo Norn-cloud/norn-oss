@@ -74,6 +74,12 @@ shape ArtifactShelf
   items: Artifact[]
   figures: ArtifactFigure[]
 
+shape ArtifactOption
+  id: string
+  mark: string
+  icon: string
+  label: string
+
 shape ArtifactNews
   op: string
   title: string
@@ -87,6 +93,7 @@ fn artifactProblem(outcome: string): string = outcome == "changed" ? t("This cha
 fn artifactSaid(news: ArtifactNews): string = news.op == "delete" ? t("“{name}” deleted", name=news.title) : news.op == "restore" ? t("“{name}” restored", name=news.title) : news.op == "move" ? t("“{name}” moved to {place}", name=news.title, place=news.place) : news.op == "pin" ? t("“{name}” pinned", name=news.title) : news.op == "unpin" ? t("“{name}” unpinned", name=news.title) : news.op == "rename" ? t("Renamed to “{name}”", name=news.title) : news.place == "" ? t("“{name}” saved", name=news.title) : t("“{name}” saved to {place}", name=news.title, place=news.place)
 fn blankArtifact(): Artifact = Artifact(id="", version=0, space="", title="", partial=false, reach="", priced=false, pinned=false, maker="", mine=false, kind="", icon="", source="", day="", page="", filter="", term="", layout="", sort="", down=false, from="", tiles=[])
 fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=i.source, title=i.title, note=(i.reach == "none" ? t("Only you") : i.maker), pinned=i.pinned)), total=items.length)
+fn artifactOptions(item: Artifact, spaces: Choice[]): ArtifactOption[] = [ArtifactOption(id=(item.pinned ? "unpin" : "pin"), mark="pin", icon="bookmark", label=(item.pinned ? t("Unpin") : t("Pin to the top"))), ArtifactOption(id="rename", mark="rename", icon="compose", label=t("Rename"))].concat(spaces.filter(s => s.id != item.space).map(s => ArtifactOption(id=("to:" + s.id), mark=("to-" + s.id), icon="next", label=t("Move to {place}", place=s.label)))).concat([ArtifactOption(id="delete", mark="delete", icon="close", label=t("Delete"))])
 fn noSources(): ArtifactSource[] = []
 fn noNews(): ArtifactNews = ArtifactNews(op="", title="", place="", id="", version=0)
 fn spaceName(spaces: Choice[], id: string): string = match first(spaces.filter(s => s.id == id)) { case some(s) => s.label, case none => "" }
@@ -139,11 +146,8 @@ component ArtifactTools
   view
     if item.mine
       HeadMenu(icon="more", title="", note="", label=t("Options for {name}", name=item.title), on=false, tid=tid)
-        HeadOption(menu=tid, id=(item.pinned ? "unpin" : "pin"), icon="bookmark", label=(item.pinned ? t("Unpin") : t("Pin to the top")), note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-pin`)
-        HeadOption(menu=tid, id="rename", icon="compose", label=t("Rename"), note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-rename`)
-        for target in spaces.filter(s => s.id != item.space) key=target.id
-          HeadOption(menu=tid, id=("to:" + target.id), icon="next", label=t("Move to {place}", place=target.label), note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-to-${target.id}`)
-        HeadOption(menu=tid, id="delete", icon="close", label=t("Delete"), note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-delete`)
+        for option in artifactOptions(item, spaces) key=option.id
+          HeadOption(menu=tid, id=option.id, icon=option.icon, label=option.label, note="", chosen=false, busy=busy, pick=pick, tid=`${tid}-${option.mark}`)
 
 component ArtifactRename
   props

@@ -1,10 +1,10 @@
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { fieldMeasures } from "../exact/formula.ts"
-import { checkedPart, reviewRows, rowRule, ruleBench, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
+import { checkedPart, reviewRows, rowRule, ruleBench, ruleMessage, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
 import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
-import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
+import { spokenMessage } from "./studio-form-errors.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
 
@@ -25,6 +25,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
   f.heading("Rules")
   for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
+  f.field("edit.arabic", "Refusal message in Arabic")
   const people = ctx.people.map(person => choice(person.id, person.name))
   const values = startingValues(app, ["create"]), who = startingPeople(ctx, undefined)
   f.select("try.action", "Action", actions.slice(1), rules.find(rule => rule.key === f.panel.item && rule.on !== "all")?.on ?? "create")
@@ -64,9 +65,9 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     })
   }
   const sheet: RuleSheet = {
-    rows, fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, source: false, origins: [], locked: [],
+    rows: rows.map(({ arabic: _, ...row }) => row), messages: rows.map(ruleMessage), fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, source: false, origins: [], locked: [],
     paths: actions.slice(1).map(action => ({ action: action.id, steps: pathFor(app, action.id) })),
-    complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
+    complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })),
     saved: (app.examples ?? []).map(test => ({ id: "case/" + test.key, values: caseInputs(test.steps) })),
   }
@@ -99,18 +100,16 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
       case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes", parts: row.parts.map(part => ({ ...part, need: value === "yes" || part.need })) }
       case "label":
-        if (!value) throw Error(emptyMessage)
-        return { ...row, label: value }
+        return { ...row, ...spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic")) }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
-    const label = fieldValue(v, "edit.label")
-    if (!label) throw new FormRefusal(emptyMessage, "edit.label")
+    const { label, arabic } = spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic"))
     const on = fieldValue(v, "edit.row")
     if (!actions.some(action => action.id === on)) throw Error("Choose when this rule applies.")
     const key = freeKey(app, label)
-    rules.push(rowRule({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: false, ...condition(v) }] }))
+    rules.push(rowRule({ key, label, arabic, on, person: "", either: false, off: false, parts: [{ id: "new", need: false, ...condition(v) }] }))
     return { item: key, message: "" }
   })
   f.action("move", "Move rule", v => {
