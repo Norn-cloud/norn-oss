@@ -8,6 +8,7 @@ import { companyGrants } from "./studio-ontology.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { amountActions } from "./studio-template-limits.ts"
 import { assignedApps, assignedRoles, checkBlueprint, type Person } from "./studio-project.ts"
+import { told } from "./studio-told.ts"
 
 export type AccessAction = {
   id: string
@@ -202,8 +203,8 @@ export function togglePerson(project: Blueprint,live: Blueprint,people: Person[]
   checkBlueprint({...project,assignments},people)
   project.assignments = assignments
   const still = (project.groups ?? []).filter(group=>group.members.includes(user) && group.duties.includes(dutyId)).map(group=>group.label)
-  return !held ? person.name+" now has "+duty.label+"." : still.length ? person.name+" still has "+duty.label+" through "+still.join(", ")+"."
-    : person.name+" no longer has "+duty.label+"."
+  return !held ? told("{person} now has {role}.",{person:person.name,role:duty.label}) : still.length ? told("{person} still has {role} through {names}.",{person:person.name,role:duty.label,names:still.join(", ")})
+    : told("{person} no longer has {role}.",{person:person.name,role:duty.label})
 }
 
 export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[] {
