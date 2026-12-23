@@ -482,7 +482,7 @@ const nameMemory = (pin: string) => remembered.pin === pin ? remembered : rememb
 
 export async function workNames(pin: string, _shown: string) {
   if (remembered.pin === pin) await Promise.all(remembered.asked.values())
-  return { ready: true, mark: "", whole: true, wait: 0 }
+  return { ready: true, held: false, mark: "", whole: true, wait: 0 }
 }
 
 export const newsAsked = "changes:"
@@ -492,33 +492,36 @@ const later = (least: number, spread: number) => least + crypto.getRandomValues(
 export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
   try {
     const { apart, ...news } = await askChanges(send, adapters, pin, heard)
-    follow(apart && { pin, mark: news.mark, apart: new Set(apart) })
+    if (!news.held) follow(apart && { pin, mark: news.mark, apart: new Set(apart) })
     return news
   } catch {
     follow()
-    return { ready: true, mark: heard, whole: true, wait: later(12_000, 6_000) }
+    return { ready: true, held: false, mark: heard, whole: true, wait: later(12_000, 6_000) }
   }
 }
 
-async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string): Promise<{ ready: boolean; mark: string; whole: boolean; wait: number; apart?: string[] }> {
-  const ended = { ready: false, mark: heard, whole: true, wait: 0 }, over = (status: number) => status === 401 || status === 403 || status === 409
+async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string): Promise<{ ready: boolean; held: boolean; mark: string; whole: boolean; wait: number; apart?: string[] }> {
+  const ended = { ready: false, held: false, mark: heard, whole: true, wait: 0 }, over = (status: number) => status === 401 || status === 403
+  const publishing = { ready: true, held: true, mark: heard, whole: true, wait: 400 }
   const me = await send("/api/me", readOptions)
+  if (me.status === 409) return publishing
   if (over(me.status)) return ended
   if (!me.ok) throw Error("Workspace unavailable")
   const active = workSession(await me.json(), adapters)
   if (active.pin !== pin) return ended
   const response = await send("/api/work/changed?since=" + encodeURIComponent(heard),
     { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+  if (response.status === 409) return publishing
   if (over(response.status)) return ended
   if (response.status === 429 || response.status === 503) {
     const asked = Number(response.headers.get("retry-after"))
-    return { ready: true, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) + later(0, 4_000) }
+    return { ready: true, held: false, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) + later(0, 4_000) }
   }
   const answer: unknown = response.ok ? await response.json() : null
   if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128 || typeof answer.whole !== "boolean" ||
       !Array.isArray(answer.apart) || !answer.apart.every(type => typeof type === "string"))
     throw Error("No news")
-  return { ready: true, mark: answer.mark, whole: answer.whole, wait: 0, apart: answer.apart }
+  return { ready: true, held: false, mark: answer.mark, whole: answer.whole, wait: 0, apart: answer.apart }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
