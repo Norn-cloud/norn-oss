@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { publicTarget } from "../scripts/check-studio-rebuild.ts"
 import { checkSentence, roundTrip, wordFormula } from "../test/rule-roundtrip.ts"
+import { readyWords } from "./behavior-locale.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
+
+await readyWords("ar")
 
 const text = { kind: "text", maxBytes: 64 }
 const kind = JSON.stringify({

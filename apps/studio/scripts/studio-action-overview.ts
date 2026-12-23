@@ -6,8 +6,10 @@ import type { actionScope, actionSpec } from "./studio-actions.ts"
 import { fieldName, findObject, objectScope, objectTitle, ruleScope, type SourceDomain } from "./studio-declarations.ts"
 import { transitionsFor } from "./studio-laws.ts"
 import { names } from "./studio-form.ts"
-import { behaviorText } from "../exact/behavior-locale.ts"
+import { behaviorText, readyWords } from "../exact/behavior-locale.ts"
 import { defaultDuty } from "./studio-ontology.ts"
+
+await readyWords("ar")
 
 type Action = ReturnType<typeof actionSpec>
 export function declarationName(decl: DraftDeclaration) {
