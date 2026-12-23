@@ -83,7 +83,7 @@ component StepPanel
   derive guards = fields.filter(f => f.key.startsWith("when") and f.key.endsWith("_field"))
   derive used = guards.filter(f => f.value != "")
   derive free = first(guards.filter(f => f.value == ""))
-  derive places = terms.filter(term => term.kind == "stage").map(term => StudioChoice(id=term.id, label=stageWord(term.id)))
+  derive places = terms.filter(term => term.kind == "stage").map(term => StudioChoice(id=term.id, label=stageSaid(fields, term.id)))
   action addGuard
     match free
       case some(field)
@@ -144,6 +144,7 @@ component StepPanel
               text checkText(check) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
 
 fn stageWord(key: string): string = key.slice(0, 1).toUpperCase() + key.slice(1).split("_").join(" ")
+fn stageSaid(fields: StudioInput[], id: string): string = match first(fields.filter(f => f.key == "from")) { case some(from) => (match first(from.options.filter(o => o.id == id)) { case some(o) => o.label, case none => stageWord(id) }), case none => stageWord(id) }
 fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the role: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
 fn signWord(id: string): string = id == "present" ? t("has a value") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
 fn kindOf(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind != "step" and term.kind != "stage")) { case some(term) => term.kind, case none => "text" }
