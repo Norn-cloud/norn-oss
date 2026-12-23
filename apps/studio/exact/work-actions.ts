@@ -392,7 +392,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const metric = list.metrics.find(m => m.id === filter)
   if (!metric && filter !== "attention" && filter !== "all") throw Error("Unknown queue filter")
   const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || needsYou(row,work)) &&
-    (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
+    (!query || [row.title,row.id,row.code ?? "",row.status,row.owner].some(item => item.toLowerCase().includes(query))))
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
   const measure = metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? metric.id : undefined
