@@ -29,7 +29,7 @@ import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, Unmovable, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
-import { fieldNames, fieldPlace, fieldShapes, fieldStops, lastingText, newFields, stopText, storedText, type FieldShapes } from "./studio-field-stops.ts"
+import { fieldNames, fieldPlace, fieldShapes, fieldStops, lastingText, newFields, stopText, repeatedText, storedText, type FieldShapes } from "./studio-field-stops.ts"
 import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 import { told } from "./studio-told.ts"
 
@@ -692,6 +692,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       } catch (error) {
         if (!(error instanceof Outdated)) previews.delete(author)
         await recover()
+        if (live.revision !== value.revision && error instanceof Unmovable) {
+          const next = JSON.parse(compiled.artifacts), installed = (await catalog()).artifacts, names = fieldNames([project,live.blueprint],[...next,...installed])
+          const found = repeatedText(fieldShapes(installed),fieldShapes(next),names)
+          throw new Stopped(found?.text ?? told("Existing records don’t fit this change.",{}),found && fieldPlace(project,found.type,found.fields,names),error)
+        }
         if (live.revision !== value.revision) throw error instanceof Outdated ? error : Error("Publication failed. Your saved draft is still available.",{cause:error})
       }
       return live

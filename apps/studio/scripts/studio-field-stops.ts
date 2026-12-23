@@ -138,6 +138,11 @@ export async function storedText(before: FieldShapes, after: FieldShapes, names:
   return await known(wanted) ?? (new Set(unknown.map(item => item.type)).size === 1 ? answer(unknown[0]!) : undefined)
 }
 
+export function repeatedText(before: FieldShapes, after: FieldShapes, names: Names) {
+  const [found] = [...after.values()].flatMap(({ type, unique }) => { const old = before.get(type)?.fields; return old ? unique.filter(ids => ids.some(id => !old.has(id))).map(fields => ({ type, fields })) : [] })
+  return found && { ...found, text: told("“{field}” can’t refuse duplicates while “{object}” has records with the same value.", { field: found.fields.map(id => names.field(found.type, id)).join(", "), object: names.object(found.type) }) }
+}
+
 export function fieldPlace(project: Pick<Blueprint, "objects" | "apps" | "domains">, type: string, fields: string[], names: Names): Entry | undefined {
   const own = (id: string) => fields.length === 1 && fields[0] === id
   const object = project.objects.find(item => modelNamespace(item) + ".Record" === type)
