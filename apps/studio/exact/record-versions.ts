@@ -109,11 +109,11 @@ export function appSteps(events: readonly CellRow[], reference: string, revision
 export function stampedSteps(doc: unknown, stamps: readonly StepStamp[]): VersionStep[] {
   const versions = record(doc) && Array.isArray(doc.versions) ? doc.versions.flatMap((entry: unknown) =>
     record(entry) && Number.isSafeInteger(entry.version) && Number.isSafeInteger(entry.logicalTime) && Array.isArray(entry.changedProperties) ?
-      [{ version: Number(entry.version), time: Number(entry.logicalTime), changed: entry.changedProperties as unknown[] }] : []) : []
+      [{ version: Number(entry.version), time: Number(entry.logicalTime), changed: entry.changedProperties as unknown[], imported: !!entry.reportedSource }] : []) : []
   const newest = (field: string, below = Infinity) => versions.find(entry => entry.version < below && entry.changed.includes(field))?.version ?? 0
   const placed = stamps.flatMap(stamp => {
     const version = newest(stamp.at), index = versions.findIndex(entry => entry.version === version)
-    return version && stamp.time <= versions[index]!.time && stamp.time > (versions[index + 1]?.time ?? 0) && (!stamp.signed || newest(stamp.signed) === version) && newest(stamp.holds) <= version ? [{ version, stamp }] : []
+    return version && !versions[index]!.imported && stamp.time <= versions[index]!.time && stamp.time > (versions[index + 1]?.time ?? 0) && (!stamp.signed || newest(stamp.signed) === version) && stamp.holds.every(field => newest(field) <= version) ? [{ version, stamp }] : []
   })
   const clear = placed.filter(({ version }) => placed.filter(other => other.version === version).length === 1)
   return clear.map(({ version, stamp }) => ({ version, at: stamp.time, by: stamp.by, label: stamp.label, to: stamp.to, stage: stamp.to,
