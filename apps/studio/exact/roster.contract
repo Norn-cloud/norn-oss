@@ -31,18 +31,17 @@ component RosterDays
     days: string[]
     lines: RosterLine[]
   view
-    column min-width=0 border-width="space.hair" border-style="solid" border-color="line.hairline" border-radius="radius.row" overflow="hidden" role="table" aria-label=t("Places to fill by day") testId="roster-days"
-      row flex-wrap="wrap" row-gap="space.xs" padding="space.md" background-color="surface.subtle" role="row"
-        text t("Shift and skill") flex="1 1 100%" font="type.meta" color="ink.muted" role="columnheader"
-        for d in days key=d
-          text d flex="1 1 0" min-width=0 font="type.meta" color="ink.muted" text-align="center" role="columnheader"
+    column min-width=0 border-width="space.hair" border-style="solid" border-color="line.hairline" border-radius="radius.row" overflow="hidden" role="list" aria-label=t("Places to fill by day") testId="roster-days"
       for l in lines key=l.id
-        row flex-wrap="wrap" row-gap="space.xs" padding="space.md" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" role="row" testId=`roster-days-${l.id}`
-          row flex="1 1 100%" gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 role="rowheader"
-            text l.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+        column gap="space.sm" min-width=0 padding="space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="listitem" testId=`roster-days-${l.id}`
+          row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+            text l.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
             text l.hours font="type.meta" color="ink.muted" direction="ltr"
-          for c in l.counts.map((count, at) => RosterChoice(id=`d${at}`, label=count)) key=c.id
-            text c.label flex="1 1 0" min-width=0 font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" text-align="center" role="cell"
+          row min-width=0
+            for d in days.map((name, at) => PickItem(id=name, label=name, note=l.counts.slice(at, at + 1).join(""))) key=d.id
+              column flex="1 1 0" min-width=0 align-items="center"
+                text d.label font="type.meta" color="ink.muted"
+                text (d.note == "" ? "0" : d.note) font="type.row" color=(d.note == "" ? "ink.muted" : "ink.primary") font-variant-numeric="tabular-nums"
 
 component OpenWeekPanel
   props
