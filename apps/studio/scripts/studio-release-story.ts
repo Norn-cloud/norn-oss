@@ -21,7 +21,7 @@ export type CheckedEffect = RuleEffect & { hits: string[] }
 export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
 
 const alike = (left: RuleRow | undefined, right: RuleRow | undefined) => JSON.stringify(left && bare(left)) === JSON.stringify(right && bare(right))
-const bare = ({ key, label, on, person, either, off, parts }: RuleRow) => [key, label, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]
+const bare = ({ key, label, arabic = "", on, person, either, off, parts }: RuleRow) => [key, label, arabic, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]
 
 function changedRules(live: Blueprint, project: Blueprint, modules: readonly SourceModule[]): Changed[] {
   const compare = (before: readonly RuleRow[], after: readonly RuleRow[], rest: Omit<RuleChange, "before" | "after">): RuleChange[] =>
@@ -60,7 +60,7 @@ function withoutRules(live: Blueprint, project: Blueprint): Blueprint {
   }
 }
 
-const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly SourceModule[]) => impact({ ...live, duties: project.duties }, withoutRules(live, project), modules, Infinity)
+const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly SourceModule[]) => impact({ ...live, duties: project.duties, groups: project.groups }, withoutRules(live, project), modules, Infinity)
 
 export const listedChanges = ({ live, project }: Sides, modules: readonly SourceModule[]) =>
   [plainChanges(live, project, modules), changedRules(live, project, modules).flatMap(item => item.changes)]
