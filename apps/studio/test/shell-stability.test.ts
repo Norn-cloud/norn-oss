@@ -88,7 +88,7 @@ test("every workspace renders through the one frame, and only the frame places t
 test("the Work list loads inside its scroller and keeps the previous rows through a refetch", () => {
   const work = read("work.contract")
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
-  expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
+  expect(work).toContain("derive ready = current(board) or (seen == viewed and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !shown\n                WorkLoadingRows(')
   expect(work).toContain("derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))")
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])

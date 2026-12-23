@@ -299,6 +299,7 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
+fn holderOf(pin: string): string = match first(pin.split("],")) { case some(head) => head, case none => "" }
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
@@ -763,7 +764,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(person=person, noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(person=holderOf(pin), noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -1141,7 +1142,8 @@ component WorkBoard
   action typeOn(place: string)
     typedOn = place
   derive offline = failed(board) or (current(board) and !board.available)
-  derive ready = current(board) or (seen == app.id and !failed(board))
+  derive viewed = holderOf(pin) + "|" + app.id
+  derive ready = current(board) or (seen == viewed and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   state importChosen = false
   action noteChosen(value: bool)
@@ -1239,7 +1241,7 @@ component WorkBoard
   task followPage when true key=app.id
     change(switchPage)
   action markSeen
-    seen = app.id
+    seen = viewed
   action findRecord
     if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
       requestedFilter = openingFilter(0)
@@ -1251,7 +1253,7 @@ component WorkBoard
       scrollIntoView("work-item-" + selected, block="nearest", behavior="instant")
   task revealRecord when current(board) and board.rows.map(r => r.id).includes(selected) key=(app.id + "/" + selected)
     change(showRecord)
-  task remember when current(board) key=app.id
+  task remember when current(board) key=viewed
     change(markSeen)
   action positionRecord
     if compact and selected != ""
@@ -1535,7 +1537,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(person=person, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(person=holderOf(pin), page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1917,7 +1919,7 @@ component WorkRecord
   state chosenPin = ""
   state heldFor = ""
   derive place = person + "|" + page + "|" + recordId
-  derive held = heldFor == place and !failed(info)
+  derive held = heldFor == place and info.hideAfter == 0 and !failed(info)
   action holdPlace
     heldFor = place
   task keepPlace when current(info) and info.available key=place
