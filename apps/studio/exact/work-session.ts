@@ -204,8 +204,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
 }
 
-class RecordsMoved extends Error {}
-const movedWait = 5_000
+export class RecordsMoved extends Error {}
+const movedWait = 5_000, longestPause = 200
 
 export async function readText(response: Response, unavailable: Error) {
   if (response.ok) return response.text()
@@ -215,10 +215,10 @@ export async function readText(response: Response, unavailable: Error) {
 
 export async function readRows(...args: Parameters<typeof readOnce>) {
   const until = Date.now() + movedWait
-  for (;;) {
+  for (let pause = 50;; pause = Math.min(pause * 2, longestPause)) {
     try { return await readOnce(...args) }
     catch (error) { if (!(error instanceof RecordsMoved) || Date.now() >= until) throw error }
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await new Promise(resolve => setTimeout(resolve, pause))
   }
 }
 
