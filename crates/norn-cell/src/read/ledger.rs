@@ -481,12 +481,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         let store_pin = crate::fork::read_pin_unvalidated_state(self.conn)?;
         let mut time_floor = 0_u64;
+        let mut fork_pin = None;
         if checkpoint.commits > 0 {
             let anchor = self.receipts_after(checkpoint.commits.saturating_sub(1), 1)?;
             let Some(r) = anchor.first() else {
                 return Err(anchor_corrupt());
             };
             time_floor = r.body.logical_time;
+            fork_pin.clone_from(&r.body.fork_pin);
             crate::fork_evidence::verify_receipt_fork_binding(store_pin.as_ref(), &r.body)?;
             if r.body.commit_seq != checkpoint.commits
                 || r.body.ledger_head != checkpoint.hash
@@ -520,6 +522,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 return Err(corrupt("commit sequence gap"));
             }
             crate::fork_evidence::verify_receipt_fork_binding(store_pin.as_ref(), body)?;
+            crate::fork_evidence::verify_receipt_fork_lineage(
+                fork_pin.as_ref(),
+                (expected_seq, prev.as_str()),
+                body,
+            )?;
+            if fork_pin != body.fork_pin {
+                fork_pin.clone_from(&body.fork_pin);
+            }
             if body.logical_time < time_floor {
                 return Err(corrupt("receipt logical time goes back"));
             }

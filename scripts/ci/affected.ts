@@ -23,6 +23,7 @@ import {
   runMain,
   writeLine,
 } from "./lib/runtime.ts"
+import { scanWorkspaceTests } from "./test-tiers.ts"
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
@@ -137,6 +138,7 @@ export class Plan {
   readonly affectedProjects: ReadonlySet<string> | null
   readonly testOwner: string | null
   readonly shard1Crates: ReadonlySet<string>
+  readonly untested: ReadonlySet<string>
   private cachedCrateProjects: ReadonlyMap<string, string> | undefined
 
   constructor(
@@ -148,6 +150,7 @@ export class Plan {
       readonly root?: string
       readonly testOwner?: string | null
       readonly shard1Crates?: ReadonlySet<string>
+      readonly untested?: ReadonlySet<string>
     },
   ) {
     this.root = opts?.root ?? REPO
@@ -157,6 +160,7 @@ export class Plan {
     this.affectedProjects = affectedProjects ? new Set(affectedProjects) : null
     this.testOwner = opts?.testOwner ?? null
     this.shard1Crates = opts?.shard1Crates ?? SHARD_1_CRATES
+    this.untested = opts?.untested ?? new Set()
   }
 
   get full(): boolean {
@@ -245,7 +249,7 @@ export class Plan {
     group: string,
     opts?: { readonly expandChecks?: boolean; readonly cratesOverride?: readonly string[] | null },
   ): Effect.Effect<readonly string[], AppError> {
-    const { full, affectedTasks, shard1Crates } = this
+    const { full, affectedTasks, shard1Crates, untested } = this
     const getTargets = (g: string) => this.targets(g, opts)
     const getDeps = (t: string) => this.deps(t)
     const getCrates = () => this.crates()
@@ -310,7 +314,7 @@ export class Plan {
       const selectedCrates = opts && "cratesOverride" in opts ? opts.cratesOverride ?? null : yield* getCrates()
       const emptyShards = new Set<string>()
       if (selectedCrates !== null) {
-        const crateSet = new Set(selectedCrates)
+        const crateSet = new Set(selectedCrates.filter(crate => !untested.has(crate)))
         for (const index of [1, 2] as const) {
           const pkgSet = yield* shardPackages(crateSet, `shard-${index}`, shard1Crates)
           if (pkgSet.size === 0) emptyShards.add(`rust:tests-${index}`)
@@ -519,15 +523,17 @@ export function loadPlan(opts?: {
     }
     const projectsDoc = (yield* query(["projects"], queryEnv)) as { readonly projects: readonly MoonProject[] }
     const projects = projectsDoc.projects
+    const { rustPackages, rustTests } = yield* scanWorkspaceTests(root)
+    const untested = new Set(rustPackages.filter(name => !rustTests.some(each => each.package === name && !each.ignored)))
     const owner = yield* privateSuiteOwner(mergeBase, projects, root)
     if (owner) {
-      return new Plan(tasks, projects, affectedTasks, new Set(), { root, testOwner: owner })
+      return new Plan(tasks, projects, affectedTasks, new Set(), { root, testOwner: owner, untested })
     }
     const affectedProjectsDoc = (yield* query(["projects", "--affected", "--downstream", "deep"], queryEnv)) as {
       readonly projects: readonly MoonProject[]
     }
     const affectedProjects = new Set(affectedProjectsDoc.projects.map(p => p.id))
-    return new Plan(tasks, projects, affectedTasks, affectedProjects, { root })
+    return new Plan(tasks, projects, affectedTasks, affectedProjects, { root, untested })
   })
 }
 
@@ -624,11 +630,15 @@ export function formatPlanReport(
     const selectedCrates = yield* plan.crates()
     const lines = ["| group | targets |", "|---|---|"]
     const groups = opts?.splitChecks ? yield* plan.groups({ splitChecks: true }) : GROUPS
+    const chosen = new Set<string>()
+    const list = (names: readonly string[]) => names.map(name => `\`${name}\``).join(" ") || "none"
     for (const group of ["core", ...groups]) {
       const targets = yield* plan.targets(group)
-      const rendered = targets.length > 0 ? targets.map(t => `\`${t}\``).join(" ") : "(skipped)"
-      lines.push(`| ${group} | ${rendered} |`)
+      for (const target of targets) chosen.add(target)
+      lines.push(`| ${group} | ${list(targets)} |`)
     }
+    const known = [CORE_GROUP, ...GROUPS.map(group => `scripts:${group}`)].flatMap(group => plan.deps(group))
+    if (!plan.full) lines.push(`| not affected | ${list(known.filter(target => !chosen.has(target)))} |`)
     lines.push("")
     lines.push(`Crates: ${selectedCrates === null ? "all" : selectedCrates.join(" ") || "none"}`)
     return lines.join("\n")

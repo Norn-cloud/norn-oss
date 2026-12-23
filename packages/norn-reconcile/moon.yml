@@ -14,6 +14,9 @@ tasks:
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+      - "/scripts/ci/test-report.ts"
+    outputs:
+      - "/target/tests/reconcile-test.xml"
     deps:
       - "~:install"
     options:

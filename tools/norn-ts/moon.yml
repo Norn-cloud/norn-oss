@@ -17,6 +17,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "test-budget.ts"
       - "test-policy.ts"
     deps:
       - "~:install"
@@ -27,6 +28,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "test-budget.ts"
       - "test-policy.ts"
       - "/tools/lint/oxlint.json"
     deps:
@@ -39,7 +41,9 @@ tasks:
     options:
       cache: false
   suite:
-    command: "bun test"
+    script: |
+      mkdir -p ../../target/tests
+      bun test --reporter=junit --reporter-outfile=../../target/tests/authoring-suite.xml
     inputs:
       - "package.json"
       - "tsconfig.json"
@@ -49,6 +53,8 @@ tasks:
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+    outputs:
+      - "/target/tests/authoring-suite.xml"
     deps:
       - "~:install"
       - "~:typecheck"

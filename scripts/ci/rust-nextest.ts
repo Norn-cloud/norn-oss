@@ -6,8 +6,9 @@ import {
   currentEnv,
   currentProcess,
   defaultTempRoot,
-  ensureDir,
   existsSync,
+  isRegularFile,
+  readFileText,
   removePath,
   runChecked,
   runInherit,
@@ -17,6 +18,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
+import { recordPath } from "./test-report.ts"
 import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
 export function activePackagesFromScope(
@@ -57,13 +59,7 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           .filter(line => line.length > 0)
 
         if (scope.length === 0) {
-          yield* writeLine(`::notice::nextest ${shard} has no packages in scope; skipping`)
-          if (shard === "all" || shard === "shard-1") {
-            const junitDir = join(targetDir, "nextest/ci-rest-1")
-            yield* ensureDir(junitDir)
-            yield* writeFileText(join(junitDir, "junit.xml"), "<testsuites/>\n")
-          }
-          return 0
+          return yield* Effect.fail(new ScriptError({ message: `nextest ${shard} was started without a package to test`, exitCode: 1 }))
         }
 
         const { tier, profile } = yield* resolveEffectiveTestTier(
@@ -76,34 +72,15 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const tierFilter =
           inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
 
-        if (tierFilter === "none()") {
-          yield* writeLine(
-            `::notice::nextest ${shard} tier=${tier} profile=${profile} selects no tests in scope; skipping`,
-          )
-          if (shard === "all" || shard === "shard-1") {
-            const junitDir = join(targetDir, "nextest/ci-rest-1")
-            yield* ensureDir(junitDir)
-            yield* writeFileText(join(junitDir, "junit.xml"), "<testsuites/>\n")
-          }
-          return 0
-        }
-
         const selection = [...scope, "--locked", "--ignore-default-filter"]
-        const testArgs: string[] = []
+        const testArgs = ["--no-tests=fail"]
         if (baseEnv.NORN_CI_CRATES) {
           yield* writeLine(`::notice::nextest crates (${shard}): ${baseEnv.NORN_CI_CRATES}`)
-          testArgs.push("--no-tests=pass")
         }
         if (tierFilter !== null) {
           yield* writeLine(
             `::notice::nextest ${shard} tier=${tier} profile=${profile} packages=${activePackages?.length ?? 0}`,
           )
-          if (tier === "fast" && !testArgs.includes("--no-tests=pass")) {
-            testArgs.push("--no-tests=pass")
-          }
-          if (tier === "heavy" && !baseEnv.NORN_CI_CRATES && shard === "all") {
-            testArgs.push("--no-tests=fail")
-          }
           testArgs.push("-E", tierFilter)
         }
 
@@ -121,17 +98,17 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           env = { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir }
         }
 
-        if (shard === "all" || shard === "shard-1") {
-          yield* removePath(join(targetDir, "nextest/ci-rest-1/junit.xml"))
-          return yield* runInherit(
-            ["cargo", "nextest", "--profile", "ci-rest-1", "run", "--no-fail-fast", ...testArgs, ...selection],
-            { cwd, env },
-          )
-        }
-        return yield* runInherit(
-          ["cargo", "nextest", "--profile", "ci", "run", "--no-fail-fast", ...testArgs, ...selection],
+        const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
+        const junit = join(targetDir, "nextest", nextestProfile, "junit.xml")
+        yield* removePath(junit)
+        const code = yield* runInherit(
+          ["cargo", "nextest", "--profile", nextestProfile, "run", "--no-fail-fast", ...testArgs, ...selection],
           { cwd, env },
         )
+        if (isRegularFile(junit)) {
+          yield* writeFileText(yield* recordPath(cwd, shard === "shard-2" ? "rust:tests-2" : "rust:tests-1"), yield* readFileText(junit))
+        }
+        return code
       }),
     )
   })
