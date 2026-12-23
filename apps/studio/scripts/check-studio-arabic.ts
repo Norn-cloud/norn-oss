@@ -125,7 +125,7 @@ none("An answer to publishing or checking has no Arabic.", answers.length < 6 ? 
 
 const studio = await sampleStudio()
 try {
-  const words = panelWords(studio.project(), dir), english = new Set<string>(), moved = new Set<string>()
+  const words = panelWords(studio.project(), dir), english = new Set<string>(), moved = new Set<string>(), untold = new Set<string>()
   const { panels, refusals } = walkPanels(studio, ["ontology", "model", "workflow", "declarations", "apps", "transfer", "page", "surfaces", "blocks", "views", "data", "feeds", "rules", "decisions", "vocabulary", "access", "roles", "groups", "scenarios", "test", "releases"])
   const people = new Set(["Alex", "Kim", "Pat", "Sam"])
   const left = (text: string) => [text.replace(/[\u2066-\u2069]/g, ""), ...[...text.matchAll(/\u2068([^\u2068\u2069]*)\u2069/g)].map(slot => slot[1]!)].join("\n").split(/ · |\n|, |،| → /).map(part => part.trim().replace(/^\+ /, "")).filter(part => /[A-Za-z]{2}/.test(part) && !/[\u0600-\u06ff]/.test(part) && !part.split(/ \(|\)$/).filter(Boolean).every(name => words.names.has(name)) && !people.has(part) && !code.test(part) && !/[<>={}]|^\w+\(/.test(part))
@@ -134,6 +134,9 @@ try {
     const sent = typedValues(panel, said.fields.map(field => field.value), words)
     if (kept({ ...said, fields: said.fields.map((field, at) => ({ ...field, value: sent[at]! })) }) !== kept(panel)) moved.add(panel.section + "/" + panel.item)
     visitPanel(said, text => { for (const part of left(text)) english.add(part); return text })
+    const blank = visitPanel(panel, () => "")
+    for (const text of [...(blank.path?.cards ?? []).flatMap(card => card.facts).flatMap(fact => [fact.label, fact.value, fact.next, fact.note]),
+      ...(blank.access ?? []).flatMap(page => page.groups).filter(group => !group.source).flatMap(group => group.rows).flatMap(row => [row.label, row.detail])]) if (text) untold.add(panel.section + ": " + text)
     for (const layout of said.layouts) for (const row of layout.rows) {
       const { rows, facts, highlights, progress, actions } = studioLayout(layout, [], row.id)
       for (const text of [...rows.flatMap(item => [item.title, item.status, item.amountLabel]), ...[...facts, ...highlights].flatMap(item => [item.label, item.value]), ...[...progress, ...actions].map(item => item.label)])
@@ -142,6 +145,7 @@ try {
   }
   for (const message of refusals) for (const part of left(refusalText(message, words))) english.add(part)
   none("A Studio panel or refusal has no Arabic text.", [...english])
+  none("A text in a workflow card or under Access is never translated.", [...untold])
   none("Translation changed an id, a value or a stamp.", [...moved])
 
   const live = studio.project(), draft = structuredClone(live) as any
