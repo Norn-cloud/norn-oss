@@ -114,6 +114,12 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
+    ...(panel.home ? { home: panel.home.map(home => ({ ...home,
+      models: home.models.map(model => ({ ...model, label: visit(model.label, "named") })),
+      types: !home.drafted ? home.types : home.types.map(type => ({ ...type, label: visit(type.label, "named"),
+        fields: type.fields.map(field => ({ ...field, label: visit(field.label, "named"), note: visit(field.note, "named") })),
+        actions: type.actions.map(action => ({ ...action, label: visit(action.label, "named"), people: visit(action.people, "named") })),
+        rules: type.rules.map(rule => ({ ...rule, label: visit(rule.label, "named") })) })) })) } : {}),
     ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
     ...(panel.releaseGroups ? { releaseGroups: panel.releaseGroups.map(group => ({
       ...group, label: visit(group.label, "ours"), rows: group.rows.map(row => ({ ...row, label: visit(row.label, "named") })),

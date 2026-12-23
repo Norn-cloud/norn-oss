@@ -47,7 +47,13 @@ export type Input = {
 }
 export type Control = Pick & { tone: "primary" | "quiet" | "danger" }
 export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"grant"|"remove"|"receipt"; rows:Pick[] }
+export type ModelEntry = Pick & { icon: string; count: number }
+export type ModelField = Pick & { kind: string; note: string; locked: boolean }
+export type ModelAction = Pick & { people: string }
+export type ModelType = Pick & { icon: string; locked: boolean; fields: ModelField[]; actions: ModelAction[]; rules: Pick[]; links: (Selection & { id: string })[]; pages: string[] }
+export type ModelHome = { models: ModelEntry[]; chosen: string; drafted: boolean; types: ModelType[]; problem: string }
 export type StudioPanel = Selection & {
+  home?: ModelHome[]
   releaseGroups?: ReleaseGroup[]
   story?: ReleaseStory | null
   starters?: Entry[]

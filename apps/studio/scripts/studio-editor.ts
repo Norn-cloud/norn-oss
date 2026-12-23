@@ -40,6 +40,7 @@ import { emptyData, emptyWorkflow } from "./studio-empty.ts"
 import { ownSource } from "./source-access.ts"
 import { installer } from "./source-modules.ts"
 import { ours, told } from "./studio-told.ts"
+import type { ModelReader } from "./studio-models.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -68,6 +69,7 @@ export type StudioHost = {
   seen?: Context["seen"]
   source?: Context["source"]
   installed?: Context["installed"]
+  reader?: ModelReader
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -272,7 +274,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
