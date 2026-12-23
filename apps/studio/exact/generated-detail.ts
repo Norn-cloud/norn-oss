@@ -126,11 +126,13 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
   const traceOf = (event: TraceEvent) => traces[Number(event.id.slice(0, event.id.indexOf(":")))]!
   const changedAll = (entry: HistoryRow, keys: readonly string[]) => keys.every(key => !key || !!entry.changed?.includes(key))
   const timed = events.map(event => {
-    const { join, by, at, to, loose } = traceOf(event)
+    const { join, by, at, to, loose, wrote, count } = traceOf(event)
     if (loose && !join.length && !history.find(item => item.changed?.includes(at))?.changed!.includes(by)) return { ...event, by: "", who: "", told: "" }
     if (join.length || event.at.includes("T")) return event
-    const entry = history.find(item => !item.source && changedAll(item, [by, at, to ? property : ""]))
-    const same = !!entry && (event.at ? [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at) : entry.version > 1)
+    const found = history.findIndex(item => count ? changedAll(item, [count]) : changedAll(item, [by, at, to ? property : ""]))
+    const repeated = !!wrote && !count && history.slice(0, Math.max(found, 0)).some(item => (item.changed ?? []).every(key => wrote.includes(key)))
+    const entry = repeated || history[found]?.source ? undefined : history[found]
+    const same = !!entry && (entry.version > 1 || (!!event.at && !wrote)) && (!event.at || [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at))
     return same ? { ...event, at: entry.recordedAt } : event
   })
   const entry = property ? history.find(item => changedAll(item, [property])) : undefined
