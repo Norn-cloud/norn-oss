@@ -1,4 +1,5 @@
-import ts from "typescript"
+import type { Node, PropertyKey } from "oxc-parser"
+import { explicitProperty, forEachChild, parseSource, stringLiteral } from "./source-ast.ts"
 import * as Schema from "effect/Schema"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
@@ -95,8 +96,9 @@ export function createFinancePolicyReader(dir:string):FinancePolicyReader {
   }
 }
 
-function propertyName(property:ts.PropertyName) {
-  if (ts.isIdentifier(property) || ts.isStringLiteral(property)) return property.text
+function propertyName(property:PropertyKey) {
+  if (property.type==="Identifier") return property.name
+  if (stringLiteral(property)) return property.value
   throw Error("Use literal roles in the installed access policy.")
 }
 
@@ -105,46 +107,46 @@ export function bindFinanceAccess(source:string,object:CompanyObject) {
   const adapter=adapters.find(item=>item.id===object.kind)
   if (!adapter || Object.keys(object.bindings).length!==adapter.roles.length ||
       adapter.roles.some(role=>typeof object.bindings[role]!=="string")) throw Error("Bind every finance capability to one company duty.")
-  const file=ts.createSourceFile("finance.norn.ts",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
+  const file=parseSource(source)
   const patches:{start:number;end:number;text:string}[]=[]
   const seen=new Set<string>()
   const accessRoles=new Set<string>()
-  function visit(node:ts.Node) {
-    if (ts.isCallExpression(node) && node.expression.getText(file)==="Norn.access") {
+  function visit(node:Node) {
+    if (node.type==="CallExpression" && file.text(node.callee)==="Norn.access") {
       const declaration=node.arguments[1]
-      if (!declaration || !ts.isObjectLiteralExpression(declaration)) throw Error("Review the finance access declaration before binding company duties.")
+      if (declaration?.type!=="ObjectExpression") throw Error("Review the finance access declaration before binding company duties.")
       let accessId=""
-      for (const prop of declaration.properties) if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text==="id" && ts.isStringLiteral(prop.initializer)) accessId=prop.initializer.text
+      for (const prop of declaration.properties) if (explicitProperty(prop) && prop.key.type==="Identifier" && prop.key.name==="id" && stringLiteral(prop.value)) accessId=prop.value.value
       if (!accessId || seen.has(accessId)) throw Error("The finance access declaration is missing a unique id.")
       seen.add(accessId)
       for (const section of declaration.properties) {
-        if (!ts.isPropertyAssignment(section) || !ts.isIdentifier(section.name)) continue
-        if (section.name.text==="roles") {
-          if (!ts.isArrayLiteralExpression(section.initializer)) throw Error("Finance access roles must use an explicit list.")
-          for (const entry of section.initializer.elements) {
-            if (!ts.isStringLiteral(entry)) throw Error("Finance access roles must be literal names.")
-            const role=entry.text,duty=object.bindings[role]
+        if (!explicitProperty(section) || section.key.type!=="Identifier") continue
+        if (section.key.name==="roles") {
+          if (section.value.type!=="ArrayExpression") throw Error("Finance access roles must use an explicit list.")
+          for (const entry of section.value.elements) {
+            if (!stringLiteral(entry)) throw Error("Finance access roles must be literal names.")
+            const role=entry.value,duty=object.bindings[role]
             if (!duty) throw Error("The finance access policy contains an unbound role.")
             accessRoles.add(role)
-            if (duty!==role) patches.push({start:entry.getStart(file),end:entry.getEnd(),text:JSON.stringify(duty)})
+            if (duty!==role) patches.push({start:entry.start,end:entry.end,text:JSON.stringify(duty)})
           }
           continue
         }
-        if (!["grants","reveal","declassify"].includes(section.name.text)) continue
-        if (!ts.isObjectLiteralExpression(section.initializer)) throw Error("Finance access roles must use explicit object literals.")
-        for (const entry of section.initializer.properties) {
-          if (!ts.isPropertyAssignment(entry) || ts.isComputedPropertyName(entry.name)) throw Error("Finance access roles must use explicit property names.")
-          const role=propertyName(entry.name)
+        if (!["grants","reveal","declassify"].includes(section.key.name)) continue
+        if (section.value.type!=="ObjectExpression") throw Error("Finance access roles must use explicit object literals.")
+        for (const entry of section.value.properties) {
+          if (!explicitProperty(entry)) throw Error("Finance access roles must use explicit property names.")
+          const role=propertyName(entry.key)
           const duty=object.bindings[role]
           if (!duty) throw Error("The finance access policy contains an unbound role.")
           accessRoles.add(role)
-          if (duty!==role) patches.push({start:entry.name.getStart(file),end:entry.name.getEnd(),text:JSON.stringify(duty)})
+          if (duty!==role) patches.push({start:entry.key.start,end:entry.key.end,text:JSON.stringify(duty)})
         }
       }
     }
-    ts.forEachChild(node,visit)
+    forEachChild(node,visit)
   }
-  visit(file)
+  visit(file.program)
   if (!seen.size || adapter.roles.some(role=>!accessRoles.has(role))) throw Error("The finance policy does not expose every declared capability.")
   for (const patch of patches.sort((a,b)=>b.start-a.start)) source=source.slice(0,patch.start)+patch.text+source.slice(patch.end)
   return source

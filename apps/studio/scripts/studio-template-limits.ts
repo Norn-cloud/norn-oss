@@ -1,4 +1,5 @@
-import ts from "typescript"
+import type { Expression, ObjectExpression, ObjectProperty } from "oxc-parser"
+import { explicitProperty, parseSource, stringLiteral, variables } from "./source-ast.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type CompanyObject, type AppRule } from "../exact/blueprint.ts"
 
 const amounts = [
@@ -61,45 +62,44 @@ export function checkTemplateRules(app: CompanyObject) {
   }
 }
 
-function prop(object: ts.ObjectLiteralExpression, name: string) {
-  const matches = object.properties.filter((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) &&
-    ts.isIdentifier(p.name) && p.name.text === name)
+function prop(object: ObjectExpression, name: string) {
+  const matches = object.properties.filter((p): p is ObjectProperty => explicitProperty(p) &&
+    p.key.type === "Identifier" && p.key.name === name)
   if (matches.length !== 1) throw Error("The installed action needs one " + name + " declaration.")
-  return matches[0]!.initializer
+  return matches[0]!.value
 }
 
 export function applyTemplateRules(app: CompanyObject, source: string) {
   checkTemplateRules(app)
   if (!app.model.rules.length) return source
   const domain = app.kind === "cash-count" ? "treasury" : "receivables"
-  const file = ts.createSourceFile("template.norn.ts", source, ts.ScriptTarget.Latest)
+  const file = parseSource(source)
   const patches: { at: number; text: string }[] = []
-  function append(array: ts.Expression, entries: string[]) {
-    if (!ts.isArrayLiteralExpression(array) || !array.elements.length || array.elements.some(ts.isSpreadElement))
+  function append(array: Expression, entries: string[]) {
+    if (array.type !== "ArrayExpression" || !array.elements.length || array.elements.some(item => !item || item.type === "SpreadElement"))
       throw Error("The installed action must declare its own refusal list.")
-    const comma = array.elements.hasTrailingComma ? "" : ","
-    patches.push({ at: array.getEnd() - 1, text: comma + "\n      " + entries.join(",\n      ") + ",\n    " })
+    const comma = file.tokens(array.elements.at(-1)!.end, array.end - 1) === "," ? "" : ","
+    patches.push({ at: array.end - 1, text: comma + "\n      " + entries.join(",\n      ") + ",\n    " })
   }
   const symbols = new Set<string>()
-  for (const statement of file.statements) {
-    if (!ts.isVariableStatement(statement)) continue
-    for (const variable of statement.declarationList.declarations) {
-      const call = variable.initializer
-      if (!call || !ts.isCallExpression(call) || call.expression.getText(file) !== "Norn.action") continue
+  for (const { statement, node } of variables(file)) {
+    for (const variable of node.declarations) {
+      const call = variable.init
+      if (call?.type !== "CallExpression" || file.text(call.callee) !== "Norn.action") continue
       const action = call.arguments[1]
-      if (!action || !ts.isObjectLiteralExpression(action)) continue
+      if (action?.type !== "ObjectExpression") continue
       const id = prop(action,"id")
-      const target = amountActions(app).find(t => ts.isStringLiteral(id) && t.id === id.text)
+      const target = amountActions(app).find(t => stringLiteral(id) && t.id === id.value)
       if (!target) continue
       const limits = app.model.rules.filter(rule => rule.on === target.id)
       if (!limits.length) continue
       const decide = prop(action,"decide")
       const inputs = prop(action,"input")
-      if (call.arguments[0]?.getText(file) !== domain || !ts.isObjectLiteralExpression(inputs) ||
-        !ts.isArrowFunction(decide) || decide.parameters[0]?.name.getText(file) !== "ctx" ||
-        !ts.isParenthesizedExpression(decide.body) || !ts.isObjectLiteralExpression(decide.body.expression))
+      if (!call.arguments[0] || file.text(call.arguments[0]) !== domain || inputs.type !== "ObjectExpression" ||
+        decide.type !== "ArrowFunctionExpression" || decide.params[0]?.type !== "Identifier" || decide.params[0].name !== "ctx" ||
+        decide.body.type !== "ParenthesizedExpression" || decide.body.expression.type !== "ObjectExpression")
         throw Error("Review the installed action signature for " + target.label + ".")
-      const type = prop(inputs,target.input).getText(file)
+      const type = file.text(prop(inputs,target.input))
       if (type !== (app.kind === "cash-count" ? "Amount" : "PositiveMinor"))
         throw Error("The underlying amount type changed. Review the template before publishing.")
       const declarations: string[] = [], checks: string[] = [], names: string[] = []
@@ -113,7 +113,7 @@ export function applyTemplateRules(app: CompanyObject, source: string) {
         names.push(name)
         checks.push("Norn.refuseIf(" + condition + ", " + name + ")")
       }
-      patches.push({ at: statement.getStart(file), text: declarations.join("\n") + "\n\n" })
+      patches.push({ at: statement.start, text: declarations.join("\n") + "\n\n" })
       append(prop(action,"refusal"), names)
       append(prop(decide.body.expression,"refuse"), checks)
     }
