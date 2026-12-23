@@ -26,7 +26,7 @@ export const Shell = Norn.object(studio, {
           icon:T.enum(["chart","layers","list","timer","checkmark","bookmark","adjust","activity","link"]),
           tone:T.enum(["indigo","violet","sky","emerald","amber","rose"]),
           view:T.enum(["summary","orders","flagged","outstanding","paid","drafts","saved","views","datasets","ontology","mappings","lineage","flows","connectors"]),
-          source:T.enum(["orderBook","localScreens","saved","installedViews","workspaceMaps","ontology","automationCatalog","connectorCatalog"]),
+          source:T.enum(["orderBook","localScreens","saved","installedViews","studioAccess","ontology","automationCatalog","connectorCatalog"]),
           presentation:T.enum(["dashboard","list-detail","gallery","timeline"]),
           audience:T.enum(["both","preview","session"]),
         }),{ maxLen:13 }),
@@ -75,7 +75,7 @@ export const Shell = Norn.object(studio, {
           page.view === "saved" ? page.source === "saved" :
           page.view === "views" ? page.source === "installedViews" :
           page.view === "ontology" ? page.source === "ontology" :
-          page.view === "datasets" || page.view === "lineage" || page.view === "mappings" ? page.source === "workspaceMaps" :
+          page.view === "datasets" || page.view === "lineage" || page.view === "mappings" ? page.source === "studioAccess" :
           page.view === "flows" ? page.source === "automationCatalog" :
           page.view === "connectors" ? page.source === "connectorCatalog" : page.source === "orderBook")))))),
     record_overview:s => E.eq(E.fold(s.record_sections,0,(n,id) => n + (id === "Overview" ? 1 : 0)),1),
