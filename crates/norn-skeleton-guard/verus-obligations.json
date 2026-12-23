@@ -151,8 +151,9 @@
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
-    "@specification": "bd2d07766eee9f0fbe5d7a27f4edd932928de6c1056b80e6082e6b818b64440a",
-    "may_change": "r => ensures\n    r == (pending || removes),",
+    "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",
+    "may_track": "r => ensures\n    r == (adds ==> action && !quantity),",
+    "must_match": "r => ensures\n    r == (found.is_some() && found != Some(0i64)),",
     "proof:only_a_later_commit_releases": "proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)\n        requires head < u64::MAX, covers_own_commit(head, commits, seen),\n        ensures\n            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),",
     "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
     "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",

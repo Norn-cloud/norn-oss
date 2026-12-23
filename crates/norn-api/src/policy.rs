@@ -578,6 +578,12 @@ impl PolicyEngine {
         })
     }
 
+    pub(crate) fn follows(&self, installed: Option<&(u64, String)>) -> bool {
+        self.slot
+            .read()
+            .is_ok_and(|active| active.identity.as_ref() == installed)
+    }
+
     fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.slot.read().map_or_else(
             |_| Arc::new(PolicySnapshot::failed("the policy is unavailable")),

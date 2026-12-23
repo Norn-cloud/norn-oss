@@ -150,7 +150,7 @@ fn announce_commit(
 }
 
 fn record_committed_write(ctx: &ConnectionCtx<'_, '_>, writer: Option<&str>) {
-    ctx.cell.timers().ring();
+    ctx.cell.wake_timers();
     announce_commit(
         ctx.cell,
         &ctx.live_hub,

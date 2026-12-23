@@ -602,5 +602,6 @@ pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
     {
         conn.execute_batch(stmt)?;
     }
+    crate::timer_hold::match_tracked_timers(conn)?;
     check_marking_slot_schema(conn)
 }

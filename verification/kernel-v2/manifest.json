@@ -184,7 +184,7 @@
       "crates/norn-cell/src/federation/actor.rs": "5073aa6c6cdfee93a724a58e59e65a173f9056d34d12398c408c6dd4aa907f7d",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "eb6d76c077e57da4bd7c1fb27c6af5a18c19e328058522d9cab80c5646312369",
+      "crates/norn-cell-rivet/src/actor.rs": "5d0c0d7408392f04c0636fb9e7e5e06e4717665abbeae0e9879bc1c1f203c463",
       "crates/norn-cell-rivet/src/config.rs": "fa193da44ffd23796707abf0902c355ea2c3b2ff4503a4f449c04814dc423c25",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -206,9 +206,9 @@
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
-      "crates/norn-cell/src/timer_hold.rs": "0108746cfc821e6d873ee2f3cc682e45cd9747709d792b5622e845c1bd462b19",
-      "crates/norn-api/src/timer_service.rs": "294f7b47a3ef80970d9bb0c41f0bbd2e066090c95a176e5813cebfa52934a202",
-      "crates/norn-cell-rivet/src/alarm.rs": "aba9c033ffefc09f8add43307b1ef55f4319f1b0d5d968570dc69d508682e8af",
+      "crates/norn-cell/src/timer_hold.rs": "612cab2d77eb030c041c6adc9c763fde8d52396425663b3f024d3c90b9930a8c",
+      "crates/norn-api/src/timer_service.rs": "9c49ce32a80913d4252c28c51aa261116f773d73aa8a58e0e1c60e9b77423eed",
+      "crates/norn-cell-rivet/src/alarm.rs": "5d20bbefd7a09e46271b646bd5bfe53db5da730bc0b4dcf51e3af630d4968381",
       "verification/hosted-timers-v1/models/hosted-timers.qnt": "46d069260333891b2b6164a4f0bed9cafb9dc965fe58defb68440bd5f6b4fb24",
       "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
       "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"

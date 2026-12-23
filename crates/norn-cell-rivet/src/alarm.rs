@@ -133,6 +133,15 @@ impl Alarm {
         Ok(self.row(ctx.sql()).await?.map(|row| row.at))
     }
 
+    #[doc = "`pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32>`\n\n# Errors\n\n`Result<u32>`"]
+    pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32> {
+        let _held = self.lock.lock().await;
+        Ok(self
+            .row(ctx.sql())
+            .await?
+            .map_or(0, |row| u32::try_from(row.retries).unwrap_or(0)))
+    }
+
     #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
         let mut armed = self.lock.lock().await;

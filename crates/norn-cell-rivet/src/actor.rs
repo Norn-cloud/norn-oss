@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -85,6 +86,7 @@ impl Action for WakeNow {
 pub struct CellActor {
     cell: CellThread,
     alarm: Alarm,
+    failed_wakes: AtomicU32,
     resolver: Arc<PrincipalResolver>,
 }
 
@@ -109,11 +111,14 @@ impl Actor for CellActor {
         Ok(Self {
             cell,
             alarm: Alarm::default(),
+            failed_wakes: AtomicU32::new(0),
             resolver,
         })
     }
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        self.failed_wakes
+            .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
         self.alarm.resync(&ctx).await
     }
 
@@ -136,13 +141,37 @@ impl Handler<WakeNow> for CellActor {
         let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
-        self.alarm
+        let fired = self
+            .alarm
             .fire(
                 &ctx,
                 i64::try_from(now).unwrap_or(i64::MAX),
-                move |_delivery| async move { this.deliver_due_timers(&wake_ctx, now).await },
+                move |delivery| async move {
+                    let failed = u32::try_from(delivery.retry_count).unwrap_or(0);
+                    this.failed_wakes.store(failed, Ordering::Release);
+                    this.deliver_due_timers(&wake_ctx, now).await
+                },
             )
-            .await
+            .await;
+        let failed = match self.alarm.failed_wakes(&ctx).await {
+            Ok(failed) => failed,
+            Err(_unread) => self
+                .failed_wakes
+                .load(Ordering::Acquire)
+                .saturating_add(u32::from(fired.is_err())),
+        };
+        self.failed_wakes.store(failed, Ordering::Release);
+        if failed > 0 {
+            let _told = self
+                .cell
+                .call(move |slot| {
+                    if let Some(runtime) = &slot.runtime {
+                        runtime.timers().resume(failed);
+                    }
+                })
+                .await;
+        }
+        fired
     }
 }
 
@@ -180,7 +209,7 @@ impl CellActor {
 
     async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now: u64) -> Result<Option<i64>> {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
-            return Ok(None);
+            anyhow::bail!("timer delivery failed: the cell has no stored scope");
         };
         let mut next = None;
         for _turn in 0..TURNS_PER_WAKE {
@@ -193,9 +222,11 @@ impl CellActor {
     }
 
     async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {
+        let failed = self.failed_wakes.load(Ordering::Acquire);
         self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
+                runtime.timers().resume(failed);
                 let turn = runtime.run_timer_turn(now);
                 let _failures = runtime.timers().report(turn.is_ok());
                 Ok(turn.map_err(|refusal| refusal.code)?.next)
@@ -207,13 +238,24 @@ impl CellActor {
 
     async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) {
         let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
-        if let Err(err) = self.alarm.keep_scope(ctx, &scope_json).await {
+        let kept = self.alarm.keep_scope(ctx, &scope_json).await;
+        if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
         let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-        if let Err(err) = self.alarm.set_earliest(ctx, at).await {
+        let armed = self.alarm.set_earliest(ctx, at).await;
+        if let Err(err) = &armed {
             tracing::warn!(error = %err, at, "failed arming durable timer alarm");
         }
+        let worked = kept.is_ok() && armed.is_ok();
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().alarm_set(worked);
+                }
+            })
+            .await;
     }
 
     async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
@@ -271,10 +313,18 @@ impl CellActor {
             }
         };
         let scope_for_alarm = scope.clone();
+        let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let (response, next_due) = match self
             .cell
             .call(move |slot| {
-                dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, is_mutating)
+                dispatch_on_slot(
+                    slot,
+                    (scope, failed_wakes),
+                    &http_req,
+                    actor.as_ref(),
+                    now,
+                    is_mutating,
+                )
             })
             .await
         {
@@ -327,7 +377,7 @@ fn runtime_on_slot(
 
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
-    scope: CellScope,
+    (scope, failed_wakes): (CellScope, u32),
     http_req: &HttpRequest,
     actor: Option<&norn_api::LocalActor>,
     now: u64,
@@ -338,11 +388,19 @@ fn dispatch_on_slot(
         Ok(runtime) => runtime,
         Err(refusal) => return (HttpResponse::refusal(&refusal), None),
     };
+    if opening {
+        runtime.timers().resume(failed_wakes);
+        let _looked = runtime.next_timer_wake();
+    }
     let resp = runtime.dispatch(http_req, actor);
-    let next_due = if is_mutating || opening {
-        runtime.next_timer_wake().unwrap_or_else(|_refusal| {
+    let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
+        let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
             Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
-        })
+        });
+        if next.is_none() {
+            runtime.timers().alarm_set(true);
+        }
+        next
     } else {
         None
     };

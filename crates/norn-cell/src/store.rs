@@ -2006,7 +2006,9 @@ impl<E: SqlEngine> HostStore<E> {
                 !matches!(origin, CommitOrigin::Retained(_)),
             )?;
             let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
-            writer.reader().recall_holds(&effective_batch.events, commit_seq)?;
+            if matches!(origin, CommitOrigin::Retained(_)) {
+                writer.reader().recall_holds(&effective_batch.events, commit_seq)?;
+            }
             if let Some(boundary) = new_boundary {
                 crate::quantity::establish_boundary(&self.conn, boundary)?;
             }

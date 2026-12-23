@@ -532,6 +532,21 @@ impl<E: SqlEngine> CellRuntime<E> {
             .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
     }
 
+    pub(crate) fn follow_installed_rules(&self) -> Result<(), Refusal> {
+        let installed = self
+            .host
+            .cell()?
+            .owner()
+            .read()
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        if self.policy.follows(installed.as_ref()) {
+            return Ok(());
+        }
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        self.refresh_policies()
+    }
+
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
         self.refresh_with(intern_active_pack)
     }

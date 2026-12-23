@@ -451,7 +451,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. `refused` counts those that wait because they are not permitted.",
+            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted. `refused` counts those that wait because they are not permitted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5205,7 +5205,7 @@
         "required": [
           "action",
           "overdue",
-          "oldestDueMs",
+          "oldest",
           "refused"
         ],
         "properties": {
@@ -5219,10 +5219,9 @@
             ],
             "description": "Present when `refused` is not zero: what happened and what makes the action run again."
           },
-          "oldestDueMs": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
+          "oldest": {
+            "type": "string",
+            "description": "How long the oldest one has waited: `hours`, `days` or `weeks`."
           },
           "overdue": {
             "type": "integer",

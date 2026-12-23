@@ -1,27 +1,35 @@
+use norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE;
 use norn_kernel::timer_schedule::{deadline, retry_attempt};
 
-use crate::due_retry::{DUE_RETRY, backoff, timer_item};
-use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
+use crate::due_retry::{DueRetry, backoff};
+use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::{HostReader, to_i64, to_u64};
-use crate::store::{Consumption, HostStore};
+use crate::store::{Consumption, HostStore, TimerEntry};
 use crate::system::TIMER;
 
-pub(crate) const TIMER_HOLD: &str = "_norn_timer_hold";
+pub(crate) const ACTION_TIMER: &str = "_norn_action_timer";
+pub(crate) const REFUSED_EVENT_TYPE: &str = "norn.action.timer.refused/v1";
 pub(crate) const HELD_EVENT_TYPE: &str = "norn.action.timer.held/v1";
+const ATTEMPTS_BEFORE_FAULT: u32 = 3;
+const QUANTITY_PREFIX: &str = "norn.quantity.expiry/";
 
-pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_timer_hold" (
+pub(crate) const DDL: [&str; 3] = [
+    r#"CREATE TABLE IF NOT EXISTS "_norn_action_timer" (
   "timer_id" TEXT NOT NULL,
   "incarnation" INTEGER NOT NULL,
-  "seen" INTEGER NOT NULL,
-  "again" INTEGER NOT NULL,
+  "held" INTEGER NOT NULL,
+  "at" INTEGER NOT NULL,
   "quiet" INTEGER NOT NULL,
+  "seen" INTEGER NOT NULL,
   "tried" INTEGER NOT NULL,
+  "attempts" INTEGER NOT NULL,
+  "fault" INTEGER NOT NULL,
   PRIMARY KEY ("timer_id")
-)"#];
-
-pub(crate) const CHANGED: &str =
-    r#"h."seen"<(SELECT COALESCE(MAX(c."commit_seq"),0) FROM "_norn_receipt" AS c)"#;
+)"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_action_timer/next" ON "_norn_action_timer" ("held", "at", "seen", "quiet", "tried")"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_action_timer/fault" ON "_norn_action_timer" ("fault") WHERE "fault"=1"#,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldPauses {
@@ -39,144 +47,195 @@ pub struct TimerHold<'a> {
     pub pauses: HoldPauses,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverdueAction {
-    pub action: String,
-    pub overdue: u64,
-    pub oldest_due: u64,
-    pub refused: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerFailure {
+    pub head: u64,
+    pub sample: u64,
+    pub now: u64,
+    pub pauses: (u64, u64),
+    pub fault: bool,
 }
 
-struct Known {
-    held: bool,
-    attempts: Option<u32>,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimerOutlook {
+    pub next: Option<u64>,
+    pub faulty: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverdueTimer {
+    pub timer: norn_ir::RuntimeValue,
+    pub due: u64,
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeldTry {
-    pub seen: u64,
-    pub again: u64,
-    pub quiet: u64,
-    pub tried: u64,
+struct Known {
+    held: bool,
+    attempts: u32,
 }
 
-enum HoldChange {
-    Keep(HeldTry),
-    Note(HeldTry),
-    Recall { seen: u64 },
-    Prune,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wait {
+    held: bool,
+    at: u64,
+    quiet: u64,
+    seen: u64,
+    tried: u64,
+    attempts: u32,
+    fault: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    Drop(&'a str),
+    Add(&'a TimerEntry, u64),
+    DropGone,
+    AddMissing,
+}
+
+const GONE: &str = r#"NOT EXISTS (SELECT 1 FROM "_norn_timer" AS t WHERE t."timer_id"="_norn_action_timer"."timer_id" AND t."commit_seq"="_norn_action_timer"."incarnation")"#;
+const MISSING: &str = r#"FROM "_norn_timer" AS t WHERE NOT EXISTS (SELECT 1 FROM "_norn_action_timer" AS a WHERE a."timer_id"=t."timer_id" AND a."incarnation"=t."commit_seq") AND (t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0') AND json_type(t."timer",'$.payload.type')='text' AND json_extract(t."timer",'$.payload.type')=?1"#;
+const COLUMNS: &str =
+    r#""timer_id","incarnation","held","at","quiet","seen","tried","attempts","fault""#;
+
+fn is_action_timer(entry: &TimerEntry) -> bool {
+    entry
+        .timer
+        .pointer("/payload/type")
+        .and_then(norn_ir::RuntimeValue::as_str)
+        == Some(ACTION_TIMER_PAYLOAD_TYPE)
+}
+
+fn change_tracked<E: SqlEngine>(conn: &E, change: Change<'_>) -> Result<(), CellError> {
+    let (adds, action, quantity) = match change {
+        Change::Drop(_) | Change::DropGone => (false, false, false),
+        Change::Add(entry, _) => (
+            true,
+            is_action_timer(entry),
+            entry.timer_id.starts_with(QUANTITY_PREFIX),
+        ),
+        Change::AddMissing => (true, true, false),
+    };
+    if !crate::timer_hold_core::may_track(adds, action, quantity) {
+        return Ok(());
+    }
+    let (sql, values) = match change {
+        Change::Drop(timer_id) => (
+            format!(r#"DELETE FROM "{ACTION_TIMER}" WHERE "timer_id"=?1"#),
+            params![timer_id].to_vec(),
+        ),
+        Change::Add(entry, commit_seq) => (
+            format!(r#"INSERT INTO "{ACTION_TIMER}" ({COLUMNS}) VALUES (?1,?2,0,?3,0,0,0,0,0)"#),
+            params![
+                entry.timer_id,
+                to_i64(commit_seq, "timer incarnation")?,
+                to_i64(entry.due, "timer due")?
+            ]
+            .to_vec(),
+        ),
+        Change::DropGone => (
+            format!(r#"DELETE FROM "{ACTION_TIMER}" WHERE {GONE}"#),
+            Vec::new(),
+        ),
+        Change::AddMissing => (
+            format!(
+                r#"INSERT INTO "{ACTION_TIMER}" ({COLUMNS}) SELECT t."timer_id",t."commit_seq",0,t."due",0,0,0,0,0 {MISSING}"#
+            ),
+            params![ACTION_TIMER_PAYLOAD_TYPE].to_vec(),
+        ),
+    };
+    conn.execute(&sql, &values)
+}
+
+pub(crate) fn untrack<E: SqlEngine>(conn: &E, timer_id: &str) -> Result<(), CellError> {
+    change_tracked(conn, Change::Drop(timer_id))
+}
+
+pub(crate) fn track<E: SqlEngine>(
+    conn: &E,
+    entry: &TimerEntry,
+    commit_seq: u64,
+) -> Result<(), CellError> {
+    untrack(conn, &entry.timer_id)?;
+    change_tracked(conn, Change::Add(entry, commit_seq))
+}
+
+pub(crate) fn match_tracked_timers<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    let found = conn.query_optional(
+        &format!(
+            r#"SELECT EXISTS (SELECT 1 FROM "{ACTION_TIMER}" WHERE {GONE}) OR EXISTS (SELECT 1 {MISSING})"#
+        ),
+        params![ACTION_TIMER_PAYLOAD_TYPE],
+        |row| row.get::<i64>(0),
+    )?;
+    if crate::timer_hold_core::must_match(found) {
+        change_tracked(conn, Change::DropGone)?;
+        change_tracked(conn, Change::AddMissing)?;
+    }
+    Ok(())
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn known_hold(&self, timer_id: &str, incarnation: u64) -> Result<Known, CellError> {
+    fn known_wait(&self, timer_id: &str, incarnation: u64) -> Result<Option<Known>, CellError> {
         self.check_live()?;
         let row = self.conn.query_optional(
             &format!(
-                r#"SELECT h."incarnation",r."incarnation",r."attempts" FROM (SELECT 1) LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=?1 LEFT JOIN "{DUE_RETRY}" AS r ON r."item"=?2"#
+                r#"SELECT "incarnation","held","attempts" FROM "{ACTION_TIMER}" WHERE "timer_id"=?1"#
             ),
-            params![timer_id, timer_item(timer_id)],
+            params![timer_id],
             |row| {
                 Ok((
-                    row.get::<Option<i64>>(0)?,
-                    row.get::<Option<i64>>(1)?,
-                    row.get::<Option<i64>>(2)?,
+                    row.get::<i64>(0)?,
+                    Known {
+                        held: row.get::<i64>(1)? != 0,
+                        attempts: u32::try_from(row.get::<i64>(2)?).unwrap_or(u32::MAX),
+                    },
                 ))
             },
         )?;
-        let (held, tried, attempts) = row.unwrap_or_default();
-        let same = |stored: Option<i64>| {
-            crate::timer_hold_core::same_firing(
-                stored.and_then(|value| u64::try_from(value).ok()),
-                incarnation,
-            )
-        };
-        Ok(Known {
-            held: same(held),
-            attempts: attempts
-                .filter(|_| same(tried))
-                .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
-        })
+        Ok(row
+            .filter(|(stored, _known)| {
+                crate::timer_hold_core::same_firing(u64::try_from(*stored).ok(), incarnation)
+            })
+            .map(|(_stored, known)| known))
     }
 
     pub(crate) fn is_held(&self, timer_id: &str, incarnation: u64) -> Result<bool, CellError> {
-        Ok(self.known_hold(timer_id, incarnation)?.held)
+        Ok(self
+            .known_wait(timer_id, incarnation)?
+            .is_some_and(|known| known.held))
     }
 
-    fn change_hold(
-        &self,
-        (timer_id, incarnation): (&str, u64),
-        change: &HoldChange,
-    ) -> Result<(), CellError> {
+    fn set_wait(&self, timer_id: &str, incarnation: u64, wait: &Wait) -> Result<(), CellError> {
+        let time = |at| to_i64(crate::timer_hold_core::stored_time(at), "timer retry");
+        self.conn.execute(
+            &format!(
+                r#"UPDATE "{ACTION_TIMER}" SET "held"=?3,"at"=?4,"quiet"=?5,"seen"=?6,"tried"=?7,"attempts"=?8,"fault"=?9 WHERE "timer_id"=?1 AND "incarnation"=?2"#
+            ),
+            params![
+                timer_id,
+                to_i64(incarnation, "timer incarnation")?,
+                i64::from(wait.held),
+                time(wait.at)?,
+                time(wait.quiet)?,
+                to_i64(wait.seen, "commit_seq")?,
+                time(wait.tried)?,
+                i64::from(wait.attempts),
+                i64::from(wait.fault)
+            ],
+        )
+    }
+
+    fn pending_wait(&self, timer_id: &str, incarnation: u64) -> Result<Option<Known>, CellError> {
         let pending = self.is_pending(&Consumption::Timer {
             timer_id: timer_id.to_owned(),
             incarnation,
         })?;
-        if !crate::timer_hold_core::may_change(pending, matches!(change, HoldChange::Prune)) {
-            return Ok(());
+        if !pending {
+            return Ok(None);
         }
-        let row = |attempt: &HeldTry| -> Result<Vec<SqlValue>, CellError> {
-            Ok(params![
-                timer_id,
-                to_i64(incarnation, "timer incarnation")?,
-                to_i64(attempt.seen, "commit_seq")?,
-                to_i64(attempt.again, "timer hold")?,
-                to_i64(attempt.quiet, "timer hold")?,
-                to_i64(attempt.tried, "timer hold")?
-            ]
-            .to_vec())
-        };
-        let (sql, values) = match change {
-            HoldChange::Keep(attempt) => (
-                format!(
-                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again","quiet","tried") VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT("timer_id") DO UPDATE SET "incarnation"=excluded."incarnation","seen"=excluded."seen","again"=excluded."again","quiet"=excluded."quiet","tried"=excluded."tried""#
-                ),
-                row(attempt)?,
-            ),
-            HoldChange::Note(attempt) => (
-                format!(
-                    r#"UPDATE "{TIMER_HOLD}" SET "seen"=?3,"again"=?4,"quiet"=?5,"tried"=?6 WHERE "timer_id"=?1 AND "incarnation"=?2"#
-                ),
-                row(attempt)?,
-            ),
-            HoldChange::Recall { seen } => (
-                format!(
-                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again","quiet","tried") VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT("timer_id") DO NOTHING"#
-                ),
-                row(&HeldTry {
-                    seen: *seen,
-                    again: 0,
-                    quiet: 0,
-                    tried: 0,
-                })?,
-            ),
-            HoldChange::Prune => (
-                format!(
-                    r#"DELETE FROM "{TIMER_HOLD}" WHERE NOT EXISTS (SELECT 1 FROM "{TIMER}" AS t WHERE t."timer_id"="{TIMER_HOLD}"."timer_id" AND t."commit_seq"="{TIMER_HOLD}"."incarnation")"#
-                ),
-                Vec::new(),
-            ),
-        };
-        self.conn.execute(&sql, &values)
-    }
-
-    fn pause_retry(
-        &self,
-        timer_id: &str,
-        incarnation: u64,
-        (attempts, eligible_at): (u32, u64),
-    ) -> Result<(), CellError> {
-        let eligible_at = crate::timer_hold_core::stored_time(eligible_at);
-        self.conn.execute(
-            &format!(
-                r#"INSERT INTO "{DUE_RETRY}" ("item","incarnation","attempts","eligible_at") VALUES (?1,?2,?3,?4) ON CONFLICT("item") DO UPDATE SET "incarnation"=excluded."incarnation","attempts"=excluded."attempts","eligible_at"=excluded."eligible_at""#
-            ),
-            params![
-                timer_item(timer_id),
-                to_i64(incarnation, "timer incarnation")?,
-                i64::from(attempts),
-                to_i64(eligible_at, "timer hold")?
-            ],
-        )
+        self.known_wait(timer_id, incarnation)
     }
 
     pub(crate) fn write_hold(
@@ -185,18 +244,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         incarnation: u64,
         hold: &TimerHold<'_>,
     ) -> Result<Option<bool>, CellError> {
-        if !self.is_pending(&Consumption::Timer {
-            timer_id: timer_id.to_owned(),
-            incarnation,
-        })? {
+        let Some(known) = self.pending_wait(timer_id, incarnation)? else {
             return Ok(None);
-        }
-        let known = self.known_hold(timer_id, incarnation)?;
+        };
         let first = !known.held;
-        let attempts = retry_attempt(
-            incarnation,
-            known.attempts.map(|count| (incarnation, count)),
-        );
+        let attempts = retry_attempt(incarnation, Some((incarnation, known.attempts)));
         let after = |longest_ms: u64| {
             deadline(
                 hold.now,
@@ -205,18 +257,58 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )
             .ok_or(CellError::OutOfRange("timer hold"))
         };
-        let again = after(hold.pauses.after_change_ms)?;
-        self.pause_retry(timer_id, incarnation, (attempts, again))?;
-        self.change_hold(
-            (timer_id, incarnation),
-            &HoldChange::Keep(HeldTry {
+        let at = after(hold.pauses.after_change_ms)?;
+        self.set_wait(
+            timer_id,
+            incarnation,
+            &Wait {
+                held: true,
+                at,
+                quiet: after(hold.pauses.quiet_ms)?.max(at),
                 seen: crate::timer_hold_core::seen_commit(hold.head, first),
-                again,
-                quiet: after(hold.pauses.quiet_ms)?.max(again),
                 tried: hold.now,
-            }),
+                attempts,
+                fault: false,
+            },
         )?;
         Ok(Some(first))
+    }
+
+    fn write_failure(
+        &self,
+        timer_id: &str,
+        incarnation: u64,
+        failure: &TimerFailure,
+    ) -> Result<Option<DueRetry>, CellError> {
+        let Some(known) = self.pending_wait(timer_id, incarnation)? else {
+            return Ok(None);
+        };
+        let attempts = retry_attempt(incarnation, Some((incarnation, known.attempts)));
+        let (first_ms, longest_ms) = failure.pauses;
+        let eligible_at = deadline(
+            failure.sample,
+            failure.now,
+            backoff(attempts, first_ms, longest_ms),
+        )
+        .ok_or(CellError::OutOfRange("timer retry"))?;
+        self.set_wait(
+            timer_id,
+            incarnation,
+            &Wait {
+                held: known.held,
+                at: eligible_at,
+                quiet: eligible_at,
+                seen: failure.head,
+                tried: failure.now,
+                attempts,
+                fault: failure.fault || attempts >= ATTEMPTS_BEFORE_FAULT,
+            },
+        )?;
+        Ok(Some(DueRetry {
+            incarnation,
+            attempts,
+            eligible_at,
+        }))
     }
 
     pub(crate) fn recall_holds(
@@ -230,10 +322,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .and_then(norn_ir::RuntimeValue::as_str)
                 .map(str::to_owned)
         };
-        for event in events {
-            if text(event, "type").as_deref() != Some(HELD_EVENT_TYPE) {
-                continue;
-            }
+        for event in events.iter().filter(|event| is_held_event(event)) {
             let incarnation = event.get("incarnation").and_then(|value| match value {
                 norn_ir::RuntimeValue::Number(number) => number.to_string().parse().ok(),
                 norn_ir::RuntimeValue::Null
@@ -243,32 +332,41 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 | norn_ir::RuntimeValue::Object(_) => None,
             });
             if let (Some(timer_id), Some(incarnation)) = (text(event, "timer"), incarnation) {
-                self.change_hold((&timer_id, incarnation), &HoldChange::Recall { seen })?;
+                self.set_wait(
+                    &timer_id,
+                    incarnation,
+                    &Wait {
+                        held: true,
+                        at: 0,
+                        quiet: 0,
+                        seen,
+                        tried: 0,
+                        attempts: 0,
+                        fault: false,
+                    },
+                )?;
             }
         }
         Ok(())
     }
 
-    pub fn overdue_action_timers(&self, now: u64) -> Result<Vec<OverdueAction>, CellError> {
+    pub fn overdue_action_timers(&self, now: u64) -> Result<Vec<OverdueTimer>, CellError> {
         self.check_live()?;
         let until = crate::timer_hold_core::stored_time(now);
         let rows = self.conn.query(
             &format!(
-                r#"SELECT json_extract(t."timer",'$.payload.action'),COUNT(*),MIN(t."due"),COUNT(h."timer_id") FROM "{TIMER}" AS t LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE json_type(t."timer",'$.payload.type')='text' AND json_extract(t."timer",'$.payload.type')=?1 AND json_type(t."timer",'$.payload.action')='text' AND t."due"<=?2 GROUP BY 1 ORDER BY 1"#
+                r#"SELECT t."timer",t."due",a."held" FROM "{ACTION_TIMER}" AS a JOIN "{TIMER}" AS t ON t."timer_id"=a."timer_id" AND t."commit_seq"=a."incarnation" WHERE t."due"<=?1 ORDER BY t."due",t."timer_id""#
             ),
-            params![
-                norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE,
-                to_i64(until, "timer time")?
-            ],
+            params![to_i64(until, "timer time")?],
         )?;
         rows.into_iter()
             .map(|values| {
                 let row = SqlRow(values);
-                Ok(OverdueAction {
-                    action: row.get(0)?,
-                    overdue: to_u64(row.get(1)?, "timer count")?,
-                    oldest_due: to_u64(row.get(2)?, "timer due")?,
-                    refused: to_u64(row.get(3)?, "timer count")?,
+                let timer: String = row.get(0)?;
+                Ok(OverdueTimer {
+                    timer: serde_json::from_str(&timer)?,
+                    due: to_u64(row.get(1)?, "timer due")?,
+                    held: row.get::<i64>(2)? != 0,
                 })
             })
             .collect()
@@ -279,6 +377,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 }
 
+fn is_held_event(event: &norn_ir::RuntimeValue) -> bool {
+    event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some(HELD_EVENT_TYPE)
+}
+
+pub(crate) fn is_timer_event(event: &norn_ir::RuntimeValue) -> bool {
+    is_held_event(event)
+        || event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some(REFUSED_EVENT_TYPE)
+}
+
 impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn repeat_hold(
         &self,
@@ -286,25 +393,23 @@ impl<E: SqlEngine> HostStore<E> {
         incarnation: u64,
         hold: &TimerHold<'_>,
     ) -> Result<Option<bool>, CellError> {
-        self.with_holds(|reader| reader.write_hold(timer_id, incarnation, hold))
+        self.with_timers(|reader| reader.write_hold(timer_id, incarnation, hold))
     }
 
-    pub fn note_hold_seen(
+    pub fn record_timer_failure(
         &self,
         timer_id: &str,
         incarnation: u64,
-        attempt: HeldTry,
-    ) -> Result<(), CellError> {
-        self.with_holds(|reader| {
-            reader.change_hold((timer_id, incarnation), &HoldChange::Note(attempt))
-        })
+        failure: &TimerFailure,
+    ) -> Result<Option<DueRetry>, CellError> {
+        self.with_timers(|reader| reader.write_failure(timer_id, incarnation, failure))
     }
 
-    pub fn prune_timer_holds(&self) -> Result<(), CellError> {
-        self.with_holds(|reader| reader.change_hold(("", 0), &HoldChange::Prune))
+    pub fn match_action_timers(&self) -> Result<(), CellError> {
+        self.with_timers(|reader| match_tracked_timers(reader.conn))
     }
 
-    fn with_holds<T>(
+    fn with_timers<T>(
         &self,
         change: impl FnOnce(&HostReader<'_, E>) -> Result<T, CellError>,
     ) -> Result<T, CellError> {

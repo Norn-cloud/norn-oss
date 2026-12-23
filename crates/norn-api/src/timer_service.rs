@@ -9,7 +9,7 @@ use norn_kernel::timer_schedule::{
     agreed_time, double_backoff, jumped_ahead, steady_now, timer_wake,
 };
 
-use crate::actions::timers::{DueWork, TimerNotice, artifacts_declare_timers, run_due};
+use crate::actions::timers::{DueWork, TimerNotice, artifacts_declare_timers, outlook, run_due};
 use crate::kernel_set::retained_artifacts;
 use crate::refusal::Refusal;
 use crate::runtime::CellRuntime;
@@ -83,6 +83,20 @@ struct LoopState {
     stopping: bool,
     failures: u32,
     off: bool,
+    trouble: Trouble,
+    unannounced: bool,
+    idle: Option<Idle>,
+}
+
+#[derive(Default)]
+struct Trouble {
+    unarmed: bool,
+    faulty: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Idle {
+    definitions: Option<u64>,
 }
 
 #[must_use]
@@ -126,8 +140,10 @@ impl TimerLoop {
         let state = self.state();
         if state.off {
             "off"
-        } else if state.failures >= FAILURES_BEFORE_STOPPED {
+        } else if state.trouble.unarmed || state.failures >= FAILURES_BEFORE_STOPPED {
             "stopped"
+        } else if state.trouble.faulty {
+            "delayed"
         } else {
             "ok"
         }
@@ -146,6 +162,20 @@ impl TimerLoop {
             state.failures.saturating_add(1)
         };
         state.failures
+    }
+
+    pub fn resume(&self, earlier_failures: u32) {
+        let mut state = self.state();
+        state.failures = state.failures.max(earlier_failures);
+    }
+
+    pub fn alarm_set(&self, worked: bool) {
+        self.state().trouble.unarmed = !worked;
+    }
+
+    #[must_use]
+    pub fn needs_alarm(&self) -> bool {
+        self.state().trouble.unarmed
     }
 
     fn wait(&self, heard: u64, pause: Option<Duration>) {
@@ -238,8 +268,19 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.needs_timers()
     }
 
+    pub fn wake_timers(&self) {
+        let idle = self.timers().state().idle;
+        if idle.is_none_or(|idle| {
+            !self
+                .active_definitions_version()
+                .is_ok_and(|version| version == idle.definitions)
+        }) {
+            self.timers().ring();
+        }
+    }
+
     fn needs_timers(&self) -> Result<bool, Refusal> {
-        if self.declares_timers()? {
+        if self.timer_definitions()?.1 {
             return Ok(true);
         }
         self.host()
@@ -250,23 +291,23 @@ impl<E: SqlEngine> CellRuntime<E> {
             .map_err(Refusal::host)
     }
 
-    fn declares_timers(&self) -> Result<bool, Refusal> {
+    fn timer_definitions(&self) -> Result<(Option<u64>, bool), Refusal> {
         let host = self.host();
         let Some(version) = self.active_definitions_version()? else {
-            return Ok(false);
+            return Ok((None, false));
         };
         let mut declared = host.timers.declared.lock().map_err(Refusal::host)?;
         if let Some((known, answer)) = *declared
             && known == version
         {
-            return Ok(answer);
+            return Ok((Some(version), answer));
         }
         let Some(active) = host.active_definitions()? else {
-            return Ok(false);
+            return Ok((None, false));
         };
         let answer = set_declares_timers(&active.canonical_set)?;
         *declared = Some((active.version, answer));
-        Ok(answer)
+        Ok((Some(active.version), answer))
     }
 
     pub(crate) fn timer_now(&self) -> Result<u64, Refusal> {
@@ -278,8 +319,14 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn wake_by(&self, now: u64) -> Result<Option<u64>, Refusal> {
-        let next = self.next_due_timer()?;
+        let next = self.timer_outlook()?;
         Ok(timer_wake(now, next, next.map(|_due| SAFETY_CHECK_MS)))
+    }
+
+    fn timer_outlook(&self) -> Result<Option<u64>, Refusal> {
+        let found = self.with_definitions(|host, _clock| outlook(host))?;
+        self.timers().state().trouble.faulty = found.faulty;
+        Ok(found.next)
     }
 
     fn not_before_store(&self, now: u64) -> Result<u64, Refusal> {
@@ -288,15 +335,22 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     pub fn run_timer_turn(&self, now: u64) -> Result<DueWork, Refusal> {
         let now = self.not_before_store(now)?;
-        if self.next_due_timer()?.is_none_or(|due| due > now) {
+        let next = self.timer_outlook()?;
+        if next.is_none_or(|due| due > now) {
             return Ok(DueWork {
-                next: self.wake_by(now)?,
+                next: timer_wake(now, next, next.map(|_due| SAFETY_CHECK_MS)),
                 ..DueWork::default()
             });
         }
+        self.follow_installed_rules()?;
         self.host().let_waiting_requests_in();
-        let mut work =
-            self.with_definitions(|host, _clock| run_due(host, LogicalTime::from_millis(now), 1))?;
+        let before = self.head_commit_seq();
+        self.timers().state().unannounced = true;
+        let turn =
+            self.with_definitions(|host, _clock| run_due(host, LogicalTime::from_millis(now), 1));
+        let changed = turn.is_err() && self.head_commit_seq() != before;
+        self.timers().state().unannounced = changed;
+        let mut work = turn?;
         if work.next.is_none_or(|next| next > now) {
             work.next = self.wake_by(now)?;
         }
@@ -314,7 +368,10 @@ impl<E: SqlEngine> CellRuntime<E> {
                 || -> Result<(DueWork, Option<u64>), Refusal> {
                     let work = self.run_timer_turn(now)?;
                     let now = self.not_before_store(now)?;
-                    let check_every = self.declares_timers()?.then_some(SAFETY_CHECK_MS);
+                    let (definitions, declared) = self.timer_definitions()?;
+                    let check_every = declared.then_some(SAFETY_CHECK_MS);
+                    self.timers().state().idle =
+                        (!declared && work.next.is_none()).then_some(Idle { definitions });
                     let pause = timer_wake(now, work.next, check_every)
                         .map(|next| next.saturating_sub(now));
                     Ok((work, pause))
@@ -332,7 +389,11 @@ impl<E: SqlEngine> CellRuntime<E> {
                     pause
                 }
                 Err(refusal) => {
-                    (hooks.committed)();
+                    let unannounced = std::mem::take(&mut self.timers().state().unannounced);
+                    if unannounced {
+                        (hooks.committed)();
+                    }
+                    self.timers().state().idle = None;
                     if self.timers().report(false) == 1 {
                         (hooks.log)(&format!(
                             "timed actions are delayed and tried again ({})",

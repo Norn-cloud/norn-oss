@@ -72,8 +72,18 @@ pub(crate) const fn same_firing(stored: Option<u64>, incarnation: u64) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (pending || removes),
+    r == (adds ==> action && !quantity),
 ))]
-pub(crate) const fn may_change(pending: bool, removes: bool) -> bool {
-    pending || removes
+pub(crate) const fn may_track(adds: bool, action: bool, quantity: bool) -> bool {
+    !adds || (action && !quantity)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (found.is_some() && found != Some(0i64)),
+))]
+pub(crate) const fn must_match(found: Option<i64>) -> bool {
+    match found {
+        Some(0) | None => false,
+        Some(_) => true,
+    }
 }

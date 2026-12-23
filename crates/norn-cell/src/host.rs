@@ -961,6 +961,16 @@ where
             Err(error) => return Err(error),
         };
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
+        if batch
+            .events
+            .iter()
+            .chain(&self.attached)
+            .any(crate::timer_hold::is_timer_event)
+        {
+            return Err(CommitError::Host(CellError::Engine(
+                "this event type is written only by the timer host".into(),
+            )));
+        }
         let has_bookkeeping = bookkeeping.is_some();
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
