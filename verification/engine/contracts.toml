@@ -176,6 +176,7 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-cell/src/timer_hold_core.rs#may_change" = ["crates/norn-cell/src/timer_hold.rs::HostReader::change_hold"]
 "crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_hold"]
 "crates/norn-cell/src/timer_hold_core.rs#seen_commit" = ["crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
+"crates/norn-cell/src/timer_hold_core.rs#spaced" = ["crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
 "crates/norn-cell/src/timer_hold_core.rs#stored_time" = ["crates/norn-cell/src/timer_hold.rs::HostReader::overdue_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry"]
 "crates/norn-kernel/src/timer_schedule.rs#alarm_after_firing" = ["crates/norn-cell-rivet/src/alarm.rs::settle"]
 "crates/norn-kernel/src/timer_schedule.rs#deadline" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]

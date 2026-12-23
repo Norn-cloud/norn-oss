@@ -31,7 +31,10 @@ impl Authorizer for Gate {
         Floor.authorize(request)
     }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if request.actor == TIMER_PRINCIPAL && self.deny.load(Ordering::Acquire) {
+        if request.actor == TIMER_PRINCIPAL
+            && self.deny.load(Ordering::Acquire)
+            && request.target.key.starts_with('p')
+        {
             return Err(ActionDenial::Forbidden {
                 reason: "a detail that must not travel".to_owned(),
             });
@@ -184,7 +187,7 @@ fn settle(host: &Host, now: u64, bound: usize) -> Checked {
 
 #[hegel::test(crate::hegel_cases(40))]
 fn a_due_action_runs_once_through_restarts_two_hosts_and_refusals(tc: hegel::TestCase) {
-    let steps = tc.draw(gs::vecs(crate::ints(0_u8, 8)).min_size(4).max_size(24));
+    let steps = tc.draw(gs::vecs(crate::ints(0_u8, 7)).min_size(4).max_size(24));
     let days = tc.draw(gs::vecs(crate::ints(0_u64, 1)).min_size(1).max_size(3));
     a_due_action_runs_once(&steps, &days).unwrap();
 }
@@ -200,7 +203,7 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
     for (pass, day) in &passes {
         issue(&host, pass, *day)?;
     }
-    let (mut now, mut restores) = (ISSUED, 0_usize);
+    let mut now = ISSUED;
     for (index, step) in steps.iter().enumerate() {
         match step {
             0 => now = now.saturating_add(3_600_000),
@@ -223,19 +226,12 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
             6 => {
                 let _work = turn(&host, now.saturating_sub(DAY))?;
             }
-            7 => {
-                restores = restores.saturating_add(1);
-                NativeEngine::open(&desk.path, StoreOptions::default())?.execute_batch(
-                    r#"DELETE FROM "_norn_timer_hold"; DELETE FROM "_norn_due_retry";"#,
-                )?;
-            }
             _ => {
                 let _work = turn(&host, now)?;
             }
         }
         let (refusals, firings) = receipts(&host)?;
-        assert!(firings.values().all(|n| *n == 1));
-        assert!(refusals.values().all(|n| *n <= restores.saturating_add(1)));
+        assert!(refusals.values().chain(firings.values()).all(|n| *n == 1));
         for (pass, day) in &passes {
             let due = FIRST_DUE.saturating_add(day.saturating_mul(DAY));
             assert!(!expired(&host, pass)? || now >= due);
@@ -327,6 +323,97 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     Ok(())
 }
 
+#[hegel::test(crate::hegel_cases(6))]
+fn held_timers_try_one_at_a_time_and_never_delay_an_allowed_one(tc: hegel::TestCase) {
+    let held = tc.draw(crate::ints(2_usize, 12));
+    let tries = tc.draw(crate::ints(10_usize, 60));
+    held_crowd(held, tries).unwrap();
+}
+
+fn held_crowd(held: usize, tries: usize) -> Checked {
+    let (desk, host) = Desk::new()?;
+    for index in 0..held {
+        issue(&host, &format!("p{index}"), 0)?;
+    }
+    issue(&host, "free", 1)?;
+    desk.deny.store(true, Ordering::Release);
+    let mut now = FIRST_DUE;
+    for _ in 0..held {
+        assert_eq!(turn(&host, now)?.failed.len(), 1);
+    }
+    let mut last = None;
+    for _ in 0..tries {
+        touch(&host, "p0", now)?;
+        now = now.max(next_due(&host).map_err(refused)?.ok_or("given up")?);
+        let work = turn(&host, now)?;
+        assert_eq!((work.failed.len(), work.committed), (1, false));
+        if let Some(before) = last.replace(now) {
+            assert!(now.saturating_sub(before) >= HOLD_PAUSES.apart_ms);
+        }
+    }
+    assert_eq!(receipts(&host)?.0.len(), held);
+    now = now.max(FIRST_DUE + DAY).saturating_add(DAY);
+    touch(&host, "p0", now)?;
+    let work = turn(&host, now)?;
+    assert_eq!((work.timers, work.failed.len()), (1, 0));
+    assert!(expired(&host, "free")?);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(6))]
+fn a_restored_store_verifies_and_keeps_one_receipt_and_one_firing(tc: hegel::TestCase) {
+    let restores = tc.draw(crate::ints(1_usize, 3));
+    let retry_between = tc.draw(gs::booleans());
+    restored(restores, retry_between).unwrap();
+}
+
+fn restored(restores: usize, retry_between: bool) -> Checked {
+    let (mut desk, mut host) = Desk::new()?;
+    issue(&host, "p0", 0)?;
+    desk.deny.store(true, Ordering::Release);
+    let mut now = FIRST_DUE;
+    let _work = turn(&host, now)?;
+    let restore = |desk: &mut Desk, host: Host, name: String| -> Outcome<Host> {
+        drop(host);
+        let (target, staging) = (
+            desk.path.with_file_name(&name),
+            desk.path.with_file_name(format!("{name}-staging")),
+        );
+        let _report = crate::cell_restore::restore_cell(&desk.path, &target, &staging, None)?;
+        let found = crate::cell_restore::diagnose_cell(&target)?;
+        assert_eq!(
+            found.pointer("/diagnosis/firstUnproven"),
+            Some(&Value::Null)
+        );
+        desk.path = target;
+        desk.open()
+    };
+    for index in 0..restores {
+        host = restore(&mut desk, host, format!("r{index}"))?;
+        if retry_between {
+            now = now.saturating_add(DAY);
+            assert_eq!(turn(&host, now)?.failed.len(), 1);
+        }
+        assert_eq!(receipts(&host)?.0.values().sum::<usize>(), 1);
+    }
+    desk.deny.store(false, Ordering::Release);
+    now = now.saturating_add(DAY);
+    settle(&host, now, 1)?;
+    host = restore(&mut desk, host, "after".to_owned())?;
+    assert!(expired(&host, "p0")?);
+    assert_eq!(next_due(&host).map_err(refused)?, None);
+    assert_eq!(turn(&host, now)?.timers, 0);
+    let (refusals, firings) = receipts(&host)?;
+    assert_eq!(
+        (
+            refusals.values().sum::<usize>(),
+            firings.values().sum::<usize>()
+        ),
+        (1, 1)
+    );
+    Ok(())
+}
+
 #[hegel::test(crate::hegel_cases(8))]
 fn a_timer_whose_record_is_gone_ends_with_one_receipt(tc: hegel::TestCase) {
     let denied = tc.draw(gs::booleans());
@@ -376,6 +463,7 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
         })
         .collect();
     assert_eq!(ended, ["timer.instance_missing"]);
+    assert!(cell.owner().read().overdue_action_timers(now)?.is_empty());
     Ok(())
 }
 

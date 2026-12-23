@@ -26,6 +26,29 @@ pub(crate) const fn seen_commit(head: u64, commits: bool) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r >= wanted,
+    match last {
+        None => r == wanted,
+        Some(at) => {
+            &&& at as int + gap as int <= u64::MAX as int ==> r as int >= at as int + gap as int
+            &&& r == wanted || r as int <= at as int + gap as int
+        },
+    },
+))]
+pub(crate) const fn spaced(wanted: u64, last: Option<u64>, gap: u64) -> u64 {
+    match last {
+        None => wanted,
+        Some(at) => {
+            let free = match at.checked_add(gap) {
+                Some(next) => next,
+                None => at,
+            };
+            if free > wanted { free } else { wanted }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r <= 9_007_199_254_740_991,
     r <= now,
     now <= 9_007_199_254_740_991 ==> r == now,

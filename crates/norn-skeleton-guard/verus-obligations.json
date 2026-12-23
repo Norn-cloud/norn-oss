@@ -151,11 +151,12 @@
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
-    "@specification": "c0378d66f8c9e9abcabfc34da8225a6a7b9fdfd534e2515591bf7c91203b2aab",
+    "@specification": "bd2d07766eee9f0fbe5d7a27f4edd932928de6c1056b80e6082e6b818b64440a",
     "may_change": "r => ensures\n    r == (pending || removes),",
     "proof:only_a_later_commit_releases": "proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)\n        requires head < u64::MAX, covers_own_commit(head, commits, seen),\n        ensures\n            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),",
     "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
     "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",
+    "spaced": "r => ensures\n    r >= wanted,\n    match last {\n        None => r == wanted,\n        Some(at) => {\n            &&& at as int + gap as int <= u64::MAX as int ==> r as int >= at as int + gap as int\n            &&& r == wanted || r as int <= at as int + gap as int\n        },\n    },",
     "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
   },
   "crates/norn-cert/src/cert_core.rs": {

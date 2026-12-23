@@ -8,6 +8,7 @@ use crate::store::{Consumption, HostStore};
 use crate::system::TIMER;
 
 pub(crate) const TIMER_HOLD: &str = "_norn_timer_hold";
+pub(crate) const HELD_EVENT_TYPE: &str = "norn.action.timer.held/v1";
 
 pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_timer_hold" (
   "timer_id" TEXT NOT NULL,
@@ -25,6 +26,7 @@ pub struct HoldPauses {
     pub first_ms: u64,
     pub after_change_ms: u64,
     pub quiet_ms: u64,
+    pub apart_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -46,12 +48,14 @@ pub struct OverdueAction {
 
 struct Known {
     held: bool,
+    last: Option<u64>,
     attempts: Option<u32>,
 }
 
 enum HoldChange {
     Keep { seen: u64, again: u64 },
     Note { seen: u64, again: u64 },
+    Recall { seen: u64 },
     Prune,
 }
 
@@ -60,7 +64,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         let row = self.conn.query_optional(
             &format!(
-                r#"SELECT h."incarnation",r."incarnation",r."attempts" FROM (SELECT 1) LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=?1 LEFT JOIN "{DUE_RETRY}" AS r ON r."item"=?2"#
+                r#"SELECT h."incarnation",r."incarnation",r."attempts",(SELECT MAX(l."again") FROM "{TIMER_HOLD}" AS l) FROM (SELECT 1) LEFT JOIN "{TIMER_HOLD}" AS h ON h."timer_id"=?1 LEFT JOIN "{DUE_RETRY}" AS r ON r."item"=?2"#
             ),
             params![timer_id, timer_item(timer_id)],
             |row| {
@@ -68,10 +72,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     row.get::<Option<i64>>(0)?,
                     row.get::<Option<i64>>(1)?,
                     row.get::<Option<i64>>(2)?,
+                    row.get::<Option<i64>>(3)?,
                 ))
             },
         )?;
-        let (held, tried, attempts) = row.unwrap_or_default();
+        let (held, tried, attempts, last) = row.unwrap_or_default();
         let same = |stored: Option<i64>| {
             crate::timer_hold_core::same_firing(
                 stored.and_then(|value| u64::try_from(value).ok()),
@@ -80,6 +85,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         };
         Ok(Known {
             held: same(held),
+            last: last.map(|value| to_u64(value, "timer hold")).transpose()?,
             attempts: attempts
                 .filter(|_| same(tried))
                 .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
@@ -123,6 +129,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     r#"UPDATE "{TIMER_HOLD}" SET "seen"=?3,"again"=?4 WHERE "timer_id"=?1 AND "incarnation"=?2"#
                 ),
                 row(seen, again)?,
+            ),
+            HoldChange::Recall { seen } => (
+                format!(
+                    r#"INSERT INTO "{TIMER_HOLD}" ("timer_id","incarnation","seen","again") VALUES (?1,?2,?3,?4) ON CONFLICT("timer_id") DO NOTHING"#
+                ),
+                row(seen, 0)?,
             ),
             HoldChange::Prune => (
                 format!(
@@ -180,19 +192,54 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )
             .ok_or(CellError::OutOfRange("timer hold"))
         };
+        let again = crate::timer_hold_core::spaced(
+            after(hold.pauses.after_change_ms)?,
+            known.last,
+            hold.pauses.apart_ms,
+        );
         self.pause_retry(
             timer_id,
             incarnation,
-            (attempts, after(hold.pauses.quiet_ms)?),
+            (attempts, after(hold.pauses.quiet_ms)?.max(again)),
         )?;
         self.change_hold(
             (timer_id, incarnation),
             &HoldChange::Keep {
                 seen: crate::timer_hold_core::seen_commit(hold.head, first),
-                again: after(hold.pauses.after_change_ms)?,
+                again,
             },
         )?;
         Ok(Some(first))
+    }
+
+    pub(crate) fn recall_holds(
+        &self,
+        events: &[norn_ir::RuntimeValue],
+        seen: u64,
+    ) -> Result<(), CellError> {
+        let text = |event: &norn_ir::RuntimeValue, name: &str| {
+            event
+                .get(name)
+                .and_then(norn_ir::RuntimeValue::as_str)
+                .map(str::to_owned)
+        };
+        for event in events {
+            if text(event, "type").as_deref() != Some(HELD_EVENT_TYPE) {
+                continue;
+            }
+            let incarnation = event.get("incarnation").and_then(|value| match value {
+                norn_ir::RuntimeValue::Number(number) => number.to_string().parse().ok(),
+                norn_ir::RuntimeValue::Null
+                | norn_ir::RuntimeValue::Bool(_)
+                | norn_ir::RuntimeValue::String(_)
+                | norn_ir::RuntimeValue::Array(_)
+                | norn_ir::RuntimeValue::Object(_) => None,
+            });
+            if let (Some(timer_id), Some(incarnation)) = (text(event, "timer"), incarnation) {
+                self.change_hold((&timer_id, incarnation), &HoldChange::Recall { seen })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn overdue_action_timers(&self, now: u64) -> Result<Vec<OverdueAction>, CellError> {

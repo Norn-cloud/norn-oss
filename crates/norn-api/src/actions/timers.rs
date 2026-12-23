@@ -35,6 +35,7 @@ const HOLD_PAUSES: HoldPauses = HoldPauses {
     first_ms: STUCK_RETRY_MS,
     after_change_ms: MAX_STUCK_RETRY_MS,
     quiet_ms: 6 * 60 * 60 * 1_000,
+    apart_ms: 250,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
