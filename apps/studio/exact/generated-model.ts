@@ -7,13 +7,14 @@ import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type RuleReads, type ApartPlace, type Place, type Written } from "./generated-inputs.ts"
 import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
+import { rowType, type RowSource } from "./item-rows.ts"
 import type { ValueLimit } from "./value-limit.ts"
 import { addedRule, fieldRule, leaves, unchanged, type AddedRule, type FieldRule, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
 export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
-export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry"
+export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry" | "total"
 export type InputMoney = { input: string; binding: string; property: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
@@ -68,11 +69,12 @@ export type GeneratedObject = {
   standing: string[]
   traces: Trace[]
   detail: DetailSpec
+  numbered?: true
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
-  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
+  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null; rows?: RowSource }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
@@ -443,7 +445,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", tint: workTints[0], consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [],
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [], ...dict(object.namingSeries) ? { numbered: true as const } : {},
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
@@ -621,6 +623,13 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
       money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
   })
+  for (const input of inputs) {
+    const source = found?.rows.get(input.key), row = source && objects.get(source.type)
+    if (!row || !rowType(input.type)) continue
+    input.rows = { ...source, choices: Object.fromEntries(row.fields.flatMap(({ key }) => { const target = uniqueTarget(objects, evidence, row.type + "." + key); return target ? [[key, target]] : [] })) }
+    const total = inputs.find(item => item.key === source.total)
+    if (total) total.supply = "total"
+  }
   return inputs
 }
 
@@ -711,6 +720,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const readable = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role)))
     .map(object => object.type))
   for (const action of granted) for (const binding of action.bindings) readable.add(binding.objectType)
+  for (const action of granted) for (const { rows } of action.input) if (rows) readable.add(rows.type)
   const objects = full.objects.filter(object => readable.has(object.type)).map(object => ({
     ...object,
     fields: object.fields.map(field => ({ ...field, revealable: !!field.marking &&
