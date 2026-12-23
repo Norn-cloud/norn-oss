@@ -69,7 +69,7 @@ test("Studio uses the same extension points with its built-in content", () => {
   expect(app).toContain('FrameRail()\n                RailFind()\n')
   expect(app).not.toContain('role="tablist"')
   expect(app).toMatch(/keepRecord=rememberRecord\)\n\s+ObjectRecords\(\)/)
-  expect(app).toMatch(/Preferences\(.*memberships=\[\], enter=chooseOrganization, canSignOut=\(orgCanSwitch and !identity\.sample\), signOut=signOutFromSettings\)/)
+  expect(app).toMatch(/Preferences\(.*memberships=\[\], enter=chooseOrganization, canSignOut=\(orgCanSwitch and \(!identity\.sample or identity\.signOutPath != ""\)\), signOut=signOutFromSettings\)/)
   for (const file of ["work.contract", "designer.contract"])
     expect([file, /WorkspaceFrame\(.*railParts=\[\], brand="", panels=""\)$/m.test(read(file))]).toEqual([file, true])
   const ontology = read("app-ontology.contract")
