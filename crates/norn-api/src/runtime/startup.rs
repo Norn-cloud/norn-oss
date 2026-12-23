@@ -117,7 +117,9 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::v2_ext::codes::{DECISION_MARKED, DEFINITION_UNREADABLE, MARKING_UNKNOWN};
+    use norn_checker::v2_ext::codes::{
+        DECISION_MARKED, DEFINITION_UNREADABLE, IFC_FLOW, MARKING_UNKNOWN,
+    };
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -791,10 +793,11 @@ mod tests {
     }
 
     fn starts_and_hides(stated: &Stated, amount: i64) -> Test {
-        let refused_part = if matches!(stated, Stated::Undeclared) {
-            MARKING_UNKNOWN
+        let undeclared = matches!(stated, Stated::Undeclared);
+        let refused_parts = if undeclared {
+            &[MARKING_UNKNOWN, IFC_FLOW, DECISION_MARKED][..]
         } else {
-            DEFINITION_UNREADABLE
+            &[DEFINITION_UNREADABLE]
         };
         let unreadable = match stated {
             Stated::ObjectType | Stated::ObjectForm => false,
@@ -802,11 +805,15 @@ mod tests {
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
         };
         let names_the_type = |refusal: &super::Refusal| {
-            refusal
-                .diagnostics
-                .iter()
+            let errors = refusal.diagnostics.iter();
+            let codes: BTreeSet<_> = errors
                 .filter(|finding| finding.severity == "error")
-                .all(|finding| finding.code == refused_part)
+                .map(|finding| finding.code.as_str())
+                .collect();
+            refused_parts
+                .first()
+                .is_some_and(|code| codes.contains(code))
+                && codes.iter().all(|code| refused_parts.contains(code))
         };
         let first = opened(&tempfile::tempdir()?, &stating("1.0.1", stated)?)?;
         assert_eq!(first.is_err(), unreadable);
@@ -821,7 +828,8 @@ mod tests {
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
             let runtime = said(opened(&directory, startup)?)?;
             let told = runtime.marked_parts();
-            assert_eq!(told.len(), usize::from(unreadable), "{told:?}");
+            let parts = if unreadable { refused_parts.len() } else { 0 };
+            assert_eq!(told.len(), parts, "{told:?}");
             let input = json!({"amount": amount, "due": "2030-01-02"});
             let (path, body) = call("clerk", id, "issue", &input, id);
             for _ in 0..2 {
@@ -834,6 +842,7 @@ mod tests {
                 let (status, told) = asked(&runtime, "clerk", path, &Value::Null)?;
                 assert_eq!(status, 200, "{told}");
                 assert!(!holds(&told, amount), "{told}");
+                assert_eq!(told.to_string().contains("north"), !undeclared, "{told}");
             }
             for (role, revealed) in [("clerk", false), ("auditor", true)] {
                 let body = json!({
@@ -871,7 +880,7 @@ mod tests {
             assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
         }
         let corrected = said(opened(&directory, &depot("1.0.4", OPEN)?)?)?.marked_parts();
-        let changes = usize::from(guessed || matches!(stated, Stated::Undeclared));
+        let changes = usize::from(guessed || undeclared);
         assert_eq!(corrected.len(), changes, "{corrected:?}");
         assert_eq!(
             said(opened(&directory, &[])?)?.marked_parts(),
