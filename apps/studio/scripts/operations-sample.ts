@@ -15,8 +15,18 @@ const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = 
 })
 
 export function sampleSessions(users: Map<string, OperationsHostUser>, workspaces: Map<string, OperationsWorkspace>, root = "/", file = "") {
-  const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as [string, StudioSession & { expires: number }][] : []
-  const sessions = new Map(kept.filter(([, session]) => session.expires > Date.now() && users.has(session.user.id) && (!session.organization || workspaces.has(session.organization.id))))
+  const kept = () => {
+    if (!file || !existsSync(file)) return []
+    try {
+      const entries = JSON.parse(readFileSync(file, "utf8")) as [string, StudioSession & { expires: number }][]
+      return entries.filter(([id, session]) => /^[0-9a-f]{64}$/.test(id) && session.expires > Date.now() && typeof session.pin === "string" && users.has(session.user.id) &&
+        (!session.organization || workspaces.has(session.organization.id)))
+    } catch {
+      console.error("The saved sample sign-ins cannot be read. Everyone signs in again.")
+      return []
+    }
+  }
+  const sessions = new Map(kept())
   const keep = () => {
     if (!file) return
     writeFileSync(file + ".next", JSON.stringify([...sessions]), { mode: 0o600 })

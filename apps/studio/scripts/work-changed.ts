@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 
-type Followed = { person: string; session: string; key: string; origin: string; scope: string; types: () => Promise<readonly string[]>; bearer: () => string }
+type Followed = { tabs: number; person: string; session: string; key: string; origin: string; scope: string; types: () => Promise<readonly string[]>; bearer: () => string }
 type Follower = {
   target: Followed
   mark: () => string
@@ -23,7 +23,7 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const freshMark = () => randomBytes(12).toString("base64url")
 
 function follower(target: Followed, room: () => boolean): Follower {
-  const seen = new Map<string, string>(), long = new Set<string>(), left = new Set<string>(), unanswered = new Set<string>()
+  const seen = new Map<string, string>(), long = new Set<string>(), left = new Set<string>(), failing = new Set<string>(), unanswered = new Set<string>()
   const waiting = new Set<() => void>(), sockets = new Set<WebSocket>()
   const issued = new Map<string, number>()
   let mark = freshMark(), asked = Date.now(), down = Date.now(), up = false, known = false, closed = false, tries = 0
@@ -55,6 +55,8 @@ function follower(target: Followed, room: () => boolean): Follower {
     if (before !== undefined && before !== digest) moved()
   }
   const read = (type: string, status: unknown, body: unknown) => {
+    if (passing.has(Number(status))) failing.add(type)
+    else failing.delete(type)
     if (status === 200 && record(body) && Array.isArray(body.records)) {
       if ((body.next === null || body.next === undefined) && body.records.length < pageSize) long.delete(type)
       else long.add(type)
@@ -92,6 +94,7 @@ function follower(target: Followed, room: () => boolean): Follower {
       const types = [...new Set(await target.types())]
       if (closed) return
       left.clear()
+      failing.clear()
       unanswered.clear()
       for (const type of types) unanswered.add(type)
       if (types.length) dial(types)
@@ -102,7 +105,7 @@ function follower(target: Followed, room: () => boolean): Follower {
   return {
     target,
     mark: () => mark,
-    whole: () => !long.size && !left.size,
+    whole: () => !long.size && !left.size && !failing.size,
     known: () => known,
     downFor: now => up ? 0 : now - down,
     closed: () => closed,
@@ -118,7 +121,7 @@ function follower(target: Followed, room: () => boolean): Follower {
     sockets: () => Math.max(1, sockets.size),
     ask(tell) {
       asked = Date.now()
-      if (waiting.size >= tabsPerPerson) return null
+      if (waiting.size >= Math.min(target.tabs, tabsPerPerson)) return null
       waiting.add(tell)
       return () => { waiting.delete(tell); asked = Date.now() }
     },
