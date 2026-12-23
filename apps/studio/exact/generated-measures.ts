@@ -14,7 +14,12 @@ export type Measure =
 type Bound = { name: string; objectType: string; mode: string }
 export type MeasuredAction = { bindings: readonly Bound[]; evidence: ActionEvidence }
 
-function parts(type: string, canonical: Record<string, unknown>): Measure[] {
+const fills = (type: string, field: string, of: string, actions: readonly MeasuredAction[]) => actions.some(({ bindings, evidence }) => bindings.some(({ name, objectType, mode }) => {
+  const written = objectType === type && mode !== "produce" ? evidence.writes.filter(write => write.binding === name).map(write => write.property) : []
+  return written.includes(field) && !written.includes(of)
+}))
+
+function parts(type: string, canonical: Record<string, unknown>, actions: readonly MeasuredAction[]): Measure[] {
   const rules = Array.isArray(canonical.invariants) ? canonical.invariants.filter(dict) : []
   return rules.flatMap((item): Measure[] => {
     const program = programOf(item.rule, new Map([["self", type]]))
@@ -23,7 +28,7 @@ function parts(type: string, canonical: Record<string, unknown>): Measure[] {
     const left = program.slot(op.lhs), right = program.slot(op.rhs)
     if (left?.kind !== "field" || right?.kind !== "field" || left.property === right.property) return []
     const [field, of] = op.fun === "le" ? [left.property, right.property] : [right.property, left.property]
-    return [{ kind: "part", field, of }]
+    return fills(type, field, of, actions) ? [{ kind: "part", field, of }] : []
   })
 }
 
@@ -51,7 +56,7 @@ function pairs(type: string, actions: readonly MeasuredAction[]): Measure[] {
 }
 
 export function measuresOf(type: string, canonical: unknown, actions: readonly MeasuredAction[]): Measure[] {
-  const found = [...pairs(type, actions), ...parts(type, dict(canonical) ? canonical : {}), ...limits(type, actions)]
+  const found = [...pairs(type, actions), ...parts(type, dict(canonical) ? canonical : {}, actions), ...limits(type, actions)]
   return found.filter((item, at) => found.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === at)
 }
 
