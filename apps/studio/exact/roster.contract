@@ -110,7 +110,7 @@ component OpenWeekPanel
         if form.total > 0
           column gap="space.sm" min-width=0
             text (form.total == 1 ? t("1 place to fill") : t("{count} places to fill", count=form.total)) font="type.strong" testId="roster-total"
-            Grid(grid=planGrid(heads, rows, first + day * 7), label=t("Places to fill by day"), height=tableHeight(48, 60, rows.length), selectable=false, emptyLabel="", act=ignore, tid="roster-places")
+            Grid(grid=planGrid(heads, rows, first + day * 7), label=t("Places to fill by day"), height=tableHeight(48, 60, form.lines.length), selectable=false, emptyLabel="", act=ignore, tid="roster-places")
             if form.noRide
               text t("Some late shifts have no transport home yet. Arrange it before you send the week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="roster-no-ride"
         else
