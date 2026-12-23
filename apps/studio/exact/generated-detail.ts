@@ -151,7 +151,7 @@ export function detailEvents(events: readonly TraceEvent[], now: number, locale:
   const told = (event: TraceEvent) => events.some(other => other.title === event.title && other.by === event.by && (other.at.includes("T") || other.at === event.at && source(other) < source(event)))
   const shown = events.filter(event => event.at && (event.at.includes("T") || !told(event))).slice(0, detailLimits.events)
   return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.title, detail: event.by, initials: event.by ? recordInitials(event.by) : "",
-    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false, seconds: false })
+    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }
 
 export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonly CellRow[], currencyOf: (row: CellRow, field: GeneratedField) => string, locale: string): { field: string; data: TrendData } | null {
