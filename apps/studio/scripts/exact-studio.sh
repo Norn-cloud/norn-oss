@@ -58,6 +58,7 @@ esac
 case "$mode" in
   operations|sweep-work)
     mode=operations
+    bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.authoring.json"
     output="$(cd ../.. && pwd)/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
     if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! ( ${EXACT_STUDIO_SAMPLE:-} == 1 && $EXACT_STUDIO_ORIGIN =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ) && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
