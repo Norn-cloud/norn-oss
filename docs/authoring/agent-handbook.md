@@ -28,13 +28,13 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 ## Before a new engine version
 
-Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell, from a folder outside any `norn.json` project:
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell:
 
 ```sh
 norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
-The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+The file holds the app definitions and their foundation. The check uses that foundation, also inside a project with `foundation: true`. Pass the whole answer: a list of its artifacts alone does not say which of them are the foundation. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
 
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
