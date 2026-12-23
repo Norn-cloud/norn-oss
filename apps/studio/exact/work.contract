@@ -2704,7 +2704,13 @@ component WorkSteps
           column gap="space.lg" min-width=0 testId=`${sheet.key}-newer`
             for view in sheet.newer key=view.label
               ItemLines(view=view, busy=checking, note=t("This list changed while you were editing it. This is how it reads now."))
-      
+            if confirming
+              text t("Your list replaces this one.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            else if !unread
+              row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+                button class=WorkButton press=takeNewer(sheet.key) disabled=busy testId=`${sheet.key}-take`
+                  text t("Use this list")
+                text t("Or keep your list below: it replaces this one.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if confirming
           column gap="space.lg" min-width=0 role="group" aria-label=stepLabel(step) aria-busy=submitting testId="work"
             if summarized
