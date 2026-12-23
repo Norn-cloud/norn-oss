@@ -12,7 +12,7 @@ const crowded = process.argv[4] === "--crowd"
 assert.ok(Number.isInteger(writes) && writes >= 100 && writes <= 2000)
 const firstRecords = 160
 const largeTypes = [2000, 30000]
-const perSocket = 8
+const maxPersonConnections = 16
 const query = "?orgId=org_demo&environmentId=dev"
 const now = () => performance.now()
 const round = (value) => Math.round(value * 1000) / 1000
@@ -126,7 +126,8 @@ async function measure({ child, base, headers, trace }) {
   const page = "/v1/objects/inventory.Bin" + query + "&limit=50"
   const row = (index) => "/v1/objects/inventory.Bin/" + key(index % records) + query
   let quantity = 20000
-  const fanout = async (subscriptions, path, reader = () => headers, rounds = writes) => {
+  const fanout = async (subscriptions, path, reader, rounds = writes) => {
+    const perSocket = reader ? 8 : Math.max(8, Math.ceil(subscriptions / maxPersonConnections))
     const sockets = []
     const heldBefore = heldKiB(engineOf(child))
     let waiting = 0
@@ -159,7 +160,7 @@ async function measure({ child, base, headers, trace }) {
     const ready = expect(subscriptions, shows)
     for (let start = 0; start < subscriptions; start += perSocket) {
       const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
-        headers: reader(start / perSocket),
+        headers: reader ? reader(start / perSocket) : headers,
         protocols: ["norn.live.v2"],
       })
       socket.binaryType = "nodebuffer"
@@ -296,7 +297,7 @@ async function measure({ child, base, headers, trace }) {
   }
   for (const count of traced || crowded ? [] : largeTypes) {
     await grow(count)
-    for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, () => headers, 100))
+    for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, undefined, 100))
     for (const writers of [1, 4]) report("nonstopSaves", await nonstop(writers, 20))
   }
   if (traced) {
