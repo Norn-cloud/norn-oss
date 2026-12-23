@@ -186,6 +186,8 @@ fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kin
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
+fn waitingText(step: string, why: string): string = step + " · " + (why != "" ? why : t("Needs a different person."))
+
 fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"

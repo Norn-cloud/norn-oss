@@ -6,7 +6,7 @@ import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { currencyOf, mixedCurrencies, purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { pageWidgets } from "./view-surfaces.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant, signedText } from "./record-model.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
@@ -114,11 +114,11 @@ const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|categ
 
 function formatted(value: string, kind: string, schema: Record<string, unknown>, name: string, locale: string, currency?: string) {
   if (kind === "bool") return formatBoolean(value === "true")
-  if (kind === "int") return formatNumber(value)
+  if (kind === "int") return signedText(formatNumber(value), locale)
   if (kind === "decimal" || kind === "quantity") {
     const unit = unitOf(schema)
-    if (unit) return formatNumber(value) + "\u00a0" + unit
-    return kind === "decimal" && currency ? formatMoney(value, currency) : formatNumber(value)
+    if (unit) return signedText(formatNumber(value) + "\u00a0" + unit, locale)
+    return signedText(kind === "decimal" && currency ? formatMoney(value, currency) : formatNumber(value), locale)
   }
   if (kind === "date") return localDate(value, locale)
   if (kind === "instant") return localInstant(value, locale)

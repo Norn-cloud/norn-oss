@@ -163,6 +163,7 @@ export type Offer = {
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
   limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
@@ -192,6 +193,7 @@ export type WorkItem = {
   waiting?: string
   stamps?: { by: string; at: string }[]
   later?: string
+  waitingWhy?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>

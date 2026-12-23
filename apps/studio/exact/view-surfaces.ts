@@ -1,6 +1,6 @@
 import { viewWidget, type ViewWidget } from "./view-widgets.ts"
 import { mixedCurrencies } from "./view-sources.ts"
-import { formatDate, formatMoney, formatNumber } from "./record-model.ts"
+import { formatDate, formatMoney, formatNumber, signedText } from "./record-model.ts"
 
 type Field = {
   id: string; label: string; type: string; value: string; display: string; missing: boolean; technical: boolean
@@ -68,7 +68,7 @@ function sum(values: string[]) {
   return (units < 0n ? "-" : "") + (scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits)
 }
 
-function metricsOf(rows: readonly Row[], columns: readonly string[]): Metric[] {
+function metricsOf(rows: readonly Row[], columns: readonly string[], locale: string): Metric[] {
   return columns.flatMap(id => {
     const fields = rows.map(row => cell(row, id)).filter((f): f is Field => !!f)
     const first = fields[0]
@@ -81,7 +81,7 @@ function metricsOf(rows: readonly Row[], columns: readonly string[]): Metric[] {
     return currencies.map(currency => {
       const total = sum(present.filter(f => (f.currency ?? "") === currency).map(f => f.value)), plain = first.type === "int"
       return { id: currencies.length > 1 ? id + "-" + currency : id, label: currency && (plain || currencies.length > 1) ? first.label + " · " + currency : first.label,
-        value: currency && !plain ? formatMoney(total, currency) : formatNumber(total), tone: "neutral" }
+        value: signedText(currency && !plain ? formatMoney(total, currency) : formatNumber(total), locale), tone: "neutral" }
     })
   })
 }
@@ -133,9 +133,9 @@ function schedule(rows: readonly Row[], widget: Extract<ViewWidget, { start: str
 
 const safeImage = (value: string) => /^https:\/\/[^\s"'<>]+$/.test(value) || /^\/(?!\/)[^\s"'<>]*$/.test(value) ? value : ""
 
-function fromWidget({ page, widget }: PageWidget, index: number, rows: readonly Row[], partial: boolean): ViewSurface {
+function fromWidget({ page, widget }: PageWidget, index: number, rows: readonly Row[], partial: boolean, locale: string): ViewSurface {
   const id = widget.kind + "-" + index
-  if (widget.kind === "metrics") return { ...surface(id, "metrics", page, partial), metrics: metricsOf(rows, widget.columns) }
+  if (widget.kind === "metrics") return { ...surface(id, "metrics", page, partial), metrics: metricsOf(rows, widget.columns, locale) }
   if (widget.kind === "chart") {
     const chartKind = widget.chartKind ?? "bar"
     const valueLabel = rows[0] ? cell(rows[0], widget.value)?.label ?? "" : ""
@@ -153,16 +153,16 @@ function table(rows: readonly Row[]): ViewSurface {
     cells: columns.map(c => { const f = cell(row, c.id); return { id: c.id, display: shown(f), numeric: c.numeric, missing: !f || f.missing } }) })) }
 }
 
-export function viewSurfaces(rows: readonly Row[], widgets: readonly PageWidget[], partial: boolean): ViewSurface[] {
+export function viewSurfaces(rows: readonly Row[], widgets: readonly PageWidget[], partial: boolean, locale = "en"): ViewSurface[] {
   const shape = viewShape(rows)
   const listed = (s: ViewSurface) => s.kind !== "metrics" && s.kind !== "chart"
   if (widgets.length) {
-    const surfaces = widgets.map((w, i) => fromWidget(w, i, rows, partial))
+    const surfaces = widgets.map((w, i) => fromWidget(w, i, rows, partial, locale))
     return surfaces.some(listed) || shape === "aggregate" ? surfaces : [...surfaces, table(rows)]
   }
   const fields = rows[0]?.fields ?? []
   if (shape === "aggregate" && rows.length <= 1)
-    return [{ ...surface("metrics", "metrics", "", partial), metrics: metricsOf(rows, fields.map(f => f.id)) }]
+    return [{ ...surface("metrics", "metrics", "", partial), metrics: metricsOf(rows, fields.map(f => f.id), locale) }]
   if (shape === "grouped") {
     const labels = fields.filter(f => !f.technical && !numeric(f))
     const values = fields.filter(numeric)

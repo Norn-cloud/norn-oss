@@ -3,13 +3,14 @@ import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
+import type { Outcome } from "../exact/studio-view.ts"
 import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { Outdated, Unanswered, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Outdated, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -22,14 +23,16 @@ import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
-import { openStudioStore, type PageProblems } from "./studio-store.ts"
+import { sentAs, openStudioStore, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
 import { limitsFor } from "./value-limits.ts"
+import { Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
+import { told } from "./studio-told.ts"
 
 type Runtime = {
   pageProblems:PageProblems
@@ -61,7 +64,7 @@ async function answered(url:string,init:RequestInit) {
   try {
     const response=await fetch(url,init)
     return {response,data:await response.json() as Record<string,unknown>}
-  } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
+  } catch (cause) { throw Error(told("The workspace did not answer in time. Your draft is saved. Try again.",{}),{cause}) }
 }
 
 export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems}: Runtime) {
@@ -70,6 +73,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const catalog=()=>readCatalog(origin,target,sign(null))
   const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
   const trials = new Map<string,Trial>()
+  const answering = new Map<string,Promise<Outcome>>()
+  const published = new Map<string,{request:string;outcome:Outcome}>()
+  const publishing = new Map<string,Promise<unknown>>()
   const starting = new Set<string>()
   let closing = false
 
@@ -331,9 +337,31 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
+    const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
+    if (request) {
+      const last = published.get(editor.id)
+      if (last?.request === request) return last.outcome
+      const running = answering.get(request)
+      if (running) return running
+    }
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
-    if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
+    let command
+    if (body) {
+      try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
+      catch { throw Error("Invalid Studio action.") }
+    }
+    const input = isRecord(command?.input) ? command.input : {}
+    const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
+    const publishes = input.command === "publish"
+    if (command && sent && (publishes || input.command === "published")) {
+      while (publishing.has(sent)) await publishing.get(sent)
+      const {revision,outcome} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
+      if (publishes && editor.publish && outcome !== "published" && outcome !== "ready") throw new Unpublished(outcome)
+      if (!publishes || outcome === "published") return {ok:true,outcome,message:"",
+        app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
+        stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
+    }
     const speak = isArabic(param("locale")), words = () => {
       const {project}=store.draft(editor.id)
       return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
@@ -349,11 +377,23 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
-    let command
-    try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
-    catch { throw Error("Invalid Studio action.") }
-    const outcome = await attempt(() => view.submit(command.stamp,command.input))
-    return speak ? outcomeText(outcome,words()) : outcome
+    if (!request || !command) throw Error("Invalid Studio action.")
+    const {stamp} = command
+    const answer = attempt(async () => {
+      const outcome = await view.submit(stamp,input)
+      return speak ? outcomeText(outcome,words()) : outcome
+    })
+    answering.set(request,answer)
+    const running = Promise.allSettled([publishing.get(sent),answer])
+    if (publishes) {
+      publishing.set(sent,running)
+      void running.then(() => { if (publishing.get(sent) === running) publishing.delete(sent) })
+    }
+    try {
+      const outcome = await answer
+      if (publishes) published.set(editor.id,{request,outcome})
+      return outcome
+    } finally { answering.delete(request) }
   }
   async function close() {
     closing = true

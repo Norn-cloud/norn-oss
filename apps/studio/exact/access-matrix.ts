@@ -39,6 +39,7 @@ export type PersonRole = { id: string; label: string; direct: boolean; groups: R
 export type PersonAccess = { id: string; name: string; apps: string[]; roles: PersonRole[]; objects: PersonObject[] }
 export type AccessPerson = { id: string; name: string; roles: string[]; groups: string[] }
 export type AccessChange = { id: string; person: string; gains: AccessGain[]; loses: AccessGain[] }
+export type AccessLine = { text: string; values: Record<string, string>; self: boolean }
 export type AccessGain = { action: string; object: string }
 export type AccessChoice = { id: string; label: string; short: string; icon: string; tone: string; owner: string }
 export type AccessChoices = { items: AccessChoice[]; pills: boolean }

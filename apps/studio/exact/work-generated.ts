@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel, signedText } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -11,7 +11,7 @@ import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
 import { roundOf, onMainPath, goalTold, movesForward, walked, type Measure } from "./generated-measures.ts"
-import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, leaves, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const definition = "0".repeat(64)
 const optionLimit = 200
@@ -67,13 +67,13 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
-    return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
+    return signedText(minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency), locale)
   }
-  if (type.kind === "int" || type.kind === "decimal") return formatNumber(typeof value === "number" ? value : String(value))
+  if (type.kind === "int" || type.kind === "decimal") return signedText(formatNumber(typeof value === "number" ? value : String(value)), locale)
   if (type.kind === "quantity" && value && typeof value === "object") {
     const amount = (value as Record<string, unknown>).amount
     const unit = type.unit?.code ?? ""
-    return formatNumber(String(amount)) + (unit ? " " + unit : "")
+    return signedText(formatNumber(String(amount)) + (unit ? " " + unit : ""), locale)
   }
   if (type.kind === "date" && typeof value === "string") return localDate(value, locale)
   if (type.kind === "instant" && typeof value === "string") return localInstant(value, locale)
@@ -336,13 +336,13 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const fieldOf = (type: string, property: string) => (type ? typed(type) : object)?.fields.find(field => field.key === property)
   const read = (type: string, property: string): Figure | null => {
     const from = !type || type === object.type ? row : far, field = fieldOf(type, property)
-    return from && field ? figure(from.values[property], inner(field.type).kind, currencyIn(field, from.values)) : null
+    return from && field ? figure(from.values[property], inner(field.type).kind, currencyIn(field, from.values), locale) : null
   }
   const secrets = secretsOf(model, object, row, held), locked = secrets.some(item => item.hidden)
   const label = (type: string, property: string) => fieldOf(type, property)?.label ?? ""
   const shown = detailFigure(locked ? undefined : measure, label, read, most => {
     const field = fieldOf("", measure!.kind === "limit" ? measure!.field : "")
-    return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values)) : null
+    return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values), locale) : null
   })
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
   const traced = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values))
@@ -687,6 +687,16 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     return undefined
   }
+  const fixes = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]) => {
+    const broken = action.limits.find(rule => rule.code === code && brokenLimit(rule, input, binding => held(binding, answers), [], () => undefined))
+    const used = broken ? [...leaves(broken.value), ...leaves(broken.bound)] : undefined
+    const read = used ? [{ inputs: used.flatMap(leaf => "input" in leaf ? [leaf.input] : []), bindings: used.flatMap(leaf => "binding" in leaf ? [leaf.binding] : []) }] : (action.reads ?? []).filter(rule => rule.code === code)
+    const keys = new Set(read.flatMap(rule => [...rule.bindings.map(refKey), ...rule.inputs.map(key => {
+      const copied = auto.find(item => item.key === key)
+      return copied ? copied.follow ? refKey(copied.follow.binding) : "" : key
+    })]))
+    return [...new Set(fields.filter(field => keys.has(field.key) && field.code !== "source" && !(field.options && field.options.length < 2)).map(field => field.label))]
+  }
   const changes = (input: Command["input"]) => {
     const found: ChangeText[] = [], calculated: string[] = [], seen = new Set<string>()
     if (row) for (const item of action.saved) {
@@ -718,7 +728,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     return [amount, reference === title ? "" : reference, title]
   }
   return {
-    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
+    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, fixes, ...row ? { changes } : {},
     ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && action.id !== object.primary && !approves(object, action) : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
@@ -728,7 +738,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
-      const show = (item: GeneratedInput) => shownValue(item, answers, input[item.key])
+      const show = (item: GeneratedInput) => signedText(shownValue(item, answers, input[item.key]), scope.context.locale ?? "en")
       return { checked: entered.flatMap(item => show(item) ? [{ key: item.key, value: show(item) }] : []),
         filled: auto.map(item => ({ key: item.key, label: item.label, shown: show(item) || answers[item.key]!, value: answers[item.key]!, stated: item.supply === "entry" })) }
     },
@@ -820,14 +830,16 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const object = worded(given, row)
   const state = stateOf(object, row)
   const offers: Offer[] = []
-  const waiting: string[] = [], later: string[] = []
+  const waiting: { label: string; why: string }[] = [], later: string[] = []
   for (const action of actions) {
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
     if (own && !(fits(action, { [own.name]: row.values }) && owned(action, own.name, row.values, context.actor))) continue
+    const self = action.apart.filter(place => place.binding === own?.name && samePerson(row.values[place.property], context.actor))
+    const why = self.flatMap(place => action.refusals.find(refusal => place.code && refusal.code === place.code)?.message || [])[0] ?? ""
     if (separated(action, row, context)) {
-      waiting.push(action.label)
+      waiting.push({ label: action.label, why })
       continue
     }
     const first = own ? opening(action, own.name, row.values, context) : ""
@@ -836,8 +848,8 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
       continue
     }
     const offer = actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context })
-    if (!offer.optional && action.apart.some(place => place.binding === own?.name && samePerson(row.values[place.property], context.actor))) {
-      waiting.push(action.label)
+    if (!offer.optional && self.length) {
+      waiting.push({ label: action.label, why })
       offer.optional = true
       offer.blocked = true
     }
@@ -856,9 +868,11 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     if (to && ahead.length === 1) ahead[0]!.primary = true
     else if (forward.length === 1) forward[0]!.primary = true
   }
+  const outcomes = outcomesOf(object)
+  const closes = (offer: Offer) => actions.find(action => action.id === offer.action)!.saved.some(saved => saved.property === statusKey(object) && outcomes[String(saved.value)] === "cancelled")
   const attention = forward.length > 0
   const amountField = money_(object)
-  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
+  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values, context.locale) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
@@ -878,7 +892,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(model, object, state), owner: "",
-    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {}, ...!tasks.length && later.length ? { later: localDate(later.sort()[0]!, context.locale) } : {},
+    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...waiting.length && tasks.every(closes) ? { waiting: waiting[0]!.label, waitingWhy: waiting[0]!.why } : {}, ...!tasks.length && later.length ? { later: localDate(later.sort()[0]!, context.locale) } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row) || iconOf(model, object),

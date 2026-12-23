@@ -4,6 +4,7 @@ import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
 import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { told } from "./studio-told.ts"
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
 function assertCanAssign({editor}: Active) {
@@ -67,7 +68,7 @@ export function modelRoles(f: Form, ctx: Active) {
         assignments.push({user:person.id,duty:duty.id})
       }
       checkBlueprint({...project,assignments},people);project.assignments=assignments
-      return {item:"company:"+duty.id,message:"Gave "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+"."}
+      return {item:"company:"+duty.id,message:chosen.length===1?told("Gave {name} to {count} person.",{name:duty.label,count:"1"}):told("Gave {name} to {count} people.",{name:duty.label,count:String(chosen.length)})}
     },"quiet")
     if (!bound.length&&!grants.length&&!(project.groups??[]).some(group=>group.duties.includes(duty.id))) f.action("remove","Remove unused company role",()=>{
       assertCanAssign(ctx);project.duties=project.duties.filter(item=>item.id!==duty.id);checkBlueprint(project,people)
