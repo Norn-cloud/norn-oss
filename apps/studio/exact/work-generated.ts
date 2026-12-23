@@ -423,7 +423,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     }
     const named = object.links.find(other => other.name + "_code" === field.key), home = named && typed(named.target)
     const there = home && typeof raw === "string" && raw ? held(home.type).find(item => item.id === raw || home.key.length === 1 && item.values[home.key[0]!] === raw) : undefined
-    if (home && there && pageOf(model, home.type)) return { ...base, text: titleOf(home, there), kind: "record", linkType: pageOf(model, home.type), linkId: there.id, icon: iconOf(model, home) }
+    if (home && there && pageOf(model, home.type)) return { ...base, text: titleOf(home, there, locale), kind: "record", linkType: pageOf(model, home.type), linkId: there.id, icon: iconOf(model, home) }
     const text = placeText(object, model.actions, field, raw, row.values, locale)
     if (!text || coded(text)) return null
     const kind = inner(field.type).kind
@@ -440,7 +440,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
   const face = faceOf(object, row, titleOf(object, row, locale))
-  return { icon: face?.icon ?? (goodsOf(object, row) || iconOf(model, object)), initials: face?.initials ?? "", face: face?.face ?? "", kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
+  return { icon: face?.icon ?? (goodsOf(object, row) || iconOf(model, object)), initials: face?.initials ?? "", face: face?.face ?? "", kind: object.type.endsWith(".Record") && object.label === "Record" || !unnamed(object, row.id) && row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: figured && !locked ? figureField(object, measure) : "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || !settled ? steps : [],
     dates,
     lines: incoming.lines,
