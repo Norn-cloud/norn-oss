@@ -654,20 +654,21 @@ component WorkSpace
     noted = news.mark
     if !news.ready
       recheck()
-  task noteChange when current(news) and !failed(news) key=(news.mark + ":" + (news.ready ? "ready" : "ended") + (news.whole ? "" : ":part") + (news.wait > 0 ? ":wait" : ""))
+  derive answered = current(news) and !pending(news) and !failed(news)
+  task noteChange when answered
     after(1, note)
-  task listen when current(news) and !failed(news) and news.wait == 0
-    after(news.ready ? 1000 : 5000, hear)
+  task listen when answered and news.wait == 0
+    after(news.ready ? 300 : 5000, hear)
   action askAgain
     misses = misses + 1
     refresh news
-  task listenLater when current(news) and !failed(news) and news.wait > 0
+  task listenLater when answered and news.wait > 0
     after(news.wait, askAgain)
   action goQuiet
     live = false
   task loseTouch when failed(news) and live
     after(1, goQuiet)
-  task reconnect when failed(news)
+  task reconnect when failed(news) and !pending(news)
     after(15000, askAgain)
   action lookAnyway
     misses = misses + 1
@@ -1917,7 +1918,7 @@ component WorkRecord
     known = changed
     reread()
   task followNews when changed != known and current(info) and offer == "" and !importing and info.hideAfter == 0
-    after(1, hearChange)
+    after(100, hearChange)
   resource names = workNews(pin, info.stamp, "", "") when current(info) and info.naming as shape WorkNews else empty()
   action showNames
     refresh info

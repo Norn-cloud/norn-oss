@@ -86,12 +86,14 @@ async function bookOf(open: OpenWork, key: string): Promise<{ counter: Generated
     if (read.rows.length === 0 && read.incomplete) throw new Missing("hidden")
     return read
   }
+  const listing = part === "sale" || part === "stock", goods = listing ? Promise.all([rows(counter.item, {}), rows(counter.shelf, {})]) : Promise.resolve([null, null])
+  goods.catch(() => {})
   const member = (await rows(counter.member, { principal: active.actor })).rows.find(row => row.values.active === true)
   if (!member) throw new Missing("member")
   const code = wordOf(member, "store_code"), store = (await rows(counter.store, { code })).rows[0]
   if (!store) throw new Missing("store")
   const currency = wordOf(store, "currency"), own = { store_code: code, seller: active.actor }
-  const [items, shelves, sales] = await Promise.all([part === "sale" || part === "stock" ? rows(counter.item, {}) : null, part === "sale" || part === "stock" ? rows(counter.shelf, {}) : null,
+  const [[items, shelves], sales] = await Promise.all([goods,
     part === "stock" ? { rows: [], incomplete: false } : part === "sale" ? rows(counter.sale, { ...own, stage: "open" }) : part === "held" ? rows(counter.sale, { store_code: code, stage: "held" }) : part === "returns" && shown ? rows(counter.sale, { store_code: code, sale_ref: shown }) :
       rows(counter.sale, part === "today" ? { ...own, stage: "paid" } : { store_code: code, stage: "paid" }, "opened_at")])
   const listed = sales!.rows.map(row => saleOf(row, active.actor, currency)).filter(sale => part !== "returns" || sale.stage === "paid")
