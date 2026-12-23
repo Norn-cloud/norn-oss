@@ -14,6 +14,7 @@ shape VersionStop
   position: number
   version: number
   at: string
+  moment: string
   by: string
   step: string
   from: string
@@ -144,7 +145,7 @@ component VersionSlider
                 button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
                   image glyphDir("forward", dir) class=IconControl aria-hidden=true
             row gap="space.lg" align-items="baseline" flex-wrap="wrap" min-width=0
-              text stop.at font="type.strong" font-variant-numeric="tabular-nums" testId="version-position"
+              text stop.at font="type.strong" font-variant-numeric="tabular-nums" title=stop.moment testId="version-position"
               text (at == last ? t("Current") : t("Earlier version, for reading only")) font="type.meta" color="ink.muted"
           column gap="space.xs" min-width=0 testId="version-details"
             row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
@@ -155,7 +156,7 @@ component VersionSlider
           if at > 1
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"
-              OptionPicker(items=stops.filter(s => s.position != at).map(s => PickItem(id=`${s.position}`, label=stopName(s), note="")), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
+              OptionPicker(items=stops.filter(s => s.position != at).map(s => PickItem(id=`${s.position}`, label=stopName(s), note=(stops.filter(other => stopName(other) == stopName(s)).length > 1 ? s.moment : ""))), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
           column min-width=0 aria-label=t("Fields in the two versions") role="group" testId="version-fields"
             for field in shown key=field.id
               VersionLine(field=field, before=fieldAt(before, field.id), changed=moved.map(f => f.id).includes(field.id), was=was, now=stopName(stop), dir=dir)
