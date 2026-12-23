@@ -2042,6 +2042,7 @@ export const messages = {
   "Choose who may see “{field}” on “{object}” before its first record is saved. Add a new optional field instead.": "حدّد من يمكنه رؤية «{field}» في «{object}» قبل حفظ أول سجل. أضف حقلًا اختياريًا جديدًا بدلًا من ذلك.",
   "Choose who may see “{object}” before its first record is saved. Create a new object instead.": "حدّد من يمكنه رؤية «{object}» قبل حفظ أول سجل. أنشئ كائنًا جديدًا بدلًا من ذلك.",
   "The information label of “{field}” on “{object}” is published and cannot be removed. Put it back, or discard this draft.": "تصنيف المعلومات الخاص بـ«{field}» في «{object}» منشور ولا يمكن إزالته. أعِده، أو تجاهل هذه المسودة.",
+  "“{link}” on “{object}” links to “{target}”, which is not in this draft. Choose another object for the link, or remove it.": "الرابط «{link}» في «{object}» يشير إلى «{target}»، وهو غير موجود في هذه المسودة. اختر كائنًا آخر للرابط، أو أزل الرابط.",
   "The information label of “{object}” is published and cannot be removed. Put it back, or discard this draft.": "تصنيف المعلومات الخاص بـ«{object}» منشور ولا يمكن إزالته. أعِده، أو تجاهل هذه المسودة.",
   "Rule {name} in {object} is off and left out of this release.": "القاعدة {name} في {object} متوقفة ولا يشملها هذا الإصدار.",
   "Turn off rule {name}. It stays in the table and is left out of this release.": "إيقاف القاعدة {name}. تبقى في الجدول ولا يشملها هذا الإصدار.",
