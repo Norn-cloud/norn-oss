@@ -55,7 +55,6 @@ export const messages = {
   "All of these were already returned.": "أُرجعت كل هذه القطع من قبل.",
   "This sale already moved on.": "انتقلت عملية البيع هذه إلى مرحلة أخرى.",
   "The sale is on hold. Find it under Held sales.": "عُلّقت عملية البيع. تجدها ضمن المبيعات المعلقة.",
-  "Sent to a manager. The sale waits until they decide.": "أُرسل الطلب إلى مدير. تنتظر عملية البيع قراره.",
   "The request was taken back.": "سُحب الطلب.",
   "The item was returned and the money is owed back.": "أُرجع المنتج، ويجب رد المبلغ.",
   "The discount was given.": "مُنح الخصم.",
