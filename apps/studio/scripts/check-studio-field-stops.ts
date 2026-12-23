@@ -71,6 +71,12 @@ for (const from of types) for (const to of types) {
   const single = (type: IrType) => built({ fields: { phone: { type, required: true } }, unique: [] }), stop = fieldStops(single(from), single(to), [])[0]
   if (!!stop !== !(kindsOf(from) === kindsOf(to) && keeps(from, to))) throw Error("A change from " + JSON.stringify(from) + " to " + JSON.stringify(to) + " was answered with " + (stop?.kind ?? "nothing") + ".")
 }
+for (let round = 0; round < 6000; round++) {
+  const before = drawn(), after = drawn(), stopped = fieldStops(built(before), built(after), [], true).map(stop => stop.kind + " " + stop.fields.join()).sort().join()
+  const unfit = fieldStops(built(before), built(after), []).filter(stop => ["changed", "fewer", "narrower"].includes(stop.kind)).map(stop => stop.kind + " " + stop.fields.join()).sort().join()
+  const lost = Object.entries(before.fields).some(([id, was]) => { const now = after.fields[id]; return !!now && !(kindsOf(was.type) === kindsOf(now.type) && keeps(was.type, now.type)) })
+  if (stopped !== unfit || !!stopped !== lost) throw Error("With an engine that follows table rules, only values that no longer fit may stop a release.")
+}
 const names = fieldNames([], []), number = built({ fields: { phone: { type: types[2]!, required: false } }, unique: [] }), must = built({ fields: { phone: { type: types[1]!, required: true } }, unique: [] })
 for (const [before, after, filled, wanted] of [
   [held, bare, true, "“Phone” can’t be removed while “Note” has records."],

@@ -1,6 +1,7 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
+import { followsTableRules } from "./native-cli.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal, Stopped, Unpublished } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -281,7 +282,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
-  const versionedReveal = canRevealVersion(binary)
+  const versionedReveal = canRevealVersion(binary), tableRules = followsTableRules(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
@@ -642,7 +643,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
           openPages:(artifacts,roles) => openPages(files,artifacts,roles),
           applets:artifacts => applets(workspace,artifacts),
-          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,tableRules,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),

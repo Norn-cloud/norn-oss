@@ -40,7 +40,7 @@ type Runtime = {
   openPages:OpenPages
   applets:(artifacts:unknown[]) => Published["applets"]
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number; tableRules:boolean
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -76,11 +76,11 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw Error(told("The workspace did not answer in time. Your draft is saved. Try again.",{}),{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,openPages,applets}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,tableRules,pageProblems,openPages,applets}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles,version=>readVersion(origin,target,sign(null),version))
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles,version=>readVersion(origin,target,sign(null),version),tableRules)
   let defined:{digest:string;published:Published}|undefined
   async function publishedModel() {
     const {revision,digest}=store.active(), key=revision+"-"+digest

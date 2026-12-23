@@ -63,7 +63,7 @@ function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[],openPages:OpenPages=()=>[],seedRoles:Record<string,readonly string[]>={},
-  versionAt:(version:number) => Promise<InstalledCatalog|undefined>=async()=>undefined) {
+  versionAt:(version:number) => Promise<InstalledCatalog|undefined>=async()=>undefined,tableRules=false) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -318,15 +318,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const shapes = new Map<number,FieldShapes>()
   async function checkFields(installed:InstalledCatalog["artifacts"],next:readonly unknown[],project:Blueprint) {
     const old = fieldShapes(installed), now = fieldShapes(next), past:FieldShapes[] = []
-    if (newFields(old,now)) for (let version=live.nativeVersion-1; version>0; version--) {
+    if (!tableRules && newFields(old,now)) for (let version=live.nativeVersion-1; version>0; version--) {
       const known = shapes.get(version) ?? fieldShapes(scoped(target,(await versionAt(version))?.artifacts ?? []))
       shapes.set(version,known)
       past.push(known)
     }
-    const [stop] = fieldStops(old,now,past)
+    const [stop] = fieldStops(old,now,past,tableRules)
     const names = fieldNames([project,live.blueprint],[...next,...installed])
     if (stop) throw new Stopped(stopText(stop,names),fieldPlace(project,stop.type,stop.fields,names))
-    return fieldStops(now,old,[old]).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && (!field.required || field.kind==="date")))))
+    return fieldStops(now,old,[old],tableRules).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && (!field.required || field.kind==="date")))))
   }
   async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
     try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }
