@@ -439,7 +439,12 @@ impl<E: SqlEngine> Follower<'_, E> {
                 None => true,
             })
         })?;
-        if differs {
+        let added = table
+            .columns
+            .iter()
+            .filter_map(|column| column.column.as_deref())
+            .any(|column| !known.contains(column));
+        if differs || added {
             self.follow_columns(table, known)?;
         }
         Ok(())

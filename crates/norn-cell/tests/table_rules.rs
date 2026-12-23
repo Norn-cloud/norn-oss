@@ -446,11 +446,12 @@ fn after_any_accepted_changes_the_tables_equal_ones_built_from_the_final_definit
     });
 }
 
-fn key_tables(path: &Path) -> Outcome<BTreeMap<String, Vec<String>>> {
+fn statements(path: &Path) -> Outcome<BTreeMap<String, Vec<String>>> {
     let engine = NativeEngine::open(path, StoreOptions::default())?;
     let mut tables = BTreeMap::<String, Vec<String>>::new();
     for row in engine.query(
-        "SELECT tbl_name, sql FROM sqlite_schema WHERE tbl_name GLOB 'o:yard.*' AND sql IS NOT NULL ORDER BY type DESC",
+        "SELECT tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL \
+         AND (tbl_name GLOB 'o:yard.*' OR tbl_name GLOB 'l:yard.*') ORDER BY type = 'table' DESC",
         &[],
     )? {
         if let [table, sql] = row.as_slice() {
@@ -460,87 +461,136 @@ fn key_tables(path: &Path) -> Outcome<BTreeMap<String, Vec<String>>> {
     Ok(tables)
 }
 
+fn leave_tables_of(
+    path: &Path,
+    earlier: &BTreeMap<String, Vec<String>>,
+) -> Outcome<BTreeSet<String>> {
+    let now = statements(path)?;
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    let mut left = BTreeSet::new();
+    for (table, held) in earlier {
+        if let Some(indexes) = now.get(table) {
+            engine.execute_batch(&format!("DROP TABLE \"{table}\""))?;
+            for sql in held.iter().take(1).chain(indexes.iter().skip(1)) {
+                engine.execute_batch(sql)?;
+            }
+        } else {
+            for sql in held {
+                engine.execute_batch(sql)?;
+            }
+            left.insert(table.clone());
+        }
+    }
+    Ok(left)
+}
+
+impl Yard {
+    fn with_plain_keys(mut self, tc: &TestCase) -> Self {
+        for at in [0, INHERITED] {
+            if let Some(field) = self.fields.get_mut(at) {
+                *field = Some(Field {
+                    number: flag(tc),
+                    required: true,
+                    default: false,
+                });
+            }
+        }
+        self
+    }
+
+    fn without_some(&self, tc: &TestCase) -> Self {
+        let mut less = self.clone();
+        for field in &mut less.fields {
+            if field.is_some_and(|field| !field.required) && flag(tc) {
+                *field = None;
+            }
+        }
+        less.parent_key &= flag(tc);
+        less.child_key &= flag(tc);
+        less
+    }
+
+    fn fits(&self, records: &[BTreeMap<String, RuntimeValue>]) -> bool {
+        let distinct = |over: &[&str]| {
+            let keys: BTreeSet<Vec<String>> = records
+                .iter()
+                .map(|values| {
+                    over.iter()
+                        .map(|id| format!("{:?}", values.get(*id)))
+                        .collect()
+                })
+                .collect();
+            keys.len() == records.len()
+        };
+        (!self.parent_key || distinct(&["p0"])) && (!self.child_key || distinct(&["p0", "c0"]))
+    }
+}
+
+fn records(store: &HostStore) -> Outcome<Vec<BTreeMap<String, RuntimeValue>>> {
+    let listed = store.read().list_after(MAIN_WORLD, CHILD, None, 100)?;
+    Ok(listed.into_iter().map(|record| record.values).collect())
+}
+
 #[test]
-fn a_key_table_left_from_earlier_definitions_never_stands_for_a_rule_that_is_turned_on() {
-    assert_hegel(96, |tc| {
+fn tables_left_from_earlier_definitions_never_stand_for_what_a_publish_adds() {
+    assert_hegel(128, |tc| {
         let run = || -> Outcome<()> {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("yard.db");
-            let mut ruled = yard(&tc);
-            for at in [0, INHERITED] {
-                if let Some(field) = ruled.fields.get_mut(at) {
-                    *field = Some(Field {
-                        number: flag(&tc),
-                        required: true,
-                        default: false,
-                    });
-                }
-            }
-            ruled.child_key |= !ruled.parent_key;
-            let free = Yard {
-                parent_key: false,
-                child_key: false,
-                ..ruled.clone()
+            let full = yard(&tc).with_plain_keys(&tc);
+            let less = full.without_some(&tc);
+            let mut life = Life::begin(&path, full.clone())?;
+            let earlier = statements(&path)?;
+            life.publish(less.clone())?;
+            assert_eq!(life.yard, less);
+            let Life { store, version, .. } = life;
+            drop(store);
+            let left = leave_tables_of(&path, &earlier)?;
+            let mut life = Life {
+                store: HostStore::open(&path, less.definitions(2)?.0, StoreOptions::default())?,
+                yard: less.clone(),
+                at: 2,
+                version,
+                live: BTreeSet::new(),
             };
-            let mut life = Life::begin(&path, ruled.clone())?;
-            life.save(&tc)?;
-            let mut left = key_tables(&path)?;
-            life.publish(free.clone())?;
-            assert_eq!(life.yard, free);
-            for _ in 0..draw(&tc, 0_usize..4) {
+            for _ in 0..draw(&tc, 0_usize..5) {
                 life.save(&tc)?;
             }
-            let Life {
-                store,
-                at,
-                version,
-                live,
-                ..
-            } = life;
-            drop(store);
-            let kept = key_tables(&path)?;
-            left.retain(|table, _| !kept.contains_key(table));
+            let before = records(&life.store)?;
+            let fits = full.fits(&before);
+            life.publish(full.clone())?;
+            assert_eq!(
+                life.yard == full,
+                fits || less == full,
+                "{less:?} to {full:?}"
+            );
+            if life.yard != full {
+                return Ok(());
+            }
+            for values in records(&life.store)? {
+                for ((id, field), kept) in FIELDS.iter().zip(&full.fields).zip(&less.fields) {
+                    if let (Some(field), None) = (field, kept) {
+                        let wanted = if field.default {
+                            RuntimeValue::from_json(field.value(0))?
+                        } else {
+                            RuntimeValue::Null
+                        };
+                        assert_eq!(
+                            values.get(*id).unwrap_or(&RuntimeValue::Null),
+                            &wanted,
+                            "{id} in {full:?}"
+                        );
+                    }
+                }
+            }
+            drop(life);
             let engine = NativeEngine::open(&path, StoreOptions::default())?;
-            for sql in left.values().flatten() {
-                engine.execute_batch(sql)?;
+            for table in &left {
+                let held = engine.query(&format!("SELECT 1 FROM \"{table}\""), &[])?;
+                assert_eq!(held.len(), before.len(), "{table}");
             }
             drop(engine);
-            let store = HostStore::open(&path, free.definitions(at)?.0, StoreOptions::default())?;
-            let records = store.read().list_after(MAIN_WORLD, CHILD, None, 100)?;
-            let distinct = |over: &[&str]| {
-                records
-                    .iter()
-                    .map(|record| {
-                        over.iter()
-                            .map(|id| format!("{:?}", record.values.get(*id)))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    == records.len()
-            };
-            let fits = (!ruled.parent_key || distinct(&["p0"]))
-                && (!ruled.child_key || distinct(&["p0", "c0"]));
-            let mut life = Life {
-                store,
-                yard: free,
-                at,
-                version,
-                live,
-            };
-            life.publish(ruled.clone())?;
-            assert_eq!(life.yard == ruled, fits, "{ruled:?}");
-            drop(life);
-            if fits {
-                let engine = NativeEngine::open(&path, StoreOptions::default())?;
-                for table in left.keys() {
-                    let held = engine.query(&format!("SELECT 1 FROM \"{table}\""), &[])?;
-                    assert_eq!(held.len(), records.len(), "{table}");
-                }
-                drop(engine);
-                assert_follows(&path, &ruled, true)?;
-            }
-            Ok(())
+            assert_follows(&path, &full, true)
         };
         let ended = run();
         assert!(ended.is_ok(), "{ended:?}");
