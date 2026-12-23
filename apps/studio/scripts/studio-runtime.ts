@@ -27,12 +27,14 @@ import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
+import { isModelHome, type ModelReader, type Published } from "./studio-models.ts"
 import { limitsFor } from "./value-limits.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   pageProblems:PageProblems
+  applets:(artifacts:unknown[]) => Published["applets"]
   reports?:ReportCatalog
   sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
@@ -64,11 +66,20 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,applets}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
   const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
+  let defined:{digest:string;published:Published}|undefined
+  async function published() {
+    const {revision,digest}=store.active(), key=revision+"-"+digest
+    if (defined?.digest!==key) {
+      const {artifacts}=await catalog()
+      defined={digest:key,published:{artifacts,applets:applets(artifacts)}}
+    }
+    return defined.published
+  }
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()
   let closing = false
@@ -345,8 +356,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         throw error
       }
     }
+    const reader:ModelReader|undefined = !body && ["ontology","model"].includes(param("section")) && isModelHome(param("item")) ? {
+      published:await published().catch(error=>{ console.error(error instanceof Error ? error.message : error); return null }),
+      roles:assignedRoles(store.active().blueprint,session.user.id),locale:speak ? "ar" : "en",sources:store.sources(store.draft(editor.id).project),
+    } : undefined
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(reader ? {reader} : {})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     let command

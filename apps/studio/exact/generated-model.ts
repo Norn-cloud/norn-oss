@@ -326,7 +326,7 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
   })
 }
 
-const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
+export const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
 
 type Grouped = { id: string; domain: string; label?: typeof Text.Type; icon: AppMark | ""; space: string; objects: readonly string[] }
 
