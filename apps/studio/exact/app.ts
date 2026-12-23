@@ -323,8 +323,10 @@ function shownVersions(value: unknown) {
   return found
 }
 
+const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+
 export async function session(persisted = "", locale = "en") {
-  const asked = Date.now(), empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, asked, ...organizationProfile(null) }
+  const asked = Date.now(), empty = { ...signedOff, asked }
   if (preview) return empty
   try {
     if (persisted) await tab.restore(persisted)
@@ -473,7 +475,7 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
-    if (typeof args[1] === "string" && args[1].startsWith("@")) return { beat: Number(args[1].slice(1)), at: Date.now(), refusals }
+    if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }
     return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")

@@ -15,6 +15,8 @@ shape Profile
   mark: string
   inactive: bool
   asked: number
+  beat: number
+  refusals: number
   workspacePin: string
   browserTools: bool
   operations: bool
