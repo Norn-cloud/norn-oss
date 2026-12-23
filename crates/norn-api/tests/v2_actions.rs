@@ -2149,7 +2149,8 @@ mod confidential_outcome {
         tc: hegel::TestCase,
     ) {
         let flag = || hegel::generators::booleans();
-        let (beside, about, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
+        let (beside, about) = (tc.draw(flag()), tc.draw(flag()));
+        let (deleted, forked) = (tc.draw(flag()), tc.draw(flag()));
         let ty = norn_kernel::ACTION_CALL_TYPE;
         let vault = |key: &str, label: i64| {
             put_row(
@@ -2160,6 +2161,10 @@ mod confidential_outcome {
         };
         let ledger = put_row("treasury.Ledger", "l2", [("note", "aside".into())]);
         let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+        if forked {
+            let head = store.verified_head().unwrap();
+            store = store.fork("trial", &head).unwrap();
+        }
         let first = store
             .read()
             .object(norn_cell::MAIN_WORLD, ty, "treasury.disburse/r3")
@@ -2206,6 +2211,8 @@ mod confidential_outcome {
         assert_eq!(change["actions"], expected);
         let word = if hidden { "unclear" } else { "recorded" };
         assert_eq!(change["attribution"], word);
+        let audited = activity(&host, "supervisor", &till()).unwrap();
+        assert_eq!(audited["entries"][0]["change"]["actions"], expected);
         for (actor, action_id) in [(Some("kim"), None), (None, Some("treasury.disburse"))] {
             let asked = ActivityParams {
                 actor: actor.map(str::to_owned),

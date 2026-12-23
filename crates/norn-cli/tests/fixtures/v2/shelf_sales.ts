@@ -15,6 +15,13 @@ export const Sale = Norn.object(store, {
   properties: { store_code: name, units: T.int({ lo: 0, hi: 1000 }) },
 })
 
+export const Note = Norn.object(store, {
+  name: "Note",
+  implements: ["core.Process"],
+  properties: { place: name },
+  links: { sale: T.link(Sale, "one") },
+})
+
 export const Short = Norn.refusal(store, { code: "short", status: "precondition" })
 
 export const stock = Norn.action(store, {
@@ -37,9 +44,23 @@ export const sell = Norn.action(store, {
   }),
 })
 
+export const move = Norn.action(store, {
+  id: "move",
+  pins: { sale: Sale },
+  input: { place: Sale.properties.store_code },
+  decide: ctx => ({ write: { sale: { store_code: ctx.input.place } } }),
+})
+
+export const note = Norn.action(store, {
+  id: "note",
+  pins: { place: Shelf, sale: Sale },
+  produces: { note: Note },
+  decide: ctx => ({ write: { note: { place: ctx.place.place, sale: ctx.sale } } }),
+})
+
 export const floor = Norn.access(store, {
   id: "floor",
-  grants: { kim: [stock, sell], sam: [stock, sell] },
+  grants: { kim: [stock, sell, move, note], sam: [stock, sell] },
   abac: {
     rules: [{ roles: ["sam"], reads: Sale, resource: { store_code: { principal: "stores", match: "in" } } }],
   },
