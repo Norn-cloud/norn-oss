@@ -30,7 +30,7 @@ describe("record versions", () => {
       { name: "Mona", days: "9", note: "Family", stage: "Draft" },
     ])
     expect(built.stops.map(stop => [stop.version, stop.by, stop.step, stop.commit])).toEqual(
-      [[1, "Sam", "Created", 11], [2, "Sam", "Edited", 12], [3, "Sam", "Withdraw", 13], [4, "Sam", "Edited", 14]])
+      [[1, "Sam", "Created", 11], [2, "Sam", "Edited", 12], [3, "Sam", "Withdrawn", 13], [4, "Sam", "Edited", 14]])
     expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([2, 2, 3, 1])
     expect(built.stops[0]!.fields.map(field => field.id)).toEqual(["days", "note", "stage", "name"])
     expect(built).toMatchObject({ complete: false, named: true, partial: false })
@@ -112,9 +112,9 @@ describe("record versions", () => {
     expect(buildVersions(doc([], true), type, id, 4, now, [], "en")).toMatchObject({ stops: [], days: [], partial: false, truncated: true })
   })
 
-  test("adds seconds only to versions recorded in the same minute", () => {
+  test("keeps the seconds of a version for its full time", () => {
     const built = buildVersions(doc([{ ...history[2], logicalTime: start + 90_000 }, { ...history[3], logicalTime: start + 80_000 }]), type, id, 2, now, [], "en")
-    expect(built.stops.map(stop => stop.at)).toEqual(["1 May 2026, 09:01:20 UTC", "1 May 2026, 09:01:30 UTC"])
+    expect(built.stops.map(stop => [stop.at, stop.moment])).toEqual([["1 May 2026, 09:01 UTC", "1 May 2026, 09:01:20 UTC"], ["1 May 2026, 09:01 UTC", "1 May 2026, 09:01:30 UTC"]])
     expect(buildVersions(doc([{ ...history[2], logicalTime: start + 90_000 }, history[3]]), type, id, 2, now, [], "en").stops.map(stop => stop.at))
       .toEqual(["1 May 2026, 09:00 UTC", "1 May 2026, 09:01 UTC"])
   })

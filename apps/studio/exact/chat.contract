@@ -1,4 +1,5 @@
 use glyph, glyphDir, Writing, IconSmall, IconControl, IconAction, IconHero, HeadAction, PrimaryAction, PillAction, TextField, Dot, WorkMark from "./controls.contract"
+use GridField, writingCell from "./grid.contract"
 use Choice, RailView, Well, vizColor, labelDirection from "./registry.contract"
 use WorkFormAnswer, WorkFormValue from "./action.contract"
 use WorkResult from "./work-answer.contract"
@@ -82,7 +83,7 @@ shape ChatPlace
 shape Presence
   visibilityState: string
 
-fn chatProblem(result: WorkResult): string = result.status == "offline" ? t("Couldn’t reach the workspace. Check your connection, then try again.") : result.status == "unsure" ? t("Couldn’t confirm that. Try again: the same message is never sent twice.") : result.status == "stale" ? t("Your access or the app changed. Reload the page, then try again.") : result.message == "chat_archived" ? t("This chat is archived, so nothing more can be written in it.") : result.message == "not_your_message" ? t("Only the person who wrote a message can change it.") : result.message == "not_the_opener" ? t("Only the person who started this chat can do that.") : result.message == "message_deleted" ? t("This message was already deleted.") : result.message == "too_long" ? t("This is too long. Make it shorter.") : result.message == "no_title" ? t("Give the chat a title.") : result.message == "nothing_said" ? t("Write something or attach a record.") : t("This wasn’t allowed. Your access may have changed.")
+fn chatProblem(result: WorkResult): string = result.status == "offline" ? t("Couldn’t reach the workspace. Check your connection, then try again.") : result.status == "unsure" ? t("Couldn’t confirm that. Try again: the same message is never sent twice.") : result.status == "stale" ? t("That didn’t go through. Your access or the app changed. Copy anything you wrote, then reload the page.") : result.message == "chat_archived" ? t("This chat is archived, so nothing more can be written in it.") : result.message == "not_your_message" ? t("Only the person who wrote a message can change it.") : result.message == "not_the_opener" ? t("Only the person who started this chat can do that.") : result.message == "message_deleted" ? t("This message was already deleted.") : result.message == "too_long" ? t("This is too long. Make it shorter.") : result.message == "no_title" ? t("Give the chat a title.") : result.message == "nothing_said" ? t("Write something or attach a record.") : t("This wasn’t allowed. Your access may have changed.")
 fn draft(message: string, words: string, title: string, page: string, record: string): WorkFormValue = WorkFormValue(value=words, locale="", answers=[WorkFormAnswer(key="message", value=message), WorkFormAnswer(key="title", value=title), WorkFormAnswer(key="page", value=page), WorkFormAnswer(key="record", value=record)])
 
 fn readersOf(spaceTitle: string): string = t("Everyone in {space} chats can read this.", space=spaceTitle)
@@ -149,6 +150,10 @@ component MessageLine
   action keep
     editing = false
     save(message.id, words)
+  action finish(value: string, stay: bool)
+    keep()
+  action leave(stay: bool)
+    stop()
   action drop
     removing = false
     remove(message.id)
@@ -168,7 +173,7 @@ component MessageLine
           text t("Message deleted") font="type.row" color="ink.muted"
         else if editing
           column gap="space.md" min-width=0
-            textarea class=TextField rows=3 height="auto" padding="space.md" value=words input=write aria-label=t("Edit message") testId="chat-edit-words"
+            GridField(cell=writingCell("note", t("Edit message"), words, labelDirection(words), busy), label=t("Edit message"), place=`chat-edit-words-${message.number}`, commit=finish, cancel=leave, live=write, tid="chat-edit-words")
             row gap="space.md" flex-wrap="wrap"
               button class=PrimaryAction press=keep disabled=(busy or words.trim() == "") testId="chat-edit-save"
                 text t("Save")
@@ -177,8 +182,11 @@ component MessageLine
         else
           if message.words != ""
             text message.words font="type.row" align-self="flex-start" max-width="100%" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(message.words)
-          for card in message.cards key=card.kind
-            AttachedCard(card=card, visit=visit, tid=`chat-card-${message.number}`)
+          match first(message.cards)
+            case some(card)
+              AttachedCard(card=card, visit=visit, tid=`chat-card-${message.number}`)
+            case none
+              view height=0
           if message.edited
             text t("Edited") font="type.meta" color="ink.muted"
           if removing
@@ -201,6 +209,15 @@ component ChatProblem
     if message != ""
       text message role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId="chat-problem"
 
+component UnsentWords
+  props
+    words: string
+  view
+    if words.trim() != ""
+      column gap="space.sm" width="100%" max-width="32rem" min-width=0 testId="chat-unsent"
+        text t("You wrote this, but it wasn’t sent. Copy it if you need it.") font="type.row" color="ink.muted"
+        text words font="type.row" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(words)
+
 component ChatPage
   props
     pin: string
@@ -213,6 +230,7 @@ component ChatPage
     visit: action
     seen: action
     changed: action
+    keep: action
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
@@ -246,6 +264,7 @@ component ChatPage
     if shownFor != chatId
       shownFor = chatId
       words = ""
+      keep("")
       page = ""
       record = ""
       renaming = false
@@ -260,6 +279,7 @@ component ChatPage
     changed()
   action write(value: string)
     words = value
+    keep(value)
   action attach(id: string)
     page = id == "@record" ? last.page : id
     record = id == "@record" ? last.record : ""
@@ -270,15 +290,16 @@ component ChatPage
     if !busy and (words.trim() != "" or page != "")
       altered = none
       send posted = submitStep("@chats:" + source, pin, chatId, "post_message", draft("", words, "", page, record), "")
-  action typed(k: string, e: KeyboardEvent)
-    if k == "Enter" and !compact and !e.shiftKey and !e.isComposing
-      preventDefault()
-      post()
+  action finishPost(value: string, stay: bool)
+    post()
+  action ignore(stay: bool)
+    shownFor = chatId
   action sent
     match posted
       case some(r)
         if r.status == "done"
           words = ""
+          keep("")
           page = ""
           record = ""
           changed()
@@ -314,6 +335,10 @@ component ChatPage
     if !busy and title.trim() != ""
       posted = none
       send altered = submitStep("@chats:" + source, pin, chatId, "rename_chat", draft("", "", title, "", ""), "")
+  action finishRename(value: string, stay: bool)
+    rename()
+  action leaveRename(stay: bool)
+    stopRename()
   view
     PageHead(title=(ready ? info.title : t("Chat")), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
       view flex=1
@@ -324,6 +349,8 @@ component ChatPage
     if failed(info)
       column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("Couldn’t load this chat.") role="alert" font="type.stat" text-align="center"
+        ChatProblem(message=problem)
+        UnsentWords(words=words)
         button class=PillAction press=update
           text t("Try again")
     else if !current(info)
@@ -338,17 +365,20 @@ component ChatPage
     else
       if renaming
         row gap="space.md" align-items="center" flex-wrap="wrap" padding="space.lg space.xl" min-width=0
-          input class=TextField value=title input=retitle submit=rename flex="1 1 12rem" aria-label=t("Chat title") testId="chat-title"
+          GridField(cell=writingCell("title", t("Chat title"), title, labelDirection(title), busy), label=t("Chat title"), place="chat-title", commit=finishRename, cancel=leaveRename, live=retitle, tid="chat-title")
           button class=PrimaryAction press=rename disabled=(busy or title.trim() == "") testId="chat-title-save"
             text t("Save")
           button class=PillAction press=stopRename
             text t("Cancel")
       scroll flex=1 min-height=0 min-width=0 testId="chat-scroll"
         column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="space.xl" min-width=0
-          for card in info.about key=card.kind
-            column gap="space.sm" min-width=0 padding-bottom="space.lg"
-              text t("About") font="type.meta" color="ink.muted"
-              AttachedCard(card=card, visit=visit, tid="chat-about")
+          match first(info.about)
+            case some(card)
+              column gap="space.sm" min-width=0 padding-bottom="space.lg"
+                text t("About") font="type.meta" color="ink.muted"
+                AttachedCard(card=card, visit=visit, tid="chat-about")
+            case none
+              view height=0
           if info.broughtIn != ""
             text t("Earlier messages were brought in on {date}.", date=info.broughtIn) font="type.meta" color="ink.muted" text-align="center" testId="chat-brought-in"
           if info.older
@@ -376,14 +406,15 @@ component ChatPage
             if page != ""
               row gap="space.sm" align-items="center" min-width=0
                 if current(attached)
-                  for card in attached.cards key=card.kind
-                    AttachedCard(card=card, visit=visit, tid="chat-attached")
+                  match first(attached.cards)
+                    case some(card)
+                      AttachedCard(card=card, visit=visit, tid="chat-attached")
+                    case none
+                      view height=0
                 else
                   text t("Loading…") font="type.meta" color="ink.muted"
                 HeadButton(icon="close", label=t("Remove attachment"), on=false, busy=busy, press=detach, tid="chat-detach")
-            textarea id="chat-words" value=words input=write key=typed rows=2 direction=(words.trim() == "" ? writing.dir : labelDirection(words)) disabled=pending(posted) aria-label=t("Write a message") placeholder=t("Write a message") font="type.row" color="ink.primary" background-color="transparent" border-width=0 outline="none" padding="space.sm space.md" min-width=0 resize="none" testId="chat-words"
-              @media (max-width: 819px)
-                font-size="1rem"
+            GridField(cell=writingCell((compact ? "message-touch" : "message"), t("Write a message"), words, (words.trim() == "" ? writing.dir : labelDirection(words)), pending(posted)), label=t("Write a message"), place="chat-words", commit=finishPost, cancel=ignore, live=write, tid="chat-words")
             row gap="space.sm" align-items="center" min-width=0
               HeadMenu(icon="link", title="", note="", label=t("Attach"), on=(page != ""), tid="chat-attach")
                 if last.record != ""
@@ -419,6 +450,10 @@ component NewChat
   action start
     if !pending(started) and named.trim() != ""
       send started = submitStep("@chats:" + source, pin, "", "start_chat", draft("", "", named, about.page, about.record), "")
+  action finishTitle(value: string, stay: bool)
+    start()
+  action ignore(stay: bool)
+    touched = true
   action finish
     match started
       case some(r)
@@ -437,13 +472,16 @@ component NewChat
         column gap="space.sm" min-width=0
           text t("About") font="type.meta" color="ink.muted"
           if current(attached)
-            for card in attached.cards key=card.kind
-              AttachedCard(card=card, visit=visit, tid="chat-about")
+            match first(attached.cards)
+              case some(card)
+                AttachedCard(card=card, visit=visit, tid="chat-about")
+              case none
+                view height=0
           else
             text t("Loading…") font="type.meta" color="ink.muted"
       column gap="space.sm" min-width=0
         text t("What is it about?") font="type.strong"
-        input id="chat-new-title" class=TextField value=named input=write submit=start disabled=pending(started) aria-label=t("Chat title") placeholder=t("Chat title") testId="chat-new-title"
+        GridField(cell=writingCell("title", t("Chat title"), named, labelDirection(named), pending(started)), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, tid="chat-new-title")
       ChatProblem(message=(failed(started) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match started { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" }))
       button class=PrimaryAction press=start disabled=(pending(started) or named.trim() == "") align-self="flex-start" testId="chat-start"
         text t("Start chat")

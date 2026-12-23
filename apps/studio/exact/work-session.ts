@@ -10,9 +10,9 @@ import { scopedPath } from "./installed.ts"
 import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
-import { completeDesk, generatedPages } from "./work-generated.ts"
+import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
-import { hasLocale, localizeModel, withDesks, type GeneratedApp, type GeneratedChats, type GeneratedDecision, type GeneratedSpace, type MemberModel } from "./generated-model.ts"
+import { hasLocale, localizeModel, ownedModel, withDesks, type GeneratedApp, type GeneratedChats, type GeneratedDecision, type GeneratedSpace, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
@@ -25,6 +25,8 @@ export function deskMark(designs: readonly Pick<AppDesign, "id" | "mark" | "kind
 export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
   return appIcon(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
 }
+
+const sourceModules = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item)) : []
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -137,7 +139,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,model:null as MemberModel | null,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], chats:[] as GeneratedChats[], say:(text: string) => text }
+    memberModel:me.memberModel===true,model:null as MemberModel | null,studioApps:me.workCatalog!==undefined,modules:sourceModules(me.sourceModules),generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], chats:[] as GeneratedChats[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -187,7 +189,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
-  const build = (source: MemberModel) => generatedPages(withDesks(source, desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
+  const owned = (source: MemberModel) => active.studioApps ? ownedModel(source, active.modules) : source
+  const build = (source: MemberModel) => generatedPages(withDesks(owned(source), desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
   let shown = model, built = build(model)
   const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
   const english = sameLanguage(view.locale, "en")
@@ -198,16 +201,17 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
       built = build(shown)
     }
   }
-  const desked = withDesks(shown, desks), say = speaker(view.locale, model, shown)
+  const mine = owned(shown), desked = withDesks(mine, desks), say = speaker(view.locale, model, shown)
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
+    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say)) }
     return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, apps: shown.apps, spaces: shown.spaces, chats: shown.chats, say }
+    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, mine.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
+    generatedApps: built.map(entry => entry.app), decisions: mine.decisions, budgets: mine.budgets, apps: shown.apps, spaces: shown.spaces, chats: shown.chats, say }
 }
 
 export type Newest = { property: string; value: string; sort: string; after?: number }
@@ -397,7 +401,7 @@ function draftFields(raw: unknown) {
 
 function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
   try {
-    const draft: unknown = JSON.parse(saved)
+    const draft: unknown = JSON.parse(decodeURIComponent(saved))
     if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
         typeof draft.record !== "string") return noDraft
     const { value, answers } = draftFields(draft)
@@ -409,10 +413,14 @@ function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
 export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
   if (page === "@names") return workNames(pin, id).then(() => ({ gate: "", ...noDraft }))
   if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
+  if (step === "") {
+    const draft = heldDraft(pin, saved, now)
+    return { gate: "", ...draft.page === page && draft.record === id ? draft : noDraft }
+  }
   try {
     const next = JSON.stringify({ owner: draftOwner(pin), rules: draftRules(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
-    if (draftFields(form).answers.some(item => item.key === "@guarded") || new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
-    return { gate: "", ...heldDraft(pin, next, now) }
+    if (new TextEncoder().encode(next).length > draftLimit) return { gate: "", ...noDraft }
+    return { gate: "", ...heldDraft(pin, encodeURIComponent(next), now) }
   } catch { return { gate: "", ...noDraft } }
 }
 

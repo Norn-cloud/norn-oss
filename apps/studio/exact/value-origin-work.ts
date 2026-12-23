@@ -2,7 +2,7 @@ import { installedCatalog } from "./installed-views.ts"
 import { traceEvents } from "./generated-detail.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize, listed, localDate, localInstant, wallTime } from "./record-model.ts"
+import { clockTime, formatNumber, humanize, listed, localDate, localDayOf, localInstant, wallTime } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
@@ -37,8 +37,6 @@ export function sumShown(texts: readonly string[]): string | undefined {
 const plain = (text: string): Known => text === "" || text === "—" ? known("empty") : shown(text)
 
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
-
-const clockTime = (iso: string, locale: string) => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 
 function coversTime(history: History, row: History["versions"][number], at: number) {
   const before = history.versions[history.versions.indexOf(row) + 1]
@@ -225,7 +223,7 @@ async function madeIn(work: Work, object: GeneratedObject | undefined, row: Cell
   if (!trace?.join.length) return { label: trace?.label ?? work.active.model?.actions.find(entry => entry.id === once)?.label ?? "", done: false, who: "", at: "" }
   const by = work.active.model?.objects.find(entry => entry.type === trace.type)?.fields.find(entry => entry.key === trace.by)
   const rows = await work.context.read(trace.type).catch((): CellRow[] => [])
-  const found = traceEvents(row, [trace], () => rows, (id, from) => nameOf(work, id) || (by ? cellText(by, id, from.values, locale) : ""))
+  const found = traceEvents(row, [trace], () => rows, (id, from) => nameOf(work, id) || (by ? cellText(by, id, from.values, locale) : ""), localDayOf(work.context.clock?.asOf ?? new Date().toISOString()))
   const event = found.length === 1 ? found[0] : undefined
   return { label: trace.label, done: !!event, who: event?.by ?? "", at: !event?.at ? "" : event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale) }
 }

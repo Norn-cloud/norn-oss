@@ -5,7 +5,6 @@ import { prepareStep, showProtected, submitStep } from "../exact/work-actions.ts
 import { csvHeader } from "../exact/receivables-import.ts"
 import { importData } from "../exact/work-import.ts"
 import { preflightAction } from "../exact/installed.ts"
-import { identity } from "../exact/work-actions.ts"
 import { openWork } from "../exact/work-session.ts"
 import { login, studioFixture } from "./check-studio-authoring.ts"
 
@@ -118,7 +117,7 @@ export async function checkStudioFinanceDuties() {
     const reviewInput={decision:"approved",reason:"Reviewed statement"}
     const reviewAction="receivables.decide_allocation"
     const selfReview=await preflightAction(samWork.request,reviewAction,reviewIds,reviewInput,
-      await identity(samWork,{action:reviewAction,ids:reviewIds,input:reviewInput}))
+      crypto.randomUUID())
     assert.equal(selfReview.kind,"refused","Native preflight rejects a requester approving their own allocation")
     const decisionQueue=await kim.queue("ORD-DUTY","receivables")
     assert(decisionQueue.offers.some(offer=>offer.id==="approved"),"The custom reviewer can decide the allocation")
