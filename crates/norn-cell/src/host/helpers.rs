@@ -19,7 +19,7 @@ use crate::reactive::{DecodeBudget, ReactiveLimits};
 use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
 use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD, TimerEntry};
 use crate::system::LEDGER;
-use crate::timer_hold::{Held, RELEASED, STOPPED, TIMER_HOLD, TimerHold};
+use crate::timer_hold::{Held, RELEASED, TIMER_HOLD, TimerHold, stopped};
 
 const ACTION_TIMER_REFUSED_EVENT_TYPE: &str = "norn.action.timer.refused/v1";
 const ACTION_TIMER_JOIN: &str = r#"LEFT JOIN "_norn_due_retry" AS r ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#;
@@ -526,30 +526,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         let retried = self.conn.query_optional(
             &format!(
-                r#"SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."eligible_at"<?2"#
+                r#"SELECT MIN(w."at") FROM (SELECT MAX(t."due",r."eligible_at") AS "at" FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."eligible_at"<?2 UNION ALL SELECT t."due" FROM "{TIMER_HOLD}" AS h JOIN "_norn_timer" AS t ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND {RELEASED}) AS w"#
             ),
-            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE, STOPPED],
+            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE, stopped()?],
             |row| row.get::<Option<i64>>(0),
         )?;
-        let released = self.conn.query_optional(
-            &format!(
-                r#"SELECT MIN(t."due") FROM "{TIMER_HOLD}" AS h JOIN "_norn_timer" AS t ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND {RELEASED}"#
-            ),
-            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
-            |row| row.get::<Option<i64>>(0),
-        )?;
-        let released = released
-            .flatten()
-            .map(|due| to_u64(due, "timer due"))
-            .transpose()?;
         let retried = match retried.flatten() {
             Some(value) => Some(to_u64(value, "timer retry")?),
             None => None,
         };
-        Ok(norn_kernel::timer_schedule::earliest(
-            norn_kernel::timer_schedule::earliest(fresh, retried),
-            released,
-        ))
+        Ok(norn_kernel::timer_schedule::earliest(fresh, retried))
     }
 
     pub fn is_action_deadline_superseded(

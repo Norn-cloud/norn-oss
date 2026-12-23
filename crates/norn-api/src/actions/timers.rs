@@ -30,7 +30,7 @@ use crate::refusal::Refusal;
 pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
 pub const STUCK_RETRY_MS: u64 = 5_000;
 pub const MAX_STUCK_RETRY_MS: u64 = 60_000;
-const MAX_DUE_PER_TURN: usize = 64;
+pub(crate) const MAX_DUE_PER_TURN: usize = 64;
 
 const HOLD_PAUSES: HoldPauses = HoldPauses {
     first_ms: STUCK_RETRY_MS,
@@ -170,11 +170,7 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         .map_err(Refusal::host)
 }
 
-pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueWork, Refusal> {
-    run_due_within(host, now, MAX_DUE_PER_TURN)
-}
-
-pub(crate) fn run_due_within<E: SqlEngine>(
+pub fn run_due<E: SqlEngine>(
     host: &DevHost<E>,
     now: LogicalTime,
     budget: usize,
@@ -262,7 +258,9 @@ fn fire<E: SqlEngine>(
             (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
         )
         .map_err(Refusal::host)?;
-    store.note_hold_seen(timer_id).map_err(Refusal::host)?;
+    store
+        .note_hold_seen(timer_id, pending.commit_seq)
+        .map_err(Refusal::host)?;
     if retry.attempts == 1 {
         work.notices.push((action(), TimerNotice::Delayed));
     }
@@ -1535,11 +1533,21 @@ mod tests {
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
         let just_before = expected_due.checked_sub(1).ok_or("underflow")?;
-        let early = run_due(&host, LogicalTime::from_millis(just_before)).map_err(refused)?;
+        let early = run_due(
+            &host,
+            LogicalTime::from_millis(just_before),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!((early.timers, early.next), (0, Some(expected_due)));
         assert_pass_status(&host, "p1", "active")?;
 
-        let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
+        let work = run_due(
+            &host,
+            LogicalTime::from_millis(expected_due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(
             work.failed.is_empty(),
             "{timezone}/{valid_through}: {:?}",
@@ -1547,9 +1555,13 @@ mod tests {
         );
         assert_eq!((work.timers, work.next), (1, None));
         assert_eq!(
-            run_due(&host, LogicalTime::from_millis(expected_due))
-                .map_err(refused)?
-                .timers,
+            run_due(
+                &host,
+                LogicalTime::from_millis(expected_due),
+                MAX_DUE_PER_TURN
+            )
+            .map_err(refused)?
+            .timers,
             0
         );
         assert_pass_status(&host, "p1", "expired")
@@ -1649,7 +1661,8 @@ mod tests {
         setup_stale_day_passes(&host, t0, day1_due)?;
 
         let before_day1 = host.verified_head().map_err(refused)?;
-        let work1 = run_due(&host, LogicalTime::from_millis(day1_due)).map_err(refused)?;
+        let work1 = run_due(&host, LogicalTime::from_millis(day1_due), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(work1.failed.is_empty(), "{:?}", work1.failed);
         assert_eq!((work1.timers, work1.next), (4, Some(day2_due)));
 
@@ -1676,7 +1689,8 @@ mod tests {
         assert!(codes.contains(&"timer.deadline_superseded"), "{codes:?}");
 
         let host = test_host(reopened, Floor)?;
-        let work2 = run_due(&host, LogicalTime::from_millis(day2_due)).map_err(refused)?;
+        let work2 = run_due(&host, LogicalTime::from_millis(day2_due), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(work2.failed.is_empty(), "{:?}", work2.failed);
         assert_eq!((work2.timers, work2.next), (2, None));
         for id in ["p_new", "p_renewed"] {
@@ -1714,7 +1728,8 @@ mod tests {
         )
         .map_err(refused)?;
 
-        let denied = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let denied =
+            run_due(&host, LogicalTime::from_millis(due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert_eq!(
             (denied.timers, denied.failed.len(), denied.next),
             (
@@ -1870,7 +1885,12 @@ mod tests {
         .map_err(refused)?;
 
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
-        let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
+        let work = run_due(
+            &host,
+            LogicalTime::from_millis(expected_due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
         assert_pass_status(&host, "p_starve", "expired")?;
@@ -1910,8 +1930,12 @@ mod tests {
             )
         })
         .map_err(refused)?;
-        let allowed_work =
-            run_due(&allowed_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let allowed_work = run_due(
+            &allowed_host,
+            LogicalTime::from_millis(due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(allowed_work.failed.is_empty(), "{:?}", allowed_work.failed);
         assert_eq!((allowed_work.timers, allowed_work.next), (1, None));
         assert_pass_status(&allowed_host, "p_allow", "expired")?;
@@ -1940,7 +1964,12 @@ mod tests {
             )
         })
         .map_err(refused)?;
-        let denied_work = run_due(&denied_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let denied_work = run_due(
+            &denied_host,
+            LogicalTime::from_millis(due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!(
             (
                 denied_work.timers,
@@ -1983,7 +2012,8 @@ mod tests {
             issued_at.checked_add(1_000).ok_or("overflow")?,
         )?;
 
-        let work = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        let work =
+            run_due(&host, LogicalTime::from_millis(utc_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
         assert_pass_status(&host, "p_tz", "expired")
@@ -2028,7 +2058,8 @@ mod tests {
         .map_err(refused)?;
 
         let before_utc = host.verified_head().map_err(refused)?;
-        let work_utc = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        let work_utc =
+            run_due(&host, LogicalTime::from_millis(utc_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work_utc.failed.is_empty(), "{:?}", work_utc.failed);
         assert_eq!((work_utc.timers, work_utc.next), (1, Some(ny_due)));
         assert_pass_status(&host, "p_same", "active")?;
@@ -2045,7 +2076,8 @@ mod tests {
             .collect();
         assert_eq!(refused_codes, vec!["timer.deadline_superseded"]);
 
-        let work_ny = run_due(&host, LogicalTime::from_millis(ny_due)).map_err(refused)?;
+        let work_ny =
+            run_due(&host, LogicalTime::from_millis(ny_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work_ny.failed.is_empty(), "{:?}", work_ny.failed);
         assert_eq!((work_ny.timers, work_ny.next), (1, None));
         assert_pass_status(&host, "p_same", "expired")
@@ -2081,7 +2113,8 @@ mod tests {
         )
         .map_err(refused)?;
 
-        let work = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let work =
+            run_due(&host, LogicalTime::from_millis(due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
 
@@ -2125,7 +2158,12 @@ mod tests {
             .map_err(refused)?
             .advance_to(LogicalTime::from_millis(effective));
 
-        let failed = run_due(&host, LogicalTime::from_millis(rolled_back)).map_err(refused)?;
+        let failed = run_due(
+            &host,
+            LogicalTime::from_millis(rolled_back),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!(
             (failed.timers, failed.failed.len(), failed.next),
             (0, 1, Some(expected_retry))
@@ -2142,7 +2180,8 @@ mod tests {
             assert_eq!(retry.eligible_at, expected_retry);
         }
 
-        let before_retry = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let before_retry = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert_eq!(
             (
                 before_retry.timers,
@@ -2153,7 +2192,12 @@ mod tests {
         );
 
         deny_timer.store(false, Ordering::Release);
-        let retried = run_due(&host, LogicalTime::from_millis(expected_retry)).map_err(refused)?;
+        let retried = run_due(
+            &host,
+            LogicalTime::from_millis(expected_retry),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(retried.failed.is_empty(), "{:?}", retried.failed);
         assert_eq!((retried.timers, retried.next), (1, None));
         assert_pass_status(&host, "p_rollback", "expired")
@@ -2199,14 +2243,16 @@ mod tests {
         .map_err(refused)?;
 
         let effective = day1_due.checked_add(1_000).ok_or("overflow")?;
-        let first = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let first = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(first.failed.is_empty(), "{:?}", first.failed);
         assert_eq!(
             (first.timers, first.next),
             (MAX_DUE_PER_TURN, Some(effective))
         );
 
-        let second = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let second = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(second.failed.is_empty(), "{:?}", second.failed);
         assert_eq!((second.timers, second.next), (2, Some(day2_due)));
 

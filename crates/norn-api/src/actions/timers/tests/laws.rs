@@ -6,7 +6,7 @@ use norn_kernel::{FactKey, FactMutation, FactWrite};
 use norn_testkit::hegel::generators as gs;
 
 use super::*;
-use crate::actions::timers::{HOLD_PAUSES, TimerNotice, run_due_within};
+use crate::actions::timers::{HOLD_PAUSES, TimerNotice, run_due};
 use crate::runtime::HttpRequest;
 use crate::timer_service::{SAFETY_CHECK_MS, TimerHooks};
 
@@ -159,7 +159,7 @@ fn receipts(host: &Host) -> Outcome<(BTreeMap<String, usize>, BTreeMap<String, u
 }
 
 fn turn(host: &Host, now: u64) -> Outcome<super::super::DueWork> {
-    let work = run_due_within(host, LogicalTime::from_millis(now), 1).map_err(refused)?;
+    let work = run_due(host, LogicalTime::from_millis(now), 1).map_err(refused)?;
     let effective = host.cell().map_err(refused)?.now().as_millis();
     if work.timers == 0 && work.failed.is_empty() {
         assert!(

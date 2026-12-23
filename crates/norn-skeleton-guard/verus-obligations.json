@@ -150,6 +150,13 @@
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),",
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
+  "crates/norn-cell/src/timer_hold_core.rs": {
+    "@specification": "55ccc61eec779a9d6bdd617259b2bb0876cbb0836171ea820128ade2307bb81a",
+    "may_change": "r => ensures\n    r == (pending || removes),",
+    "proof:stopped_is_never_read_as_a_time": "proof fn stopped_is_never_read_as_a_time(a: Option<u64>, b: Option<u64>, r: u64)\n        requires wake_marker(a, r), wake_marker(b, r),\n        ensures a == None <==> b == None,",
+    "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
+    "stored_wake": "r => ensures\n    wake_marker(next, r),"
+  },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
     "admit": "r => ensures\n    r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),",

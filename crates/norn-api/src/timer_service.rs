@@ -4,10 +4,9 @@ use std::time::{Duration, Instant};
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
-pub use norn_kernel::timer_schedule::alarm_after_firing;
 use norn_kernel::timer_schedule::{double_backoff, steady_now, timer_wake};
 
-use crate::actions::timers::{DueWork, TimerNotice, artifacts_declare_timers, run_due_within};
+use crate::actions::timers::{DueWork, TimerNotice, artifacts_declare_timers, run_due};
 use crate::kernel_set::retained_artifacts;
 use crate::refusal::Refusal;
 use crate::runtime::CellRuntime;
@@ -189,16 +188,19 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn needs_timers(&self) -> Result<bool, Refusal> {
-        let host = self.host();
-        if host
+        if self.declares_timers()? {
+            return Ok(true);
+        }
+        self.host()
             .cell()?
             .owner()
             .read()
             .has_action_timers()
-            .map_err(Refusal::host)?
-        {
-            return Ok(true);
-        }
+            .map_err(Refusal::host)
+    }
+
+    fn declares_timers(&self) -> Result<bool, Refusal> {
+        let host = self.host();
         let Some(version) = self.active_definitions_version()? else {
             return Ok(false);
         };
@@ -236,7 +238,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             });
         }
         self.host().let_waiting_requests_in();
-        let mut work = self.with_definitions(|host, clock| run_due_within(host, clock, 1))?;
+        let mut work = self.with_definitions(|host, clock| run_due(host, clock, 1))?;
         if work.next.is_none_or(|next| next > now) {
             work.next = self.next_timer_wake()?;
         }

@@ -494,7 +494,11 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     pub fn run_due_timers(&self) -> Result<crate::actions::timers::DueWork, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        crate::actions::timers::run_due(&self.host, self.clock.now())
+        crate::actions::timers::run_due(
+            &self.host,
+            self.clock.now(),
+            crate::actions::timers::MAX_DUE_PER_TURN,
+        )
     }
 
     pub(crate) fn with_definitions<T>(

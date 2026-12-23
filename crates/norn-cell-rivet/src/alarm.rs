@@ -39,7 +39,7 @@ pub struct Alarm {
 
 fn settle(next: Option<i64>, requested: Option<i64>, stored: Option<i64>) -> Option<i64> {
     let at = |value: Option<i64>| value.map(|at| u64::try_from(at).unwrap_or(0));
-    norn_api::timer_service::alarm_after_firing(at(next), at(requested), at(stored))
+    norn_kernel::timer_schedule::alarm_after_firing(at(next), at(requested), at(stored))
         .map(|at| i64::try_from(at).unwrap_or(i64::MAX))
 }
 

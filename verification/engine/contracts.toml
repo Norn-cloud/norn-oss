@@ -169,13 +169,16 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
 sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/issue_routes.rs", "crates/norn-api/src/principal/enterprise/graph.rs", "crates/norn-api/src/runtime/drive/delivery.rs", "crates/norn-api/src/runtime/drive/operation.rs", "crates/norn-api/src/runtime/drive/source.rs"]
-units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-api/src/enterprise_effect.rs"]
+units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-api/src/enterprise_effect.rs", "crates/norn-cell/src/timer_hold_core.rs"]
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.external.callers]
+"crates/norn-cell/src/timer_hold_core.rs#may_change" = ["crates/norn-cell/src/timer_hold.rs::HostReader::change_hold"]
+"crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_hold"]
+"crates/norn-cell/src/timer_hold_core.rs#stored_wake" = ["crates/norn-cell/src/timer_hold.rs::HostReader::has_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::overdue_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry", "crates/norn-cell/src/timer_hold.rs::stopped"]
 "crates/norn-kernel/src/timer_schedule.rs#alarm_after_firing" = ["crates/norn-cell-rivet/src/alarm.rs::settle"]
 "crates/norn-kernel/src/timer_schedule.rs#deadline" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure"]
-"crates/norn-kernel/src/timer_schedule.rs#dispatch_window" = ["crates/norn-api/src/actions/timers.rs::run_due_within"]
+"crates/norn-kernel/src/timer_schedule.rs#dispatch_window" = ["crates/norn-api/src/actions/timers.rs::run_due"]
 "crates/norn-kernel/src/timer_schedule.rs#double_backoff" = ["crates/norn-api/src/timer_service.rs::CellRuntime::drive_timers", "crates/norn-cell/src/due_retry.rs::backoff"]
 "crates/norn-api/src/enterprise_effect.rs#consume_result" = ["crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver"]
 "crates/norn-api/src/enterprise_effect.rs#dispatch_version" = ["crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver"]
@@ -187,7 +190,7 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-kernel/src/timer_schedule.rs#retry_attempt" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
 "crates/norn-kernel/src/timer_schedule.rs#steady_now" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample"]
 "crates/norn-kernel/src/timer_schedule.rs#timer_wake" = ["crates/norn-api/src/timer_service.rs::CellRuntime::next_timer_wake"]
-"crates/norn-kernel/src/timer_schedule.rs#wake_after_turn" = ["crates/norn-api/src/actions/timers.rs::run_due_within"]
+"crates/norn-kernel/src/timer_schedule.rs#wake_after_turn" = ["crates/norn-api/src/actions/timers.rs::run_due"]
 
 [layers.derived]
 requires = ["durable"]
@@ -343,6 +346,30 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell/src/timer_hold.rs::HostReader::change_hold -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/timer_hold_core.rs"
+law = "fencing"
+guard = "crate::timer_hold_core::may_change"
+
+[mediation."crates/norn-cell/src/timer_hold.rs::HostReader::known_hold -> query_optional"]
+layer = "external"
+unit = "crates/norn-cell/src/timer_hold_core.rs"
+law = "deduplication"
+guard = "crate::timer_hold_core::same_firing"
+
+[mediation."crates/norn-cell/src/timer_hold.rs::HostReader::overdue_action_timers -> query"]
+layer = "external"
+unit = "crates/norn-cell/src/timer_hold_core.rs"
+law = "timers"
+guard = "crate::timer_hold_core::stored_wake"
+
+[mediation."crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/timer_hold_core.rs"
+law = "timers"
+guard = "crate::timer_hold_core::stored_wake"
 
 [mediation."crates/norn-cell/src/system.rs::edit_marking_slot -> execute_ref"]
 layer = "durable"

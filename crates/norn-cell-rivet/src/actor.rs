@@ -179,9 +179,6 @@ impl CellActor {
                 let runtime =
                     runtime_on_slot(slot, scope, now_ms()).map_err(|refusal| refusal.code)?;
                 let work = runtime.run_timer_turn().map_err(|refusal| refusal.code)?;
-                for (action, notice) in &work.notices {
-                    tracing::warn!(action, ?notice, "a timed action did not run");
-                }
                 Ok(work.next)
             })
             .await
@@ -324,8 +321,7 @@ fn dispatch_on_slot(
     };
     let resp = runtime.dispatch(http_req, actor);
     let next_due = if is_mutating || opening {
-        runtime.next_timer_wake().unwrap_or_else(|refusal| {
-            tracing::warn!(code = refusal.code, "reading the next timed action failed");
+        runtime.next_timer_wake().unwrap_or_else(|_refusal| {
             Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
         })
     } else {
