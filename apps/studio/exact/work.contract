@@ -637,19 +637,19 @@ component WorkSpace
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
   state opened = shelf
-  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) when opened != "" as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
   state counting = false
-  resource tallies = workInbox(pin, writing.lang) when counting and apps.length > 0 as shape InboxGroup[] else empty()
+  resource tallies = workInbox(pin, writing.lang) when counting and spaceId != "inbox" and apps.length > 0 as shape InboxGroup[] else empty()
   action count
     counting = true
   action recount
-    if counting
+    if counting and spaceId != "inbox"
       refresh tallies
   action manageTest
     switchSpace("studio")
-  task tally when !counting key=pin
+  task tally when !counting and spaceId != "inbox" key=pin
     after(600, count)
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
   action pick(id: string)
