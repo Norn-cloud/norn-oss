@@ -14,6 +14,7 @@ import { sourceLabels } from "./source-rules.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as panelMessages } from "./studio-text-ar.ts"
+import { toldArabic } from "./studio-told.ts"
 
 export type Place = "ours" | "named"
 type Visit = (text: string, place: Place) => string
@@ -131,7 +132,7 @@ export const panelWords = (project: Blueprint, dir: string, modules: readonly So
 
 const { "{name} is {value}.": _reading, "{field} is {value}": _test, ...ownMessages } = messages
 const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...ownMessages, ...panelMessages }
-export const arabicText = phraseBook(table)
+export const arabicText = phraseBook(table, toldArabic)
 
 const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/
 const visitor = (words: Words): Visit => (text, place) => {
