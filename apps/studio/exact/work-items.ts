@@ -152,7 +152,7 @@ export type Offer = {
   primary?: boolean
   recovery?: boolean
   once?: boolean
-  marks?: boolean
+  fresh?: string
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
