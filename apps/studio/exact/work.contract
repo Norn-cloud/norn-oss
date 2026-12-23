@@ -277,7 +277,7 @@ fn fits(field: WorkFormField, kind: string, value: string): bool = (kind == "" o
 fn restored(field: WorkFormField, draft: WorkFormAnswer[]): string = fits(field, answerOf(draft, "@kind:" + field.key, ""), answerOf(draft, field.key, field.value)) ? answerOf(draft, field.key, field.value) : field.value
 fn leftOut(inputs: WorkFormField[], draft: WorkFormAnswer[]): WorkFormAnswer[] = draft.filter(item => item.value != "" and answerOf(draft, "@kind:" + item.key, "") != "" and inputs.filter(f => f.key == item.key and fits(f, answerOf(draft, "@kind:" + item.key, ""), item.value)).length == 0).map(item => WorkFormAnswer(key=answerOf(draft, "@label:" + item.key, item.key), value=item.value))
 fn implied(field: WorkFormField, value: string): bool = field.code == "own" and onlyOption(field, value)
-fn noteText(draft: WorkFormAnswer[], recordId: string, traced: string): string = answerOf(draft, "@unsure", "") != "" and traced == "missing" ? t("This wasn’t recorded. You can send it again.") : answerOf(draft, "@unsure", "") != "" and traced == "" ? t("Checking whether this was recorded…") : answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
+fn noteText(draft: WorkFormAnswer[], recordId: string, traced: string): string = answerOf(draft, "@unsure", "") != "" and traced == "" ? t("Checking whether this was recorded…") : answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was saved. It can’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
@@ -2253,6 +2253,7 @@ component WorkSteps
   mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
   state traced = ""
+  state resending = false
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
   derive checking = pending(prepared) or pending(asked) or renewing
@@ -2267,6 +2268,8 @@ component WorkSteps
   derive trace = match prepared { case some(r) => r.trace, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   derive openTry = answerOf(lost, "@unsure", "")
+  derive unedited = openTry != "" and openTry.slice(36, 37) != "~"
+  derive reworded = attempt.map(a => WorkFormAnswer(key=a.key, value=(unedited ? a.value.slice(0, 36) + "~" + a.value.slice(36) : a.value)))
   derive tracing = openTry != "" and !busy and !ready and !ended and match applied { case some(r) => false, case none => true }
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
   derive filled = match prepared { case some(r) => r.filled, case none => [] }
@@ -2311,17 +2314,19 @@ component WorkSteps
     typed = true
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)].concat(attempt))
+    resending = false
+    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)].concat(reworded))
     if !step.guarded
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers).concat(attempt), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers).concat(reworded), locale=writing.lang))
   action editField(key: string, value: string)
     let next = answered(answers, step.inputs, key, value)
     answers = next
     typed = true
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, touched(step.inputs, next).concat(attempt))
-    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next).concat(attempt), locale=writing.lang))
+    resending = false
+    keep(basis + ":" + step.id, touched(step.inputs, next).concat(reworded))
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next).concat(reworded), locale=writing.lang))
   action toggleFilled
     showFilled = !showFilled
   action store
@@ -2384,9 +2389,16 @@ component WorkSteps
     shelfDraft()
     focus("work-sign-in")
   action leave
-    shelve(page + "/" + recordId, "")
+    if openTry == "" or traced == "open"
+      shelve(page + "/" + recordId, "")
     quit()
+  action proceed
+    resending = unedited
+    check()
+  task sendOn when resending and ready and !busy key=proof
+    after(1, confirm)
   action land
+    resending = resending and match prepared { case some(r) => r.proof != "", case none => false }
     if match prepared { case some(r) => r.status == "expired", case none => false }
       pauseForSignIn()
     else if match prepared { case some(r) => r.status == "stale", case none => false }
@@ -2412,6 +2424,7 @@ component WorkSteps
       remember([])
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(lost), locale=writing.lang), stamp)
   action confirm
+    resending = false
     if !busy and ready and chosenAt == stamp
       send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers).concat([WorkFormAnswer(key="@unsure", value=(proof + "|" + trace))]), locale=writing.lang))
       send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))).concat(attempt), locale=writing.lang), proof)
@@ -2566,8 +2579,8 @@ component WorkSteps
             button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
               text (submitting ? t("Opening…") : t("Reveal for review"))
           else if !ended
-            button id="work-check" class=WorkPrimary press=check disabled=busy aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
-              text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : t("Check change"))
+            button id="work-check" class=WorkPrimary press=proceed disabled=busy aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
+              text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : unedited ? t("Send again") : t("Check change"))
           button class=WorkButton press=leave disabled=busy testId="work-cancel"
             text t("Cancel")
           if needs.length > 0 and !ended and !busy

@@ -806,6 +806,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
     return [amount, reference === title ? "" : reference, title]
   }
+  const produces = action.bindings.find(binding => binding.mode === "produce")?.name
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
     ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && !settles(object, action) && !approves(object, action) && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
@@ -813,7 +814,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
-    ...landing ? { lands: landing } : {}, marks: action.moves.length > 0 || action.bindings.some(binding => binding.mode !== "pin"), told,
+    ...landing ? { lands: landing } : {}, ...produces ? { fresh: produces } : {}, told,
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
