@@ -28,6 +28,10 @@ fn workSpaceLabel(id: string, label: string): string = id == "inbox" and label =
 
 fn spaceLabel(id: string, label: string): string = id == "studio" ? "@space.studio.label" : id == "operations" ? "@space.operations.label" : label
 
+fn ownsDraft(owner: string, kept: string): bool = owner != "" and kept.startsWith(owner + "/")
+fn ownedDraft(owner: string, text: string): string = text == "" ? "" : owner + "/" + text
+fn draftOf(owner: string, kept: string): string = ownsDraft(owner, kept) ? kept.slice(owner.length + 1) : ""
+
 routes nav
   tab operations "/"
     order "/orders/:id"
@@ -345,12 +349,11 @@ component App
     shownAddress = top(nav).url
   task followAddress when ownerKnown and routeOwner == identity.owner and shownAddress != top(nav).url
     after(1, noteAddress)
-  derive ownDraft = identity.owner != "" and workDraft.startsWith(identity.owner + "/")
   action shelveDraft(value: string)
-    workDraft = value == "" ? "" : `${identity.owner}/${value}`
+    workDraft = ownedDraft(identity.owner, value)
   action dropDraft
     workDraft = ""
-  task dropOthers when ownerKnown and workDraft != "" and !ownDraft key=identity.owner
+  task dropOthers when ownerKnown and workDraft != "" and !ownsDraft(identity.owner, workDraft) key=identity.owner
     after(1, dropDraft)
   task expireDraft when workDraft != "" key=workDraft
     after(43200000, dropDraft)
@@ -1024,7 +1027,7 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool, recordPages=(identity.testing == "" ? identity.workApps.map(app => app.id) : []))
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, noteTyped=noteTyped, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=(ownDraft ? workDraft.slice(identity.owner.length + 1) : ""), shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, noteTyped=noteTyped, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=draftOf(identity.owner, workDraft), shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
