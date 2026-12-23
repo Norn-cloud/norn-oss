@@ -443,12 +443,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
               return allowedNativeRoute("GET", target.pathname) && scoped(target.searchParams) && await refusedRead(target.pathname) === null
             },
           }
-          const upstream = await connectLive(grant, request.headers.get("sec-websocket-protocol"))
-          if (!upstream) return json({ status: "unavailable" }, 503)
+          const connection = await connectLive(grant, request.headers.get("sec-websocket-protocol"))
+          if (!connection) return json({ status: "unavailable" }, 503)
+          const { upstream } = connection
           const current = await stillCurrent()
           const upgraded = current && listener.upgrade(received, {
             headers: upstream.protocol ? { "sec-websocket-protocol": upstream.protocol } : {},
-            data: { ...grant, upstream },
+            data: { ...grant, ...connection },
           })
           if (upgraded) return undefined
           upstream.close(1000)
