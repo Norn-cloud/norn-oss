@@ -1,6 +1,6 @@
 use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
-use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
+use PageGround, PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -573,7 +573,7 @@ component WorkspacePicker
     if alone or (sample and !current(options) and !failed(options))
       column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
     else
-      scroll flex=1 min-height=0 background-color="surface.ground"
+      PageGround(tid="workspace-choice")
         column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
           column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
             row align-items="center" gap="space.lg" flex-wrap="wrap"
