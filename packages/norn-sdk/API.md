@@ -16,7 +16,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CapacityDecisionPanelOptions`](../../tools/norn-ts/src/client/decision-panel.ts#L7) | TypeAlias | — |
 | [`CapacityGoal`](../../tools/norn-ts/src/client/decision.ts#L11) | TypeAlias | — |
 | [`CellWasm`](../../tools/norn-ts/src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
-| [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L499) | TypeAlias | `` NornClientOptions `` |
+| [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L500) | TypeAlias | `` NornClientOptions `` |
 | [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
 | [`Comparable`](../../tools/norn-ts/src/client/index.ts#L400) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
 | [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
@@ -92,7 +92,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L91) | Variable | `` TelemetrySink `` |
 | [`NORN_TELEMETRY_SCHEMA`](src/telemetry.ts#L3) | Variable | — |
 | [`NornClient`](../../tools/norn-ts/src/client/index.ts#L458) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. |
-| [`NornClientOptions`](../../tools/norn-ts/src/client/index.ts#L492) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
+| [`NornClientOptions`](../../tools/norn-ts/src/client/index.ts#L493) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
 | [`NornEventSink`](src/telemetry.ts#L236) | Interface | — |
 | [`NornEventSinkOptions`](src/telemetry.ts#L228) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
 | [`NornRequestError`](../../tools/norn-ts/src/client/http.ts#L62) | Class | — |
@@ -170,7 +170,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`createHttpTransport`](../../tools/norn-ts/src/client/http.ts#L85) | Function | `` NornTransport `` |
 | [`createLoroAdapter`](src/session.ts#L67) | Function | `` CrdtDocAdapter `` |
 | [`createMemoryCrdtAdapter`](src/session.ts#L109) | Function | `` MemoryCrdtAdapter `` |
-| [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L549) | Function | `` NornClient `` |
+| [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L550) | Function | `` NornClient `` |
 | [`createNornEventSink`](src/telemetry.ts#L240) | Function | `` NornEventSink `` |
 | [`createPerformerRegistry`](src/perform.ts#L339) | Function | `` PerformerRegistry `` |
 | [`createPostHogSink`](src/telemetry.ts#L214) | Function | `` TelemetrySink `` |

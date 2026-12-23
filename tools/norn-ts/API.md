@@ -250,7 +250,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CapacityDecisionPanelOptions`](src/client/decision-panel.ts#L7) | TypeAlias | — |
 | [`CapacityGoal`](src/client/decision.ts#L11) | TypeAlias | — |
 | [`CellWasm`](src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
-| [`ClientOptions`](src/client/index.ts#L499) | TypeAlias | `` NornClientOptions `` |
+| [`ClientOptions`](src/client/index.ts#L500) | TypeAlias | `` NornClientOptions `` |
 | [`Comparable`](src/client/index.ts#L400) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
 | [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](src/client/index.ts#L25) | TypeAlias | — |
@@ -299,7 +299,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
 | [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
 | [`NornClient`](src/client/index.ts#L458) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. |
-| [`NornClientOptions`](src/client/index.ts#L492) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
+| [`NornClientOptions`](src/client/index.ts#L493) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
 | [`NornRequestError`](src/client/http.ts#L62) | Class | — |
 | [`NornTransport`](src/client/http.ts#L28) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`, `lookupView`. |
 | [`ObjectDecoder`](src/client/index.ts#L210) | Interface | Required fields: `objectType`, `fields`, `markings`, `decode`. |
@@ -339,7 +339,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`compareImpact`](src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
 | [`confirmedFacts`](src/client/review.ts#L63) | Function | — |
 | [`createHttpTransport`](src/client/http.ts#L85) | Function | `` NornTransport `` |
-| [`createNornClient`](src/client/index.ts#L549) | Function | `` NornClient `` |
+| [`createNornClient`](src/client/index.ts#L550) | Function | `` NornClient `` |
 | [`decodeEnvelope`](src/client/wire.ts#L215) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](src/client/index.ts#L88) | Function | `` Decoded<unknown> `` |
 | [`decodePage`](src/client/wire.ts#L248) | Function | `` EnvelopePage \| null `` |
