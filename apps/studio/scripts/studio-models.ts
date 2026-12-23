@@ -6,6 +6,7 @@ import { domainTitle, objectTitle, plainName } from "../exact/model-graph.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { ruleWords } from "../exact/rule-grid.ts"
 import { rowApplies, usedMeasures } from "../exact/rule-table.ts"
+import { markedApps } from "../exact/app-marks.ts"
 import type { AppMark } from "../exact/navigation.ts"
 import { iconOf } from "../exact/work-generated.ts"
 import { roleName, declarationName } from "./studio-action-overview.ts"
@@ -79,19 +80,14 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
   const holds = (granted: ReadonlySet<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
   const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
-  const chosen = (id: string) => { const mark = published.applets.find(applet => applet.domain?.id === id)?.domain?.icon; return mark && (lineIcons[mark] ?? mark) }
-  const used = new Set(["history"])
-  const mark = (types: readonly string[]) => {
-    const icons = types.map(type => iconOf(model, objects.get(type)!)), icon = icons.find(name => !used.has(name)) ?? icons[0]!
-    used.add(icon)
-    return icon
-  }
+  const shown = model.domains.filter(domain => modules.has(rootOf(domain.id))), named = new Map(readModel(published, "en").model.domains.map(domain => [domain.id, domain.label]))
+  const marks = new Map(markedApps(shown.map(({ id }) => ({ id, label: named.get(id) ?? "", space: "", icon: published.applets.find(applet => applet.domain?.id === id)?.domain?.icon ?? "" }))).map(({ id, icon }) => [id, lineIcons[icon as AppMark] ?? icon]))
   const orders = new Map(model.objects.flatMap(object => object.fields.flatMap(field => {
     const moves = model.actions.flatMap(action => action.moves.filter(move => move.property === field.key && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))
     return moves.length ? [[setOf(field), inOrder(enumValues(field.type), moves, object.lifecycle?.property === field.key ? object.lifecycle.initial : [])] as const] : []
   })))
-  return model.domains.filter(domain => modules.has(rootOf(domain.id))).map(domain => ({
-    id: domain.id, label: domain.label, count: domain.objects.length, icon: chosen(domain.id) ?? mark(domain.objects), drafted: false,
+  return shown.map(domain => ({
+    id: domain.id, label: domain.label, count: domain.objects.length, icon: marks.get(domain.id)!, drafted: false,
     types: () => {
       const ruled = new Map(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => [object.id, object]))
       return domain.objects.map((type): ModelType => {

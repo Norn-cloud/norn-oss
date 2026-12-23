@@ -59,7 +59,7 @@ fn typesWord(n: number, lang: string): string = counted(n, lang, t("1 record typ
 fn fieldsWord(n: number, lang: string): string = counted(n, lang, t("1 field"), t("2 fields"), t("fields (few)"), t("fields (many)"), t("fields"))
 fn actionsWord(n: number, lang: string): string = counted(n, lang, t("1 action"), t("2 actions"), t("actions (few)"), t("actions (many)"), t("actions"))
 fn rulesWord(n: number, lang: string): string = counted(n, lang, t("1 rule"), t("2 rules"), t("rules (few)"), t("rules (many)"), t("rules"))
-fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), item.actions.length > 0 ? actionsWord(item.actions.length, lang) : "", item.rules.length > 0 ? rulesWord(item.rules.length, lang) : ""].filter(part => part != "").join(" · ")
+fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), item.actions.length > 0 ? actionsWord(item.actions.length, lang) : "", item.rules.filter(rule => !rule.refusal).length > 0 ? rulesWord(item.rules.filter(rule => !rule.refusal).length, lang) : ""].filter(part => part != "").join(" · ")
 fn linkName(id: string): string = id == "rules" ? t("Rules table") : id == "builder" ? t("Page builder") : t("Edit record type")
 fn linkIcon(id: string): string = id == "rules" ? "adjust" : id == "builder" ? "document" : "ontology"
 
@@ -72,6 +72,28 @@ component ModelHeading
       text label font="type.strong"
       text formatNumber(count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
 
+component ModelRules
+  props
+    heading: string
+    rules: ModelRule[]
+    tid: string
+  state every = false
+  derive most = 10
+  action showEvery
+    every = !every
+  view
+    column gap="space.md" min-width=0
+      ModelHeading(label=heading, count=rules.length)
+      column min-width=0
+        for rule in (every ? rules : rules.slice(0, most)) key=rule.id
+          column gap="space.xs" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+            text rule.label font="type.row" overflow-wrap="anywhere"
+            if rule.note != ""
+              text rule.note font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      if rules.length > most
+        button class=StudioLink press=showEvery aria-expanded=every align-self="flex-start" padding="0.5rem 0" testId=`model-all-${tid}`
+          text (every ? t("Show fewer") : t("Show all {count}", count=formatNumber(rules.length, "decimal"))) font="type.row"
+
 component ModelTypeSection
   props
     item: ModelType
@@ -83,12 +105,9 @@ component ModelTypeSection
     toggle: action
     go: action
     records: action
-  state every = false
-  derive short = 6
-  derive rules = every ? item.rules : item.rules.slice(0, short)
+  derive stated = item.rules.filter(rule => !rule.refusal)
+  derive refused = item.rules.filter(rule => rule.refusal)
   derive page = match first(item.pages.filter(id => pages.includes(id))) { case some(id) => id, case none => "" }
-  action showEvery
-    every = !every
   view
     column flex-shrink=0 min-width=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=`model-type-${item.id}`
       if item.locked
@@ -137,26 +156,21 @@ component ModelTypeSection
                     text step.label font="type.row" overflow-wrap="anywhere"
                     if step.people != ""
                       text step.people font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            column gap="space.md" min-width=0
-              ModelHeading(label=t("Rules"), count=item.rules.length)
-              if item.rules.length == 0
+            if item.rules.length == 0
+              column gap="space.md" min-width=0
+                ModelHeading(label=t("Rules"), count=0)
                 text t("No rules yet") font="type.row" color="ink.muted"
-              column min-width=0
-                for rule in rules key=rule.id
-                  column gap="space.xs" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
-                    text (rule.refusal ? t("Refusal: {message}", message=rule.label) : rule.label) font="type.row" overflow-wrap="anywhere"
-                    if rule.note != ""
-                      text rule.note font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              if item.rules.length > short
-                button class=StudioLink press=showEvery aria-expanded=every align-self="flex-start" testId=`model-rules-all-${item.id}`
-                  text (every ? t("Show fewer") : t("Show all {count}", count=formatNumber(item.rules.length, "decimal"))) font="type.row"
+            if stated.length > 0
+              ModelRules(heading=t("Rules"), rules=stated, tid=`rules-${item.id}`)
+            if refused.length > 0
+              ModelRules(heading=t("Refusal messages"), rules=refused, tid=`refusals-${item.id}`)
 
 component ModelCreate
   props
     busy: bool
     create: action
   view
-    button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
+    button class=PrimaryAction min-height=32 press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
       image glyph("plus") class=IconSmall aria-hidden=true
       text t("Create")
 
