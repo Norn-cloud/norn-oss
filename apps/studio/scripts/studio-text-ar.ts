@@ -2056,6 +2056,8 @@ export const messages = {
   "The page file cannot supply {field} as {how}": "لا يستطيع ملف الصفحة ملء {field} تلقائيًا بالطريقة {how}",
   "The applet cannot mark how {type} was entered with {field}": "لا يستطيع ملف الصفحة بيان طريقة إدخال {type} بالحقل {field}",
   "The page file cannot mark how {type} was entered with {field}": "لا يستطيع ملف الصفحة بيان طريقة إدخال {type} بالحقل {field}",
+  "The applet cannot show {field} as hours, because it is not a whole number": "لا يستطيع ملف الصفحة عرض {field} بالساعات، لأن قيمته ليست عددًا صحيحًا",
+  "The page file cannot show {field} as hours, because it is not a whole number": "لا يستطيع ملف الصفحة عرض {field} بالساعات، لأن قيمته ليست عددًا صحيحًا",
   "A protected value cannot lead {type}": "لا يمكن أن تتصدّر قيمة محمية {type}",
   "The primary action of {type} does not apply to it": "الإجراء الرئيسي في {type} لا ينطبق عليه",
   "Hiding these objects would leave {action} unreachable": "إخفاء هذه الكائنات يجعل الوصول إلى {action} غير ممكن",

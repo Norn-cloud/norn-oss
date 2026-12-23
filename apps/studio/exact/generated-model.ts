@@ -1103,7 +1103,7 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
   const next: Draft<ObjectSpec> = { ...item }
   if (item.technical) next.technical = item.technical.filter(held)
   if (item.hours) next.hours = Object.fromEntries(Object.entries(item.hours).filter(([key]) => held(key) &&
-    (plain(fields.get(key)!.type).kind === "int" && !fields.get(key)!.money || void refuse(Error("The applet can only show whole minutes as hours: " + type + "." + key)))))
+    (plain(fields.get(key)!.type).kind === "int" && !fields.get(key)!.money || void refuse(Error("The applet cannot show " + type + "." + key + " as hours, because it is not a whole number")))))
   if (item.supplied) next.supplied = Object.fromEntries(Object.entries(item.supplied).filter(([name, how]) => {
     const kind = fields.get(name), value = kind && plain(kind.type)
     const fits = !value ? false : how === "now" ? value.kind === "instant" : how === "version" ? value.kind === "int"
