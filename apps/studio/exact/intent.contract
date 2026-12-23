@@ -83,7 +83,7 @@ component StudioOptions
   view
     column gap=6 min-width=0 direction=(locale == "" ? "inherit" : locale == "ar" ? "rtl" : "ltr")
       if symbols or palette or marks
-        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
+        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks and o.id == "+fitting" ? "" : marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
         PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
       else
