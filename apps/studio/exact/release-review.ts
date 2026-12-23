@@ -1,3 +1,4 @@
+import { isolate } from "./area-text.ts"
 import type { Measure } from "./formula.ts"
 import { ruleWords } from "./rule-grid.ts"
 import type { PastReport, RuleRow } from "./rule-table.ts"
@@ -58,9 +59,9 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
       if (!rule) return say("No rule")
       if (rule.off) return say("Turned off")
       const parts = [...(rule.person ? [say("And the person is") + ": " + people[rule.person]] : []), ...(rule.parts.length ? [words.stated(rule.parts, rule.either)] : [])]
-      return [...(before && after && before.label !== after.label ? [rule.label] : []), ...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
+      return [...(before && after && before.label !== after.label ? [isolate(rule.label)] : []), ...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
     }
-    return { id: String(index), title: row.label, place: object, before: told(before), after: told(after), app, item: after?.key ?? "" }
+    return { id: String(index), title: isolate(row.label), place: object, before: told(before), after: told(after), app, item: after?.key ?? "" }
   })
   const effect = story.effects.flatMap(({ app, object, past, problem, waiting, blocked }): ReviewLine[] => {
     const at = (key: string) => app + "/" + key
