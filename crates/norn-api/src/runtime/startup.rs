@@ -780,11 +780,12 @@ mod tests {
 
     #[hegel::test(crate::hegel_cases(16))]
     fn an_installed_pack_starts_and_refuses_what_would_pass_on_a_marked_value(tc: hegel::TestCase) {
-        let marked = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
+        let marked: [bool; 4] = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
         let [view, ..] = marked;
-        for copied in [false, true].into_iter().take(1 + usize::from(view)) {
+        let copies: &[bool] = if view { &[false, true] } else { &[false] };
+        for copied in copies {
             assert_eq!(
-                starts_and_refuses(marked, copied).map_err(|error| error.to_string()),
+                starts_and_refuses(marked, *copied).map_err(|error| error.to_string()),
                 Ok(())
             );
         }
