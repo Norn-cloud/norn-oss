@@ -524,7 +524,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas(),places))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
+          if (managed && !managed.modules.length && !(url.searchParams.has("id") && managed.pages.length)) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
