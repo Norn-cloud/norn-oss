@@ -198,7 +198,7 @@ function stamped(model: MemberModel, object: GeneratedObject, row: CellRow, loca
   const state = object.fields.find(field => field.key === statusKey(object))
   return object.traces.filter(trace => trace.type === object.type && !trace.join.length && trace.at).flatMap((trace): StepStamp[] =>
     traceEvents(row, [trace], () => [], (id, from) => personName(id, from.values)).filter(event => event.at.includes("T")).map(event => ({
-      at: trace.at, time: Date.parse(event.at), holds: [trace.by, trace.only?.property ?? ""].filter(Boolean), by: event.by, label: trace.label,
+      at: trace.at, time: Date.parse(event.at), signed: trace.by, holds: trace.only?.property ?? "", by: event.by, label: trace.label,
       state: state && trace.to ? state.key : "", to: state && trace.to ? placeText(object, model.actions, state, trace.to, row.values, locale) : "" })))
 }
 
