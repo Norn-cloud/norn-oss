@@ -47,6 +47,7 @@ routes nav
 
 shape Attention
   visibilityState: string
+  restores: number
 
 shape StudioAccess
   requested: string
@@ -186,6 +187,10 @@ component App
   state judgedAccess = ""
   state away = false
   state beat = 0
+  state turn = 0
+  state since = 0
+  state lastAt = 0
+  state seenRestores = 0
   state slow = false
   state stuck = false
   derive accessChange = identity.access + ">" + presence.access
@@ -194,6 +199,8 @@ component App
     if !away
       showModal("account-cover")
       away = true
+      turn = 1
+      since = 1
       slow = false
       stuck = false
     refresh identity
@@ -214,6 +221,19 @@ component App
     askAccount()
   task followRefusal when pulsing and !away and pulse.refusals != heardRefusals
     after(1, hearRefusal)
+  action notePulse
+    if lastAt != 0 and (pulse.asked - lastAt > 23000 or pulse.asked < lastAt)
+      showModal("account-cover")
+      away = true
+      turn = pulse.beat
+      since = pulse.asked
+      slow = false
+      stuck = false
+      judgedAccess = ""
+      askAccount()
+    lastAt = pulse.asked
+  task followPulse when pulsing and awake and !away and pulse.asked != lastAt
+    after(1, notePulse)
   action sleepAccount
     slept = true
   task sleep when !awake and !slept
@@ -222,18 +242,45 @@ component App
     slept = false
     if standing == "out"
       refresh identity
-    else if guarded
+    else if guarded and !away and window.restores != seenRestores
+      goAway()
+    else if guarded and !away
+      beat = beat + 1
       askAccount()
+    seenRestores = window.restores
   task wake when awake and slept
     after(1, wakeAccount)
   derive returned = away and awake and !slept
-  derive vouched = presenceKnown and agreed and presence.access == identity.access
+  derive vouched = since != 0 and presenceKnown and agreed and presence.access == identity.access and presence.asked >= since
   derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
+  action goAway
+    showModal("account-cover")
+    away = true
+    turn = 0
+    since = 0
+    slow = false
+    stuck = false
+  task leave when !awake and guarded and !away
+    after(20000, goAway)
+  action measure
+    close("account-cover")
+    showModal("account-cover")
+    beat = beat + 1
+    turn = beat + 1
+  task greet when returned and guarded and turn == 0
+    after(1, measure)
   action askReturn
     judgedAccess = ""
     stuck = false
     askAccount()
-  task greetAgain when returned and guarded and !pending(presence) and failed(presence)
+  action judgeReturn
+    lastAt = pulse.asked
+    since = pulse.asked
+    judgedAccess = ""
+    askAccount()
+  task judgeTurn when returned and pulsing and turn != 0 and since == 0 and pulse.beat >= turn
+    after(1, judgeReturn)
+  task greetAgain when returned and guarded and since != 0 and !pending(presence) and (failed(presence) or presence.asked < since)
     after(1000, askAccount)
   action comeBack
     away = false
@@ -249,7 +296,7 @@ component App
     after(600, tellSlow)
   action tellStuck
     stuck = true
-  derive unreached = failed(presence) and !pending(presence)
+  derive unreached = since != 0 and failed(presence) and !pending(presence)
   task stuckReturn when returned and !stuck key=unreached
     after(unreached ? 1 : 15000, tellStuck)
   action markMounted
