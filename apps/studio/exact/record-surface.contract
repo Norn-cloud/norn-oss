@@ -330,7 +330,7 @@ component RecordFigure
     explain: action
   view
     if layers.visual == "limit"
-      LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
+      LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Company limit"), tid="record-figure")
     else if layers.visual == "part"
       PartsBar(data=layers.parts, label=layers.label, restLabel=t("Remaining"), tid="record-figure")
     else if layers.visual == "pair"
