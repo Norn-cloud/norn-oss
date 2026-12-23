@@ -356,7 +356,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         object_type: &str,
         key: &str,
     ) -> Result<bool, CellError> {
-        let first = self.find_snapshot_row(&SnapshotQuery {
+        let first = self.load_snapshot_row(&SnapshotQuery {
             world,
             root: self.root_type(object_type)?,
             object_type,
@@ -367,13 +367,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 
     fn load_snapshot_row(
-        &self,
-        query: &SnapshotQuery<'_>,
-    ) -> Result<(i64, FactSnapshot, String), CellError> {
-        self.find_snapshot_row(query)?.ok_or_else(unproven_snapshot)
-    }
-
-    fn find_snapshot_row(
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<Option<(i64, FactSnapshot, String)>, CellError> {
@@ -412,7 +405,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<ProvenSnapshot, CellError> {
-        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        let (commit_seq, snapshot, hash) = self
+            .load_snapshot_row(query)?
+            .ok_or_else(unproven_snapshot)?;
         self.verify_snapshot(query, commit_seq, snapshot, &hash)
     }
 
@@ -420,7 +415,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<Option<ProvenSnapshot>, CellError> {
-        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        let (commit_seq, snapshot, hash) = self
+            .load_snapshot_row(query)?
+            .ok_or_else(unproven_snapshot)?;
         if !snapshot.lineage.iter().any(|n| n == query.object_type) {
             return Ok(None);
         }
@@ -636,7 +633,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: u64,
     ) -> Result<String, CellError> {
         Ok(self
-            .proven_snapshot(world, object_type, key, version)?
+            .proven_snapshot(world, self.root_type(object_type)?, key, version)?
             .0
             .scope)
     }

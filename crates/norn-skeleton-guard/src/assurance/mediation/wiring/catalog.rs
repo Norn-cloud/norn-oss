@@ -376,7 +376,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{
-        check, type_catalog_tail, valid_hosted_decision, valid_model, valid_native, valid_review,
+        check, never_commits, type_catalog_tail, valid_model, valid_native, valid_review,
         valid_timer,
     };
     use crate::Violation;
