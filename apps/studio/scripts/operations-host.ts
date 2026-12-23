@@ -14,6 +14,8 @@ import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { startPath } from "../exact/work-start.ts"
+import { workStart } from "./work-start.ts"
 import { assignService } from "./assign-service.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -307,7 +309,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     }
     return entry.catch(() => null)
   }
-  const assign = assignService()
+  const assign = assignService(), start = workStart()
   const server = Bun.serve({
     hostname: host,
     port,
@@ -340,6 +342,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
 
       const local = sample?.handle(request, path, browserOrigin.startsWith("https:"))
       if (local) return local
+      if (sample && path === startPath && request.method === "GET") {
+        const locale = url.searchParams.get("locale") ?? "en"
+        if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
+        return json(await start(async (inner, init) => {
+          const headers = new Headers(init.headers)
+          for (const name of ["host", "cookie", "sec-fetch-site"]) {
+            const value = request.headers.get(name)
+            if (value !== null) headers.set(name, value)
+          }
+          return server.fetch(new Request(url.origin + mount.slice(0, -1) + inner, { headers }))
+        }, locale))
+      }
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"

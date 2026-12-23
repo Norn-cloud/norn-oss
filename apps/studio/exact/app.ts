@@ -34,6 +34,7 @@ import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
+import { startingSend } from "./work-start.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
@@ -283,13 +284,16 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
+const direct: Send = (path, init) => fetch(studioOrigin + sampleRoot + path, init)
+const starting = startingSend(direct)
+const tab = createWorkspaceTab(operationsOrigin === sampleOrigin ? starting.send : direct, studioOrigin,
   path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
   if (preview) return empty
   try {
+    starting.speak(locale)
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
