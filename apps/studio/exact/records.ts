@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, datesIn, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel, storedValue } from "./record-model.ts"
+import { checkModel, datesIn, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, plainComparison, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel, storedValue } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -151,13 +151,32 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
   return ""
 }
 
+const unseen = "Not available right now."
+
+function barrier(app: AppDesign, step: AppStep, values: Record<string, unknown>): string {
+  const test = step.when?.find(test => !matchesRecord(app.model.fields,values,test,true))
+  if (!test) return ""
+  const field = plainComparison(test,app.model.fields)
+  if (!field || values[field.key] === undefined) return unseen
+  const value = displayValue(field, storedValue(field,values[field.key]))
+  if (!value.trim()) return "Not possible while “" + field.label + "” is empty."
+  if (field.kind !== "text") return "Not possible while “" + field.label + "” is " + value + "."
+  return value.length > 60 || /[“”\n]/.test(value) ? "Not possible with the current “" + field.label + "”." : "Not possible while “" + field.label + "” is “" + value + "”."
+}
+
+const emptyDate = (app: AppDesign, step: AppStep, values: Record<string, unknown>) =>
+  step.when?.flatMap(test => datesIn(test,app.model.fields)).find(field => storedValue(field,values[field.key]) === null)
+
+const dateNeeded = (app: AppDesign, step: AppStep, field: AppField, values: Record<string, unknown>) => values.stage === app.model.initial
+  ? "Enter “" + field.label + "” first." : "“" + step.label + "” needs “" + field.label + "”, and this record can no longer be edited."
+
 function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | string | undefined {
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
       row.values.stage !== step.from || !context.roles.includes(modelRole(app, step.role))) return undefined
   if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test,true))) return undefined
-  const undated = step.when?.flatMap(test => datesIn(test,app.model.fields)).find(field => storedValue(field,row.values[field.key]) === null)
-  if (undated) return row.values.stage === app.model.initial ? "Enter “" + undated.label + "” first." : "“" + step.label + "” needs “" + undated.label + "”, and this record can no longer be edited."
+  const undated = emptyDate(app,step,row.values)
+  if (undated) return dateNeeded(app,step,undated,row.values)
   const separation = separationReason(app,step.key,row.values,context,step.independent)
   if (separation) return separation
   const action = modelNamespace(app) + "." + step.key
@@ -181,7 +200,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
-  const waiting: string[] = [], closed: string[] = [], undated = app.model.steps.filter(step => step.when?.some(test => datesIn(test,app.model.fields).some(field => storedValue(field,row.values[field.key]) === null)))
+  const waiting: string[] = [], closed: string[] = [], undated = app.model.steps.filter(step => emptyDate(app,step,row.values))
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
     if (!reason) offers.push(edit)
@@ -202,12 +221,15 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const taskSteps = stageSteps.filter(step => step.task !== false)
   const taskOffers = offers.filter(offer => !offer.optional)
   const optionalOffers = offers.filter(offer => offer.optional)
+  const barriers = stageSteps.map(step => barrier(app,step,row.values)), own = stageSteps.findIndex(step => context.roles.includes(modelRole(app, step.role)))
+  const barred = own >= 0 && barriers.every(Boolean) ? stageSteps[own] : undefined
+  const undatedToo = barred && barriers[own] !== unseen ? emptyDate(app,barred,row.values) : undefined
   const taskLabels = taskOffers.map(offer => offer.label)
   const taskAvailable = taskOffers.length > 0
   const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app, role.key)) &&
     taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key))).map(role => role.label).join(" / ") : ""
   const reason = !app.model.steps.length ? "" : taskAvailable ? [...taskLabels, ...new Set(closed)].join(" · ") : waiting[0] ??
-    (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
+    (barred ? [barriers[own], ...(undatedToo ? [dateNeeded(app,barred,undatedToo,row.values)] : [])].join(" ") : optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
     id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", ...amount && summaryField ? { amountField: summaryField.key } : {}, stateField: "stage", status: stageLabel(stage),
