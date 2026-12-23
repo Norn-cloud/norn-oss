@@ -82,7 +82,7 @@ component PeoplePicker
       else if k == "Backspace" and term == "" and ids.length > 0
         put(ids.slice(0, ids.length - 1))
   view
-    column gap="space.sm" min-width=0 testId=tid
+    column gap="space.sm" min-width=0 position="relative" z-index=1 testId=tid
       text field.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
       if chosen.length > 0
         row gap="space.sm" flex-wrap="wrap" min-width=0 role="group" aria-label=field.label testId=`${tid}-chosen`

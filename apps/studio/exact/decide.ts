@@ -7,7 +7,7 @@ import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
 import { localDate, localShortDate } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
-import { currentWork, readRows, readText, record, type Send } from "./work-session.ts"
+import { currentWork, cutOff, readRows, readText, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
 
 export const localeText = Schema.String.check(Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/))
@@ -293,7 +293,7 @@ export async function checkPlan(send: Send, adapters: readonly WorkAdapter[], pa
 const moved = /^(?:Workspace changed|Application unavailable|Page duty is no longer assigned)$/
 export const halted = (error: unknown) => {
   const message = error instanceof Error ? error.message : ""
-  return error instanceof TypeError ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
+  return cutOff(error) ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
 }
 
 const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", ...more })

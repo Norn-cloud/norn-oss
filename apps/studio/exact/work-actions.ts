@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -78,7 +78,7 @@ function interrupted(error: unknown) {
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
   if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
   if (message === "Session expired") return signedOut()
-  if (error instanceof TypeError) return offline()
+  if (cutOff(error)) return offline()
   if (changed.test(message)) return stale()
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
@@ -530,7 +530,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
     if (message === "Session expired") return toQueue(signedOut())
     if (answered === 401 || answered === 403)
       return response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
-    if (error instanceof TypeError) return toQueue(offline())
+    if (cutOff(error)) return toQueue(offline())
     return response("denied", "Couldn’t open the protected value, so it stays hidden. Select the record and try again.", "", "", "queue")
   }
 }

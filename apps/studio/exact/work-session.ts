@@ -342,6 +342,9 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const cutOff = (error: unknown) => error instanceof TypeError ||
+  error instanceof Error && error.name === "FetchError" && (!("kind" in error) || error.kind !== "Refused")
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
