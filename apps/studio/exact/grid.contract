@@ -111,7 +111,7 @@ component GridField
     draft = value
     live(value)
   action write(k: string, e: KeyboardEvent)
-    if k == "Enter" and !e.isComposing and !e.shiftKey and !["note", "message-touch"].includes(cell.editor)
+    if k == "Enter" and !e.isComposing and !e.shiftKey and cell.editor != "note" and cell.editor != "message-touch"
       preventDefault()
       commit(cell.value, true)
     else if k == "Escape" and !cell.editor.startsWith("message")
