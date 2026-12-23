@@ -34,14 +34,19 @@ shape ScheduleWords
   counts: string
   purpose: string
 
+shape ScheduleDraft
+  week: string
+  cells: string
+  past: string[]
+  out: string[]
+  most: number
+  reason: string
+
 shape ScheduleAsk
   week: string
   chosen: string
-  cells: string
-  out: string[]
-  most: number
+  drafts: ScheduleDraft[]
   answer: string
-  reason: string
   from: string
   days: number
   words: ScheduleWords
