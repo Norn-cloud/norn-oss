@@ -194,6 +194,8 @@ component App
   derive accessChange = identity.access + ">" + presence.access
   action renewAccount
     judgedAccess = accessChange
+    if !away
+      showModal("account-cover")
     away = true
     asked = true
     slow = false
@@ -225,6 +227,8 @@ component App
   derive vouched = asked and presenceKnown and agreed and presence.access == identity.access
   derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
   action goAway
+    if !away
+      showModal("account-cover")
     away = true
     asked = false
     slow = false
@@ -241,6 +245,10 @@ component App
     after(1000, askAccount)
   action comeBack
     away = false
+    close("account-cover")
+  action keepCover
+    if away
+      showModal("account-cover")
   task welcome when returned and (vouched or replaced)
     after(1, comeBack)
   action tellSlow
@@ -820,13 +828,14 @@ component App
     send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
-      display="flex" flex-direction="column" position="relative" visibility=(away ? "hidden" : "visible") color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
-      if returned and slow
-        row position="absolute" inset=0 align-items="center" justify-content="center" gap="space.lg" visibility="visible" testId="account-checking"
-          text t("Checking your account…") role="status" font="type.row" color="ink.primary"
-          if stuck
-            button class=PillAction press=askReturn testId="account-checking-again"
-              text t("Try again")
+      display="flex" flex-direction="column" position="relative" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      dialog id="account-cover" close=keepCover closedby="none" aria-label=t("Checking your account…") testId="account-cover" width="100%" height="100%" max-width="100%" max-height="100%" margin=0 padding=0 border-width=0 background-color="surface.ground" color="ink.primary"
+        if returned and slow
+          row width="100%" height="100%" align-items="center" justify-content="center" gap="space.lg" testId="account-checking"
+            text t("Checking your account…") role="status" font="type.row" color="ink.primary"
+            if stuck
+              button class=PillAction press=askReturn testId="account-checking-again"
+                text t("Try again")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)

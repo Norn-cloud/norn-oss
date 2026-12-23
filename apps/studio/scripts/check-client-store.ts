@@ -70,11 +70,10 @@ function checkSends() {
 
 function checkReach() {
   const folder = join(import.meta.dir, "../exact"), given = "(globalThis as { BroadcastChannel?:"
-  for (const name of readdirSync(folder)) if (/\.(?:ts|contract)$/.test(name) && !/\.test\./.test(name))
+  for (const name of readdirSync(folder)) if (name.endsWith(".ts") && !name.includes(".test."))
     for (const [at, line] of readFileSync(join(folder, name), "utf8").split("\n").entries()) {
       const place = `${name}:${at + 1}`
-      if (name.endsWith(".ts") && line.replaceAll(given, "").includes("globalThis")) fault(`${place}: the page and its window are out of reach of this code in the app`)
-      if (name.endsWith(".contract") && /visibility=.*"visible"/.test(line) && !(name === "app.contract" && /visibility=\(away \? "hidden" : "visible"\)|testId="account-checking"/.test(line))) fault(`${place}: this stays readable while the account is checked after a return`)
+      if (line.replaceAll(given, "").includes("globalThis")) fault(`${place}: the page and its window are out of reach of this code in the app`)
     }
 }
 
