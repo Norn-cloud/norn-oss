@@ -340,7 +340,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
-      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"))
+      const signOutPath = signOut?.origin === browserOrigin ? signOut.pathname : ""
+      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"), signOutPath)
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
@@ -443,7 +444,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
-          ...(signOut?.origin === browserOrigin ? {signOutPath:signOut.pathname} : {}),
+          ...(signOutPath ? {signOutPath} : {}),
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),

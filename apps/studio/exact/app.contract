@@ -790,8 +790,8 @@ component App
             text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
-      else if identity.signedOut
-        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing)
+      else if identity.signedOut and !changing
+        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing, canSignOut=(identity.sample and identity.signOutPath != ""), signOut=signOutHosted)
       else if changing
         if failed(changed)
           ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")
