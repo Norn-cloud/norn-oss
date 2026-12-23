@@ -3,6 +3,7 @@ use PageHead from "./page-head.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
+use PeoplePicker from "./people-picker.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
@@ -1196,6 +1197,8 @@ component Designer
                                   text t("Packs") font="type.strong"
                               if (packsOpen or !["pack", "revision", "requires"].includes(field.key)) and (field.key != "newProperty" or inputText(values, "property") == "__new__") and (field.key != "newMarking" or inputText(values, "marking") == "__new__")
                                 ModelField(field=field, fields=values, terms=panel.terms, busy=busy, changeValue=changeValue, locale=locale)
+                            else if panel.terms.filter(term => term.id == field.key and term.kind == "multiple").length > 0
+                              PeoplePicker(field=field, changeValue=changeValue, busy=busy)
                             else if field.multiline and field.options.length > 0
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)

@@ -57,11 +57,11 @@ export function modelRoles(f: Form, ctx: Active) {
       checkBlueprint({...project,duties},people);project.duties=duties
       return {item:"company:"+duty.id,message:"Company role updated across every object that uses it."}
     })
-    f.field("members","Give this role to people","",[],"One name or identity ID per line.",true)
+    f.chips("members","Give this role to people",people.filter(person=>!grants.some(grant=>grant.user===person.id)).map(person=>choice(person.id,person.name)),[],"")
     f.action("give","Give role",values=>{
       assertCanAssign(ctx)
       const assignments=project.assignments.slice()
-      const chosen=membersFrom(fieldValue(values,"members"),people)
+      const chosen=fieldValue(values,"members").split(",").flatMap(id=>people.filter(person=>person.id===id))
       if (!chosen.length) throw Error("Enter at least one person.")
       for (const person of chosen) {
         if (companyGrants({...project,assignments}).some(grant=>grant.user===person.id&&grant.duty===duty.id)) throw Error(person.name+" already has "+duty.label+".")
@@ -192,19 +192,4 @@ export function modelRoles(f: Form, ctx: Active) {
       return { item:"",message:"Object capability removed. Its company role and assignments are retained for other objects." }
     },"danger")
   }
-}
-
-function membersFrom(value: string, people: Active["people"]) {
-  const requested = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const unique = [...new Set(requested)]
-  if (unique.length !== requested.length) throw Error("List each person once.")
-  const resolved = unique.map(token => {
-    const exactId = people.find(person => person.id === token)
-    if (exactId) return exactId
-    const matches = people.filter(person => person.name.toLocaleLowerCase() === token.toLocaleLowerCase())
-    if (matches.length !== 1) throw Error(matches.length ? `“${token}” matches more than one person. Use their identity ID.` : `“${token}” is not a workspace member.`)
-    return matches[0]!
-  })
-  if (new Set(resolved.map(person => person.id)).size !== resolved.length) throw Error("List each person once.")
-  return resolved
 }
