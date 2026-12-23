@@ -69,14 +69,14 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
-const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
+const unchecked = (tried = false) => response("unchecked", tried ? "We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice." : "Couldn’t check this change, so nothing was submitted. Try again.")
 const recordedBefore = () => response("refused", "An earlier try was already recorded, so this one was not. Close this form and check the record.")
 const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Your session ended. Sign in again.")
 const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
 
-function interrupted(error: unknown) {
+function interrupted(error: unknown, tried = false) {
   const message = error instanceof Error ? error.message : ""
   if (error instanceof FieldError) return response("invalid", message, "", "", "", error.problem)
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
@@ -84,7 +84,7 @@ function interrupted(error: unknown) {
   if (message === "Session expired") return signedOut()
   if (error instanceof TypeError) return offline()
   if (changed.test(message)) return stale()
-  return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
+  return tried ? unchecked(true) : response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
 const attemptOf = (value: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(value)?.[0] ?? ""
@@ -457,6 +457,8 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   return { current, proof, offer, command, token, binding, row, answers, retried: !!earlier, recorded, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
 }
 
+const tried = (raw: unknown) => { try { return !!formValue(raw).attempt } catch { return false } }
+
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
@@ -466,11 +468,11 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return unchecked()
+    if (result.kind === "unknown") return unchecked(retried)
     if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
-  } catch (error) { return interrupted(error) }
+  } catch (error) { return interrupted(error, tried(value)) }
 }
 
 function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>) {
@@ -499,7 +501,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return started ? uncertain() : unchecked()
+    if (result.kind === "unknown") return started ? uncertain() : unchecked(retried)
     if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : stopped(result, work.adapter, offer, answers, command, locale)
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
@@ -513,7 +515,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
         response("updating", "A receipt arrived. Refresh to confirm the change.", result.receipt, "", after), ...place }
     return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", after), ...place }
-  } catch (error) { return started ? uncertain() : interrupted(error) }
+  } catch (error) { return started ? uncertain() : interrupted(error, tried(value)) }
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
