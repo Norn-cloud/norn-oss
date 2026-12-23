@@ -8,11 +8,10 @@ use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, GridScreen, gridRo
 fn planHead(id: string, label: string, width: number, numeric: bool): GridColumn = GridColumn(id=id, label=label, note="", kind=(numeric ? "number" : "text"), width=width, numeric=numeric, sortable=false, sort="", press=false)
 fn planCell(id: string, text: string, note: string, width: number, numeric: bool): GridCell = GridCell(id=id, label="", kind=(numeric ? "number" : "text"), text=text, full=text, note=note, tone="", icon="", ref="", width=width, numeric=numeric, value="", editor="", options=[], mark="", disabled=false, reason="")
 fn planGrid(columns: GridColumn[], rows: GridRow[], width: number): GridData = GridData(state="ready", text="", retry=false, columns=columns, rows=rows, foot=[], total=rows.length, shown=rows.length, start=0, extent=rows.length, hasMore=false, sortBy="", sortDir="asc", width=width, fit="content", pin=true, tree=false, movable=false, row="", column="")
-fn halfDays(room: number): number = max(1, floor(room / 64 - 0.5)) + 0.5
-fn dayWidth(room: number): number = room >= 448 ? 64 : max(48, floor(room / halfDays(room)))
+fn dayWidth(room: number): number = room >= 448 ? 64 : floor((room + 16) / max(2, floor((room + 16) / 64)))
 fn tableHeight(head: number, line: number, count: number): number = head + line * count
 
-fn placeItems(sources: RosterChoice[]): PickItem[] = sources.map(s => PickItem(id=s.id, label=t("Same as {week}", week=s.label), note="")).concat([PickItem(id="empty", label=t("Start with no places"), note="")])
+fn placeItems(sources: RosterChoice[]): PickItem[] = sources.map(s => PickItem(id=s.id, label=t("Same as {week}", week=s.label), note="")).concat(sources.length > 0 ? [] : [PickItem(id="empty", label=t("Start with no places"), note="")])
 fn weekRefusal(message: string): string = message == "taken" ? t("Somebody opened this week in the meantime. Choose another week.") : message == "calendar" ? t("This week isn’t in the site’s calendar. Choose another week.") : message == "none" ? t("Every week in the site’s calendar is already open.") : message
 
 component RosterField
@@ -100,7 +99,7 @@ component OpenWeekPanel
     column class=Panel gap="space.lg" role="group" aria-label=t("Open a week") aria-busy=busy testId="roster-open-week"
       column gap="space.xs" min-width=0
         text t("Open a week") font="type.stat" role="heading" aria-level=2
-        text t("The week opens with the places you choose. Then you can add places and make a schedule.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        text t("The week opens with the places you choose. Then you can make a schedule.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
       if failed(answered)
         ActionRefusal(status="failed", reason=t("The schedule couldn’t be loaded."), code="", busy=false, again=again, tid="roster-failed")
       else if !ready
@@ -126,7 +125,7 @@ component OpenWeekPanel
             if form.noRide
               text t("Some late shifts have no transport home yet. Arrange it before you send the week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="roster-no-ride"
         else
-          text t("The week opens without places. Add them on the schedule.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="roster-empty"
+          text t("The week opens without places.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="roster-empty"
       if outcome != "" and block == ""
         ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The site or the week you copy from changed while you had this open. Nothing was saved. Load it again to go on.") : message), code="", busy=busy, again=again, tid="roster-refused")
       row gap="space.md" align-items="center" flex-wrap="wrap"

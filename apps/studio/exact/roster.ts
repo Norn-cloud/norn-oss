@@ -24,7 +24,7 @@ const pastWeeks = 12, empty = "empty"
 const today = () => new Date().toISOString().slice(0, 10)
 const span = (monday: string, locale: string) => {
   const say = (date: string) => date.slice(0, 4) === today().slice(0, 4) ? localShortDate(date, locale) : localDate(date, locale)
-  return say(monday) + " – " + say(dateAfter(monday, 6))
+  return (arabic(locale) ? "\u200f" : "") + say(monday) + " – " + say(dateAfter(monday, 6))
 }
 
 function mondays(site: Site) {
