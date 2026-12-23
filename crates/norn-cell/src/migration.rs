@@ -1,3 +1,4 @@
+mod table_rule_core;
 pub(crate) mod table_rules;
 pub(crate) mod v2_laws;
 
@@ -657,7 +658,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             drop_tbl(&t.table)?;
         }
     }
-    table_rules::follow_definitions(engine, Some(previous), candidate)?;
+    table_rules::follow_definitions(engine, previous, candidate)?;
     for t in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(t.object_type.as_str()) {
             if !prev.has_overflow
