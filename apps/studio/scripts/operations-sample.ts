@@ -83,7 +83,8 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
         ({ id: item.id, name: item.name, ...item.names ? { names: item.names } : {}, practice: item.practice, managed:!!item.studio, active: item.id === session.organization?.id })) })
     const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
     if (!post || (!activate && path !== "/api/auth/sign-out")) return null
-    if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)
+    const pin = request.headers.get("x-norn-session")
+    if (pin !== session.pin && (activate || pin !== null)) return reply({ status: "stale" }, 409)
     if (!activate) {
       sessions.delete(key(request))
       keep()
