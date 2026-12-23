@@ -37,19 +37,23 @@ impl ActorKind {
     }
 }
 
+#[doc = "`pub fn switch(name: &str, value: Option<OsString>) -> Result<bool, String>`\n\n# Errors\n\n`Result<bool, String>`"]
+pub fn switch(name: &str, value: Option<OsString>) -> Result<bool, String> {
+    value.map_or(Ok(false), |value| {
+        value
+            .to_str()
+            .and_then(|value| value.parse::<bool>().ok())
+            .ok_or_else(|| format!("{name} must be true or false"))
+    })
+}
+
 impl StorageServices {
     #[doc = "`pub fn from_lookup<F>(mut lookup: F) -> Result<Self, String>`\n\n# Errors\n\n`Result<Self, String>`"]
     pub fn from_lookup<F>(mut lookup: F) -> Result<Self, String>
     where
         F: FnMut(&str) -> Option<OsString>,
     {
-        let mut flag = |name: &str| match lookup(name) {
-            None => Ok(false),
-            Some(value) => value
-                .to_str()
-                .and_then(|v| v.parse::<bool>().ok())
-                .ok_or_else(|| format!("{name} must be true or false")),
-        };
+        let mut flag = |name: &str| switch(name, lookup(name));
         Ok(Self {
             analytics: flag("NORN_ANALYTICS_ENABLED")?,
             search: flag("NORN_SEARCH_ENABLED")?,

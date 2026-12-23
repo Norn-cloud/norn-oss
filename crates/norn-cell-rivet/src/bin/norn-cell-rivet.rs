@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
-use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::actor::{install_checkpoint_key, install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::StorageServices;
+use norn_cell_rivet::services::{StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -90,6 +90,12 @@ async fn main() -> Result<()> {
             install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
         }
     }
+    let live_updates = switch(
+        "NORN_LIVE_UPDATES_ENABLED",
+        std::env::var_os("NORN_LIVE_UPDATES_ENABLED"),
+    )
+    .map_err(anyhow::Error::msg)?;
+    install_live_updates(live_updates);
     let router = Arc::new(configured_router(client, services)?);
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
@@ -99,7 +105,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, warning, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, warning, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

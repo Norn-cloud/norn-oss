@@ -5,18 +5,20 @@ use std::time::Duration;
 
 use anyhow::Result;
 use norn_api::http_server::PrincipalResolver;
+use norn_api::live::LiveCell as _;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
 use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response};
+use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::parse_scope_pair;
+use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
 
 #[doc = "`pub const CELL_ACTOR: &str`"]
@@ -27,11 +29,21 @@ pub const CELL_HEADER: &str = "x-norn-cell";
 const TURNS_PER_WAKE: usize = 64;
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
+static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
+}
+
+#[doc = "`pub fn install_live_updates(enabled: bool)`"]
+pub fn install_live_updates(enabled: bool) {
+    let _installed = LIVE_UPDATES.set(enabled);
+}
+
+pub(crate) fn live_updates() -> bool {
+    LIVE_UPDATES.get().copied().unwrap_or(false)
 }
 
 #[doc = "`pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>)`"]
@@ -84,10 +96,11 @@ impl Action for WakeNow {
 
 #[doc = "`pub struct CellActor`"]
 pub struct CellActor {
-    cell: CellThread,
+    pub(crate) cell: CellThread,
     alarm: Alarm,
     failed_wakes: AtomicU32,
-    resolver: Arc<PrincipalResolver>,
+    pub(crate) resolver: Arc<PrincipalResolver>,
+    live: Option<Arc<Live>>,
 }
 
 #[async_trait::async_trait]
@@ -113,6 +126,7 @@ impl Actor for CellActor {
             alarm: Alarm::default(),
             failed_wakes: AtomicU32::new(0),
             resolver,
+            live: live_updates().then(Arc::default),
         })
     }
 
@@ -133,6 +147,21 @@ impl Actor for CellActor {
         req: Request,
     ) -> Result<ActorHttpResponse> {
         Ok(self.serve_http(&ctx, req).await)
+    }
+
+    async fn on_websocket(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        ws: WebSocket,
+        _req: Request,
+    ) -> Result<()> {
+        if let Some(live) = self.live.clone() {
+            follow(self, live, ws, scope_from_actor_key(ctx.key()));
+        } else {
+            let reason = "live updates are off".to_owned();
+            ws.close(Some(1008), Some(reason)).await;
+        }
+        Ok(())
     }
 }
 
@@ -222,12 +251,15 @@ impl CellActor {
     }
 
     async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {
+        let live = self.live.clone();
         let failed = self.failed_wakes.load(Ordering::Acquire);
         self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
                 runtime.timers().resume(failed);
-                let turn = runtime.run_timer_turn(now);
+                let turn = waking(live.as_deref(), runtime, None, |runtime| {
+                    runtime.run_timer_turn(now)
+                });
                 let _failures = runtime.timers().report(turn.is_ok());
                 Ok(turn.map_err(|refusal| refusal.code)?.next)
             })
@@ -313,6 +345,10 @@ impl CellActor {
             }
         };
         let scope_for_alarm = scope.clone();
+        let may_commit = is_mutating
+            || norn_api::route_table::effect(&http_req.method, &http_req.path)
+                == Some(norn_api::route_table::RouteEffect::Commits);
+        let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let (response, next_due) = match self
             .cell
@@ -324,6 +360,7 @@ impl CellActor {
                     actor.as_ref(),
                     now,
                     is_mutating,
+                    live.as_deref(),
                 )
             })
             .await
@@ -338,7 +375,7 @@ impl CellActor {
     }
 }
 
-fn runtime_on_slot(
+pub(crate) fn runtime_on_slot(
     slot: &mut crate::thread::Slot,
     scope: CellScope,
     now: u64,
@@ -375,6 +412,21 @@ fn runtime_on_slot(
     Ok(runtime)
 }
 
+fn waking<T>(
+    live: Option<&Live>,
+    runtime: &CellRuntime<crate::engine::RivetEngine>,
+    writer: Option<&str>,
+    work: impl FnOnce(&CellRuntime<crate::engine::RivetEngine>) -> T,
+) -> T {
+    let Some(live) = live else {
+        return work(runtime);
+    };
+    let before = runtime.position();
+    let done = work(runtime);
+    live.wake_since(&before, runtime, writer);
+    done
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
@@ -382,6 +434,7 @@ fn dispatch_on_slot(
     actor: Option<&norn_api::LocalActor>,
     now: u64,
     is_mutating: bool,
+    live: Option<&Live>,
 ) -> (HttpResponse, Option<u64>) {
     let opening = slot.runtime.is_none();
     let runtime = match runtime_on_slot(slot, scope, now) {
@@ -392,7 +445,10 @@ fn dispatch_on_slot(
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
-    let resp = runtime.dispatch(http_req, actor);
+    let writer = actor.map(|actor| actor.user_id.as_str());
+    let resp = waking(live, runtime, writer, |runtime| {
+        runtime.dispatch(http_req, actor)
+    });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
             Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
@@ -458,7 +514,9 @@ fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> 
     }
 }
 
-fn parse_cell_header(headers: &BTreeMap<String, Vec<String>>) -> Result<CellScope, Refusal> {
+pub(crate) fn parse_cell_header(
+    headers: &BTreeMap<String, Vec<String>>,
+) -> Result<CellScope, Refusal> {
     let vals = headers
         .get(CELL_HEADER)
         .ok_or_else(|| Refusal::invalid("missing x-norn-cell scope header"))?;
