@@ -707,7 +707,7 @@ mod tests {
             "{told:?}"
         );
         drop(runtime);
-        let mut only_the_type = stored.clone();
+        let mut only_the_type = stored;
         *found(&mut only_the_type, "depot.Mandate.entity", "/version")? = json!("1.0.2");
         let runtime = said(opened(&directory, &only_the_type)?)?;
         assert_eq!(BTreeSet::from_iter(runtime.marked_parts()), told);
