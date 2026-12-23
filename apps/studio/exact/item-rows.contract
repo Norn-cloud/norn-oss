@@ -1,4 +1,5 @@
-use PickItem from "./registry.contract"
+use PickItem, WorkLink from "./registry.contract"
+use Dot from "./controls.contract"
 
 shape FieldProblem
   code: string
@@ -51,6 +52,10 @@ shape ItemView
   totalLabel: string
   changed: bool
 
+shape HeldItems
+  view: ItemView
+  partial: bool
+
 fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : code == "keep" ? t("Keep") : t("Enter")
 fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
 fn problemText(p: FieldProblem): string = (p.row == "" ? "" : t("Item {row}", row=p.row) + ": ") + (p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" "))
@@ -58,3 +63,100 @@ fn cellAt(line: string, at: number): string = match line.split("\t").at(at) { ca
 fn lineWith(line: string, keys: string[], at: number, value: string): string = keys.map((k, i) => i == at ? value : cellAt(line, i)).join("\t")
 fn problemOf(sheet: ItemSheet, at: number, key: string): string = match sheet.rows.at(at) { case some(line) => line.problems.filter(p => p.key == key).map(p => problemText(FieldProblem(p.problem, row=""))).join(" "), case none => "" }
 fn workedOf(sheet: ItemSheet, at: number, key: string): string = match sheet.rows.at(at) { case some(line) => line.worked.filter(w => w.id == key).map(w => w.label).join(""), case none => "" }
+fn shownTracks(view: ItemView): string = view.columns.map(c => c.kind == "int" ? "minmax(0, 0.7fr)" : ["text", "enum", "reference"].includes(c.kind) ? "minmax(0, 1.5fr)" : "minmax(0, 1fr)").concat(view.changed ? ["minmax(0, 0.7fr)"] : []).join(" ")
+fn cellShown(cell: LineCell): string = cell.hidden == "protected" ? t("Protected") : cell.hidden != "" ? t("Not shared with you") : cell.label == "" ? "—" : cell.label
+fn markWord(mark: string): string = mark == "added" ? t("Added") : mark == "removed" ? t("Removed") : mark == "" ? "" : t("Changed")
+fn numericAt(view: ItemView, at: number): bool = match view.columns.at(at) { case some(c) => c.numeric, case none => false }
+fn partAt(view: ItemView, at: number): string = match view.columns.at(at) { case some(c) => c.part, case none => "" }
+fn cellsAs(view: ItemView, line: ShownLine, part: string): LineCell[] = line.cells.filter((cell, i) => partAt(view, i) == part)
+fn lineInk(line: ShownLine, cell: LineCell): string = cell.hidden != "" or line.mark == "removed" ? "ink.muted" : "ink.primary"
+fn lineDetail(view: ItemView, line: ShownLine): string = "\u2068" + [cellsAs(view, line, "factor").map(cell => cellShown(cell)).join(" × ")].concat(cellsAs(view, line, "").map(cell => cellShown(cell))).filter(part => part != "").join(" · ") + "\u2069"
+fn earlier(cell: LineCell): string = cell.before == "" ? cellShown(cell) : cell.before
+fn lineBefore(view: ItemView, line: ShownLine): string = [cellsAs(view, line, "factor").map(cell => earlier(cell)).join(" × ")].concat(cellsAs(view, line, "sum").map(cell => earlier(cell))).concat(cellsAs(view, line, "").filter(cell => cell.before != "").map(cell => cell.before)).filter(part => part != "").join(" · ")
+fn totalSpan(view: ItemView): string = `1 / ${view.columns.length}`
+
+component ItemLines
+  props
+    view: ItemView
+    busy: bool
+    note: string
+    lines: ShownLine[]
+  view
+    if view.state == "failed"
+      row gap="space.md" align-items="center" min-width=0 testId="work-items-failed"
+        view class=Dot background-color="viz.amber" aria-hidden=true
+        text t("Couldn’t load the items.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
+    else if view.state == "unshared"
+      text t("The items aren’t shared with you.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-items-unshared"
+    else
+      column gap="space.md" min-width=0 opacity=(busy ? 0.6 : 1) role="group" aria-label=view.label testId="work-items"
+        if view.changed
+          row gap="space.md" align-items="center" min-width=0 role="status" testId="work-items-changed"
+            view class=Dot background-color="viz.amber" aria-hidden=true
+            text note font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+        view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="end" aria-hidden=true
+          @media (max-width: 1139px)
+            display="none"
+          for c in view.columns key=c.key
+            text c.label font="type.meta" color="ink.muted" text-align=(c.numeric ? "end" : "start") min-width=0 overflow-wrap="anywhere"
+          if view.changed
+            view height=0
+        column min-width=0 role="list" border-width="space.hair 0 0" border-style="solid" border-color="line.hairline"
+          for line, at in lines key=(line.id + line.mark)
+            column min-width=0 padding="space.md 0" border-width="0 0 space.hair" border-style="solid" border-color="line.hairline" role="listitem" aria-label=t("Item {row}", row=`${at + 1}`) testId=`work-item-${at}`
+              view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="start"
+                @media (max-width: 1139px)
+                  display="none"
+                for cell, i in line.cells key=cell.id
+                  column gap="space.xs" min-width=0 text-align=(numericAt(view, i) ? "end" : "start")
+                    text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" testId=`work-item-${at}-${cell.id}`
+                    if cell.before != ""
+                      text t("was {value}", value=cell.before) font="type.meta" color="ink.amber" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+                if view.changed
+                  text markWord(line.mark) font="type.meta" color=(line.mark == "removed" ? "ink.rose" : "ink.amber") min-width=0 overflow-wrap="anywhere" testId=`work-item-${at}-mark`
+              column gap="space.xs" min-width=0 display="none" testId=`work-item-${at}-compact`
+                @media (max-width: 1139px)
+                  display="flex"
+                row gap="space.lg" min-width=0 align-items="baseline"
+                  row gap="space.md" flex=1 min-width=0 align-items="baseline" flex-wrap="wrap"
+                    for cell in cellsAs(view, line, "name") key=cell.id
+                      text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") min-width=0 overflow-wrap="anywhere"
+                    if line.mark != ""
+                      text markWord(line.mark) font="type.meta" color=(line.mark == "removed" ? "ink.rose" : "ink.amber")
+                  for cell in cellsAs(view, line, "sum") key=cell.id
+                    text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" text-align="end" overflow-wrap="anywhere"
+                text lineDetail(view, line) font="type.meta" color="ink.muted" text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+                if line.mark == "changed"
+                  text t("was {value}", value=lineBefore(view, line)) font="type.meta" color="ink.amber" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+        if view.total != ""
+          view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="baseline"
+            @media (max-width: 1139px)
+              display="flex" flex-direction="row" justify-content="space-between"
+            text view.totalLabel font="type.meta" color="ink.muted" text-align="end" grid-column=totalSpan(view)
+            text view.total font="type.strong" color="ink.primary" text-align="end" font-variant-numeric="tabular-nums" testId="work-items-total"
+
+component RecordItems
+  props
+    held: HeldItems
+  state all = false
+  derive view = held.view
+  derive most = 8
+  derive lines = all ? view.lines : view.lines.slice(0, most)
+  action expand
+    all = true
+  view
+    column gap="space.md" min-width=0 testId="record-items"
+      if view.label != ""
+        row gap="space.md" align-items="baseline" min-width=0
+          text view.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
+          if view.lines.length > 0
+            text formatNumber(view.lines.length, "decimal") font="type.meta" color="ink.muted" testId="record-items-count"
+      if view.state == "ready" and view.lines.length == 0
+        text (held.partial ? t("No items to show.") : t("No items yet.")) font="type.row" color="ink.muted" testId="record-items-none"
+      else
+        ItemLines(view=view, busy=false, note="", lines=lines)
+        if view.lines.length > most and !all
+          button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-items-all"
+            text t("See all")
+        if held.partial
+          text t("This list may not be complete, so there is no total.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-items-partial"

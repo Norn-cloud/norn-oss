@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { markLines, newerList, shownLines, sinceShown } from "../exact/item-rows.ts"
+import { addedUp, markLines, newerList, shownLines, sinceShown } from "../exact/item-rows.ts"
 import type { WorkColumn } from "../exact/work-items.ts"
 
 let state = 41
@@ -42,4 +42,14 @@ for (let round = 0; round < 2000; round++) {
   assert.equal(newerList({ ...ask, from: "", now }).length, 0, "without an edit there is nothing to compare")
   assert.equal(newerList({ ...ask, from, now: "" })[0]!.state, "failed", "a list that can’t be read is never shown as empty")
 }
+let short = 0
+for (let round = 0; round < 3000; round++) {
+  const all = Array.from({ length: roll(6) }, () => ({ values: { item: "ab"[roll(2)], lot: "x", count: 1, price: roll(4) + "." + roll(10) + "0" } }))
+  const cents = (list: typeof all) => list.reduce((sum, { values }) => sum + Math.round(Number(values.price) * 100), 0), seen = all.filter(() => roll(6)), stated = (cents(all) / 100).toFixed(2)
+  const held = addedUp({ state: "ready", label: "", columns: [], lines: shownLines(columns, seen, "USD"), total: stated, totalLabel: "", changed: false }, "price", { kind: "decimal", scale: 2 }, stated)
+  assert.equal(held.partial, cents(seen) !== cents(all), "a list says it may be incomplete exactly when its items don’t add up")
+  assert.equal(held.view.total, held.partial ? "" : stated, "a total stands only under a list that adds up to it")
+  short += Number(held.partial)
+}
+assert.ok(short > 200)
 console.log("items: 5000 pairs of lists, " + marks + " marks, every one says what changed")

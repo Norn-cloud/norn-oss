@@ -4,7 +4,7 @@ import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, vouches, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatBoolean, formatNumber, humanize, localDate, localDayOf, localInstant, localShortDate, namedPart, shortList, spread, stageLabel, signedText } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, readValue, referenceField, workedOut, type IrType, type JsonValue } from "./work-form.ts"
-import { amountIn, readRows, rowLines, rowsTotal, rowType, shownColumns, shownLines, structured, type ItemView } from "./item-rows.ts"
+import { addedUp, amountIn, readRows, rowLines, rowsTotal, rowType, shownColumns, shownLines, structured, type HeldItems, type ItemView } from "./item-rows.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
@@ -708,6 +708,13 @@ async function itemView(model: MemberModel, object: GeneratedObject, row: CellRo
   return { ...empty, state: "ready", lines: shownLines(columns, lines, unit), total: open ? amountIn(String(stated), unit) : "" }
 }
 
+async function heldItems(model: MemberModel, object: GeneratedObject, row: CellRow, scope: OfferScope, commits: Commits, fresh?: readonly CellRow[]): Promise<HeldItems> {
+  const { input, total } = object.lines!, { type, link, summed } = input.rows!
+  const view = await itemView(model, object, row, scope, commits, fresh ?? scope.rows.get(type) ?? [])
+  if (view.state === "failed" && !total && fresh?.every(item => Object.hasOwn(item.values, link) || Object.hasOwn(item.values, link + "_ref"))) return { view: { ...view, state: "ready" }, partial: true }
+  return total ? addedUp(view, summed, total.type, row.values[total.property]) : { view, partial: false }
+}
+
 async function rowsBefore(columns: readonly WorkColumn[], object: GeneratedObject, row: CellRow, scope: OfferScope, commits: Commits) {
   const lines = await ownLines(object, row, scope, commits, scope.rows.get(object.lines!.input.rows!.type) ?? [])
   if (!lines) return undefined
@@ -1249,6 +1256,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row) || iconOf(model, object), ...faceOf(object, row, titleOf(object, row, context.locale)), ...followed(model, object) ? doneBy(object, row) : {},
     ...shared.dated ? { when: whenOf(shared.dated, object, row, offers, context) } : {},
     layers: (history = []) => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, !!told, later.length ? localDate(later.sort()[0]!, context.locale) : ""), state, context, rowsOf, history),
+    ...object.lines ? { holds: { type: object.lines.input.rows!.type, view: (commits: Commits, rows?: readonly CellRow[]) => heldItems(model, object, row, { ...shared, lookup, people: {}, context }, commits, rows) } } : {},
     activity: object.type, stamps: stamped(model, object, row, todayOf(context), context.locale), ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
@@ -1263,7 +1271,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
     .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
   const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => [...input.choice ? [input.choice.type] : [], ...input.rows ? [input.rows.type, ...Object.values(input.rows.choices).map(({ type }) => type)] : []])),
-    ...object.lines?.shared && recordActions.length ? [object.lines.input.rows!.type, ...Object.values(object.lines.input.rows!.choices).map(({ type }) => type)] : [],
+    ...object.lines?.shared ? [object.lines.input.rows!.type, ...Object.values(object.lines.input.rows!.choices).map(({ type }) => type)] : [],
     ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : []), ...incomingOf(model, object).map(({ from }) => from.type)])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
     const generated = used.find(item => item.id === action)
@@ -1423,7 +1431,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
   }
 }
 
-const detailKeys = ["layers", "activity", "guarded", "fieldNames", "groups", "related", "coded"] as const
+const detailKeys = ["layers", "activity", "guarded", "fieldNames", "groups", "related", "coded", "holds"] as const
 
 export function detailedDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): WorkAdapter {
   const object = model.objects.find(item => item.type === page.source)

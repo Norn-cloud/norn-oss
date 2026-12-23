@@ -167,6 +167,14 @@ const numeric = (column: WorkColumn) => column.money || !!column.left || ["int",
 
 export type ItemView = { state: "ready" | "failed" | "unshared"; label: string; columns: ShownColumn[]; lines: ShownLine[]; total: string; totalLabel: string; changed: boolean }
 
+export type HeldItems = { view: ItemView; partial: boolean }
+
+export function addedUp(view: ItemView, summed: string, type: IrType, stated: unknown): HeldItems {
+  if (view.state !== "ready" || !view.total) return { view, partial: false }
+  const listed = view.lines.map(line => ({ [summed]: line.cells.find(cell => cell.id === summed)?.raw ?? "" }))
+  return rowsTotal(listed, summed, type) === rowsTotal([{ [summed]: String(stated) }], summed, type) ? { view, partial: false } : { view: { ...view, total: "" }, partial: true }
+}
+
 export function shownLines(columns: readonly WorkColumn[], rows: readonly { values: Readonly<Record<string, unknown>>; revealable?: readonly string[] }[], unit: string): ShownLine[] {
   const naming = columns.filter(column => !numeric(column)), used = new Map<string, number>()
   return rows.map(({ values, revealable }) => {

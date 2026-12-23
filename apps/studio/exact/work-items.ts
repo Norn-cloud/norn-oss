@@ -5,7 +5,7 @@ import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, FoundLimit } from "./rule-limits.ts"
-import type { ItemView } from "./item-rows.ts"
+import type { HeldItems, ItemView } from "./item-rows.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -236,6 +236,7 @@ export type WorkItem = {
   stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
+  holds?: { type: string; view: (commits: Commits, rows?: readonly CellRow[]) => Promise<HeldItems> }
   layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]

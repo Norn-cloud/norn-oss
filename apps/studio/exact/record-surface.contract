@@ -5,6 +5,7 @@ use shortHash from "./action.contract"
 use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
 use OriginValue, OriginLinkAction from "./value-origin.contract"
+use HeldItems, RecordItems from "./item-rows.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -624,6 +625,7 @@ component RecordOverview
     seeAll: action
     explain: action
     dir: string
+    items: HeldItems[]
   slot
   derive told = layers.facts.map(f => f.id)
   derive rest = groups.map(g => RecordGroup(g, values=g.values.filter(v => !told.includes(v.id)))).filter(g => g.values.length > 0)
@@ -636,6 +638,8 @@ component RecordOverview
           if !worked or layers.visual != "steps"
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
           RecordLines(lines=layers.lines, openLink=openLink)
+      for held in items key=held.view.label
+        RecordItems(held=held)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id

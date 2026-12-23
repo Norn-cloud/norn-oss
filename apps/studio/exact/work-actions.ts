@@ -11,8 +11,8 @@ import { activityFrom, historyRows, type ActivityEntry, type HistoryRow, type Re
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { Command, Commits, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
-import { itemSheets, sinceShown, type ItemSheet, type ItemView } from "./item-rows.ts"
+import type { CellRow, Command, Commits, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
+import { itemSheets, sinceShown, type HeldItems, type ItemSheet, type ItemView } from "./item-rows.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { doneText } from "./work-done.ts"
 import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
@@ -267,20 +267,30 @@ const commitsOf = (work: Workspace): Commits => (type, row) => {
   return found
 }
 
+const noItems: ItemView = { state: "failed", label: "", columns: [], lines: [], total: "", totalLabel: "", changed: false }
+
+async function loaded<T>(work: Workspace, type: string, view: (commits: Commits, rows?: readonly CellRow[]) => Promise<T>, fresh: boolean) {
+  const response = fresh ? await readRows(async path => {
+    const answer = await work.request(path, {})
+    if (!answer.ok) throw Error("Read unavailable")
+    return answer.text()
+  }, work.active.org + "/" + work.active.env, type) : undefined
+  if (response?.incomplete) throw Error("Incomplete items")
+  return view(commitsOf(work), response?.rows)
+}
+
+async function heldBy(work: Workspace, { holds }: WorkItem): Promise<HeldItems[]> {
+  if (!holds) return []
+  const first = work.incomplete ? undefined : await loaded(work, holds.type, holds.view, false).catch(() => undefined)
+  if (first && (first.view.state === "unshared" || first.view.lines.length)) return [first]
+  return [await loaded(work, holds.type, holds.view, true).catch((): HeldItems => ({ view: noItems, partial: false }))]
+}
+
 async function itemsOf(work: Workspace, offer: Offer, id: string, fresh: boolean): Promise<ItemView[]> {
   if (!offer.items) return []
-  const { org, env, pin } = work.active, { type, view } = offer.items
-  const load = async () => {
-    const response = fresh ? await readRows(async path => {
-      const answer = await work.request(path, {})
-      if (!answer.ok) throw Error("Read unavailable")
-      return answer.text()
-    }, org + "/" + env, type) : undefined
-    if (response?.incomplete) throw Error("Incomplete items")
-    return view(commitsOf(work), response?.rows)
-  }
-  const found = await load().catch((): ItemView => ({ state: "failed", label: "", columns: [], lines: [], total: "", totalLabel: "", changed: false }))
-  return [sinceShown(JSON.stringify([pin, work.page.id, id, type]), found)]
+  const { type, view } = offer.items
+  const found = await loaded(work, type, view, fresh).catch((): ItemView => noItems)
+  return [sinceShown(JSON.stringify([work.active.pin, work.page.id, id, type]), found)]
 }
 
 async function withRecalled(work: Workspace, offer: Offer): Promise<Offer> {
@@ -507,7 +517,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], items: await heldBy(work, selected), reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart, prior, priorStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
