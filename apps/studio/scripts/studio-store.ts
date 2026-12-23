@@ -303,6 +303,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     previews.clear()
     results.clear()
   }
+  const installedAs = (installed: InstalledCatalog,value: LiveVersion) => installed.version === value.nativeVersion && (!value.revision || installed.receiptSha256 === value.receipt)
+  async function currentCatalog() {
+    const installed = await catalog()
+    if (installedAs(installed,live)) return installed
+    await quiet()
+    const at = live.revision, again = await catalog()
+    if (at!==live.revision || busy || pending.get()) throw new Outdated("The installed definitions, records or access changed. Review the draft again.")
+    if (!installedAs(again,live)) throw new Unpublished("elsewhere")
+    return again
+  }
   async function recover() {
     const row = pending.get()
     if (!row && !live.revision) return
@@ -483,7 +493,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (!signal) comparisons.delete(editor.id)
     note("Checking the draft and access")
     const from = await recordsSettled()
-    const installed = scoped(target,(await catalog()).artifacts)
+    const installed = scoped(target,(await currentCatalog()).artifacts)
     const inputs = hash([project,people,sources(project),installed.map(item=>item.artifactId)])
     const compiled = prior?.inputs===inputs ? prior.compiled : await compileBeside(signal,dir,target,project,people,sources(project),signal ? () => {} : matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))

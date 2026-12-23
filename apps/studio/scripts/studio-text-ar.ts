@@ -483,6 +483,7 @@ export const messages = {
   "All stages": "كل المراحل",
   "Not published. The rules, this draft or your access changed after your check. Review the release again.": "لم يُنشر الإصدار. تغيّرت القواعد أو هذه المسودة أو صلاحياتك بعد الفحص. راجع الإصدار مرة أخرى.",
   "Not published. Another release went live first. Your changes are still in your draft.": "لم يُنشر الإصدار. نُشر إصدار آخر أولًا. لا تزال تغييراتك في مسودتك.",
+  "Not published. Something other than Studio changed this company’s setup. Your changes are still in your draft. Ask the person who runs this workspace to check it.": "لم يُنشر الإصدار. تغيّر إعداد هذه الشركة من خارج الاستوديو. لا تزال تغييراتك في مسودتك. اطلب من المسؤول عن تشغيل مساحة العمل أن يتحقق منه.",
   "Not published. Review the release again before you publish it.": "لم يُنشر الإصدار. راجعه مرة أخرى قبل نشره.",
   "Not published. The check gives a different result now. Review what is different before you publish.": "لم يُنشر الإصدار. نتيجة الفحص مختلفة الآن. راجع ما اختلف قبل النشر.",
   "Not published. Records kept changing during the check. Publish again.": "لم يُنشر الإصدار. ظلت السجلات تتغير أثناء الفحص. انشره مرة أخرى.",
