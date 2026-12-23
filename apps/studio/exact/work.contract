@@ -848,7 +848,7 @@ component WorkInbox
                   column align-items="center" padding=28 gap="space.lg"
                     row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                       image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                    text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                    text t("Nothing is waiting for you.") font="type.stat" role="status" text-align="center"
                     text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
                 column width="100%" max-width=(idle and !compact ? "72rem" : "none") align-self="center" padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
