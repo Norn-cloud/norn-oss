@@ -91,7 +91,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
     ...(panel.home ? { home: panel.home.map(home => ({ ...home,
       models: home.models.map(model => ({ ...model, label: visit(model.label, "named") })),
-      types: home.types.map(type => ({ ...type, label: visit(type.label, "named"),
+      types: !home.drafted ? home.types : home.types.map(type => ({ ...type, label: visit(type.label, "named"),
         fields: type.fields.map(field => ({ ...field, label: visit(field.label, "named"), note: visit(field.note, "named") })),
         actions: type.actions.map(action => ({ ...action, label: visit(action.label, "named"), people: visit(action.people, "named") })),
         rules: type.rules.map(rule => ({ ...rule, label: visit(rule.label, "named") })) })) })) } : {}),

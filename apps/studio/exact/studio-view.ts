@@ -50,7 +50,7 @@ export type ModelEntry = Pick & { icon: string; count: number }
 export type ModelField = Pick & { kind: string; note: string; locked: boolean }
 export type ModelAction = Pick & { people: string }
 export type ModelType = Pick & { icon: string; locked: boolean; fields: ModelField[]; actions: ModelAction[]; rules: Pick[]; links: (Selection & { id: string })[]; pages: string[] }
-export type ModelHome = { models: ModelEntry[]; chosen: string; types: ModelType[]; problem: string }
+export type ModelHome = { models: ModelEntry[]; chosen: string; drafted: boolean; types: ModelType[]; problem: string }
 export type StudioPanel = Selection & {
   home?: ModelHome[]
   releaseGroups?: ReleaseGroup[]

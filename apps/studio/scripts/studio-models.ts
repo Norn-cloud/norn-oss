@@ -12,7 +12,7 @@ import { sourceApp } from "./studio-source-rules.ts"
 
 export type Published = { artifacts: readonly unknown[]; applets: AppletSpec[] }
 export type ModelReader = { published: Published | null; roles: readonly string[]; locale: string; sources: readonly SourceModule[] }
-type Group = ModelEntry & { types: () => ModelType[] }
+type Group = ModelEntry & { drafted: boolean; types: () => ModelType[] }
 type Reading = { model: MemberModel; access: ReturnType<typeof projectModel>["access"] }
 
 export const isModelHome = (item: string) => item === "" || item.startsWith("@")
@@ -37,8 +37,14 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
   const holds = (granted: ReadonlySet<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
   const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
+  const used = new Set(["history"])
+  const mark = (types: readonly string[]) => {
+    const icons = types.map(type => iconOf(model, objects.get(type)!)), icon = icons.find(name => !used.has(name)) ?? icons[0]!
+    used.add(icon)
+    return icon
+  }
   return model.domains.filter(domain => modules.has(rootOf(domain.id))).map(domain => ({
-    id: domain.id, label: domain.label, count: domain.objects.length, icon: iconOf(model, objects.get(domain.objects[0]!)!),
+    id: domain.id, label: domain.label, count: domain.objects.length, icon: mark(domain.objects), drafted: false,
     types: () => {
       const ruled = new Set(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => object.id))
       return domain.objects.map((type): ModelType => {
@@ -46,8 +52,9 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
         const locked = !holds(access.reads.get(type)) && !bound.some(action => action.roles.some(role => roles.includes(role)))
         const base = { id: type, label: object.label, icon: iconOf(model, object), locked }
         if (locked) return { ...base, fields: [], actions: [], rules: [], links: [], pages: [] }
-        const own = bound.filter(action => action.bindings.some(binding => binding.objectType === type && binding.mode !== "pin"))
-        const fields = [...object.fields].sort((left, right) => Number(left.technical) - Number(right.technical)).map((field): ModelField => {
+        const own = bound.filter(action => action.bindings.some(binding => binding.objectType === type && (binding.mode !== "pin" || action.writes.includes(binding.name))))
+        const lead = [object.title, ...object.columns], place = (field: GeneratedField) => field.technical ? lead.length + 1 : lead.includes(field.key) ? lead.indexOf(field.key) : lead.length
+        const fields = [...object.fields].sort((left, right) => place(left) - place(right)).map((field): ModelField => {
           const kind = plain(field.type).kind, hidden = !!field.marking && !holds(access.reveals.get(field.marking))
           return { id: field.key, label: field.label, kind: field.money ? "money" : field.person ? "person" : kind, locked: hidden,
             note: hidden ? "" : listed(enumValues(field.type).map(value => field.values[value] ?? stageLabel(value)), 4) }
@@ -67,7 +74,7 @@ const checks = new Set(["rule", "law", "invariant", "noOverlap"])
 const touches = (spec: DraftDomain["declarations"][number]["spec"], names: readonly string[]) => Array.isArray(spec.bindings) && spec.bindings.some(binding =>
   !!binding && typeof binding === "object" && !Array.isArray(binding) && binding.mode !== "pin" && typeof binding.object === "string" && names.includes(binding.object))
 const draftGroup = (project: Blueprint, domain: DraftDomain): Group => ({
-  id: domain.namespace, label: domainTitle(domain), icon: "layers", count: domain.objects.length,
+  id: domain.namespace, label: domainTitle(domain), icon: "layers", drafted: true, count: domain.objects.length,
   types: () => domain.objects.map(object => {
     const names = [object.name, domain.namespace + "." + object.name], own = domain.declarations.filter(item => names.includes(item.owner ?? ""))
     const places = new Map((project.domains ?? []).flatMap(item => item.objects.map(target => [item.namespace + "." + target.name, objectTitle(target)] as const)))
@@ -82,7 +89,7 @@ const draftGroup = (project: Blueprint, domain: DraftDomain): Group => ({
 })
 
 const companyGroup = (project: Blueprint): Group => ({
-  id: "company", label: "Company objects", icon: "spaces", count: project.objects.length,
+  id: "company", label: "Company objects", icon: "spaces", drafted: true, count: project.objects.length,
   types: () => project.objects.map(object => {
     const app = "object/" + object.source, records = object.kind === "records", uses = project.apps.filter(item => item.source === object.source)
     const labels = Object.fromEntries(object.model.roles.map(role => [role.key, role.label]))
@@ -98,6 +105,6 @@ const companyGroup = (project: Blueprint): Group => ({
 export function modelHome(project: Blueprint, reader: ModelReader | undefined, asked: string): ModelHome {
   const groups = [...reader ? installedGroups(project, reader) : [], ...(project.domains ?? []).map(domain => draftGroup(project, domain)), ...project.objects.length ? [companyGroup(project)] : []]
   const chosen = groups.find(group => group.id === asked) ?? groups[0]
-  return { chosen: chosen?.id ?? "", types: chosen?.types() ?? [], models: groups.map(({ id, label, icon, count }) => ({ id, label, icon, count })),
+  return { chosen: chosen?.id ?? "", drafted: !!chosen?.drafted, types: chosen?.types() ?? [], models: groups.map(({ id, label, icon, count }) => ({ id, label, icon, count })),
     problem: reader && !reader.published && project.modules?.length ? "unavailable" : "" }
 }
