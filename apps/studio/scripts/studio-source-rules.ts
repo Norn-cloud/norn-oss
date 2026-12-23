@@ -4,6 +4,7 @@ import { isRecordDate } from "../exact/record-model.ts"
 import { checkedPart, reviewRows, rowApplies, ruleBench, ruleMessage, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
+import { followLimit } from "../exact/rule-message.ts"
 import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
@@ -200,7 +201,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     const part = condition(v), known = row.parts.findIndex(entry => entry.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: true, ...part })
     else row.parts[known] = { ...row.parts[known]!, ...part }
-    return row
+    return followLimit(target(v), row, fields)
   }))
   f.action("clear", "Remove condition", v => change(v, row => ({ ...row, parts: row.parts.filter(part => part.id !== v["edit.part"]) })), "quiet")
   f.action("set", "Save", v => change(v, row => {

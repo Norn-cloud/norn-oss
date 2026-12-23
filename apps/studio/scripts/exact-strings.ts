@@ -234,6 +234,8 @@ export const messages = {
   "{name}: {before} → {after}": "{name}: {before} ← {after}",
   "{name} limit": "حد {name}",
   "Rule on {name}": "قاعدة على {name}",
+  "The message says {value}, but the limit is {limit}.": "تذكر الرسالة {value}، لكن الحد هو {limit}.",
+  "A rule in {name} tells people {value}, but its limit is {limit}. Change the message.": "قاعدة في {name} تذكر للناس {value}، لكن حدّها هو {limit}. غيّر الرسالة.",
   "No access rule: {name}": "لا توجد قاعدة صلاحية: {name}",
   "Already there before": "كان موجودًا من قبل",
   "{name} ({object})": "{name} ({object})",

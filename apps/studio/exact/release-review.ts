@@ -1,6 +1,7 @@
 import { isolate } from "./area-text.ts"
 import type { AccessLine } from "./access-matrix.ts"
 import type { Measure } from "./formula.ts"
+import { messageDrift } from "./rule-message.ts"
 import { ruleWords } from "./rule-grid.ts"
 import { ruleMessage, type PastReport, type RuleRow } from "./rule-table.ts"
 
@@ -149,7 +150,14 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   ]
   const steady = !story.released && !access.length && !pages.length && !rights.length && !gaps.length && !story.access.length && !story.unknown.length && !story.failed
   const roles = story.access.map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
+  const drifting = story.rules.flatMap(({ app, object, measures, after }, index) => {
+    if (!after || after.off || story.released) return []
+    const { measured, shownValue } = ruleWords(locale, measures), told = given.rules[index]!.after!
+    return [...new Set(messageDrift(told, measures).map(({ says, limit, field }) => say("A rule in {name} tells people {value}, but its limit is {limit}. Change the message.", { name: object, value: says, limit: shownValue(measured(field), limit) })))]
+      .map((text, at) => line("drift/" + index + "/" + at, text, { tone: "wrong", app, section: "rules", item: after.key, link: say("Open {name}", { name: object }) }))
+  })
   const concerns = [
+    ...drifting,
     ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
   ]
   const unusable = story.findings.map((item, index) => line("finding/" + index, say("Nobody can use {action} in {name} yet.", { action: item.action, name: item.object }), { tone: "quiet", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) }))
