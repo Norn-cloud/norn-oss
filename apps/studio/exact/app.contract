@@ -402,6 +402,7 @@ component App
   state switchTarget = ""
   state switchProblem = ""
   state editorDirty = false
+  state typedPage = ""
   state reentering = false
   mutation switched as shape SwitchResult then appliedSwitch
   derive orgName = identity.org != "" ? identity.org : c.work.local or identity.sample ? t("Sample workspace") : "Norn"
@@ -430,6 +431,8 @@ component App
       refresh identity
   action noteUnsaved(value: bool)
     editorDirty = value
+  action noteTyped(page: string)
+    typedPage = page
   action chooseOrganization(key: string)
     if !pending(switched) and !changing
       switchProblem = ""
@@ -848,13 +851,15 @@ component App
       display="flex" flex-direction="column" position="relative" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
       dialog id="account-cover" close=keepCover closedby="none" aria-label=t("Checking your account…") testId="account-cover" width="100%" height="100%" max-width="100%" max-height="100%" margin=0 padding=0 border-width=0 border-radius=0 background-color="surface.ground" color="ink.primary"
         if returned and slow
-          row width="100%" height="100%" align-items="center" justify-content="center" gap="space.lg" testId="account-checking"
+          row width="100%" height="100%" align-items="center" justify-content="center" flex-wrap="wrap" align-content="center" gap="space.lg" testId="account-checking"
             text t("Checking your account…") role="status" font="type.row" color="ink.primary"
             if stuck
               button class=PillAction press=askReturn testId="account-checking-again"
                 text t("Try again")
               button class=PillAction press=restartSession testId="account-checking-reload"
                 text t("Reload")
+              if hasUnsaved or (usingApps and typedPage != "" and typedPage == installedPage)
+                text t("Reloading will discard your unsaved edits.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId="account-checking-unsaved"
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)
@@ -959,7 +964,7 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool, recordPages=(identity.testing == "" ? identity.workApps.map(app => app.id) : []))
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, noteTyped=noteTyped, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
