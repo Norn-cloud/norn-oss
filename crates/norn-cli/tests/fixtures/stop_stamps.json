@@ -1,0 +1,215 @@
+[
+  {
+    "name": "both",
+    "accepted": true,
+    "problem": "",
+    "edits": []
+  },
+  {
+    "name": "who",
+    "accepted": true,
+    "problem": "",
+    "edits": [
+      [
+        ", rejected_at: ctx.now } } })",
+        " } } })"
+      ]
+    ]
+  },
+  {
+    "name": "when",
+    "accepted": true,
+    "problem": "",
+    "edits": [
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now",
+        "rejected_at: ctx.now"
+      ]
+    ]
+  },
+  {
+    "name": "input",
+    "accepted": false,
+    "problem": "something other",
+    "edits": [
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } }) })",
+        "rejected_by: ctx.input.reason, rejected_at: ctx.now } } }) })"
+      ]
+    ]
+  },
+  {
+    "name": "constant",
+    "accepted": false,
+    "problem": "something other",
+    "edits": [
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } }) })",
+        "rejected_by: \"nobody\", rejected_at: ctx.now } } }) })"
+      ]
+    ]
+  },
+  {
+    "name": "copied",
+    "accepted": false,
+    "problem": "something other",
+    "edits": [
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } }) })",
+        "rejected_by: ctx.transfer.note, rejected_at: ctx.now } } }) })"
+      ]
+    ]
+  },
+  {
+    "name": "chosen",
+    "accepted": false,
+    "problem": "something other",
+    "edits": [
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } }) })",
+        "rejected_by: ctx.input.reason === \"\" ? ctx.actor.id : ctx.input.reason, rejected_at: ctx.now } } }) })"
+      ]
+    ]
+  },
+  {
+    "name": "other_row",
+    "accepted": false,
+    "problem": "another record",
+    "edits": [
+      [
+        "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer }",
+        "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer, twin: Transfer }"
+      ],
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } })",
+        "rejected_at: ctx.now }, twin: { rejected_by: ctx.actor.id } } })"
+      ]
+    ]
+  },
+  {
+    "name": "other_type",
+    "accepted": false,
+    "problem": "",
+    "edits": [
+      [
+        "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer }",
+        "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer, side: Leave }"
+      ],
+      [
+        "rejected_by: ctx.actor.id, rejected_at: ctx.now } } })",
+        "rejected_at: ctx.now }, side: { rejected_by: ctx.actor.id } } })"
+      ]
+    ]
+  },
+  {
+    "name": "filled",
+    "accepted": false,
+    "problem": "may hold a value",
+    "edits": [
+      [
+        "note: T.text({ maxBytes: 64 }), rejected_by: T.option(T.text({ maxBytes: 512 }))",
+        "note: T.text({ maxBytes: 64 }), rejected_by: T.text({ maxBytes: 512 })"
+      ],
+      [
+        "note: \"init\"",
+        "note: \"init\", rejected_by: \"\""
+      ],
+      [
+        "where: (r) => E.isSome(r.rejected_by), ",
+        ""
+      ]
+    ]
+  },
+  {
+    "name": "written",
+    "accepted": false,
+    "problem": "also used by `pay.create.action`",
+    "edits": [
+      [
+        "note: \"init\"",
+        "note: \"init\", rejected_by: ctx.actor.id"
+      ],
+      [
+        "(_ctx)",
+        "(ctx)"
+      ]
+    ]
+  },
+  {
+    "name": "guard",
+    "accepted": false,
+    "problem": "also used by `pay.dispatch.action`",
+    "edits": [
+      [
+        "ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"dispatched\" } }",
+        "ctx.transfer.status !== \"pending\", BadState), Norn.refuseIf(E.isSome(ctx.transfer.rejected_by), BadState)], write: { transfer: { status: \"dispatched\" } }"
+      ]
+    ]
+  },
+  {
+    "name": "own_guard",
+    "accepted": false,
+    "problem": "also used by `pay.reject.action`",
+    "edits": [
+      [
+        "ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"rejected\"",
+        "ctx.transfer.status !== \"pending\", BadState), Norn.refuseIf(E.isSome(ctx.transfer.rejected_by), BadState)], write: { transfer: { status: \"rejected\""
+      ]
+    ]
+  },
+  {
+    "name": "linked",
+    "accepted": false,
+    "problem": "also used by `pay.leave.action`",
+    "edits": [
+      [
+        "E.isSome(ctx.leave.rejected_by)",
+        "E.isSome(ctx.leave.transfer.rejected_by)"
+      ]
+    ]
+  },
+  {
+    "name": "settlement",
+    "accepted": false,
+    "problem": "also used by `pay.settle.action`",
+    "edits": [
+      [
+        "digestProperty: \"receipt_digest\"",
+        "digestProperty: \"receipt_digest\", resultBindings: { rejected_by: \"payer\" }"
+      ]
+    ]
+  },
+  {
+    "name": "law",
+    "accepted": false,
+    "problem": "also used by `pay.Transfer.entity`",
+    "edits": [
+      [
+        "export const list",
+        "export const rule = Norn.law(pay, { id: \"rule\", on: Transfer, invariant: (t) => t.status !== \"settled\" || !E.isSome(t.rejected_by) })\nexport const list"
+      ]
+    ]
+  },
+  {
+    "name": "again",
+    "accepted": false,
+    "problem": "can run again",
+    "edits": [
+      [
+        "ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"rejected\"",
+        "ctx.transfer.status !== \"pending\" && ctx.transfer.status !== \"rejected\", BadState)], write: { transfer: { status: \"rejected\""
+      ]
+    ]
+  },
+  {
+    "name": "late",
+    "accepted": false,
+    "problem": "",
+    "edits": [
+      [
+        "ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"rejected\"",
+        "ctx.transfer.status !== \"dispatched\", BadState)], write: { transfer: { status: \"rejected\""
+      ]
+    ]
+  }
+]

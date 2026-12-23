@@ -1,16 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{AccessCondition, SeparationOfDutiesDecl};
-use norn_ir::{
-    ActionEffectProgram, ActionRoot, Lifecycle, LifecycleOutcome, PropertyType, WriteChange,
-};
+use norn_ir::{ActionEffectProgram, ActionRoot, Lifecycle, LifecycleOutcome, WriteChange};
 
 use super::super::{
     ExtractedSet, SodClassification, action_v2_accepts_receipt, action_v2_commands, action_v2_ext,
-    effective_object_key_props, effective_object_lifecycles, effective_object_properties,
-    effective_protected_props, v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
+    effective_object_lifecycles, v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
     v2_written_enum_state,
 };
+use super::audit_stamp::audit_stamp_props;
 use super::stop_restrictiveness::{
     StopKind, check_target_state_restrictive, verify_non_stop_actions_monotonic,
     verify_non_terminal_stop,
@@ -441,20 +439,10 @@ fn check_v2_stop_writes(
     target: &StopWriteTarget<'_>,
     v2_creators: &V2CreatorAnalysis,
 ) -> Result<(), SodRejection> {
-    let key_props = effective_object_key_props(set, target.ty);
-    let lc_props: BTreeSet<&str> = effective_object_lifecycles(set, target.ty)
-        .into_iter()
-        .map(|l| l.property.as_str())
-        .collect();
-    let protected = effective_protected_props(set, target.ty);
+    let stamp_props = audit_stamp_props(set, target.ty);
     let creator_props = v2_creators
         .immutable_creator_props
         .get(target.ty.name.as_str());
-    let policy_read_props = policy_resource_props(set, target.ty.name.as_str());
-    let prop_types: BTreeMap<&str, &PropertyType> = effective_object_properties(set, target.ty)
-        .into_iter()
-        .map(|p| (p.id.as_str(), &p.property_type))
-        .collect();
 
     let mut lc_writes = 0usize;
     for write in v2_json_array(target.v2_action, "writes") {
@@ -485,18 +473,8 @@ fn check_v2_stop_writes(
             lc_writes = lc_writes.saturating_add(1);
             continue;
         }
-        let audit_type_ok = matches!(
-            prop_types.get(prop),
-            Some(
-                PropertyType::Text { .. } | PropertyType::Timestamp { .. } | PropertyType::Date {}
-            )
-        );
-        let audit_safe = audit_type_ok
-            && !BTreeSet::contains(&key_props, prop)
-            && !BTreeSet::contains(&lc_props, prop)
-            && !BTreeSet::contains(&protected, prop)
+        let audit_safe = BTreeSet::contains(&stamp_props, prop)
             && creator_props.is_none_or(|props| !BTreeSet::contains(props, prop))
-            && !BTreeSet::contains(&policy_read_props, prop)
             && is_exact_host_audit_stamp_rule(target.v2_action, target.parsed, rule);
         if !audit_safe {
             return Err(violation(format!(

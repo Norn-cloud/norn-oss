@@ -89,3 +89,44 @@ fn typed_local_cancellation_vs_external_settlement_admission() {
         Ok(())
     });
 }
+
+#[derive(serde::Deserialize)]
+struct StopStampCase {
+    name: String,
+    accepted: bool,
+    problem: String,
+    edits: Vec<(String, String)>,
+}
+
+#[test]
+fn a_stop_may_record_only_who_stopped_it_and_when() {
+    crate::test_support::assert_hegel(1, |tc| {
+        let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
+        let code = "red_team.admission.unauthenticated_settlement";
+        let base = include_str!("../../tests/fixtures/stop_stamps.ts.txt");
+        let cases: Vec<StopStampCase> =
+            serde_json::from_str(include_str!("../../tests/fixtures/stop_stamps.json"))?;
+        assert_eq!(cases.iter().filter(|case| case.accepted).count(), 3);
+        for case in cases {
+            let mut source = base.to_owned();
+            for (from, to) in &case.edits {
+                assert_eq!(source.matches(from).count(), 1, "{}: {from}", case.name);
+                source = source.replace(from, to);
+            }
+            let ws = TempWorkspace::new(&case.name)?;
+            let file = ws.write("pay.ts", &source)?;
+            let out = check_source(&file, Some(&org), Some(&env), false, None);
+            let refused = out.exit_code == 1
+                && out.stdout.contains(code)
+                && out.stdout.contains("fired by `pay.reject`")
+                && out.stdout.contains(&case.problem);
+            let right = if case.accepted {
+                out.exit_code == 0
+            } else {
+                refused
+            };
+            assert!(right, "{}: {} {}", case.name, out.stdout, out.stderr);
+        }
+        Ok(())
+    });
+}
