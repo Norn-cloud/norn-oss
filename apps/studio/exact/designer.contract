@@ -182,7 +182,7 @@ component ReleaseClock
     locale: string
     publishing: bool
     seconds: number
-  resource step = studioView(pin, app, "releases", "+step", locale) as shape StudioPanel else empty()
+  resource step = studioView(pin, app, "releases", "+step", locale, "live") as shape StudioPanel else empty()
   task follow when seconds > 0 key=seconds
     after(1, look)
   action look

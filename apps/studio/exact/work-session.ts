@@ -175,12 +175,21 @@ async function areaLabels(send: Send, active: Active, area: string, locale: stri
   return pending
 }
 
+class ModelRefused extends Error {}
+export class ModelUnread extends Error {}
+
 export async function withGenerated(send: Send, active: Active, view: LabelView = { locale: "en" }): Promise<Active> {
   if (!active.memberModel) return active
   let pending = models.get(active.pin)
   if (!pending) {
     pending = send("/api/work/model", { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
-      .then(async response => response.status === 404 ? null : response.ok ? memberModel(await response.json(), active.revision) : Promise.reject(Error("Model unavailable")))
+      .then(async response => {
+        if (response.status === 404) return null
+        if (response.status === 401 || response.status === 403) throw new ModelRefused()
+        if (!response.ok) throw new ModelUnread()
+        return response.text()
+      }).catch(error => { throw error instanceof ModelRefused ? error : new ModelUnread() })
+      .then(body => body === null ? null : memberModel(JSON.parse(body), active.revision))
     if (models.size > 8) models.clear()
     models.set(active.pin, pending)
     pending.catch(() => models.delete(active.pin))
