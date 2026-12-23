@@ -891,7 +891,7 @@ component MobileBar
     pick: action
     tint: string
     toggleSpaces: action
-  derive slots = tileSlots(apps, open, max(limit, 3))
+  derive slots = tileSlots(apps, open, max(2, min(max(limit, 3), floor(25.5 / widest(apps.map(app => appName(app)))) - 1)))
   view
     row role="navigation" aria-label=t("Apps") background-color=tint padding="6px 8px max(8px, env(safe-area-inset-bottom))" align-items="stretch" gap="space.xs" testId="mobile-bar"
       for slot in slots key=slot.id
@@ -1135,14 +1135,14 @@ component SpaceStrip
 
 fn tileSlots(apps: Applet[], open: string, room: number): Applet[] = open == "" or apps.slice(0, room).filter(app => app.id == open).length > 0 ? apps.slice(0, room) : apps.slice(0, room - 1).concat(apps.filter(app => app.id == open))
 
-fn drawnLength(text: string): number = labelDirection(text) == "rtl" ? text.length * 0.72 : text.length + text.toLowerCase().split("m").length + text.toLowerCase().split("w").length - 2
-fn inTwoLines(name: string, limit: number): bool = name.split(" ").filter((word, i) => drawnLength(name.split(" ").slice(0, i + 1).join(" ")) <= limit and drawnLength(name.split(" ").slice(i + 1).join(" ")) <= limit).length > 0
-fn tileWidth(names: string[]): string = names.filter(name => !inTwoLines(name, 9)).length > 0 ? "49.1%" : "32.1%"
-fn tileSpan(name: string, tile: string): string = inTwoLines(name, 15) ? tile : "100%"
+fn tileWidth(names: string[]): string = widest(names) > 5.4 ? "49.1%" : "32.1%"
+fn tileSpan(name: string, tile: string): string = lineNeed(name) > 8.8 ? "100%" : tile
 fn railRoom(span: string): string = span == "32.1%" ? "58px" : span == "49.1%" ? "97px" : "216px"
 fn drawnWidth(text: string): number = text.length * 0.6 - text.split("").filter(letter => " ,.'-ijlIftrاأإآىئلنيبتثرز".includes(letter)).length * 0.24 + text.split("").filter(letter => "mwMWسشصضطم".includes(letter)).length * 0.28
 fn lineWidths(name: string): number[] = name.split(" ").map((word, i) => max(drawnWidth(name.split(" ").slice(0, i + 1).join(" ")), drawnWidth(name.split(" ").slice(i + 1).join(" "))))
-fn tileType(name: string, room: string): string = match first(lineWidths(name).filter(one => lineWidths(name).filter(other => other < one).length == 0)) { case some(width) => `min(0.75rem, ${room} / ${max(width, 1)})`, case none => "0.75rem" }
+fn lineNeed(name: string): number = match first(lineWidths(name).filter(one => lineWidths(name).filter(other => other < one).length == 0)) { case some(width) => max(width, 1), case none => 1 }
+fn widest(names: string[]): number = match first(names.filter(name => names.filter(other => lineNeed(other) > lineNeed(name)).length == 0)) { case some(name) => lineNeed(name), case none => 1 }
+fn tileType(name: string, room: string): string = `min(0.75rem, max(11px, ${room} / ${lineNeed(name)}))`
 
 component SpaceRail
   props
