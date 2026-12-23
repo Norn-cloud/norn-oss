@@ -2159,53 +2159,67 @@ mod confidential_outcome {
 
     #[test]
     fn a_name_needs_every_value_unmarked_as_its_commit_left_it_and_now() {
+        use norn_cell::engine::SqlEngine as _;
         for (then, now) in [(true, true), (true, false), (false, true), (false, false)] {
-            let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+            let dir = tempfile::tempdir().unwrap();
+            let open = || {
+                NativeEngine::open(&dir.path().join("names.sqlite"), StoreOptions::default())
+                    .unwrap()
+            };
+            let mut store = revised_store_on(
+                open(),
+                &revise_documents(true),
+                &[(0, "till", 1, 70), (1, "till", 2, 70)],
+            );
             let note = |key: &str, text: &str| {
                 put_row("treasury.Ledger", key, [("note", text.to_owned().into())])
             };
-            let beside = if then {
-                note("l2", "new")
+            let (beside, (object_type, key, property)) = if then {
+                (note("l2", "new"), ("treasury.Ledger", "l2", "note"))
             } else {
-                labelled("treasury.Vault", "other", 5)
+                let vault = labelled("treasury.Vault", "other", 5);
+                (vault, ("treasury.Vault", "other", "balance"))
             };
             let call = call_by_kim(&store, "treasury.Ledger", "l1");
             let rows = vec![note("l1", "counted"), beside, call];
             store
                 .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
                 .unwrap();
-            let version = |key: &str| {
-                store
-                    .read()
-                    .version(norn_cell::MAIN_WORLD, "treasury.Vault", key)
-                    .unwrap()
+            let version = |store: &HostStore<NativeEngine>, ty: &str, id: &str| {
+                store.read().version(norn_cell::MAIN_WORLD, ty, id).unwrap()
             };
-            let (till, other) = (version("till"), version("other"));
-            let mut later = writes("org_demo/dev".into(), 3 * DAY_MS, vec![]);
+            let left = version(&store, object_type, key);
             if then {
-                later.writes = vec![note("l2", "later")];
+                let mut later =
+                    writes("org_demo/dev".into(), 3 * DAY_MS, vec![note("l2", "later")]);
                 if !now {
+                    let till = version(&store, "treasury.Vault", "till");
                     later.marking_reads = vec![norn_kernel::FactExpectation {
                         key: norn_kernel::FactKey::new("treasury.Vault", "till"),
                         expected: norn_kernel::FactVersion(till),
                     }];
                 }
+                store.commit(&later).unwrap();
             } else if now {
-                let lifted = norn_cell::MarkingDeclassification {
-                    object_type: "treasury.Vault".into(),
-                    key: "other".into(),
-                    property: "balance".into(),
-                    expected_version: other,
-                    markings: vec!["treasury.balance".into()],
-                    actor: "auditor".into(),
-                    reason: "published".into(),
-                };
-                later.events = vec![lifted.ledger_event().unwrap()];
-                later.marking_declassifications = vec![lifted];
-            } else {
-                later.writes = vec![labelled("treasury.Vault", "other", 6)];
+                let engine = open();
+                for lifted in [
+                    "DELETE FROM _norn_marking_current WHERE object_type=?1 AND subject IN (SELECT subject FROM _norn_marking_subject WHERE object_type=?1 AND id=?2)",
+                    "UPDATE _norn_marking_snapshot SET nonempty_slots=0 WHERE object_type=?1 AND id=?2 AND is_current=1",
+                ] {
+                    engine
+                        .execute(lifted, &[object_type.into(), key.into()])
+                        .unwrap();
+                }
             }
-            store.commit(&later).unwrap();
+            let unmarked = |version: Option<u64>| {
+                store
+                    .read()
+                    .effective_markings(norn_cell::MAIN_WORLD, object_type, key, version)
+                    .unwrap()
+                    .unwrap()[property]
+                    .is_empty()
+            };
+            assert_eq!((unmarked(Some(left)), unmarked(None)), (then, now));
             let host = dev_host(store, demo_scope(), TreasuryAuthz).unwrap();
             let asked = ActivityParams {
                 object_type: Some("treasury.Ledger".into()),
