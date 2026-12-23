@@ -87,20 +87,27 @@ impl<'a> ScenarioBatch<'a> {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body).and_then(|(request, tenant)| {
             let admitted = admit_submission(&active, &tenant)?;
-            Ok((request.expected_version, tenant, admitted))
+            Ok((request, tenant, admitted))
         });
-        let (version, tenant, admitted) = match result {
+        let (request, tenant, admitted) = match result {
             Ok(valid) => valid,
             Err(refusal) => {
                 *slot = Some(Checked::Rejected(Arc::new(refusal.clone())));
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, admitted, &tenant, true, None)?;
+        let checked = prepare_change(
+            host,
+            active,
+            admitted,
+            (&tenant, &request.confirm_read_only),
+            true,
+            None,
+        )?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,
-            version,
+            request.expected_version,
             &checked.plan,
             cell.clock_ms(),
         )?;
