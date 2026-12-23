@@ -34,7 +34,7 @@ import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
-import { startingSend } from "./work-start.ts"
+import { limited, startingSend } from "./work-start.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
@@ -334,8 +334,8 @@ async function readSession(persisted: string, locale: string) {
     if (locale) starting.speak(locale)
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
-      const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale, entered.account)
+      const once = tab.capture(), limit = limited(locale ? 30_000 : 15_000)
+      const profile = await studioIdentity((path, init) => once(path, { ...init, ...limit }), operationsOrigin, studioOrigin, locale, entered.account)
       if (!tab.recovery()) return profile
     }
   } catch (error) {

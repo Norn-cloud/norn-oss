@@ -29,7 +29,7 @@ import { homedir } from "node:os"
 
 const audience = "norn-cell"
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", ...headers } })
+  Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff", ...headers } })
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
 const safeSegment = (value: string, limit = 64) =>
   typeof value === "string" && value.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes("..")
@@ -669,6 +669,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           }
           const resultHeaders = new Headers(response.headers)
           resultHeaders.set("cache-control", "no-store")
+          resultHeaders.set("x-content-type-options", "nosniff")
           resultHeaders.delete("set-cookie")
           return new Response(response.body, { status: response.status, headers: resultHeaders })
         } finally { done?.(); release?.() }

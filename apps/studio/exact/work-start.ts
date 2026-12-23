@@ -5,16 +5,20 @@ export const startPath = "/api/work/start"
 export const startFormat = "norn-work-start/1"
 export const namesPath = "/api/work/people?id="
 export const namesPerRead = 40
-const life = 10_000
+const life = 20_000
+const skew = 5_000
+const longestWait = 8_000
+
+export const limited = (ms: number): { signal?: AbortSignal } => typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(ms) } : {}
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
-function startParts(value: unknown): StartPart[] {
-  if (!record(value) || value.format !== startFormat || !Array.isArray(value.parts) || value.parts.length > 64) throw Error("Invalid start answer")
-  return value.parts.map(part => {
+function startAnswer(value: unknown): { at: number; parts: StartPart[] } {
+  if (!record(value) || value.format !== startFormat || typeof value.at !== "number" || !Array.isArray(value.parts) || value.parts.length > 64) throw Error("Invalid start answer")
+  return { at: value.at, parts: value.parts.map(part => {
     if (!record(part) || typeof part.path !== "string" || typeof part.status !== "number" || typeof part.body !== "string") throw Error("Invalid start answer")
     return { path: part.path, status: part.status, body: part.body }
-  })
+  }) }
 }
 
 const sessionOf = (part: StartPart | undefined) => {
@@ -39,10 +43,10 @@ export function startingSend(send: Send): { send: Send; speak: (locale: string) 
   let held: Promise<{ parts: StartPart[]; session: string; until: number } | null> | undefined
   const start = async () => {
     try {
-      const response = await send(startPath + "?locale=" + encodeURIComponent(locale), { cache: "no-store", credentials: "same-origin", redirect: "error" })
+      const response = await send(startPath + "?locale=" + encodeURIComponent(locale), { cache: "no-store", credentials: "same-origin", redirect: "error", ...limited(longestWait) })
       if (!response.ok) return null
-      const parts = startParts(await response.json())
-      return { parts, session: sessionOf(parts[0]), until: Date.now() + life }
+      const { at, parts } = startAnswer(await response.json())
+      return at > Date.now() + skew ? null : { parts, session: sessionOf(parts[0]), until: at + life }
     } catch { return null }
   }
   return {
