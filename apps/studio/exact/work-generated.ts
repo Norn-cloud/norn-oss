@@ -1033,20 +1033,30 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
   return chosen
 }
 
+function pageParts(model: MemberModel, object: GeneratedObject): { adapter: WorkAdapter; bindings: WorkBinding[]; problem: string } {
+  try {
+    const adapter = generatedAdapter(model, object)
+    return { adapter, bindings: bindingsFor(model, adapter, object.type), problem: "" }
+  } catch (cause) {
+    const problem = cause instanceof Error ? cause.message : String(cause)
+    return { bindings: [], problem, adapter: { id: generatedPageId(object.type), namespace: object.domain, roles: [], actions: [],
+      load: () => Promise.reject(Error("This page does not fit the published rules: " + problem, { cause })) } }
+  }
+}
+
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []
-    const adapter = generatedAdapter(model, object)
-    const bindings = bindingsFor(model, adapter, type)
+    const { adapter, bindings, problem } = pageParts(model, object)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
     const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: iconOf(model, object),
       tasks: !model.decisions.some(decision => decision.plan.object === type) && model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
         (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
-    return [{ adapter, page, app }]
+    return [{ adapter, page, app, problem }]
   })
 }

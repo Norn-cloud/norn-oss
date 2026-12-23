@@ -2410,6 +2410,8 @@ export const messages = {
   "Choose a field.": "اختر حقلًا.",
   "Enter a value.": "أدخل قيمة.",
   "Write the message people will see.": "اكتب الرسالة التي سيراها الناس.",
+  "Take the curly brackets and hidden characters out of the message.": "أزل الأقواس المعقوفة والأحرف المخفية من الرسالة.",
+  "Write a shorter message.": "اكتب رسالة أقصر.",
   "1 row held": "صف واحد معلّق",
   "{count} rows held": "الصفوف المعلّقة: {count}",
   "Source column": "عمود المصدر",
