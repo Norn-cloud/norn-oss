@@ -14,7 +14,7 @@ import { countItems, shownInbox, prepareStep, shownQueue, submitStep, showProtec
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { newsAsked, workNames, workNews, workReturn } from "./work-session.ts"
+import { forgetRows, newsAsked, workNames, workNews, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -389,6 +389,12 @@ function importSource(value: unknown) {
   return { path: source.path, contents: source.contents, kind: source.kind }
 }
 
+const forgetting = (send: Send): Send => async (path, init) => {
+  if ((init.method ?? "GET") === "GET") return send(path, init)
+  forgetRows()
+  try { return await send(path, init) } finally { forgetRows() }
+}
+
 async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, source: unknown, approval: string, language: string) {
   let { path, contents, kind } = importSource(source)
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
@@ -413,7 +419,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
-  const workSend = operationsOrigin || preview ? send : mountedWork(send)
+  const workSend = forgetting(operationsOrigin || preview ? send : mountedWork(send))
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
