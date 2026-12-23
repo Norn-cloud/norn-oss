@@ -64,7 +64,7 @@ test("signing out or losing access in one tab clears every other tab", () => {
   const app = read("app.contract")
   expect(app).toContain("state sessionNotice = 0 persist\n")
   expect(app).toContain("derive signOutHeard = noticePending and sessionNotice % 2 == 1 and !identity.signedOut")
-  expect(app).toContain("derive clearing = signOutHeard or (rechecking and pending(identity))")
+  expect(app).toContain("derive clearing = signOutHeard or doubting or (rechecking and pending(identity))")
   const body = (name: string) => new RegExp(`^  action ${name}(?:\\(.*\\))?\\n((?:    .*\\n)+)`, "m").exec(app)![1]!
   expect(body("leaveSession")).toStartWith("    announce(leaving)\n")
   expect(body("switchAccount")).toContain('leaving = target == ""')
