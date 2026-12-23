@@ -122,13 +122,27 @@ async function mountedAccess(send: Send, expected: string) {
   }
 }
 
+let opened = false
+
+async function withPages(send: Send, session: () => ReturnType<typeof workSession>, locale: string) {
+  for (const pause of opened ? [500, 1500, 3000, 0] : [0]) {
+    try {
+      const active = await withGenerated(send, session(), { locale })
+      opened = true
+      return active
+    } catch { if (pause) await new Promise(done => setTimeout(done, pause)) }
+  }
+  if (opened) await readProfile(send)
+  return session()
+}
+
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin, access:rolesOf(data) }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
   if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],designer) }
-  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
+  const active = await withPages(send, () => workSession(data,adapters), locale)
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => {
     const home = active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))
     return {id,title:label,accent:home?.accent ?? "indigo",initialFilter:"",view,space:home?.space ?? label,icon:view === "budget" ? "chart" : "flows"}
