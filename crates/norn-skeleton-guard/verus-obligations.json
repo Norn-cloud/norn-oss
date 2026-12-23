@@ -99,14 +99,15 @@
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
   "crates/norn-cell-rivet/src/live_delivery.rs": {
-    "@specification": "2cd08d8fe310407f3a5e50be5e376d7eb7adb27db146601e3b496f1d24bc79d6",
+    "@specification": "ea13f42d842a42c2f95cce7a22c4373a0002f75f592094867d38dccc88125cdf",
     "failure": "result => ensures\n    failed(code, reason@, match result { Some(line) => Some(line@), None => None }),",
     "names_one_cell": "result => ensures\n    result == one_name(count, named@, expected@),",
-    "passes": "result => ensures\n    result == within(data, bytes, limit),\n    result ==> bytes as int <= limit as int,",
+    "passes": "result => ensures\n    result == relayed(frame, limit as int),",
+    "proof:a_closing_is_never_relayed": "proof fn a_closing_is_never_relayed(limit: int)\n        ensures !relayed(Frame::Control, limit),",
     "proof:a_failure_is_always_reported_as_told_to_the_reader": "proof fn a_failure_is_always_reported_as_told_to_the_reader(reason: Seq<char>, line: Option<Seq<char>>)\n        requires failed(1011, reason, line),\n        ensures line == Some(reason),",
     "proof:a_link_keeps_one_reader": "proof fn a_link_keeps_one_reader(opened: Option<&str>, a: &str, b: &str)\n        requires reader(opened, Some(a)), reader(opened, Some(b)),\n        ensures a@ == b@,",
     "proof:a_link_serves_one_cell": "proof fn a_link_serves_one_cell(org: Seq<char>, env: Seq<char>, a: Seq<char>, b: Seq<char>, c: Seq<char>, d: Seq<char>)\n        requires cell_pair(a, b, org, env), cell_pair(c, d, org, env),\n        ensures a == c && b == d,",
-    "proof:a_relayed_message_is_bounded": "proof fn a_relayed_message_is_bounded(data: bool, bytes: usize, limit: usize)\n        requires within(data, bytes, limit),\n        ensures data && bytes as int <= limit as int,",
+    "proof:a_relayed_message_is_bounded": "proof fn a_relayed_message_is_bounded(frame: Frame<'_>, bytes: Seq<u8>, limit: int)\n        requires relayed(frame, limit), payload(frame) == Some(bytes),\n        ensures bytes.len() <= limit,",
     "proof:a_signed_out_reader_gets_nothing": "proof fn a_signed_out_reader_gets_nothing(opened: &str)\n        ensures !reader(Some(opened), None),",
     "proof:an_opening_names_one_cell": "proof fn an_opening_names_one_cell(count: usize, named: Seq<char>, a: Seq<char>, b: Seq<char>)\n        requires one_name(count, named, a), one_name(count, named, b),\n        ensures a == b && count == 1,",
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",

@@ -71,9 +71,10 @@ A connection has 5 seconds to be signed in. Up to 32 wait for that at a time;
 when another arrives, the one that has waited longest is closed. A cell then
 holds 256 connections and 16 per signed-in person; a further one is closed
 with code 1013. While the switch is off, the cell itself closes a connection
-with code 1008. An open connection keeps its cell awake. Every 20 seconds the
-router checks both sides and closes the connection when the browser or the
-cell has been silent for 90 seconds.
+with code 1008. An open connection keeps its cell awake. The caller's token is
+checked before every turn, ahead of the wait for the cell's lock. Every 20
+seconds the router checks both sides and closes the connection when the browser
+or the cell has been silent for 90 seconds.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.

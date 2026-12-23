@@ -38,13 +38,24 @@ verus! {
         ensures !reader(Some(opened), None),
     {}
 
-    pub(crate) closed spec fn within(data: bool, bytes: usize, limit: usize) -> bool {
-        data && bytes <= limit
+    pub(crate) closed spec fn payload(frame: Frame<'_>) -> Option<Seq<u8>> {
+        match frame {
+            Frame::Text(bytes) | Frame::Binary(bytes) | Frame::Ping(bytes) => Some(bytes@),
+            Frame::Control => None,
+        }
     }
 
-    proof fn a_relayed_message_is_bounded(data: bool, bytes: usize, limit: usize)
-        requires within(data, bytes, limit),
-        ensures data && bytes as int <= limit as int,
+    pub(crate) closed spec fn relayed(frame: Frame<'_>, limit: int) -> bool {
+        payload(frame) is Some && payload(frame)->Some_0.len() <= limit
+    }
+
+    proof fn a_relayed_message_is_bounded(frame: Frame<'_>, bytes: Seq<u8>, limit: int)
+        requires relayed(frame, limit), payload(frame) == Some(bytes),
+        ensures bytes.len() <= limit,
+    {}
+
+    proof fn a_closing_is_never_relayed(limit: int)
+        ensures !relayed(Frame::Control, limit),
     {}
 
     pub(crate) closed spec fn failed(code: u16, reason: Seq<char>, line: Option<Seq<char>>) -> bool {
@@ -85,12 +96,23 @@ pub(crate) fn same_reader(opened: Option<&str>, current: Option<&str>) -> bool {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) enum Frame<'a> {
+    Text(&'a [u8]),
+    Binary(&'a [u8]),
+    Ping(&'a [u8]),
+    Control,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result == within(data, bytes, limit),
-    result ==> bytes as int <= limit as int,
+    result == relayed(frame, limit as int),
 ))]
-pub(crate) fn passes(data: bool, bytes: usize, limit: usize) -> bool {
-    data && bytes <= limit
+pub(crate) fn passes(frame: Frame<'_>, limit: usize) -> bool {
+    match frame {
+        Frame::Text(bytes) | Frame::Binary(bytes) | Frame::Ping(bytes) => bytes.len() <= limit,
+        Frame::Control => false,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

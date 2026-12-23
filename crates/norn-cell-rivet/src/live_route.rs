@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::actor::CELL_HEADER;
 use crate::live::Hello;
+use crate::live_delivery::Frame;
 use crate::router::cell_name;
 
 const MAX_ANSWER: usize = 16 * 1_024 * 1_024;
@@ -118,15 +119,20 @@ pub(crate) async fn relay(
     Some(response)
 }
 
+fn frame(message: &Message) -> Frame<'_> {
+    match message {
+        Message::Text(text) => Frame::Text(text.as_bytes()),
+        Message::Binary(bytes) => Frame::Binary(bytes),
+        Message::Ping(bytes) => Frame::Ping(bytes),
+        Message::Pong(_) | Message::Close(_) | Message::Frame(_) => Frame::Control,
+    }
+}
+
 async fn pass<S>(to: &mut S, message: Message, limit: usize) -> bool
 where
     S: Sink<Message> + Unpin,
 {
-    let data = matches!(
-        message,
-        Message::Text(_) | Message::Binary(_) | Message::Ping(_)
-    );
-    if !crate::live_delivery::passes(data, message.len(), limit) {
+    if !crate::live_delivery::passes(frame(&message), limit) {
         return false;
     }
     timeout(WRITE_WITHIN, to.send(message))
