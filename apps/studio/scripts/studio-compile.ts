@@ -295,12 +295,12 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const prior=beforeFields.get(field.key), name=text(field.label,48)
       if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
       else {
-        if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
+        if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ".")
         if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
         if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
       }
     }
-    for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + "). Existing records may still contain this field.")
+    for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + ").")
     const rolesBefore=new Map(before.model.roles.map(role => [role.key,role]))
     const rolesNext=new Map(app.model.roles.map(role => [role.key,role]))
     for (const role of app.model.roles) {
