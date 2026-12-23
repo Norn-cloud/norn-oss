@@ -34,6 +34,8 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
           "--disable-nested-config", "--no-ignore", "--", ...sources.stdout.split("\0").filter(Boolean),
         ], { cwd, env: pyEnv })
         if (commentCode !== 0) return commentCode
+        const contentCode = yield* runInherit(["bun", "scripts/ci/business-content.ts"], { cwd, env: pyEnv })
+        if (contentCode !== 0) return contentCode
         const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),
