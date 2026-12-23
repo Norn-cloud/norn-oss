@@ -1,6 +1,7 @@
 use glyph, glyphDir, Writing, IconSmall, IconControl, IconAction, IconHero, HeadAction, PrimaryAction, PillAction, TextField, Dot, WorkMark from "./controls.contract"
 use Choice, RailView, Well, vizColor, labelDirection from "./registry.contract"
-use WorkFormAnswer, WorkFormValue, WorkResult from "./work-answer.contract"
+use WorkFormAnswer, WorkFormValue from "./action.contract"
+use WorkResult from "./work-answer.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Skeleton, SkeletonLine from "./shell.contract"
 

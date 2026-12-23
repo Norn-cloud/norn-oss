@@ -2,8 +2,8 @@ import * as Schema from "effect/Schema"
 import { draftRefusal } from "./studio-refusal.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
-import { quantity } from "./studio-form.ts"
-import { markLabels } from "./studio-marks.ts"
+import { names, quantity } from "./studio-form.ts"
+import { markLabels } from "./studio-places.ts"
 import { nativeCli } from "./native-cli.ts"
 import { formulaWords, parseFormula } from "../exact/formula.ts"
 import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
@@ -195,7 +195,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
           const first=matches?.[0]
           if (matches && first) {
             onDuplicates?.(matches)
-            const help=onDuplicates ? "In Apps, choose either company object to explain why its records must be separate." :
+            const help=onDuplicates ? "In Pages, choose either company object to explain why its records must be separate." :
               "Review the release to see matching company objects."
             throw Error("These records have matching fields. Use the same company object to share records. "+help+
               " NORN-STRUCTURAL-DUPLICATE ("+first.kind+") "+first.leftId+" and "+first.rightId+".")
@@ -263,10 +263,17 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     return before.filter(item => retained.has(item.key)).map(item => item.key).join("/") !==
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
+  const placeWords = (place?: string) => place === undefined ? "First space" : text(names(place))
+  const relocated = (before: Pick<SharedPage,"space"|"place"|"app">, after: Pick<SharedPage,"title"|"space"|"place"|"app">) => {
+    const title = text(after.title)
+    if (before.space !== after.space) add("Move page " + title + " from app " + text(before.space) + " to app " + text(after.space) + ".")
+    else if (before.app !== after.app) add("Page " + title + (after.app ? " joins" : " leaves") + " the company app " + text(after.space) + ".")
+    if (before.place !== after.place) add("Move page " + title + " from " + (before.place === undefined ? "the first space" : "space " + placeWords(before.place)) + " to " + (after.place === undefined ? "the first space" : "space " + placeWords(after.place)) + ".")
+  }
   const add = (value: string) => { if (changes.length < limit) changes.push(value); else if (changes.length === limit) changes[limit - 1] = "Additional release changes omitted." }
   const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
   for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
-  if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
+  if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of pages in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
     const title=text(object.name)
@@ -366,7 +373,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   }
   for (const duty of draft.duties) {
     const prior=live.duties.find(d=>d.id===duty.id)
-    if (!prior || prior.label!==duty.label) add((prior?"Rename":"Create")+" company role "+text(duty.label)+" ("+duty.id+").")
+    if (!prior || prior.label!==duty.label) add(prior ? "Rename company role "+text(prior.label)+" to "+text(duty.label)+"." : "Create company role "+text(duty.label)+".")
   }
   for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company role "+text(duty.label)+".")
   for (const app of next.values()) {
@@ -387,17 +394,18 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     } else if (before?.feed && !app.feed) add("Disconnect the record source for " + text(app.title) + ". Keep previously imported records.")
     for (const page of app.surfaces ?? []) {
       const current = before?.surfaces?.find(p => p.id === page.id)
-      if (!current || hash(current) !== hash(page)) {
+      if (current) relocated(current,page)
+      if (!current || hash({...current,space:page.space,place:page.place,app:page.app}) !== hash({...page,place:page.place,app:page.app})) {
         const duty = page.role ? rolesOf(app).find(role => role.key === page.role)!.label : "all assigned people"
         const view = app.views?.find(v => v.key === page.view)
-        add((current ? "Update " : "Add ") + text(page.title) + " in " + text(page.space) + " for " + text(duty) +
+        add((current ? "Update " : "Add ") + "page " + text(page.title) + " in app " + text(page.space) + (page.place === undefined ? "" : ", space " + placeWords(page.place)) + " for " + text(duty) +
           " · Shares " + text(app.title) + " records and actions" + (view ? " · Opens " + text(view.label) : ""))
       }
     }
     for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
       add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
-      add("Add the app " + text(app.title) + " to " + text(app.space) + " for " + text(app.name) + ".")
+      add("Add page " + text(app.title) + " to app " + text(app.space) + (app.place === undefined ? "" : " in space " + placeWords(app.place)) + ", using " + text(app.name) + ".")
       if (app.kind === "records") {
         add([quantity(app.model.fields.length,"field"),
           ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),
@@ -410,7 +418,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     else {
       const title=text(app.title)
       if (before.title !== app.title) add("Rename " + text(before.title) + " to " + title + ".")
-      if (before.space !== app.space) add(title + " · Space · " + text(before.space) + " → " + text(app.space))
+      relocated(before,app)
       if (before.size !== app.size) add(title + " · Rows per page · " + before.size + " → " + app.size)
       if (appIcon(before) !== appIcon(app)) add(title + " · Page icon · " + text(appIcon(before)) + " → " + text(appIcon(app)))
       if (appMark(before) !== appMark(app)) add(title + " · App icon · " + markLabels[appMark(before)] + " → " + markLabels[appMark(app)])

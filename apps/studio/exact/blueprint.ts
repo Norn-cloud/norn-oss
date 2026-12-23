@@ -14,6 +14,15 @@ export function appMark(app:Pick<AppDesign,"mark"|"kind">):AppMark {
   return app.mark ?? templateMarks[app.kind] ?? "app"
 }
 
+export const spaceKey = (name:string) => name.trim().toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu,"-")
+
+export function tileOf(page:{space:string;place?:string | undefined;app?:string | undefined},company:{spaces:readonly {id:string}[];apps:readonly {id:string;space:string}[]}) {
+  const joined=company.apps.find(app => app.id === page.app)
+  if (joined) return {id:joined.id,space:joined.space}
+  const first=company.spaces[0]?.id ?? "work", space=company.spaces.find(item => item.id === page.place)?.id ?? first
+  return {id:"desk-" + (space === first ? "" : space + "-") + spaceKey(page.space),space}
+}
+
 export function appIcon(app:Pick<AppDesign,"icon"|"kind">) {
   return app.icon ?? (app.kind === "receivables" ? "timer" : app.kind === "cash-count" ? "chart" : "list")
 }

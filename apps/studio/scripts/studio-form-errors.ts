@@ -7,10 +7,11 @@ export class FormRefusal extends Error {
 const raw = /RegExp|^Expected |^Missing key|^Unexpected key|^JSON Parse|is not a function|is not an object|undefined|\n\s+at \[/
 const named = /^[\w$]+(?:\[\d+\]|\.[\w$-]+)*\.?\b(?=: )/
 export const emptyMessage = "Write the message people will see."
-export function messageText(value: string) {
-  if (!value) throw new FormRefusal(emptyMessage, "edit.label")
-  if (/[{}\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value)) throw new FormRefusal("Take the curly brackets and hidden characters out of the message.", "edit.label")
-  if (new TextEncoder().encode(value).length > 256) throw new FormRefusal("Write a shorter message.", "edit.label")
+export const spokenMessage = (english: string, arabic: string) => ({ label: messageText(english || arabic), arabic: arabic && messageText(arabic, "edit.arabic") })
+export function messageText(value: string, field = "edit.label") {
+  if (!value) throw new FormRefusal(emptyMessage, field)
+  if (/[{}\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value)) throw new FormRefusal("Take the curly brackets and hidden characters out of the message.", field)
+  if (new TextEncoder().encode(value).length > 256) throw new FormRefusal("Write a shorter message.", field)
   return value
 }
 const asks: Record<string, string> = { "Refusal message": emptyMessage }
@@ -62,7 +63,7 @@ export function formRefusal(error: unknown, panel: StudioPanel, input: unknown):
     const said = text.toLowerCase()
     const mentioned = fields.filter(item => said.includes(item.label.toLowerCase()))
     field = mentioned.find(item => !typed(item) && !optional(item)) ?? mentioned.find(typed)
-    if (!field && /\bunique (?:lowercase )?(?:key|app address|route)\b/.test(said)) {
+    if (!field && /\bunique (?:lowercase )?(?:key|page address|route)\b/.test(said)) {
       const key = find(...keys)
       field = key && typed(key) ? key : title
     }

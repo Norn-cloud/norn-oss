@@ -15,6 +15,11 @@ shape ReviewChange
   app: string
   item: string
 
+shape ReviewRecord
+  id: string
+  label: string
+  href: string
+
 shape ReviewLine
   id: string
   text: string
@@ -23,6 +28,8 @@ shape ReviewLine
   section: string
   item: string
   link: string
+  names: string
+  records: ReviewRecord[]
 
 shape ReviewPart
   id: string
@@ -55,6 +62,9 @@ component ReviewLineRow
     line: ReviewLine
     open: action
     busy: bool
+  state named = false
+  action name
+    named = !named
   action go
     open(line.app, line.section, line.item)
   view
@@ -63,6 +73,16 @@ component ReviewLineRow
         image glyph(line.tone == "good" ? "checkmark" : "alert") class=IconSmall color=(line.tone == "good" ? "ink.emerald" : "ink.amber") margin-top=3 aria-hidden=true
       column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
         text line.text font="type.row" color=(line.tone == "quiet" ? "ink.muted" : "ink.primary") max-width="100%" overflow-wrap="anywhere"
+        if line.names != ""
+          button class=StudioLink press=name aria-expanded=named padding=0 testId=("release-names-" + line.id)
+            text (named ? t("Hide them") : t("Show them")) font="type.row" color="ink.muted"
+          if named and line.records.length > 0
+            row gap="space.md" flex-wrap="wrap" min-width=0 max-width="100%"
+              for item in line.records key=item.id
+                link class=StudioLink href=item.href padding=0 testId=("release-record-" + item.id)
+                  text item.label font="type.row" color="ink.indigo" overflow-wrap="anywhere"
+          else if named
+            text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
         if line.link != ""
           button class=StudioLink press=go disabled=busy padding=0
             text line.link font="type.row" color="ink.indigo" overflow-wrap="anywhere"
@@ -91,23 +111,24 @@ component ReleaseReview
     column gap="space.xl" min-width=0 testId="release-review"
       for part in story.parts.filter(p => leading(p.id)) key=part.id
         ReviewPartRows(part=part, open=open, busy=busy)
-      column gap="space.lg" min-width=0
-        text story.heading font="type.strong" role="heading" aria-level=3
-        for change in story.changes key=change.id
-          column gap="space.sm" min-width=0 testId=("release-change-" + change.item)
-            button class=StudioLink press=open(change.app, "rules", change.item) disabled=busy padding=0 align-self="flex-start" min-width=0 max-width="100%" flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "center") gap=(compact ? "space.xs" : "space.md")
-              text change.title font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
-              text change.place font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            if change.before != "" or change.after != ""
-              row gap="space.lg" align-items=(compact ? "stretch" : "center") flex-direction=(compact ? "column" : "row") min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well"
-                ReviewSide(label=story.now, value=change.before, strong=false)
-                if !compact
-                  image glyphDir("forward", writing.dir) class=IconControl color="ink.muted" flex-shrink=0 aria-hidden=true
-                ReviewSide(label=story.next, value=change.after, strong=true)
-        for line in story.others key=line.id
-          ReviewLineRow(line=line, open=open, busy=busy)
-        if story.more != ""
-          text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if story.changes.length > 0 or story.others.length > 0 or story.more != ""
+        column gap="space.lg" min-width=0
+          text story.heading font="type.strong" role="heading" aria-level=3
+          for change in story.changes key=change.id
+            column gap="space.sm" min-width=0 testId=("release-change-" + change.item)
+              button class=StudioLink press=open(change.app, "rules", change.item) disabled=busy padding=0 align-self="flex-start" min-width=0 max-width="100%" flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "center") gap=(compact ? "space.xs" : "space.md")
+                text change.title font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
+                text change.place font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              if change.before != "" or change.after != ""
+                row gap="space.lg" align-items=(compact ? "stretch" : "center") flex-direction=(compact ? "column" : "row") min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well"
+                  ReviewSide(label=story.now, value=change.before, strong=false)
+                  if !compact
+                    image glyphDir("forward", writing.dir) class=IconControl color="ink.muted" flex-shrink=0 aria-hidden=true
+                  ReviewSide(label=story.next, value=change.after, strong=true)
+          for line in story.others key=line.id
+            ReviewLineRow(line=line, open=open, busy=busy)
+          if story.more != ""
+            text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
       for part in story.parts.filter(p => !leading(p.id) and (p.id != "differs" or !busy)) key=part.id
         ReviewPartRows(part=part, open=open, busy=busy)
 
@@ -163,7 +184,7 @@ component ReleaseSummary
             text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
           column flex=(compact ? "none" : "1") gap="space.sm" min-width=0 max-width="100%"
             if group.tone == "warning"
-              text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
+              text t("You can publish with these findings. Review them with the people responsible for this page.") font="type.row" color="ink.muted"
             if group.tone == "caution"
               text t("Inspect the saved tests before you decide whether to publish.") font="type.row" color="ink.muted"
             for line in group.rows key=line.id

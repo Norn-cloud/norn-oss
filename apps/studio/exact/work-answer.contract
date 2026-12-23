@@ -1,11 +1,4 @@
-shape WorkFormAnswer
-  key: string
-  value: string
-
-shape WorkFormValue
-  locale: string
-  value: string
-  answers: WorkFormAnswer[]
+use WorkFormAnswer from "./action.contract"
 
 shape FilledValue
   key: string
@@ -28,6 +21,7 @@ shape LimitText
   bound: string
   field: string
   pass: string
+  said: string
 
 shape ChangeText
   key: string

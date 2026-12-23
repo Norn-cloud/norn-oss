@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -23,7 +23,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 export function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
@@ -59,8 +59,10 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
 
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
-  const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  return limit ? { ...answer, limit } : answer
+  const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
+  if (!found) return answer
+  const { written, ...limit } = found
+  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -76,7 +78,7 @@ function interrupted(error: unknown) {
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
   if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
   if (message === "Session expired") return signedOut()
-  if (error instanceof TypeError) return offline()
+  if (cutOff(error)) return offline()
   if (changed.test(message)) return stale()
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
@@ -114,7 +116,7 @@ function people(choices: Offer["choices"]) {
 }
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: field.guarded ?? false,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -528,7 +530,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
     if (message === "Session expired") return toQueue(signedOut())
     if (answered === 401 || answered === 403)
       return response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
-    if (error instanceof TypeError) return toQueue(offline())
+    if (cutOff(error)) return toQueue(offline())
     return response("denied", "Couldn’t open the protected value, so it stays hidden. Select the record and try again.", "", "", "queue")
   }
 }

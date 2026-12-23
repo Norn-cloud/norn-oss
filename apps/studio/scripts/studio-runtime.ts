@@ -1,3 +1,4 @@
+import type { CompanyPlaces } from "../exact/generated-model.ts"
 import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
@@ -23,7 +24,7 @@ import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
-import { sentAs, openStudioStore, type PageProblems } from "./studio-store.ts"
+import { sentAs, openStudioStore, type OpenPages, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
@@ -35,6 +36,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   pageProblems:PageProblems
+  openPages:OpenPages
   reports?:ReportCatalog
   sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
@@ -66,11 +68,11 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw Error("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,openPages}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages)
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
@@ -253,7 +255,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       past:async source=>{
         const {blueprint,person,roles,read}=await reader()
         const object=blueprint.objects.find(item=>item.source===source && item.kind==="records")
-        if (!object) throw Error("There are no past records yet. Publish this app, or open Test app and add some records.")
+        if (!object) throw Error("There are no past records yet. Publish this page, or open Test page and add some records.")
         if (!recordAccess(object).read.roles.some(role=>roles.includes(role)))
           throw Error("You have no role that can read these records. Give yourself one under Access, then publish.")
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
@@ -333,7 +335,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
-  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces, names?: (roles:readonly string[]) => string[]) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
@@ -373,7 +375,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
+    if (!names && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company}),...(names && {seen:(user:string,roles:readonly string[]) => names([...roles,...seedRoles[user] ?? []])})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")

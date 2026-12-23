@@ -45,6 +45,8 @@ shape Applet
   tone: string
   home: string
   badge: string
+  about: string
+  aboutIds: string[]
 
 shape Choice
   owner: string
@@ -955,7 +957,7 @@ fn appOf(pins: Applet[], page: Choice): string = match first(pins.filter(pin => 
 fn foundName(pins: Applet[], page: Choice): string = navTerm(page.label, page.owner) + (appOf(pins, page) == "" ? "" : ", " + appOf(pins, page))
 fn foundPages(pins: Applet[], pages: Choice[]): Choice[] = pages.filter(page => pins.filter(pin => pin.id == page.owner and pin.pageIds.length == 1 and appName(pin) == navTerm(page.label, page.owner)).length == 0)
 
-fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
+fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Pages" ? t("Pages") : raw == "Page" ? t("Page") : raw == "All pages" ? t("All pages") : raw == "Page setup" ? t("Page setup") : raw == "Instructions and summaries" ? t("Instructions and summaries") : raw == "Saved views" ? t("Saved views") : raw == "Pages for other roles" ? t("Pages for other roles") : raw == "Copy or import" ? t("Copy or import") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
 component AppMark
   props
@@ -1037,8 +1039,13 @@ component SpacePages
       column gap="space.hair" min-width=0 role="group" aria-label=appName(app) testId=`pages-${space}`
         if headed
           RailHeading(label=appName(app))
-        for page in app.pages key=page.id
+        for page in app.pages.filter(p => !app.aboutIds.includes(p.id)) key=page.id
           PageRow(space=space, page=page, count=countOf(counts, page.id), selected=selected, raised=raised, pick=pick)
+        if app.aboutIds.length > 0
+          column gap="space.hair" min-width=0 role="group" aria-label=app.about testId=`about-${space}`
+            RailHeading(label=app.about)
+            for page in app.pages.filter(p => app.aboutIds.includes(p.id)) key=page.id
+              PageRow(space=space, page=page, count=countOf(counts, page.id), selected=selected, raised=raised, pick=pick)
 
 component SpaceContents
   props
@@ -1068,10 +1075,9 @@ component SpaceContents
                   text item.note font="type.meta" color="space.caption" text-align="start" min-width=0 overflow-wrap="anywhere"
               if item.pinned
                 image glyph("bookmark") class=IconSmall color="space.caption" role="img" aria-label=t("Pinned")
-          if artifacts.total > artifacts.items.length
-            button class=RailView press=pick("@artifacts") testId=`artifacts-all-${scope}` aria-current=(selected == "@artifacts" ? "page" : "false") background-color=(selected == "@artifacts" ? (raised ? "fill.hover" : "rail.current") : "transparent")
-              text t("Show all") font="type.row" color="space.caption" flex=1 text-align="start"
-              text artifacts.total.toString() font="type.meta" font-variant-numeric="tabular-nums" color="space.caption"
+          button class=RailView press=pick("@artifacts") testId=`artifacts-all-${scope}` aria-current=(selected == "@artifacts" ? "page" : "false") background-color=(selected == "@artifacts" ? (raised ? "fill.hover" : "rail.current") : "transparent")
+            text t("Show all") font="type.row" color="space.caption" flex=1 text-align="start"
+            text artifacts.total.toString() font="type.meta" font-variant-numeric="tabular-nums" color="space.caption"
       if chats.canStart or chats.rows.length > 0
         column gap="space.hair" min-width=0 role="group" aria-label=t("Chats") testId=`chats-${scope}`
           RailHeading(label=t("Chats"))

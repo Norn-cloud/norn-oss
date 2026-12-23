@@ -3,7 +3,8 @@ use PageHead from "./page-head.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, SpaceArtifacts, SpaceChats, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
-use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
+use PeoplePicker, PersonFace from "./people-picker.contract"
+use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText, placedField, placeAsked from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
@@ -19,7 +20,7 @@ fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : ra
 
 fn modelCommand(raw: string): string = raw == "Save rule" ? t("Save rule") : raw == "Remove rule" ? t("Remove rule") : raw == "Try it" ? t("Try it") : raw == "Save" ? t("Save") : raw == "Remove" ? t("Remove") : raw == "Add connector command" ? t("Add connector command") : raw == "Check draft" ? t("Check draft") : raw == "Check expression" ? t("Check expression") : raw == "Save row" ? t("Save row") : raw == "Remove row" ? t("Remove row") : raw == "Add declaration" ? t("Add declaration") : raw == "Remove declaration" ? t("Remove declaration") : raw == "Save changes" ? t("Save changes") : raw == "Add transition" ? t("Add transition") : raw == "Save transition" ? t("Save transition") : raw == "Remove transition" ? t("Remove transition") : raw == "Save step" ? t("Save step") : raw == "Remove step" ? t("Remove step") : raw == "Run scenario" ? t("Run scenario") : raw == "Remove scenario" ? t("Remove scenario") : raw == "Advance clock" ? t("Advance clock") : raw == "Add action" ? t("Add action") : raw == "Add binding" ? t("Add binding") : raw == "Add input" ? t("Add input") : raw == "Add guard" ? t("Add guard") : raw == "Add link" ? t("Add link") : raw == "Add write" ? t("Add write") : raw == "Add refusal" ? t("Add refusal") : raw == "Add scenario" ? t("Add scenario") : raw == "Add timer" ? t("Add timer") : raw == "Add transfer" ? t("Add transfer") : raw == "Add owned rows" ? t("Add owned rows") : raw == "Add ledger" ? t("Add ledger") : raw == "Add lifecycle" ? t("Add lifecycle") : raw == "Add invariant" ? t("Add invariant") : raw == "Add no overlap rule" ? t("Add no overlap rule") : raw == "Add law" ? t("Add law") : domainCommand(raw)
 
-fn modelHint(raw: string): string = raw == "The order published with the app. Checks still run in their own order." ? t("The order published with the app. Checks still run in their own order.") : raw == "One field=reference per line, for example ticket=ids.ticket" ? t("One field=reference per line, for example ticket=ids.ticket") : raw == "Required except when creating a document." ? t("Required except when creating a document.") : raw == "Separate field names with commas." ? t("Separate field names with commas.") : raw == "Reference this object as item in the expression." ? t("Reference this object as item in the expression.") : raw == "Leave blank to expect success." ? t("Leave blank to expect success.") : raw == "Leave blank to skip." ? t("Leave blank to skip.") : raw == "Test the saved draft in a separate workspace. Use invented sample data." ? t("Test the saved draft in a separate workspace. Use invented sample data.") : raw == "Add a declaration" ? t("Add a declaration") : raw == "Choose a declaration or add one to a domain." ? t("Choose a declaration or add one to a domain.") : raw == "Separate states with commas." ? t("Separate states with commas.") : raw == "The runtime returns the refusal code and payload." ? t("The runtime returns the refusal code and payload.") : raw == "A new name creates a text field automatically." ? t("A new name creates a text field automatically.") : raw == "Add a typed field to this declaration." ? t("Add a typed field to this declaration.") : raw == "Add an effective dated domain setting." ? t("Add an effective dated domain setting.") : raw == "All available packs are in this draft." ? t("All available packs are in this draft.") : raw == "An interface name is published through the objects that implement it." ? t("An interface name is published through the objects that implement it.") : raw == "Child rows share the owner’s transactional write boundary." ? t("Child rows share the owner’s transactional write boundary.") : raw == "Choose a permanent namespace for this group of definitions." ? t("Choose a permanent namespace for this group of definitions.") : raw == "Comma-separated roles. Defaults to the namespace followed by _reader." ? t("Comma-separated roles. Defaults to the namespace followed by _reader.") : raw == "Domain properties" ? t("Domain properties") : raw == "For example, inventory" ? t("For example, inventory") : raw == "Leave blank when the collection has no declared limit." ? t("Leave blank when the collection has no declared limit.") : raw == "Links point to a qualified object type and set the permitted number of targets." ? t("Links point to a qualified object type and set the permitted number of targets.") : raw == "Norn assigns a stable sequence using this prefix and reset period." ? t("Norn assigns a stable sequence using this prefix and reset period.") : raw == "Objects inherit the required properties and links declared by each interface." ? t("Objects inherit the required properties and links declared by each interface.") : raw == "One value per line" ? t("One value per line") : raw == "Optional IANA time zone" ? t("Optional IANA time zone") : raw == "Optional qualified name" ? t("Optional qualified name") : raw == "Select a domain, object or interface to inspect its declarations." ? t("Select a domain, object or interface to inspect its declarations.") : raw == "Select an installed source pack to add its definitions and screens to this draft." ? t("Select an installed source pack to add its definitions and screens to this draft.") : raw == "Select one or more fields. Every selected field must identify a record within its scope." ? t("Select one or more fields. Every selected field must identify a record within its scope.") : raw == "Separate marking names with commas." ? t("Separate marking names with commas.") : raw == "Separate pack names with commas." ? t("Separate pack names with commas.") : raw == "Start with a capital letter, for example Parcel." ? t("Start with a capital letter, for example Parcel.") : raw == "Use a qualified name for a foundation interface such as core.Process." ? t("Use a qualified name for a foundation interface such as core.Process.") : raw == "Use a qualified name for types outside this draft." ? t("Use a qualified name for types outside this draft.") : raw
+fn modelHint(raw: string): string = raw == "The order published with the page. Checks still run in their own order." ? t("The order published with the page. Checks still run in their own order.") : raw == "One field=reference per line, for example ticket=ids.ticket" ? t("One field=reference per line, for example ticket=ids.ticket") : raw == "Required except when creating a document." ? t("Required except when creating a document.") : raw == "Separate field names with commas." ? t("Separate field names with commas.") : raw == "Reference this object as item in the expression." ? t("Reference this object as item in the expression.") : raw == "Leave blank to expect success." ? t("Leave blank to expect success.") : raw == "Leave blank to skip." ? t("Leave blank to skip.") : raw == "Test the saved draft in a separate workspace. Use invented sample data." ? t("Test the saved draft in a separate workspace. Use invented sample data.") : raw == "Add a declaration" ? t("Add a declaration") : raw == "Choose a declaration or add one to a domain." ? t("Choose a declaration or add one to a domain.") : raw == "Separate states with commas." ? t("Separate states with commas.") : raw == "The runtime returns the refusal code and payload." ? t("The runtime returns the refusal code and payload.") : raw == "A new name creates a text field automatically." ? t("A new name creates a text field automatically.") : raw == "Add a typed field to this declaration." ? t("Add a typed field to this declaration.") : raw == "Add an effective dated domain setting." ? t("Add an effective dated domain setting.") : raw == "All available packs are in this draft." ? t("All available packs are in this draft.") : raw == "An interface name is published through the objects that implement it." ? t("An interface name is published through the objects that implement it.") : raw == "Child rows share the owner’s transactional write boundary." ? t("Child rows share the owner’s transactional write boundary.") : raw == "Choose a permanent namespace for this group of definitions." ? t("Choose a permanent namespace for this group of definitions.") : raw == "Comma-separated roles. Defaults to the namespace followed by _reader." ? t("Comma-separated roles. Defaults to the namespace followed by _reader.") : raw == "Domain properties" ? t("Domain properties") : raw == "For example, inventory" ? t("For example, inventory") : raw == "Leave blank when the collection has no declared limit." ? t("Leave blank when the collection has no declared limit.") : raw == "Links point to a qualified object type and set the permitted number of targets." ? t("Links point to a qualified object type and set the permitted number of targets.") : raw == "Norn assigns a stable sequence using this prefix and reset period." ? t("Norn assigns a stable sequence using this prefix and reset period.") : raw == "Objects inherit the required properties and links declared by each interface." ? t("Objects inherit the required properties and links declared by each interface.") : raw == "One value per line" ? t("One value per line") : raw == "Optional IANA time zone" ? t("Optional IANA time zone") : raw == "Optional qualified name" ? t("Optional qualified name") : raw == "Select a domain, object or interface to inspect its declarations." ? t("Select a domain, object or interface to inspect its declarations.") : raw == "Select an installed source pack to add its definitions and screens to this draft." ? t("Select an installed source pack to add its definitions and screens to this draft.") : raw == "Select one or more fields. Every selected field must identify a record within its scope." ? t("Select one or more fields. Every selected field must identify a record within its scope.") : raw == "Separate marking names with commas." ? t("Separate marking names with commas.") : raw == "Separate pack names with commas." ? t("Separate pack names with commas.") : raw == "Start with a capital letter, for example Parcel." ? t("Start with a capital letter, for example Parcel.") : raw == "Use a qualified name for a foundation interface such as core.Process." ? t("Use a qualified name for a foundation interface such as core.Process.") : raw == "Use a qualified name for types outside this draft." ? t("Use a qualified name for types outside this draft.") : raw
 
 fn publishNotice(result: StudioResult): string = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "recheck" ? t("Not published. Check the release again.") : result.outcome == "changed" ? t("Not published. The rules, this draft or your access changed after your check.") : result.outcome == "moving" ? t("Not published. Records kept changing. Publish again.") : result.outcome == "differs" ? "" : result.message
 
@@ -76,6 +77,7 @@ shape StudioPanel
   sheet: option<RuleSheet>
   cases: StudioEntry[]
   starters: StudioEntry[]
+  members: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   stories: ReviewStory[]
   decisions: DecisionRow[]
@@ -170,11 +172,19 @@ component TestBar
 
 component ReleaseClock
   props
+    pin: string
+    app: string
+    locale: string
     publishing: bool
     seconds: number
+  resource step = studioView(pin, app, "releases", "+step", locale) as shape StudioPanel else empty()
+  task follow when seconds > 0 key=seconds
+    after(1, look)
+  action look
+    refresh step
   view
     row gap="space.xs" align-items="baseline" testId="studio-release-clock"
-      text (publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
+      text (publishing and pending(step) and seconds > 0 ? t("Publishing…") : step.heading != "" ? step.heading : publishing ? t("Publishing…") : t("Checking…")) font="type.row" color="ink.emerald" role="status"
       text t("{count} s", count=seconds) font="type.row" color="ink.muted" aria-hidden=true
 
 component NoAnswer
@@ -538,6 +548,13 @@ component Designer
   action backToAction
     goTo(panel.app, "declarations", origin)
     landing = true
+  state moreAsked = false
+  derive moreKeys = panel.starters.length > 0 and displayed.filter(v => v.key == "objectKey").length > 0 ? ["space", "mark", "objectName", "objectKey", "firstField", "id"] : []
+  derive moreFields = displayed.filter(v => moreKeys.includes(v.key) and placeAsked(v, panel.terms, inputText(values, "place"), inputText(values, "app")))
+  derive moreFirst = match first(moreFields) { case some(field) => field.key, case none => "" }
+  derive moreOpen = moreAsked or moreFields.filter(v => v.hint.startsWith("! ")).length > 0
+  action toggleMore
+    moreAsked = !moreAsked
   action toggleSettings
     settingsOpen = !settingsOpen
   action openCheck(target: string, area: string, entry: string)
@@ -551,7 +568,8 @@ component Designer
     change(tellUnsaved)
   derive values = edited.length > 0 ? edited : panel.fields
   derive firstAppId = match first(panel.apps) { case some(a) => a.id, case none => "" }
-  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
+  derive making = panel.section == "apps" and panel.item.startsWith("+")
+  derive title = making ? ["+object", "+domains"].includes(panel.item) ? panel.rows.filter(r => r.id == panel.item).map(r => r.label).join("") : t("New page") : match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = piping and (mapped.length > 0 or trial)
@@ -571,7 +589,7 @@ component Designer
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive counting = releasing and panel.section == "releases" and !discarding and panel.controls.length > 0
   derive nearby = panel.section == "releases" and error and notice != "" and !busy and !releasing and !discarding and panel.controls.length > 0
-  derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
+  derive actions = panel.controls.filter(c => c.id != "try" and !c.id.startsWith("take:") and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
@@ -854,7 +872,7 @@ component Designer
               padding-top="env(safe-area-inset-top)"
             PageHead(title=pageName, note="", level=(mobileCanvas or sheeted or (withDirectory and silent) or (heading == pageName and !fullHeight and !ontology) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
-                button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
+                button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose page") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
                   text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
                   image glyph("dropdown") class=IconSmall rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
               view flex=1
@@ -862,15 +880,15 @@ component Designer
                 if testing != ""
                   button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
                     text (t("Testing as") + " " + testing) color="ink.amber"
-                else if !compact or modified or panel.stale
+                else if (!compact and !making) or modified or panel.stale
                   row align-items="center" gap=6 padding="0 6px"
                     view width=6 height=6 border-radius="radius.chip" background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
                     text (modified ? t("Unsaved") : studioState(panel.state)) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
-                if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
-                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius="radius.pill"
-                    text t("Test app")
+                if panel.apps.length > 0 and !making and panel.section != "test" and testing == "" and (!compact or !panel.saved)
+                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app"
+                    text t("Test page")
                 if panel.saved and panel.section != "releases"
-                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius="radius.pill"
+                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review"
                     text t("Review")
             if showApps
               row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
@@ -879,7 +897,7 @@ component Designer
                     view width=8 height=8 border-radius="radius.chip" background-color=vizColor(appItem.tag) aria-hidden=true
                     text appItem.label font="type.strong" overflow-wrap="anywhere"
                 button class=StudioPress press=goTo("", "apps", "+records") disabled=busy testId="studio-new"
-                  text t("+ New app")
+                  text t("+ New page")
             if !current(panel)
               column padding=28 gap=16 min-width=0
                 if failed(panel)
@@ -906,7 +924,7 @@ component Designer
                     if panel.stale
                       text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
                     if releasing and !counting
-                      ReleaseClock(publishing=(command == "publish"), seconds=seconds)
+                      ReleaseClock(pin=pin, app=panel.app, locale=locale, publishing=(command == "publish"), seconds=seconds)
                     else if busy and !counting
                       text (command == "discard" ? t("Discarding…") : command == "try" ? t("Running the real checks…") : command.startsWith("save") or command == "capture" or command == "create" ? t("Saving…") : t("Checking…")) font="type.row" role="status" color="ink.emerald"
                     else if notice != "" and !counting and !onField and !nearby
@@ -1033,7 +1051,9 @@ component Designer
                             text t("No matching items") padding="16px 18px" color="ink.muted" font="type.row"
                           for rowItem in results key=rowItem.id
                             if panel.section == "apps" and panel.apps.length > 0 and rowQuery == "" and rowItem.id == firstAppId
-                              text t("Your apps") padding="16px 18px 8px" font="type.meta" color="ink.muted"
+                              text t("Your pages") padding="16px 18px 8px" font="type.meta" color="ink.muted"
+                            if panel.section == "roles" and startsGroup(results, rowItem)
+                              text rowItem.tag padding="space.lg size.iconControl space.sm" font="type.meta" color="ink.muted" role="heading" aria-level=2 overflow-wrap="anywhere"
                             button class=StudioLink flex-direction="column" align-items="stretch" justify-content="center" gap=4 min-height=54 flex-shrink=0 padding="12px 18px"
                               background-color=(rowItem.id == listed ? "surface.well" : "transparent")
                               position="relative" border-width=0 border-radius=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
@@ -1046,7 +1066,7 @@ component Designer
                                 if panel.section == "apps"
                                   image (rowItem.id == "+records" ? glyph("plus") : rowItem.id == "+cash-count" ? glyph("chart") : rowItem.id == "+receivables" ? glyph("timer") : glyph("list")) color="ink.muted" class=IconControl aria-hidden=true
                                 text (ontology and (rowItem.id == "+" or rowItem.id == "+packs") ? modelTerm(rowItem.label) : panel.section == "rules" and rowItem.id == "+" ? ruleTerm(rowItem.label) : rowItem.label) font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color="ink.primary"
-                                if rowItem.tag != ""
+                                if rowItem.tag != "" and panel.section != "roles"
                                   text (ontology ? modelTerm(rowItem.tag) : panel.section == "rules" ? ruleTerm(rowItem.tag) : rowItem.tag) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                               if rowItem.detail != ""
                                 text (ontology and rowItem.tag == "Domain" and rowItem.detail.includes(" object") ? t("Objects") + " · " + rowItem.detail.split(" ").slice(0, 1).join("") : rowItem.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -1180,12 +1200,14 @@ component Designer
                           else if panel.notes.length > 0 and !running
                             column padding=13 gap=8 background-color="surface.subtle" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
+                          if panel.section == "roles" and !panel.item.startsWith("+")
+                            RoleMembers(members=panel.members, controls=panel.controls, busy=busy, take=run)
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
                               ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
                             case none
                               view display="none"
-                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (v.key != "discard" and v.key != "anyway"))) key=field.key
+                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (v.key != "discard" and v.key != "anyway")) and placeAsked(v, panel.terms, inputText(values, "place"), inputText(values, "app"))) key=field.key
                             if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel
@@ -1195,11 +1217,18 @@ component Designer
                                   text t("Packs") font="type.strong"
                               if (packsOpen or !["pack", "revision", "requires"].includes(field.key)) and (field.key != "newProperty" or inputText(values, "property") == "__new__") and (field.key != "newMarking" or inputText(values, "marking") == "__new__")
                                 ModelField(field=field, fields=values, terms=panel.terms, busy=busy, changeValue=changeValue, locale=locale)
+                            else if panel.section == "roles" and field.key == "members"
+                              PeoplePicker(field=field, changeValue=changeValue, busy=busy)
                             else if field.multiline and field.options.length > 0
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
-                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
+                              if field.key == moreFirst
+                                button id="studio-more" class=StudioLink press=toggleMore aria-expanded=moreOpen testId="studio-more" align-self="flex-start" padding="5px 0"
+                                  image glyph("dropdown") class=IconControl rotate=(moreOpen ? "180deg" : "0deg") aria-hidden=true
+                                  text t("More options") font="type.strong"
+                              if moreOpen or !moreKeys.includes(field.key)
+                                StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           if nearby
                             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
                               text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
@@ -1219,13 +1248,13 @@ component Designer
                               button class=StudioLink press=reset disabled=busy
                                 text t("Reset form") color="ink.muted"
                           if counting
-                            ReleaseClock(publishing=(command == "publish"), seconds=seconds)
+                            ReleaseClock(pin=pin, app=panel.app, locale=locale, publishing=(command == "publish"), seconds=seconds)
                           if panel.section == "releases" and !doubted and actions.filter(c => c.id == "discard").length > 0
                             for field in values.filter(v => v.key == "discard").slice(0, 1) key=field.key
                               if discarding
                                 column gap=10 align-items="flex-start" testId="studio-confirm-discard" role="alert"
                                   text t("Discard every unpublished change in this draft?") font="type.strong"
-                                  text t("This includes app edits and access changes. The published release stays as it is.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                                  text t("This includes page edits and access changes. The published release stays as it is.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
                                   row gap=9 align-items="center" flex-wrap="wrap"
                                     button class=StudioPress press=reset disabled=busy
                                       text t("Keep changes")
@@ -1244,6 +1273,30 @@ component Designer
                         StudioDivider()
                         column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" padding="28px 22px"
                           StarterPreview(steps=panel.starters, fields=values, beside=true)
+
+fn startsGroup(rows: StudioEntry[], row: StudioEntry): bool = match first(rows.filter(r => r.tag == row.tag)) { case some(head) => head.id == row.id, case none => false }
+
+component RoleMembers
+  props
+    members: StudioEntry[]
+    controls: StudioButton[]
+    busy: bool
+    take: action
+  view
+    column gap="space.sm" min-width=0 role="group" aria-label=t("People with this role") testId="role-members"
+      text t("People with this role") font="type.strong" role="heading" aria-level=2
+      if members.length == 0
+        text t("No one has this role yet.") font="type.row" color="ink.muted"
+      for member in members key=member.id
+        row align-items="center" gap="space.md" min-width=0 min-height="size.row" testId=("role-member-" + member.id)
+          PersonFace(name=member.label)
+          column flex=1 min-width=0
+            text member.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            if member.detail != ""
+              text member.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          for ctl in controls.filter(c => c.id == member.tag) key=ctl.id
+            button class=StudioLink press=take(ctl.id) disabled=busy aria-label=ctl.label title=ctl.label testId=("studio-action-" + ctl.id) flex-shrink=0
+              image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
 
 component StudioDivider
   view
@@ -1320,6 +1373,8 @@ component ModelDeclarations
       for member in items key=member.id
         MemberRow(member=member, note=modelTerm(member.tag), detail=(member.tag == "Field" ? kindName(member.detail) : member.detail), chosen=(selected == member.id or selected.startsWith(member.id + "/type")), inset=true, busy=busy, pick=pick)
 
+fn pickedLabel(fields: StudioInput[], key: string): string = match first(fields.filter(f => f.key == key)) { case some(f) => match first(f.options.filter(o => o.id == f.value)) { case some(o) => o.label, case none => "" }, case none => "" }
+
 component StarterPreview
   props
     steps: StudioEntry[]
@@ -1328,6 +1383,9 @@ component StarterPreview
   resource writing = exactPage() as shape Writing
   derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
   derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
+  derive place = pickedLabel(fields, "place")
+  derive icon = inputText(fields, "icon")
+  derive app = inputText(fields, "app") == "+new" or inputText(fields, "app") == "" ? space == "" ? title == "" ? t("New app") : title : space : pickedLabel(fields, "app")
   derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
   derive workflow = match first(fields.filter(f => f.key == "workflow")) { case some(f) => f.value, case none => "" }
   derive route = steps.filter(s => s.id.startsWith(workflow + "/"))
@@ -1335,10 +1393,10 @@ component StarterPreview
     column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
       row gap=11 align-items="center" min-width=0
         row align-items="center" justify-content="center" width=38 height=38 border-radius="radius.well" flex-shrink=0 background-color="surface.well"
-          image glyph("list") class=IconLarge color="ink.muted" aria-hidden=true
+          image glyph(icon == "" ? "list" : icon) class=IconLarge color="ink.muted" aria-hidden=true
         column gap=2 flex=1 min-width=0
-          text (title == "" ? t("New record app") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
-          text (space == "" ? t("Work") : t("Work") + " / " + space) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text (title == "" ? t("New page") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
+          text (place == "" ? app : place + " / " + app) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       column gap=10
         text t("New record") font="type.strong" role="heading" aria-level=2
         column gap=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
@@ -1349,7 +1407,7 @@ component StarterPreview
             text (label == "" ? t("First field") : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             text t("Required text") font="type.meta" color="ink.muted"
       column gap=3
-        text t("Workflow") font="type.strong" padding-bottom=6 role="heading" aria-level=2
+        text t("How it works") font="type.strong" padding-bottom=6 role="heading" aria-level=2
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
             row width=25 height=25 border-radius="radius.search" flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
@@ -1358,7 +1416,7 @@ component StarterPreview
               text step.label font="type.row" overflow-wrap="anywhere"
               text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text step.detail font="type.meta" color="ink.muted" padding-top=3
-      text (workflow == "approval" ? t("Assign people after creating the app. A different person must approve each record.") : t("Assign editors after creating the app. You can add review steps later.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      text (workflow == "approval" ? t("Assign people after creating the page. A different person must approve each record.") : t("Assign editors after creating the page. You can add review steps later.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 shape AppFile
   text: string
@@ -1385,9 +1443,9 @@ component ImportApp
         changeValue(field.index, "")
   view
     column gap=9 min-width=0
-      input type="file" id="design-file" change=pick disabled=(busy or pending(file)) aria-label=t("Choose a Studio app file") min-width=0 max-width="100%"
+      input type="file" id="design-file" change=pick disabled=(busy or pending(file)) aria-label=t("Choose a Studio page file") min-width=0 max-width="100%"
       if failed(file)
-        text t("Choose a UTF-8 Studio app file up to 128 KB or paste the design.") color="ink.rose" role="alert" font="type.row"
+        text t("Choose a UTF-8 Studio page file up to 128 KB or paste the design.") color="ink.rose" role="alert" font="type.row"
       StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)), inspector=false, inline=false, locale=locale)
 
 component ExportApp
@@ -1410,12 +1468,12 @@ component ExportApp
       input id="save-design" display="none" change=saved cancel=cancelled
       row gap=9 flex-wrap="wrap"
         button class=StudioPress press=download disabled=busy background-color=(primary ? "action.fill" : "surface.island") color=(primary ? "action.text" : "ink.primary")
-          text t("Save app file")
+          text t("Save page file")
         button class=StudioPress press=copy disabled=busy
           text t("Copy design")
       if status != ""
         text status font="type.row" role="status" overflow-wrap="anywhere"
-      textarea class=StudioText rows=13 value=body readonly=true aria-label=t("Studio app design") font="type.mono"
+      textarea class=StudioText rows=13 value=body readonly=true aria-label=t("Studio page design") font="type.mono"
 
 component DecisionTrace
   props
