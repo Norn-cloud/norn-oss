@@ -1744,6 +1744,7 @@ mod tests {
         let retried = run_due(
             &host,
             LogicalTime::from_millis(due.checked_add(STUCK_RETRY_MS).ok_or("overflow")?),
+            MAX_DUE_PER_TURN,
         )
         .map_err(refused)?;
         assert!(retried.failed.is_empty(), "{:?}", retried.failed);
