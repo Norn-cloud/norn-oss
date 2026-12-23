@@ -493,7 +493,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
+            memberModel:true,
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, sourceModules:managed.modules, testing:managed.testing ? managed.person : null } : {}),
@@ -518,7 +518,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas(),places))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
+          if (managed && !managed.modules.length && !(url.searchParams.has("id") && managed.pages.length)) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
@@ -539,7 +539,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        const model=member(installed)
+        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places),areas())
         return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 
