@@ -274,7 +274,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     const prior=before?.independentOf, separation=object.independentOf
     if (prior && prior.source!==separation?.source)
       add("Remove the separation reason for "+object.source+".Record and "+prior.source+".Record.")
-    if (!before) add("Define " + title + " in the company ontology.")
+    if (!before) add("New kind of record: " + title + ".")
     if (separation && (separation.source!==prior?.source || separation.reason!==prior.reason))
       add("Keep "+object.source+".Record separate from "+separation.source+".Record · "+text(separation.reason,240))
     if (!before) {
@@ -397,7 +397,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
       add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
-      add("Install " + text(app.title) + " in " + text(app.space) + " using " + text(app.name) + ".")
+      add("Add the app " + text(app.title) + " to " + text(app.space) + " for " + text(app.name) + ".")
       if (app.kind === "records") {
         add([quantity(app.model.fields.length,"field"),
           ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),
