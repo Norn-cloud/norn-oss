@@ -18,7 +18,7 @@ import { currentSession, currentWork, cutOff, hideProtected, movedWait, openWork
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean, patience?: number]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean, patience?: number, joined?: boolean]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -213,7 +213,7 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   return digest([work.active.pin, work.page, current])
 }
 
-export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en", patience = movedWait) {
+export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en", patience = movedWait, joined = false) {
   const session = recentSession(adapters,pin) ?? await currentSession(send,adapters,pin)
   const snapshot = await withGenerated(send,session,{locale})
   const group: ReadGroup = {reading:0}
@@ -238,7 +238,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const open = (id: string) => {
     const read = async (turn?: Promise<void>) => {
       await turn
-      const work = await openWork(send,adapters,id,pin,{...await view(id),patience,...snapshot.generated.has(id) ? {shared} : {}})
+      const work = await openWork(send,adapters,id,pin,{...await view(id),patience,joined,...snapshot.generated.has(id) ? {shared} : {}})
       try { return {work,list:await work.adapter.load(work.context)} }
       catch (error) {
         if (error instanceof RecordsMoved) moved.add(id)
@@ -307,7 +307,7 @@ let lastInbox: { key: string; groups: Awaited<ReturnType<typeof loadInbox>>; tri
 
 export async function shownInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale: string) {
   const key = JSON.stringify([pin, locale]), waited = lastInbox?.key === key ? lastInbox : undefined
-  const groups = await loadInbox(send, adapters, pin, locale, waited ? patienceAfter(waited.tries) : movedWait).catch(error => {
+  const groups = await loadInbox(send, adapters, pin, locale, waited ? patienceAfter(waited.tries) : movedWait, true).catch(error => {
     lastInbox = undefined
     throw error
   })
@@ -320,6 +320,10 @@ export async function shownInbox(send: Send, adapters: readonly WorkAdapter[], p
     lastInbox = undefined
     return groups
   }
+  await currentSession(send, adapters, pin).catch(error => {
+    lastInbox = undefined
+    throw error
+  })
   kept.tries++
   return kept.groups.map(group => ({ ...group, behind: true }))
 }
@@ -358,7 +362,7 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
   const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
   const key = JSON.stringify(args), waited = lastRead.get(key)
   try {
-    const queue = await loadQueue(send, adapters, page, pin, id, term, offset, filter, locale, versions, waited ? patienceAfter(waited.tries) : movedWait)
+    const queue = await loadQueue(send, adapters, page, pin, id, term, offset, filter, locale, versions, waited ? patienceAfter(waited.tries) : movedWait, true)
     lastRead.delete(key)
     if (!queue.hideAfter) lastRead.set(key, { queue, tries: 0 })
     for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
@@ -375,9 +379,9 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en", versions = false, patience] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false, patience, joined = false] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
-  const work = await openWork(send, adapters, page, pin, {detail:id,locale,...patience === undefined ? {} : {patience}})
+  const work = await openWork(send, adapters, page, pin, {detail:id,locale,joined,...patience === undefined ? {} : {patience}})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
