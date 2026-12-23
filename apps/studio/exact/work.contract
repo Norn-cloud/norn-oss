@@ -1847,7 +1847,12 @@ component WorkRecord
   derive place = pin + "/" + page + "/" + recordId
   derive ready = current(info) or (held == place and info.available and info.hideAfter == 0 and !failed(info))
   derive pastReady = !failed(past) and (current(past) or (heldPast == place and past.available and past.hideAfter == 0))
-  derive fresh = current(info) and !info.behind
+  state stepped = false
+  derive fresh = !info.behind and (current(info) or !stepped)
+  action settleStep
+    stepped = false
+  task settle when stepped and current(info)
+    after(1, settleStep)
   action hold
     held = place
   task holdRecord when current(info) and info.available key=place
@@ -1974,6 +1979,7 @@ component WorkRecord
   action inspectSummary(id: string)
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action complete(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
+    stepped = true
     cancel()
     done(message, hash, after, status, step, was, (about != "" ? about : match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }), recordId, page)
     refresh info
