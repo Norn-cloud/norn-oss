@@ -13,7 +13,7 @@ export const isolateSlots = (text: string) => text.replace(/\{[a-z]+\}/g, "\u206
 
 export const messages = {
   "{count} more": "{count} أخرى",
-  "Nights and weekends": "الليالي وعطلات نهاية الأسبوع",
+  "Nights and weekends": "الليالي ونهايات الأسبوع",
   "Hide the steps": "إخفاء الخطوات",
   "Show the steps": "عرض الخطوات",
   "The move was refused when checked against the live rules.": "رُفض النقل عند التحقق منه وفق القواعد السارية.",
@@ -99,7 +99,7 @@ export const messages = {
   "Open places": "الأماكن الشاغرة",
   "Opening pay rates…": "جارٍ فتح الأجور…",
   "Optimal": "أمثل",
-  "Overtime hours": "ساعات العمل الإضافي",
+  "Overtime hours": "ساعات إضافية",
   "Overtime, fairness and wishes, measured": "العمل الإضافي والعدالة والرغبات بالأرقام",
   "Publish the week": "نشر الأسبوع",
   "Put {name} back": "إعادة {name}",
