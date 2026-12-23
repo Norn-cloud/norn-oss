@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { modelFieldType, modelSource, checkModel } from "./model-source.ts"
-import { nativeCli } from "./native-cli.ts"
+import { cliEnv, nativeCli } from "./native-cli.ts"
 import { nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
 import { compareExact, exactValue, formulaKeys, numeric, parseFormula, type Measure } from "../exact/formula.ts"
 
@@ -197,7 +197,7 @@ function inTurn(benches: Bench[], work: () => Promise<Ran>): Promise<Ran> {
 
 async function runTests(dir: string, count: number, cache: string): Promise<Ran> {
   const files = Array.from({ length: count }, (_, index) => join(dir, "past-" + index + ".json"))
-  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--cache-dir", cache, "--jobs", String(count), ...files], { cwd: dir, env: { ...process.env, MALLOC_ARENA_MAX: undefined }, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--cache-dir", cache, "--jobs", String(count), ...files], { cwd: dir, env: cliEnv(), timeout: 50_000, stdout: "pipe", stderr: "pipe" })
   const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
   return { output, problem, stopped: run.signalCode !== null }
 }
