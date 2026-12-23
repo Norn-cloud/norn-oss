@@ -504,7 +504,7 @@ function rowColumns(model: MemberModel, input: GeneratedInput, scope: OfferScope
     const picked = kind === "enum" ? enumOf(type).map(id => ({ id, label: base.values[id] ?? humanize(id) }))
       : choice ? choiceOptions(model, { input: [base] }, base, scope) : kind === "currency" ? [...scope.currencies] : known
     return { key, label: base.label, kind: kind as WorkColumn["kind"], required: true, code: known ? "known" : "", type: JSON.stringify(type), money: !!field?.money, left: worked?.left ?? "", right: worked?.right ?? "",
-      options: (picked ?? []).map(({ id, label }) => ({ id, label, note: "" })) }
+      options: (picked ?? []).map(({ id, label }) => ({ id, label })) }
   }).sort((a, b) => columnRank(a) - columnRank(b))
 }
 

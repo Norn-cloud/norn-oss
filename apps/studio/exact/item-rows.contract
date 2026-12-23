@@ -1,5 +1,4 @@
-use glyph, IconControl, HeadAction, PillAction, WorkInput, Writing from "./controls.contract"
-use OptionPicker, PickItem from "./registry.contract"
+use PickItem from "./registry.contract"
 
 shape FieldProblem
   code: string
@@ -9,18 +8,6 @@ shape FieldProblem
   high: string
   row: string
   cell: string
-
-shape ItemColumn
-  key: string
-  label: string
-  kind: string
-  required: bool
-  code: string
-  type: string
-  money: bool
-  left: string
-  right: string
-  options: PickItem[]
 
 shape ItemProblem
   key: string
@@ -39,120 +26,6 @@ fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == 
 fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
 fn problemText(p: FieldProblem): string = (p.row == "" ? "" : t("Item {row}", row=p.row) + ": ") + (p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" "))
 fn cellAt(line: string, at: number): string = match line.split("\t").at(at) { case some(text) => text, case none => "" }
-fn lineWith(line: string, count: number, at: number, value: string, columns: ItemColumn[]): string = columns.map((c, i) => i == at ? value : cellAt(line, i)).join("\t")
+fn lineWith(line: string, keys: string[], at: number, value: string): string = keys.map((k, i) => i == at ? value : cellAt(line, i)).join("\t")
 fn problemOf(sheet: ItemSheet, at: number, key: string): string = match sheet.rows.at(at) { case some(line) => line.problems.filter(p => p.key == key).map(p => problemText(FieldProblem(p.problem, row=""))).join(" "), case none => "" }
 fn workedOf(sheet: ItemSheet, at: number, key: string): string = match sheet.rows.at(at) { case some(line) => line.worked.filter(w => w.id == key).map(w => w.label).join(""), case none => "" }
-fn columnTitle(column: ItemColumn, unit: string): string = column.money and unit != "" ? column.label + " · " + unit : column.label
-fn columnTracks(columns: ItemColumn[]): string = columns.map(c => c.kind == "int" ? "minmax(0, 0.7fr)" : c.options.length > 0 or c.kind == "text" ? "minmax(0, 1.5fr)" : "minmax(0, 1fr)").concat(["max-content"]).join(" ")
-fn numericColumn(column: ItemColumn): bool = column.kind == "int" or column.kind == "decimal"
-
-component ItemCell
-  props
-    column: ItemColumn
-    value: string
-    title: string
-    row: number
-    worked: string
-    problem: string
-    busy: bool
-    put: action
-    enter: action
-    tid: string
-  resource writing = exactPage() as shape Writing
-  derive hintId = problem == "" ? "" : `${tid}-problem`
-  derive name = title + ", " + t("Item {row}", row=`${row}`)
-  action type_in(next: string)
-    put(next.split("\t").join(" "))
-  action typed(k: string, e: KeyboardEvent)
-    if k == "Enter" and !e.isComposing
-      preventDefault()
-      enter()
-  view
-    column gap="space.xs" min-width=0 testId=`${tid}-cell`
-      text title font="type.meta" color="ink.muted" display="none" aria-hidden=true
-        @media (max-width: 1139px)
-          display="block"
-      if column.left != ""
-        text (worked == "" ? "—" : worked) font="type.row" color=(worked == "" ? "ink.muted" : "ink.primary") font-variant-numeric="tabular-nums" text-align="end" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-label=(name + ": " + (worked == "" ? t("Not entered") : worked)) testId=tid
-          @media (max-width: 1139px)
-            text-align="start" padding-top=0
-      else if column.kind == "bool"
-        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=name, empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=put, tid=tid)
-      else if column.options.length > 0
-        OptionPicker(items=column.options, selected=value, label=name, empty=t("Choose"), entry=true, optional=false, typed=(column.code == "known"), busy=busy, hintId=hintId, pick=put, tid=tid)
-      else if column.kind == "date"
-        input type="date" appearance="none" id=`${tid}-trigger` class=WorkInput width="100%" value=value input=type_in key=typed aria-label=name aria-required=true aria-invalid=(problem != "") aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" testId=tid
-      else if numericColumn(column)
-        input id=`${tid}-trigger` class=WorkInput width="100%" inputmode=(column.kind == "int" ? "numeric" : "decimal") value=value input=type_in key=typed autocomplete="off" aria-label=name aria-required=true aria-invalid=(problem != "") aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" direction="ltr" text-align=(writing.dir == "rtl" ? "left" : "right") testId=tid
-      else
-        input id=`${tid}-trigger` class=WorkInput width="100%" value=value input=type_in key=typed autocomplete="off" aria-label=name aria-required=true aria-invalid=(problem != "") aria-describedby=hintId disabled=busy testId=tid
-      if problem != ""
-        text problem id=hintId font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId=hintId
-
-component ItemRows
-  props
-    columns: ItemColumn[]
-    value: string
-    label: string
-    unit: string
-    sumLabel: string
-    sheets: ItemSheet[]
-    most: number
-    tried: bool
-    busy: bool
-    put: action
-    tid: string
-  derive sheet = match first(sheets.filter(s => s.key == tid)) { case some(found) => found, case none => ItemSheet(key=tid, rows=[], total="") }
-  derive entered = columns.filter(c => c.left == "")
-  derive lines = value.split("\n")
-  derive full = lines.length >= most
-  action write(at: number, column: number, text: string)
-    put(lines.map((line, i) => i == at ? lineWith(line, entered.length, column, text, entered) : line).join("\n"))
-  action enterRow(at: number)
-    let next = match lines.at(at + 1) { case some(line) => line.trim() == "", case none => false }
-    if next or !full
-      if !next
-        put(lines.slice(0, at + 1).concat([""]).concat(lines.slice(at + 1)).join("\n"))
-      match first(entered)
-        case some(c)
-          focus(`${tid}-${at + 1}-${c.key}-trigger`)
-        case none
-          focus(`${tid}-add`)
-  action add
-    enterRow(lines.length - 1)
-  action remove(at: number)
-    put(lines.filter((line, i) => i != at).join("\n"))
-    focus(`${tid}-add`)
-  view
-    column id=`${tid}-trigger` tabindex=-1 outline="none" gap="space.md" min-width=0 role="group" aria-label=label testId=`${tid}-rows`
-      view display="grid" grid-template-columns=columnTracks(columns) gap="space.md" min-width=0 align-items="end" aria-hidden=true
-        @media (max-width: 1139px)
-          display="none"
-        for c in columns key=c.key
-          text columnTitle(c, unit) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" text-align=(numericColumn(c) ? "end" : "start")
-        view width="segment.desktop"
-      column gap="space.md" min-width=0 role="list"
-        @media (max-width: 1139px)
-          gap="space.lg"
-        for line, at in lines key=`${at}`
-          view display="grid" grid-template-columns=columnTracks(columns) gap="space.md" min-width=0 align-items="start" role="listitem" aria-label=t("Item {row}", row=`${at + 1}`) testId=`${tid}-row-${at}`
-            @media (max-width: 1139px)
-              display="flex" flex-direction="column" align-items="stretch" padding="space.lg" border-width="space.hair" border-style="solid" border-color="line.hairline" border-radius="radius.card" background-color="surface.island"
-            for c in columns key=c.key
-              ItemCell(column=c, value=cellAt(line, entered.map(e => e.key).indexOf(c.key)), title=columnTitle(c, unit), row=at + 1, worked=workedOf(sheet, at, c.key), problem=(tried ? problemOf(sheet, at, c.key) : ""), busy=busy, put=write(at, entered.map(e => e.key).indexOf(c.key)), enter=enterRow(at), tid=`${tid}-${at}-${c.key}`)
-            button press=remove(at) disabled=(busy or (lines.length == 1 and line.trim() == "")) aria-label=t("Remove item {row}", row=`${at + 1}`) title=t("Remove item {row}", row=`${at + 1}`) class=HeadAction gap="space.sm" testId=`${tid}-remove-${at}`
-              @media (max-width: 1139px)
-                min-height="segment.compact" align-self="flex-start" padding="0 space.md"
-              image glyph("close") class=IconControl aria-hidden=true
-              text t("Remove") font="type.meta" display="none"
-                @media (max-width: 1139px)
-                  display="block"
-      row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
-        button id=`${tid}-add` press=add disabled=(busy or full) class=PillAction gap="space.sm" testId=`${tid}-add`
-          image glyph("add") class=IconControl aria-hidden=true
-          text t("Add an item")
-        text (full ? t("That’s the most this list takes: {count}.", count=most) : t("Up to {count} items.", count=most)) font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-limit`
-        if sumLabel != ""
-          row gap="space.md" align-items="baseline" role="status" min-width=0
-            text sumLabel font="type.meta" color="ink.muted"
-            text sheet.total font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" testId=`${tid}-total`

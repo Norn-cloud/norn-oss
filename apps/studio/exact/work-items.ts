@@ -116,7 +116,7 @@ export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "inst
   "currency" | "quantity" | "reference" | "json" | "money" | "rows"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
 
-export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: { id: string; label: string; note: string }[] }
+export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: WorkFieldOption[] }
 
 export type WorkFormField = {
   key: string

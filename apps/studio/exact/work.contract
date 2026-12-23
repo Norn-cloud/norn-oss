@@ -1,4 +1,4 @@
-use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted, WorkInput from "./controls.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted, HeadAction, PillAction from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 
@@ -11,7 +11,7 @@ use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use waitingText, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use OriginValue, OriginRef, ValueOriginPanel from "./value-origin.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
-use ItemRows, ItemColumn, ItemSheet, FieldProblem, problemText from "./item-rows.contract"
+use ItemSheet, FieldProblem, problemText, cellAt, lineWith, problemOf, workedOf from "./item-rows.contract"
 
 shape Membership
   id: string
@@ -86,6 +86,18 @@ shape WorkFieldOption
   label: string
   unit: string
   fills: WorkFormAnswer[]
+
+shape ItemColumn
+  key: string
+  label: string
+  kind: string
+  required: bool
+  code: string
+  type: string
+  money: bool
+  left: string
+  right: string
+  options: WorkFieldOption[]
 
 shape WorkFormField
   key: string
@@ -282,6 +294,9 @@ fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOpti
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
+fn columnTitle(column: ItemColumn, unit: string): string = column.money and unit != "" ? column.label + " · " + unit : column.label
+fn columnTracks(columns: ItemColumn[]): string = columns.map(c => c.kind == "int" ? "minmax(0, 0.7fr)" : c.options.length > 0 or c.kind == "text" ? "minmax(0, 1.5fr)" : "minmax(0, 1fr)").concat(["max-content"]).join(" ")
+fn cellField(field: WorkFormField, column: ItemColumn, at: number): WorkFormField = WorkFormField(field, key=`${field.key}-${at}-${column.key}`, label=column.label + ", " + t("Item {row}", row=`${at + 1}`), kind=column.kind, required=column.required, code=column.code, options=column.options, detail="", hint="", columns=[], sheet="")
 fn sheetAsk(inputs: WorkFormField[], answers: WorkFormAnswer[], lang: string): WorkFormValue = WorkFormValue(value="", answers=inputs.filter(f => f.kind == "rows").map(f => [WorkFormAnswer(key=`step-${f.key}`, value=f.sheet), WorkFormAnswer(key="unit", value=unitOf(f, inputs, answers)), WorkFormAnswer(key="rows", value=answerOf(answers, f.key, f.value))]).flat(), locale=lang)
 fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value and f.code != "entry").length == 0)
 fn implied(field: WorkFormField, value: string): bool = field.code == "entry" or field.code == "own" and onlyOption(field, value)
@@ -352,6 +367,16 @@ style WorkIcon
     opacity=0.4
   @media (max-width: 819px)
     width="segment.compact" height="segment.compact"
+
+style WorkInput
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
+  border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 min-height="size.row" box-sizing="border-box"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=1
+  :disabled
+    background-color="action.inactive" color="ink.muted"
+  @media (max-width: 819px)
+    min-height="segment.compact" font-size=16
 
 style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box"
@@ -1807,7 +1832,7 @@ component WorkRecord
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
-  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
+  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "" and o.inputs.filter(f => f.kind == "rows").length == 0) : []
   action store
     match kept
       case some(r)
@@ -2045,8 +2070,6 @@ component WhatIf
   derive counts = ["int", "decimal", "quantity", "money"]
   derive calendar = ["date", "instant"]
   derive inputs = listed.filter(f => counts.includes(f.kind)).concat(listed.filter(f => calendar.includes(f.kind))).concat(listed.filter(f => !counts.includes(f.kind) and !calendar.includes(f.kind)))
-  resource tallied = checkStep("", "", "", "", sheetAsk(inputs, answers, writing.lang), "") as shape WorkResult
-  derive sheets = tallied.sheets
   derive moved = inputs.filter(f => answerOf(answers, f.key, f.value) != f.value)
   derive missing = step.map(s => missingFields(s, answers)).flat()
   derive waiting = pending(outcome) or asked != round
@@ -2113,7 +2136,7 @@ component WhatIf
           column flex=1 min-width=0
             @media (max-width: 1039px)
               flex="none"
-            WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, tried=false, sheets=sheets, edit=editField)
+            WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, problem="", edit=editField)
       if inputs.length > 0
         button class=WorkButton press=putBack disabled=(moved.length == 0) align-self="flex-start" testId="what-if-reset"
           text t("Put the real values back")
@@ -2378,7 +2401,7 @@ component WorkSteps
           if arg.kind == "rows"
             column gap="space.md" min-width=0
               text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" overflow-wrap="anywhere"
-              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, tried=tried, sheets=sheets, edit=editField)
+              ItemRows(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), sheets=sheets, tried=tried, busy=busy, edit=editField)
           else
             row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
               @media (max-width: 1039px)
@@ -2389,7 +2412,7 @@ component WorkSteps
               column flex=1 min-width=0
                 @media (max-width: 1039px)
                   flex="none"
-                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, tried=tried, sheets=sheets, edit=editField)
+                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem="", edit=editField)
         if step.supplied != ""
           text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
       else if step.field != ""
@@ -2699,6 +2722,89 @@ component WorkDay
           button class=WorkButton press=put(entry.yesterday) disabled=busy testId=`step-${field.key}-yesterday`
             text t("Yesterday")
 
+component ItemRows
+  props
+    field: WorkFormField
+    unit: string
+    entry: DayEntry
+    value: string
+    sheets: ItemSheet[]
+    tried: bool
+    busy: bool
+    edit: action
+  derive tid = `step-${field.key}`
+  derive sheet = match first(sheets.filter(s => s.key == tid)) { case some(found) => found, case none => ItemSheet(key=tid, rows=[], total="") }
+  derive entered = field.columns.filter(c => c.left == "")
+  derive lines = value.split("\n")
+  derive full = lines.length >= field.most
+  action write(at: number, column: number, key: string, text: string)
+    edit(field.key, lines.map((line, i) => i == at ? lineWith(line, entered.map(c => c.key), column, text.split("\t").join(" ").split("\n").join(" ")) : line).join("\n"))
+  action enterRow(at: number)
+    let next = match lines.at(at + 1) { case some(line) => line.trim() == "", case none => false }
+    if next or !full
+      if !next
+        edit(field.key, lines.slice(0, at + 1).concat([""]).concat(lines.slice(at + 1)).join("\n"))
+      match first(entered)
+        case some(c)
+          focus(`${tid}-${at + 1}-${c.key}-trigger`)
+        case none
+          focus(`${tid}-add`)
+  action typed(at: number, plain: bool, k: string, e: KeyboardEvent)
+    if plain and k == "Enter" and !e.isComposing
+      preventDefault()
+      enterRow(at)
+  action add
+    enterRow(lines.length - 1)
+  action remove(at: number)
+    edit(field.key, lines.filter((line, i) => i != at).join("\n"))
+    focus(`${tid}-add`)
+  view
+    column id=`${tid}-trigger` tabindex=-1 outline="none" gap="space.md" min-width=0 role="group" aria-label=field.label testId=`${tid}-rows`
+      if inputHint(field) != ""
+        text inputHint(field) font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=`${tid}-hint`
+      view display="grid" grid-template-columns=columnTracks(field.columns) gap="space.md" min-width=0 align-items="end" aria-hidden=true
+        @media (max-width: 1139px)
+          display="none"
+        for c in field.columns key=c.key
+          text columnTitle(c, unit) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+        view width="segment.desktop"
+      column gap="space.md" min-width=0 role="list"
+        @media (max-width: 1139px)
+          gap="space.lg"
+        for line, at in lines key=`${at}`
+          view display="grid" grid-template-columns=columnTracks(field.columns) gap="space.md" min-width=0 align-items="start" role="listitem" aria-label=t("Item {row}", row=`${at + 1}`) testId=`${tid}-row-${at}`
+            @media (max-width: 1139px)
+              display="flex" flex-direction="column" align-items="stretch" padding="space.lg" border-width="space.hair" border-style="solid" border-color="line.hairline" border-radius="radius.card" background-color="surface.island"
+            for c in field.columns key=c.key
+              column gap="space.xs" min-width=0 key=typed(at, c.options.length == 0 and c.kind != "bool")
+                text columnTitle(c, unit) font="type.meta" color="ink.muted" display="none" aria-hidden=true
+                  @media (max-width: 1139px)
+                    display="block"
+                if c.left != ""
+                  text (workedOf(sheet, at, c.key) == "" ? "—" : workedOf(sheet, at, c.key)) font="type.row" color=(workedOf(sheet, at, c.key) == "" ? "ink.muted" : "ink.primary") font-variant-numeric="tabular-nums" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" testId=`${tid}-${at}-${c.key}`
+                    @media (max-width: 1139px)
+                      padding-top=0 padding-bottom=0
+                  if tried and problemOf(sheet, at, c.key) != ""
+                    text problemOf(sheet, at, c.key) font="type.meta" color="ink.rose" overflow-wrap="anywhere"
+                else
+                  WorkField(field=cellField(field, c, at), unit="", entry=entry, value=cellAt(line, entered.map(e => e.key).indexOf(c.key)), from="", busy=busy, problem=(tried ? problemOf(sheet, at, c.key) : ""), edit=write(at, entered.map(e => e.key).indexOf(c.key)))
+            button press=remove(at) disabled=(busy or (lines.length == 1 and line.trim() == "")) aria-label=t("Remove item {row}", row=`${at + 1}`) title=t("Remove item {row}", row=`${at + 1}`) class=HeadAction gap="space.sm" testId=`${tid}-remove-${at}`
+              @media (max-width: 1139px)
+                min-height="segment.compact" align-self="flex-start" padding="0 space.md"
+              image glyph("close") class=IconControl aria-hidden=true
+              text t("Remove") font="type.meta" display="none"
+                @media (max-width: 1139px)
+                  display="block"
+      row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+        button id=`${tid}-add` press=add disabled=(busy or full) class=PillAction gap="space.sm" testId=`${tid}-add`
+          image glyph("plus") class=IconControl aria-hidden=true
+          text t("Add an item")
+        text (full ? t("That’s the most this list takes: {count}.", count=field.most) : t("Up to {count} items.", count=field.most)) font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-limit`
+        if field.detail != ""
+          row gap="space.md" align-items="baseline" role="status" min-width=0
+            text field.detail font="type.meta" color="ink.muted"
+            text sheet.total font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" testId=`${tid}-total`
+
 component WorkField
   props
     field: WorkFormField
@@ -2707,12 +2813,11 @@ component WorkField
     value: string
     from: string
     busy: bool
-    tried: bool
-    sheets: ItemSheet[]
+    problem: string
     edit: action
   resource writing = exactPage() as shape Writing
   derive name = field.label
-  derive hint = onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
+  derive hint = problem != "" ? problem : onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
   derive hintId = hint == "" ? "" : `work-hint-${field.key}`
   derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
   action put(next: string)
@@ -2731,11 +2836,9 @@ component WorkField
         WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
       else if field.code == "source"
         text t("Not entered") font="type.row" color="ink.muted" padding-top=11 testId=`step-${field.key}`
-      else if field.kind == "rows"
-        ItemRows(columns=field.columns, value=value, label=name, unit=unit, sumLabel=field.detail, sheets=sheets, most=field.most, tried=tried, busy=busy, put=put, tid=`step-${field.key}`)
       else if numeric
         row position="relative" align-items="center" min-width=0 direction="ltr"
-          input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=value input=put aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
+          input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=value input=put aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
           if unit != ""
             text unit position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none" overflow="hidden" white-space="nowrap" text-overflow="ellipsis" aria-hidden=true
       else if field.kind == "currency"
@@ -2743,6 +2846,6 @@ component WorkField
       else if field.kind == "duration"
         input id=`step-${field.key}-trigger` class=WorkInput value=value input=put placeholder="1h 30m" aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") testId=`step-${field.key}`
       else
-        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=name aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy testId=`step-${field.key}`
       if hint != ""
-        text hint id=hintId font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text hint id=hintId font="type.meta" color=(problem == "" ? "ink.muted" : "ink.rose") overflow-wrap="anywhere"
