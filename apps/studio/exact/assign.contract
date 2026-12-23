@@ -1,7 +1,7 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
-use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult from "./planning.contract"
+use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult, ScheduleUnplaced from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use PageGround, PageHead from "./page-head.contract"
 use Chart from "./chart.contract"
