@@ -428,22 +428,35 @@ mod confidential_outcome {
         fixture_from(&docs, &[ledger, vault])
     }
 
+    fn memory() -> NativeEngine {
+        NativeEngine::open_in_memory().unwrap()
+    }
+
     fn fixture_from(docs: &[Value], rows: &[norn_cell::FactWriteRow]) -> TreasuryFixture {
+        fixture_on(memory(), docs, rows)
+    }
+
+    fn fixture_on(
+        engine: NativeEngine,
+        docs: &[Value],
+        rows: &[norn_cell::FactWriteRow],
+    ) -> TreasuryFixture {
         let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.to_vec().into()).expect("a");
         let policy = V2Policy::from_artifacts(&arts).expect("policy");
         let action_env = &arts[3];
         let action: ActionRoot = action_env.payload.to_json_value().decode().expect("action");
-        let make_store = || {
+        let make_store = |engine: NativeEngine| {
             let mut s: HostStore<NativeEngine> =
-                super::super::action_cell::admitted_store(docs, |m| {
+                super::super::action_cell::admitted_store_on(engine, docs, |m| {
                     norn_api::kernel_set::prepare_action_model_for(m, &arts)
                 });
             s.commit(&writes("org_demo/dev".into(), 2, rows.to_vec()))
                 .expect("seed");
             s
         };
-        let host = dev_host(make_store(), demo_scope(), TreasuryAuthz).expect("host");
-        let cell = SqliteCell::new(make_store(), "org_demo/dev", |_| BTreeMap::new()).expect("c");
+        let host = dev_host(make_store(memory()), demo_scope(), TreasuryAuthz).expect("host");
+        let cell =
+            SqliteCell::new(make_store(engine), "org_demo/dev", |_| BTreeMap::new()).expect("c");
         TreasuryFixture {
             host,
             cell,
@@ -1530,10 +1543,14 @@ mod confidential_outcome {
     }
 
     fn revised_store(guarded: bool, revisions: &[Revision]) -> HostStore<NativeEngine> {
-        revised_store_on(&revise_documents(guarded), revisions)
+        revised_store_on(memory(), &revise_documents(guarded), revisions)
     }
 
-    fn revised_store_on(docs: &[Value], revisions: &[Revision]) -> HostStore<NativeEngine> {
+    fn revised_store_on(
+        engine: NativeEngine,
+        docs: &[Value],
+        revisions: &[Revision],
+    ) -> HostStore<NativeEngine> {
         let ((_, _, label, balance), later) = revisions.split_first().unwrap();
         let vault = |key: &str| {
             put_row(
@@ -1544,7 +1561,7 @@ mod confidential_outcome {
         };
         let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
         let rows = [ledger, vault("till"), vault("other")];
-        let mut f = fixture_from(docs, &rows);
+        let mut f = fixture_on(engine, docs, &rows);
         for (index, (day, key, label, balance)) in (3_u64..).zip(later) {
             let RuntimeValue::Object(input) = serde_json::from_value(json!({
                 "ids": {"ledger": "l1", "vault": key},
@@ -2387,12 +2404,16 @@ mod confidential_outcome {
     }
 
     #[hegel::test(crate::hegel_cases(24))]
-    fn a_name_needs_its_links_as_written_and_finds_a_deleted_record_by_its_base_type(
-        tc: hegel::TestCase,
-    ) {
+    fn a_moved_link_hides_a_name_only_where_marked_links_are_held(tc: hegel::TestCase) {
         let flag = || hegel::generators::booleans();
         let (removed, again, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
+        let (held, here) = (tc.draw(flag()), tc.draw(flag()));
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            NativeEngine::open(&dir.path().join("links.sqlite"), StoreOptions::default()).unwrap()
+        };
         let mut store = revised_store_on(
+            open(),
             &linked_documents(),
             &[(0, "till", 1, 70), (1, "till", 2, 70)],
         );
@@ -2442,9 +2463,23 @@ mod confidential_outcome {
                 store.commit(&batch).unwrap();
             }
         }
+        if held {
+            let (source, target) = if here {
+                ("till", "l1")
+            } else {
+                ("elsewhere", "l9")
+            };
+            open()
+                .execute(
+                    "INSERT INTO _norn_link_markings (world, link_table, source, target, markings) SELECT DISTINCT world, link_table, ?1, ?2, '[\"treasury.balance\"]' FROM _norn_link_versions WHERE link='ledger'",
+                    &[source.into(), target.into()],
+                )
+                .unwrap();
+        }
         let host = dev_host(store, demo_scope(), Shelved).unwrap();
         for actor in ["auditor", "supervisor"] {
-            assert_eq!(named_by_kim(&host, actor), !removed, "{actor}");
+            let expected = !held || (!removed && (!here || actor == "auditor"));
+            assert_eq!(named_by_kim(&host, actor), expected, "{actor}");
         }
     }
 

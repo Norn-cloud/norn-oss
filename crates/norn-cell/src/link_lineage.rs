@@ -306,4 +306,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let (_, table) = self.model().link(source_type, link)?;
         read_link_table_markings(self.conn, world, &table.table, source, target)
     }
+
+    pub fn stores_link_markings(
+        &self,
+        world: &str,
+        source_type: &str,
+        link: &str,
+    ) -> Result<bool, CellError> {
+        let (_, table) = self.model().link(source_type, link)?;
+        let found: Option<i64> = self.conn.query_optional(
+            &format!(
+                "SELECT 1 FROM \"{LINK_MARKINGS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 LIMIT 1"
+            ),
+            params![world, table.table],
+            |row| row.get(0),
+        )?;
+        Ok(found.is_some())
+    }
 }

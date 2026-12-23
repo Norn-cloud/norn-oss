@@ -58,9 +58,16 @@ export const note = Norn.action(store, {
   decide: ctx => ({ write: { note: { place: ctx.place.place, sale: ctx.sale } } }),
 })
 
+export const refile = Norn.action(store, {
+  id: "refile",
+  pins: { note: Note, sale: Sale },
+  input: { place: Note.properties.place },
+  decide: ctx => ({ write: { note: { place: ctx.input.place, sale: ctx.sale } } }),
+})
+
 export const floor = Norn.access(store, {
   id: "floor",
-  grants: { kim: [stock, sell, move, note], sam: [stock, sell, note] },
+  grants: { kim: [stock, sell, move, note, refile], sam: [stock, sell, note] },
   abac: {
     rules: [{ roles: ["sam"], reads: Sale, resource: { store_code: { principal: "stores", match: "in" } } }],
   },
