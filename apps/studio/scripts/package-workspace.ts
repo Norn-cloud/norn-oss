@@ -1,6 +1,11 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
+import { adapters, studioIdentity } from "../exact/operations.ts"
+import { loadQueue } from "../exact/work-actions.ts"
 import { readWorkspace } from "./workspace-folder.ts"
+import { signIn } from "./workspace-person.ts"
 
 const [target, studio, norn, runtime, company, first] = process.argv.slice(2).map(path => resolve(path))
 if (!target || !studio || !norn || !runtime || !company) throw Error("Usage: bun scripts/package-workspace.ts <new directory> <built Studio> <Norn CLI> <Bun> <company folder> [first step folder]")
@@ -59,4 +64,42 @@ for (const [name, text] of Object.entries(scripts)) {
 const engine = join(dirname(norn), "commit.txt")
 writeFileSync(join(target, "version.json"), JSON.stringify({ commit: git("rev-parse", "HEAD"), base, built: new Date().toISOString(),
   engine: existsSync(engine) ? readFileSync(engine, "utf8").trim() : "", bun: Bun.version }, null, 2) + "\n")
+
+const freePort = () => new Promise<number>((done, fail) => {
+  const probe = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
+    const place = probe.address()
+    probe.close(() => typeof place === "object" && place ? done(place.port) : fail(Error("No free port")))
+  })
+})
+
+async function openAsEveryone() {
+  const data = mkdtempSync(join(tmpdir(), "package-check-")), port = await freePort()
+  const server = Bun.spawn([join(target!, "bin/start")], { env: { HOME: process.env.HOME ?? data, DEMO_DATA: data, DEMO_PORT: String(port) }, stdout: "pipe", stderr: "pipe" })
+  const late = setTimeout(() => server.kill(), 300_000), complaints = new Response(server.stderr).text()
+  try {
+    let said = ""
+    for await (const part of server.stdout.pipeThrough(new TextDecoderStream())) if ((said += part).includes("ready ")) break
+    if (!said.includes("ready ")) throw Error("The package does not start: " + (await complaints).trim())
+    for (const { id, name } of workspace.people) {
+      const send = await signIn(`http://127.0.0.1:${port}${base.slice(0, -1)}`, id, workspace.id)
+      const { workPin, workApps } = await studioIdentity(send), pages = workApps.filter(app => !app.view)
+      if (!workPin || !pages.length) throw Error(`${name} cannot open ${workspace.name}`)
+      for (const page of pages) await loadQueue(send, adapters, page.id, workPin, "", "", 0, "all")
+        .catch(cause => { throw Error(`${name} cannot open ${page.title}`, { cause }) })
+    }
+  } finally {
+    clearTimeout(late)
+    server.kill()
+    await server.exited
+    rmSync(data, { recursive: true, force: true })
+  }
+  const complaint = (await complaints).trim()
+  if (complaint) throw Error("The package starts with a problem: " + complaint)
+}
+
+try { await openAsEveryone() }
+catch (problem) {
+  rmSync(target, { recursive: true, force: true })
+  throw problem
+}
 console.log(target)
