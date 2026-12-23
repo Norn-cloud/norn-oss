@@ -1,8 +1,9 @@
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import { accountTag, createClientStore, type Send } from "../exact/client-store.ts"
+import { accountTag, createClientStore, looks, type Send } from "../exact/client-store.ts"
 import { decisions, joinedReads, keptReads, plainSends, serverReads } from "../exact/kept-reads.ts"
 import { guardReturn } from "../exact/page-return.ts"
+import { form } from "./studio-form.ts"
 import { hostBindings } from "./binding-admission.ts"
 
 const faults: string[] = []
@@ -70,11 +71,14 @@ function checkSends() {
 
 async function checkReturn() {
   type Heard = (event: { persisted?: boolean }) => void
-  const answers = { same: true, other: false, down: undefined }
-  for (const [name, answer] of Object.entries(answers)) for (const way of ["back", "tab", "glance"] as const) {
+  type Case = { answer?: boolean; after: number; reply: number }
+  const cases: Record<string, Case> = { same: { answer: true, after: 0, reply: 100 }, slow: { answer: true, after: 0, reply: 2_000 }, late: { answer: true, after: 0, reply: 14_000 },
+    other: { answer: false, after: 0, reply: 100 }, offline: { answer: true, after: 60_000, reply: 100 }, down: { after: 0, reply: 100 } }
+  for (const [name, { answer, after, reply }] of Object.entries(cases)) for (const way of ["back", "tab", "glance"] as const) {
     const page = new Map<string, Heard>(), tab = new Map<string, Heard>(), timers: { at: number; ring: () => void }[] = []
-    let clock = 0, reloads = 0, asked = 0, veiled = false, visibilityState = "visible"
+    let clock = 0, reloads = 0, asked = 0, veiled = false, visibilityState = "visible", ready = Infinity, back = -1, notices = 0, focused = 0
     const say = (text: string) => fault(`${way}, ${name}: ${text}`)
+    const wait = (ms: number) => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) })
     const pass = async (ms: number) => {
       for (const end = clock + ms; ;) {
         for (let turn = 0; turn < 20; turn++) await Promise.resolve()
@@ -89,12 +93,17 @@ async function checkReturn() {
       asked++
       if (!veiled) say("the page was readable before its account was checked")
       if (restored !== (way === "back")) say("the wrong check was made")
-      if (answer === undefined) throw Error("No answer")
+      if (answer === undefined || clock < ready) throw Error("No answer")
+      await wait(reply)
       return answer
-    }, { document: { documentElement: { toggleAttribute: (_, force) => veiled = force }, adoptedStyleSheets: [],
+    }, () => "Checking", { document: { documentElement: { toggleAttribute: (_, force) => {
+      if (veiled && !force) back = clock
+      return veiled = force
+    }, append: () => { notices++ } }, adoptedStyleSheets: [], activeElement: { focus: () => { focused++ } },
+      createElement: () => ({ textContent: "", setAttribute() {}, remove: () => { notices-- } }),
       get visibilityState() { return visibilityState }, addEventListener: (event, act) => { tab.set(event, act) } },
       CSSStyleSheet: class { replaceSync() {} }, addEventListener: (event, act) => { page.set(event, act) }, location: { reload: () => { reloads++ } } },
-      { now: () => clock, wait: ms => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) }) })
+      { now: () => clock, wait })
     const turn = (state: string) => { visibilityState = state; tab.get("visibilitychange")?.({}) }
     page.get("pageshow")?.({ persisted: false })
     if (asked || veiled) say("a page opened for the first time was hidden")
@@ -103,15 +112,26 @@ async function checkReturn() {
     if (way === "back") page.get("pagehide")?.({ persisted: true })
     await pass(way === "tab" ? 20_000 : 3_000)
     if (veiled !== (way !== "glance")) say("a page put away stays readable")
+    const start = clock
+    ready = start + after
     turn("visible")
     if (way === "back") page.get("pageshow")?.({ persisted: true })
     if (way === "tab" && veiled) {
       turn("hidden")
       turn("visible")
     }
-    await pass(10_000)
-    const back = way === "glance" || answer === true
-    if (veiled === back || reloads !== (back ? 0 : 1) || (way === "glance") !== (asked === 0)) say("the page came back without the same account")
+    await pass(500)
+    if (notices) say("a quick check was announced")
+    await pass(300)
+    if (notices !== (veiled && !reloads ? 1 : 0)) say("a slow check was not announced")
+    await pass(120_000)
+    if (way === "glance") {
+      if (asked || veiled || reloads) say("a short look away was checked")
+      continue
+    }
+    if (reloads !== (answer === false ? 1 : 0)) say(`the page was loaded again ${reloads} times`)
+    if (veiled !== (answer !== true)) say("the page came back without the same account")
+    if (answer && (notices || focused !== 1 || back - start > after + reply + 1_000)) say(`the page came back after ${back - start} ms`)
   }
 }
 
@@ -269,7 +289,7 @@ async function run(seed: number, steps: number) {
               return inspect(owner, record, from, value)
             }
             overdue.add(JSON.stringify([owner, record, shown.landed]))
-            if (from === Math.max(cleared, required, wrote) && reading === newestLoad.get(JSON.stringify([owner, record])) && clock - Math.max(owe.from, replies.get(JSON.stringify([owner, record])) ?? 0) < 5_000 && clock - Math.max(owe.from, vouched) < 20_000)
+            if (from === Math.max(cleared, required, wrote) && reading === newestLoad.get(JSON.stringify([owner, record])) && clock - Math.max(owe.from, replies.get(JSON.stringify([owner, record])) ?? 0) < 5_000 && clock - vouched < 20_000)
               say("a page was taken away while the server was still answering")
           }, () => { owe.done = true }))
           else if (again.held) say("a kept answer was shown twice")
@@ -297,7 +317,7 @@ async function run(seed: number, steps: number) {
     await settle()
     for (const owe of owing.splice(0)) if (!owe.done) {
       if (clock - Math.max(owe.from, replied) >= 5_000) say("a kept answer stayed for more than five seconds after the last reply")
-      else if (clock - Math.max(owe.from, vouched) >= 20_000) say("a kept answer stayed for more than twenty seconds after the last account answer")
+      else if (clock - vouched >= 20_000) say("a kept answer stayed for more than twenty seconds after the last account answer")
       else owing.push(owe)
     }
   }
@@ -319,7 +339,7 @@ async function checkSlow(slowness: Slow) {
 
 async function checkPage({ reply, stops, stage, account, behind = 0, away, fresh }: Slow, twin: boolean) {
   const timers: { at: number; ring: () => void }[] = [], say = (text: string) => fault(`${reply} ms per reply, ${stops} replies${twin ? ", second page" : ""}: ${text}`)
-  let clock = 0, answered = 0, slow = false, loads = 0, gone = 0, landed = 0
+  let clock = 0, answered = 0, slow = false, loads = 0, gone = 0, landed = 0, failed = 0, retried = 0
   const wait = (ms: number) => new Promise<void>(ring => { timers.push({ at: clock + ms, ring }) })
   const store = createClientStore({ now: () => clock, wait })
   const send = store.watch(async path => {
@@ -362,18 +382,24 @@ async function checkPage({ reply, stops, stage, account, behind = 0, away, fresh
     if (next.held || next.away) return say("a page taken away was shown again")
     landed = clock - start
   }
-  void follow()
-  for (let turn = 0; turn < 2_000 && !landed; turn++) {
+  void follow().catch(() => {
+    failed = clock - start
+    const before = loads
+    void Promise.resolve(store.show(ask)).catch(() => {})
+    retried = 1 + loads - before
+  })
+  for (let turn = 0; turn < 2_000 && !landed && !failed; turn++) {
     for (let settle = 0; settle < 60; settle++) await Promise.resolve()
-    if (landed) break
+    if (landed || failed) break
     const next = timers.splice(0).toSorted((a, b) => a.at - b.at), first = next.shift()
     if (!first) break
     timers.push(...next)
     clock = first.at
     first.ring()
   }
+  if (!fresh && (failed !== away - 5_000 + 30_000 || retried !== 2)) say(`expected a failure after 30 s without a reply, got ${failed} ms and ${retried} reads`)
   if (gone !== away || landed !== fresh) say(`expected loading at ${away} ms and fresh at ${fresh} ms, got ${gone} and ${landed}`)
-  if (loads !== behind + 1) say(`a late answer was read again: ${loads} loads`)
+  if (loads !== behind + Math.max(retried, 1)) say(`a late answer was read again: ${loads} loads`)
 }
 
 async function checkReset() {
@@ -397,14 +423,24 @@ async function checkReset() {
   }
 }
 
+async function checkLooks() {
+  for (const command of looks) for (const readOnly of [true, false]) {
+    const editor = form({ fields: [], terms: [], controls: [] } as unknown as Parameters<typeof form>[0])
+    editor.action(command, "Look", () => ({ readOnly }))
+    const passed = await editor.submit({ command, values: [], digest: "" }).then(() => true, () => false)
+    if (passed !== readOnly) fault(readOnly ? `${command} is refused` : `${command} may change the draft without clearing kept answers`)
+  }
+}
+
 checkReads()
 checkSends()
+await checkLooks()
 await checkReturn()
 await checkReset()
 for (const reply of [800, 2_000, 4_000]) await checkSlow({ reply, stops: 99, stage: 2, account: true, away: 0, fresh: reply * 3 })
 await checkSlow({ reply: 6_000, stops: 99, stage: 2, account: true, away: 5_000, fresh: 18_000 })
 for (const stops of [0, 1, 2]) await checkSlow({ reply: 2_000, stops, stage: 2, account: true, away: stops * 2_000 + 5_000, fresh: 0 })
-await checkSlow({ reply: 2_000, stops: 99, stage: 12, account: false, away: 20_000, fresh: 24_000 })
+await checkSlow({ reply: 2_000, stops: 99, stage: 12, account: false, away: 19_000, fresh: 24_000 })
 await checkSlow({ reply: 2_000, stops: 99, stage: 2, account: true, behind: 2, away: 0, fresh: 18_000 })
 const total = { held: 0, landed: 0, drops: 0 }, runs = 1000
 for (let seed = 1; seed <= runs && !faults.length; seed++) {

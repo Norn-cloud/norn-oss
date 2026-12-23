@@ -1868,6 +1868,7 @@ export const messages = {
   "An app will appear here when someone assigns you a role in it.": "سيظهر التطبيق هنا عندما يُسند إليك دور فيه.",
   "Page unavailable": "الصفحة غير متاحة",
   "Choose an available app or check your workspace permissions.": "اختر تطبيقًا متاحًا أو تحقّق من صلاحياتك في مساحة العمل.",
+  "Checking your account…": "جارٍ التحقّق من حسابك…",
   "Checking your work": "جارٍ التحقّق من مهامك",
   "Some apps are unavailable": "بعض التطبيقات غير متاحة",
   "New source records": "سجلات مصدر جديدة",
