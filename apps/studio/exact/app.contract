@@ -212,7 +212,7 @@ component App
   task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
     after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
-  task watchAccount when awake and guarded
+  task watchAccount when awake and guarded and !pending(presence)
     every(5000, askAccount)
   state heardRefusals = 0
   resource pulse = profile("", `@${beat}`) when guarded as shape Profile else empty()
@@ -224,7 +224,7 @@ component App
   action hearRefusal
     heardRefusals = pulse.refusals
     askAccount()
-  task followRefusal when pulsing and !away and pulse.refusals != heardRefusals
+  task followRefusal when pulsing and !away and !pending(presence) and pulse.refusals != heardRefusals
     after(1, hearRefusal)
   action notePulse
     if lastAt != 0 and (pulse.asked - lastAt > 23000 or pulse.asked < lastAt)
