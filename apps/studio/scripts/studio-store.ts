@@ -28,6 +28,7 @@ import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
 import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+import { told } from "./studio-told.ts"
 
 export type PageProblems = (artifacts: readonly unknown[], people: readonly (readonly string[])[]) => string[]
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -577,7 +578,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     await release(project,compiled,plan,impactContext,installer,native,reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages))
   }
   function beginWrite(changes:boolean) {
-    if (busy || pending.get()) throw Error("Publication in progress")
+    if (busy || pending.get()) throw Error(told("Publication in progress",{}))
     if (!changes) return () => undefined
     writes++
     recordsAt++
