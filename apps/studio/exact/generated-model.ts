@@ -4,6 +4,7 @@ import { decodeStrict } from "./studio-schema.ts"
 import { workTints, type WorkPage } from "./studio-boundary.ts"
 import { isCurrency, type WorkEffect } from "./work-items.ts"
 import { appMarks, type AppMark } from "./navigation.ts"
+import { markedApps } from "./app-marks.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type ActionEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
@@ -612,7 +613,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
   const places = appPlaces(spec ?? [], domains)
-  const apps = places.apps.map(app => ({ ...app, label: word("app:" + app.id) ?? word("domain:" + app.domain) ?? domainLabel(app.domain) }))
+  const apps = markedApps(places.apps.map(app => ({ ...app, label: word("app:" + app.id) ?? word("domain:" + app.domain) ?? domainLabel(app.domain) })))
   const spaces = places.spaces.map(space => ({ ...space, label: word("space:" + space.id) ?? (space.id === firstSpace.id ? firstSpace.label : humanLabel(space.id)) }))
   return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, broken }
 }

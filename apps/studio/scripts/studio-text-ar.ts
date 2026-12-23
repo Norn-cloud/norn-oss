@@ -1227,6 +1227,7 @@ export const messages = {
   "This page gets its own records. To show records you already have, choose them in the list.": "تحصل هذه الصفحة على سجلات خاصة بها. لعرض سجلات موجودة لديك، اخترها من القائمة.",
   "Approval by another person": "موافقة شخص آخر",
   "Create another page over this page’s same records and business rules, for one role or for everyone. Company roles control access to the shared record.": "أنشئ صفحة أخرى للسجلات نفسها وقواعد العمل نفسها في هذه الصفحة، لدور واحد أو للجميع. تتحكم أدوار الشركة في الوصول إلى السجل المشترك.",
+  "Automatic": "تلقائي",
   "Rename company role {from} to {to}.": "إعادة تسمية دور الشركة من {from} إلى {to}.",
   "Remove company role {name}.": "إزالة دور الشركة {name}.",
   "Rename field label {name} to {title}.": "إعادة تسمية الحقل {name} إلى {title}.",
