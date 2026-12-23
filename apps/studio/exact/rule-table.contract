@@ -291,7 +291,8 @@ component RuleEditor
   action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string, arabic: string, other: string)
     forget()
     sent = id
-    landing = id == "remove" ? "rule-port" : id == "set" and field == "live" ? "rule-more" : id == "set" and field == "label" ? "rule-name" : open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
+    sentAt = stamp
+    landing = id == "remove" ? "rule-port" : id == "add" ? "rule-card" : id == "set" and field == "live" ? "rule-more" : id == "set" and field == "label" ? "rule-name" : open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
     if id == "remove"
       open = ""
     send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.key == "edit.arabic" ? arabic : f.key == "edit.other" ? other : f.value))
@@ -307,7 +308,8 @@ component RuleEditor
     show("+", "")
   state sent = ""
   state landing = ""
-  task land when landing != "" and !busy key=`${stamp}/${landing}/${problem}`
+  state sentAt = ""
+  task land when landing != "" and !busy and (landing != "rule-name" or problem != "" or stamp != sentAt) key=`${stamp}/${landing}/${problem}`
     after(50, arrive)
   action arrive
     focus(landing)
