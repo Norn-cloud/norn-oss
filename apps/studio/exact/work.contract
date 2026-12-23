@@ -265,6 +265,9 @@ shape WorkQueue
 shape NamesReady
   ready: bool
 
+shape Sight
+  visibilityState: string
+
 shape FileRow
   detail: string
   line: string
@@ -706,6 +709,18 @@ component WorkSpace
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) when opened != "" as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
+  resource sight = exactPage() as shape Sight
+  derive awake = apps.length > 0 and sight.visibilityState != "hidden"
+  state looks = 0
+  action look
+    looks = looks + 1
+  task lookOften when awake
+    every(2000, look)
+  state rounds = 0
+  action lookRound
+    rounds = rounds + 1
+  task lookSlowly when awake
+    every(10000, lookRound)
   action manageTest
     switchSpace("studio")
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
@@ -766,7 +781,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(looks=looks, rounds=rounds, noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -797,7 +812,7 @@ component WorkSpace
                     else if app.view == "budget"
                       BudgetPage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(looks=looks, views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -817,6 +832,8 @@ shape InboxGroup
 
 component WorkInbox
   props
+    looks: number
+    rounds: number
     pin: string
     compact: bool
     visit: action
@@ -867,6 +884,12 @@ component WorkInbox
     refresh inboxes
   task catchUp when current(inboxes) and !pending(inboxes) and behind
     after(300, askAgain)
+  state round = rounds
+  action lookAgain
+    round = rounds
+    refresh inboxes
+  task lookOn when rounds != round and current(inboxes) and !pending(inboxes) and !behind
+    after(1, lookAgain)
   action takeFirst
     moving = false
     inspecting = firstGroup
@@ -950,7 +973,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(looks=looks, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1093,6 +1116,7 @@ component SourceReview
 
 component WorkBoard
   props
+    looks: number
     views: string
     person: string
     rememberView: action
@@ -1230,6 +1254,12 @@ component WorkBoard
     refresh board
   task catchUp when current(board) and !pending(board) and board.behind
     after(board.incomplete ? 1000 : 300, reread)
+  state looked = looks
+  action lookAgain
+    looked = looks
+    refresh board
+  task lookOn when looks != looked and mode != "create" and mode != "import" and current(board) and !pending(board) and !board.behind
+    after(1, lookAgain)
   action afterImport(outcome: string)
     mode = "import"
     refresh board
@@ -1553,7 +1583,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(looks=looks, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1901,6 +1931,7 @@ component WorkSummary
 
 component WorkRecord
   props
+    looks: number
     page: string
     title: string
     pin: string
@@ -1960,6 +1991,12 @@ component WorkRecord
     refresh info
   task catchUp when current(info) and !pending(info) and info.behind
     after(info.incomplete ? 1000 : 300, askAgain)
+  state looked = looks
+  action lookAgain
+    looked = looks
+    refresh info
+  task lookOn when looks != looked and offer == "" and !importing and info.hideAfter == 0 and current(info) and !pending(info) and !info.behind
+    after(1, lookAgain)
   action askPast
     refresh past
   task catchUpPast when current(past) and !pending(past) and past.behind
@@ -2220,18 +2257,22 @@ component WhatIf
   derive changed = match outcome { case some(r) => allowed and !waiting ? r.changes : [], case none => [] }
   derive also = changed.filter(c => !inputs.map(f => f.key).includes(c.key))
   derive calculated = match outcome { case some(r) => allowed and !waiting ? r.calculated : [], case none => [] }
+  state touched: string[] = []
   action begin
-    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
+    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=(touched.includes(f.key) ? answerOf(answers, f.key, f.value) : f.value)))
     round = round + 1
   task follow when step.length > 0 key=(stamp + ":" + step.map(s => s.id).join(""))
     change(begin)
   action choose(id: string)
     picked = id
+    touched = []
     outcome = none
   action editField(key: string, value: string)
+    touched = touched.concat([key])
     answers = answered(answers, inputs, key, value)
     round = round + 1
   action putBack
+    touched = []
     answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
     round = round + 1
   action judge
