@@ -99,7 +99,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     }
     const sourceApp=csv ? "" : work.active.designs.find(design=>design.id===page)?.sourceId
     if (!csv && !sourceApp) throw Error("Missing import app")
-    const newOrders = new Map<string,string>()
+    const newOrders = new Map<string,string>(), known = new Set<string>()
     for (const row of entries) if (row.command) {
       const {command} = row
       bindCommand(work.page, "import", command)
@@ -108,7 +108,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         row.status = "Held"
         row.reason = say("Resolve the held order before recording this row.")
         delete row.command
-      } else if (row.afterOrder && command.ids.receivable) {
+      } else if (row.afterOrder && command.ids.receivable && !known.has(row.afterOrder)) {
         row.reason += " " + say("Checked after the order on row {line} is recorded.",{line:newOrders.get(row.afterOrder)!})
       } else {
         const check = await preflightAction(work.request,command.action,command.ids,command.input,await rowKey(work,command))
@@ -116,8 +116,16 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
           row.status = "Held"
           row.reason = check.kind === "refused" ? await heldReason(say,check,work.adapter,language) : say("Couldn’t check this row. Review the rows again.")
           delete row.command
-        } else if (command.action === "receivables.open_receivable" && command.ids.receivable) {
-          newOrders.set(command.ids.receivable,row.line)
+        } else {
+          if (command.action === "receivables.open_receivable" && command.ids.receivable) {
+            newOrders.set(command.ids.receivable,row.line)
+            if (check.replay) known.add(command.ids.receivable)
+          }
+          if (check.replay) {
+            row.status = "Unchanged"
+            row.reason = say("Already recorded.")
+            delete row.command
+          }
         }
       }
     }

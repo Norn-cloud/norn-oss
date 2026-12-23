@@ -22,6 +22,7 @@ export const messages = {
   "The file or workspace changed. Review the file again.": "تغيّر الملف أو مساحة العمل. راجع الملف مجددًا.",
   "The source, destination or workspace changed. Review the records again.": "تغيّر المصدر أو الوجهة أو مساحة العمل. راجع السجلات مجددًا.",
   "Import paused. Check the earlier row before trying again.": "توقّف الاستيراد مؤقتًا. تحقّق من الصف السابق قبل المحاولة مجددًا.",
+  "Already recorded.": "مسجّل من قبل.",
   "Receipt {receipt}": "الإيصال {receipt}",
   "No receipt was confirmed. Check the destination for this row before retrying.": "لم يتأكّد أي إيصال. تحقّق من وجود هذا الصف في الوجهة قبل إعادة المحاولة.",
   "Import interrupted. Check the destination and review the source again.": "انقطع الاستيراد. تحقّق من الوجهة وراجع المصدر مجددًا.",
