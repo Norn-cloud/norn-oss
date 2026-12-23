@@ -42,8 +42,12 @@ export function modelFields(f: Form, {app,project,live}: Active) {
       page.pipeline.fields=defaults.map(map=>saved.find(m=>m.field===map.field) ?? {...map})
     }
   }
+  const published = live?.objects.find(object => object.source === app.source)?.model.fields ?? []
   f.action("save",target ? "Save field" : "Add field",v => {
-    const saved = put(fields,target,{key:id(v,target),label:fieldValue(v,"label"),kind:fieldValue(v,"kind") as AppField["kind"],required:v.required === "yes"})
+    const next: AppField = {key:id(v,target),label:fieldValue(v,"label"),kind:fieldValue(v,"kind") as AppField["kind"],required:v.required === "yes"}
+    const kept = published.find(field => field.key === next.key)
+    if (next.kind !== "date" && (kept ? kept.nullable : !next.required)) next.nullable = true
+    const saved = put(fields,target,next)
     sync()
     return saved
   })

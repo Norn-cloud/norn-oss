@@ -1,6 +1,6 @@
 import type { AppDesign, AppField, AppRule, Comparison, RecordModel } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
-import { checkModel, enforcedRules, isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
+import { checkModel, enforcedRules, isRecordDate, isRecordInteger, recordTextFits, storedValue } from "../exact/record-model.ts"
 import { rowApplies, ruleBench, ruleRow, typedRecord, usedMeasures, type PastRecord, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import { compared, fieldMeasures } from "../exact/formula.ts"
 import type { CellRow } from "../exact/work-items.ts"
@@ -59,7 +59,7 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     if (needed.some(key => typeof row.values[key] !== "string") || (personal && (unclear.has("") || unclear.has(String(row.values.reference))))) { broken++; return [] }
     const values: Record<string, string> = {}
     for (const field of app.model.fields) {
-      const value = row.values[field.key], saved = savedValue(field, value)
+      const value = storedValue(field, row.values[field.key]), saved = savedValue(field, value)
       if (saved === undefined && read.has(field.key)) {
         if (value === undefined || value === null) missing++
         else broken++

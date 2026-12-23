@@ -15,12 +15,13 @@ const nativeType = {
   date:"T.date()",
 } satisfies Record<AppField["kind"],string>
 export const modelFieldType = (field: AppField) => nativeType[field.kind]
+const storedType = (field: AppField) => field.nullable ? `T.option(${modelFieldType(field)})` : modelFieldType(field)
 const properties = (fields: AppField[]) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
   `label: T.text({ maxBytes: 120 })`,
   `reference: T.text({ maxBytes: 120 })`,
-  ...fields.map(field => `${field.key}: ${modelFieldType(field)}`),
+  ...fields.map(field => `${field.key}: ${storedType(field)}`),
   `stage: T.text({ maxBytes: 24 })`,
   `revision: T.int({ lo: 1, hi: 2000000000 })`,
   `created_by: T.text({ maxBytes: 256 })`,
@@ -28,8 +29,10 @@ const properties = (fields: AppField[]) => [
   `updated_at: T.instant()`,
 ].join(",\n    ")
 
+const blankStored = { text: quote(""), int: "E.int(0)", bool: "E.bool(false)", date: quote("") } satisfies Record<AppField["kind"], string>
 function value(field: AppField, source: string) {
-  return `${source}.${field.key}`
+  const read = `${source}.${field.key}`
+  return field.nullable && source !== "ctx.input" ? `E.orElse(${read}, ${blankStored[field.kind]})` : read
 }
 
 function present(field: AppField, source: string) {
@@ -39,7 +42,7 @@ function present(field: AppField, source: string) {
 
 function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {
   const field = plainComparison(comparison, fields)
-  if (!field) return conditionSource({ conditions: [comparison] }, fieldMeasures(fields), key => `${source}.${key}`)
+  if (!field) return conditionSource({ conditions: [comparison] }, fieldMeasures(fields), key => { const own = fields.find(item => item.key === key); return own ? value(own, source) : `${source}.${key}` })
   const selected = value(field, source)
   if (comparison.operator === "present") return present(field, source)
   const literal = field.kind === "text" || field.kind === "date" ? quote(comparison.value)
