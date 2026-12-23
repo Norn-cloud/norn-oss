@@ -4,7 +4,7 @@ import { namesRevision, type BudgetStep, type GeneratedBudget } from "./budget-m
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
 import { assignFacts } from "./assign.ts"
-import { apart, basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { apart, basisOf, localeText, Missing, openWork, refusalText, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -249,7 +249,7 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
   const attempt = earlier || crypto.randomUUID()
   let started = false, saved = 0, receipt = ""
   try {
-    const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
+    const open = await openWork(send, adapters, pin, ask.locale), { plan, book, request, active } = await bookOf(open, page)
     if (!plan.can.includes(known)) return answered("denied")
     const seen = readBook(facts), retried = earlier !== "" && namesRevision(plan.versions, known)
     if (known !== "note" && !retried && planned(book) !== planned(seen)) return answered("stale")
@@ -263,8 +263,8 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
       if (result.kind === "unknown") return answered("unknown", { saved, attempt })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
-      const refusal = (await Promise.all(active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
-      return answered("refused", { saved, code: result.code, message: refusal ?? (result.message || result.explanation) })
+      const refusal = await refusalText(open, adapters, plan.versions.object, result.code, ask.locale)
+      return answered("refused", { saved, code: result.code, message: refusal || result.message || result.explanation })
     }
     return answered("confirmed", { receipt, saved })
   } catch (error) {

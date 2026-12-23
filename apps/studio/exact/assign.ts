@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema"
 import { breaks, inOrder, placeGroup, placeSeats, score, type AssignBreak, type AssignCell, type AssignFix, type AssignGroup, type AssignProblem, type AssignResult, type AssignScore } from "./assign-plan.ts"
 import type { AssignStep, GeneratedAssign } from "./assign-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
-import { apart, localeText, Missing, openWork, type OpenWork } from "./decide.ts"
+import { apart, localeText, Missing, openWork, refusalText, type OpenWork } from "./decide.ts"
 import { personMark } from "./identity.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { localInstant, localShortDate } from "./record-model.ts"
@@ -314,8 +314,6 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
   }
 }
 
-const spoken = async (open: OpenWork, code: string, locale: string) => (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(code, locale)))).find(Boolean) ?? ""
-
 const engineRule = (code: string, week: string) => {
   const prefix = week.replace(/\.([A-Z])/, (_, letter: string) => "." + letter.toLowerCase()) + "."
   return code.startsWith(prefix) ? code.slice(prefix.length) : code.slice(code.lastIndexOf(".") + 1)
@@ -345,7 +343,7 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
     if (/snapshot_moved|\.stale|\.changed$/.test(checked.code)) return answered("stale", { code: checked.code })
     const rule = engineRule(checked.code, plan.week), broken = breaks(p, judged).filter(item => item.rule === rule)
     const mine = broken.find(item => item.place === placeAt) ?? broken.find(item => item.person === person) ?? broken[0]
-    const message = await spoken(open, checked.code, ask.locale)
+    const message = await refusalText(open, adapters, plan.week, checked.code, ask.locale)
     return answered("refused", { code: checked.code, message, rule: message ? noRule() : mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
   } catch { return answered("failed") }
 }
@@ -387,7 +385,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    const message = await spoken(open, result.code, ask.locale)
+    const message = await refusalText(open, adapters, plan.week, result.code, ask.locale)
     return answered("refused", { code: result.code, message, rule: message ? noRule() : broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
     return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { attempt: started ? attempt : earlier })
