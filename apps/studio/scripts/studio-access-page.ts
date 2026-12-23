@@ -48,7 +48,7 @@ export function access(f: Form,ctx: Active,live: Blueprint,undo?: Blueprint) {
     f.field("duty","Role")
     f.action("change","Change role",values=>{
       guard()
-      return {item:requested,message:togglePerson(project,people,person.id,fieldValue(values,"duty"))}
+      return {item:requested,message:togglePerson(project,live,people,person.id,fieldValue(values,"duty"))}
     })
   }
 }

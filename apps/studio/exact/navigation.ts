@@ -15,6 +15,7 @@ export type Applet = {
   pages: [View, ...View[]]
   preview?: { caption: string; values: number[] }
   badge?: string
+  about?: { label: string; ids: readonly string[] }
 }
 
 export function navigation(...applets: Applet[]) {
@@ -35,7 +36,8 @@ export function navigation(...applets: Applet[]) {
     return { caption: app.preview?.caption ?? "", marks: values.map((value, i) => ({
       id: String(i), height: Math.round(34 * value / maximum),
     })), id: app.id, label: app.label, icon: iconRef(app.icon), tone: app.tone,
-      home: app.pages[0].id, pages:destinations, pageIds:destinations.map(page => page.id), badge: app.badge ?? "" }
+      home: app.pages[0].id, pages:destinations, pageIds:destinations.map(page => page.id), badge: app.badge ?? "",
+      about: app.about?.label ?? "", aboutIds: destinations.map(page => page.id).filter(id => app.about?.ids.includes(id)) }
   })
   return { pins, pages }
 }

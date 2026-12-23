@@ -67,6 +67,8 @@ const preview = (layout: LayoutPreview, visit: Visit): LayoutPreview => ({
 })
 const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample => ({ ...sample, line: visit(sample.line, "ours"), error: visit(sample.error, "ours") }))
 
+const spoken = (text: string, visit: Visit) => visit(text, "named").replace(/^[\u2066-\u2068]([^\u2066-\u2069]*)\u2069$/, "$1")
+
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
@@ -86,6 +88,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
+      rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
@@ -124,10 +127,13 @@ function packLabels(dir: string, kind: string) {
   return labels
 }
 
-export const panelWords = (project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words => ({
-  names: authored(project),
-  labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), sourceLabels(modules, object)),
-})
+export function panelWords(project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words {
+  const said = sourceLabels(modules, object), { sourceRules = [], ...rest } = project
+  return {
+    names: authored({ ...rest, sourceRules: sourceRules.filter(rule => !Object.hasOwn(said, rule.label)) }),
+    labels: Object.assign({}, ...new Set(project.objects.map(item => item.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), said),
+  }
+}
 
 const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
 export const arabicText = phraseBook(table)

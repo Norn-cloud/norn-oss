@@ -54,7 +54,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
       if (!block) throw Error("Missing page block")
       return block
     })
-    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,icon:page.icon,size:page.size,
+    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,place:page.place,app:page.app,mark:page.mark ?? "app",icon:page.icon,size:page.size,
       titleField:page.titleField,summaryField:page.summaryField,blocks,sourceId:app.id,initialFilter:page.view ? "view:" + page.view : "all"})
   }
   return designs
@@ -374,7 +374,7 @@ async function workGate(send: Send, expected: string) {
   } catch { return "changed" }
 }
 
-const draftLife = 12 * 60 * 60 * 1000
+const draftLife = 10 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
@@ -386,7 +386,7 @@ function draftOwner(pin: string) {
 const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
 
 function draftFields(raw: unknown) {
-  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 128) throw Error("Invalid draft")
   return { value: raw.value, answers: raw.answers.map(item => {
     if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
     return { key: item.key, value: item.value }

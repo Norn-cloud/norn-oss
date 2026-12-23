@@ -1,10 +1,10 @@
-import { formatInstant } from "./record-model.ts"
+import { localInstant } from "./record-model.ts"
 import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { ChangeText, LimitText } from "./rule-limits.ts"
+import type { ChangeText, FoundLimit } from "./rule-limits.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -21,7 +21,7 @@ const monthName = (index: number, language: string) => (isArabic(language) ? ara
 export function timestamp(iso: string, language = "en") {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
-  if (new Date(instant).getTimezoneOffset() !== 0) return formatInstant(new Date(instant).toISOString())
+  if (new Date(instant).getTimezoneOffset() !== 0) return localInstant(new Date(instant).toISOString(), language)
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
   return rightToLeft(utc.getUTCDate() + " " + monthName(utc.getUTCMonth(), language) + " " + utc.getUTCFullYear() + (isArabic(language) ? "، " : ", ") +
     pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC", language)
@@ -128,8 +128,8 @@ export type WorkFormField = {
   hint?: string
   code?: string
   detail?: string
-  options?: WorkFieldOption[]
   guarded?: boolean
+  options?: WorkFieldOption[]
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
@@ -163,7 +163,7 @@ export type Offer = {
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
-  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
