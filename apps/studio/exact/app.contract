@@ -782,7 +782,7 @@ component App
     else
       openPublished(page)
   action visitWork(page: string, id: string)
-    if inStudio or nav.tab == "studio"
+    if inStudio
       openPublished(page)
     else
       follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
