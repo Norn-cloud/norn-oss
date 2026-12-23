@@ -126,7 +126,8 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
   const traceOf = (event: TraceEvent) => traces[Number(event.id.slice(0, event.id.indexOf(":")))]!
   const changedAll = (entry: HistoryRow, keys: readonly string[]) => keys.every(key => !key || !!entry.changed?.includes(key))
   const timed = events.map(event => {
-    const { join, by, at, to } = traceOf(event)
+    const { join, by, at, to, loose } = traceOf(event)
+    if (loose && !join.length && !history.find(item => item.changed?.includes(at))?.changed!.includes(by)) return { ...event, by: "" }
     if (join.length || event.at.includes("T")) return event
     const entry = history.find(item => !item.source && changedAll(item, [by, at, to ? property : ""]))
     const same = !!entry && (event.at ? [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at) : entry.version > 1)
