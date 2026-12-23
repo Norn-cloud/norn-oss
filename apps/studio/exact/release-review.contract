@@ -79,7 +79,7 @@ component ReviewLineRow
           if named and line.records.length > 0
             row gap="space.md" flex-wrap="wrap" min-width=0 max-width="100%"
               for item in line.records key=item.id
-                link class=StudioLink href=item.href padding=0 testId=("release-record-" + item.id)
+                link class=StudioLink href=item.href target="_blank" padding=0 testId=("release-record-" + item.id)
                   text item.label font="type.row" color="ink.indigo" overflow-wrap="anywhere"
           else if named
             text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
