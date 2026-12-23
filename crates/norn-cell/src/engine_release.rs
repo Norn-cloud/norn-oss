@@ -197,12 +197,12 @@ pub(crate) fn stamp_fresh<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     )
 }
 
-pub(crate) fn stamp_joined_markings<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
+pub(crate) fn raise_stamp<E: SqlEngine>(engine: &E, needed: u32) -> Result<(), CellError> {
     let held = match stored_version(engine)? {
         StoredVersion::Stamped(text) => serde_json::from_str::<EngineStamp>(&text)?.storage,
         StoredVersion::Fresh | StoredVersion::Unstamped => STORAGE_VERSION,
     };
-    let storage = crate::marking_evidence::raised_version(held, JOINED_MARKINGS_VERSION);
+    let storage = crate::marking_evidence::raised_version(held, needed);
     engine.execute(
         &format!("UPDATE \"{META}\" SET \"value\" = ?2 WHERE \"key\" = ?1"),
         params![STAMP_KEY, serde_json::to_string(&EngineStamp::of(storage))?],

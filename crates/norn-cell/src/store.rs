@@ -1806,7 +1806,7 @@ impl<E: SqlEngine> HostStore<E> {
                         .is_empty(),
                 };
                 if marks_saved {
-                    crate::engine_release::stamp_joined_markings(&self.conn)?;
+                    crate::engine_release::raise_stamp(&self.conn, JOINED_MARKINGS_VERSION)?;
                     joined_markings.set(true);
                 }
             }

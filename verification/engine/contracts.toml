@@ -322,7 +322,7 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::watermark_admissible"
 
-[mediation."crates/norn-cell/src/engine_release.rs::stamp_joined_markings -> execute"]
+[mediation."crates/norn-cell/src/engine_release.rs::raise_stamp -> execute"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "migration"
