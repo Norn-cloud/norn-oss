@@ -5,8 +5,7 @@ use norn_checker::ifc::v2::admission::ProgramFacts;
 use norn_core::CoreEnv;
 use norn_ir::v2::core::RulePayloadV3;
 
-const MAX_RULES: usize = 512;
-const MAX_FORMS: usize = 8;
+const MAX_FORMS: usize = 512;
 
 struct Form {
     payload: RulePayloadV3,
@@ -14,10 +13,15 @@ struct Form {
     facts: Arc<ProgramFacts>,
 }
 
-type Forms = BTreeMap<String, Vec<Form>>;
+#[derive(Default)]
+struct Forms {
+    held: usize,
+    by_rule: BTreeMap<String, Vec<Form>>,
+}
 
 fn find(forms: &Forms, payload: &RulePayloadV3, env: &CoreEnv) -> Option<Arc<ProgramFacts>> {
     forms
+        .by_rule
         .get(&payload.rule_id)?
         .iter()
         .find(|form| form.env == *env && form.payload == *payload)
@@ -29,7 +33,7 @@ pub(super) fn rule_facts(
     env: &CoreEnv,
 ) -> Result<Arc<ProgramFacts>, String> {
     static CHECKED: OnceLock<Mutex<Forms>> = OnceLock::new();
-    let checked = CHECKED.get_or_init(|| Mutex::new(Forms::new()));
+    let checked = CHECKED.get_or_init(|| Mutex::new(Forms::default()));
     if let Ok(forms) = checked.lock()
         && let Some(facts) = find(&forms, payload, env)
     {
@@ -41,13 +45,11 @@ pub(super) fn rule_facts(
     if let Ok(mut forms) = checked.lock()
         && find(&forms, payload, env).is_none()
     {
-        if forms.len() >= MAX_RULES && !forms.contains_key(&payload.rule_id) {
-            forms.clear();
+        if forms.held >= MAX_FORMS {
+            *forms = Forms::default();
         }
-        let same_id = forms.entry(payload.rule_id.clone()).or_default();
-        if same_id.len() >= MAX_FORMS {
-            same_id.remove(0);
-        }
+        forms.held = forms.held.saturating_add(1);
+        let same_id = forms.by_rule.entry(payload.rule_id.clone()).or_default();
         same_id.push(Form {
             payload: payload.clone(),
             env: env.clone(),
