@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use hegel::generators as gs;
 use norn_authoring::{EnvelopeOptions, v2};
+use norn_checker::EntityArtifactSetContext;
+use norn_checker::v2_ext::codes::MARKING_UNKNOWN;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
@@ -119,17 +121,43 @@ fn stated_on(
     Ok(documents)
 }
 
-fn findings(documents: Vec<Value>, base: &[ArtifactEnvelope]) -> TestResult<Findings> {
+fn undeclared(marking: &str) -> (String, String) {
+    (MARKING_UNKNOWN.to_owned(), marking.to_owned())
+}
+
+fn findings(
+    documents: Vec<Value>,
+    base: &[ArtifactEnvelope],
+    marking: &str,
+) -> TestResult<Findings> {
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(Value::Array(documents))?;
+    let context = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base,
+        tenant: None,
+    };
+    let named = format!("{marking:?}");
+    let unknown = norn_checker::check_artifact_set(&artifacts, &context)
+        .into_iter()
+        .filter(|finding| {
+            finding.code.as_str() == MARKING_UNKNOWN && finding.message.contains(&named)
+        })
+        .map(|_| undeclared(marking));
     Ok(norn_checker::v2_ext::check(&artifacts, base)
         .into_iter()
+        .filter(|finding| finding.code.as_str() != MARKING_UNKNOWN)
         .map(|finding| (finding.code.as_str().to_owned(), finding.message))
+        .chain(unknown)
         .collect())
 }
 
 fn publish_check_agrees(source: &str, marking: &str, reached: &str) -> TestResult {
     let base = base()?;
     let documents = compiled(source)?;
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(documents))?;
+    let declared = norn_checker::marking_catalog_from_artifacts(&artifacts)
+        .keys()
+        .any(|known| known.as_str() == marking);
     let mut types = Vec::new();
     for (index, document) in documents.iter().enumerate() {
         let properties = document
@@ -139,8 +167,10 @@ fn publish_check_agrees(source: &str, marking: &str, reached: &str) -> TestResul
             types.push((index, properties.len()));
         }
     }
-    let found =
-        |place: Place, depth: usize| findings(stated_on(&documents, place, marking, depth)?, &base);
+    let found = |place: Place, depth: usize| {
+        let documents = stated_on(&documents, place, marking, depth)?;
+        findings(documents, &base, marking)
+    };
     let mut covered = false;
     for (index, _) in &types {
         covered |= found((*index, None), 0)?
@@ -156,7 +186,8 @@ fn publish_check_agrees(source: &str, marking: &str, reached: &str) -> TestResul
         let place = (index, field.checked_sub(1));
         let told = |depth| found(place, depth).map_err(|error| error.to_string());
         let own = told(0);
-        assert!(own.is_ok(), "{own:?}");
+        let refused = own.as_ref().map(|own| own.contains(&undeclared(marking)));
+        assert_eq!(refused, Ok(!declared), "{own:?}");
         assert_eq!(told(depth), own, "{place:?} {depth}");
     });
     Ok(())
