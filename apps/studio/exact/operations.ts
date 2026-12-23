@@ -57,7 +57,7 @@ async function samplePeople(send: Send): Promise<SamplePerson[]> {
   })
 }
 
-async function readProfile(send: Send, sample = false) {
+async function readProfile(send: Send, locale: string, sample = false) {
   let data: unknown
   const profile = await signInProfile(async (path,init) => {
     const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
@@ -73,9 +73,9 @@ async function readProfile(send: Send, sample = false) {
     }
     if (response.ok) data = await response.clone().json()
     return response
-  })
+  }, locale)
   const { accessMode: _accessMode, ...base } = "accessMode" in profile ? profile : { accessMode: "", ...profile }
-  return {profile: { ...base, ...organizationProfile(data, sample) }, data}
+  return {profile: { ...base, ...organizationProfile(data, sample, locale) }, data}
 }
 
 function scope(data: unknown) {
@@ -97,14 +97,14 @@ export async function turnedAway(response: Response) {
 const stopped = rolesOf({ roles: [], standing: "inactive" })
 let worked = ""
 
-async function mountedAccount(send: Send) {
+async function mountedAccount(send: Send, locale: string) {
   let refused = false
   try {
     const found = await readProfile(mountedWork(async (path, init) => {
       const response = await send(path, init)
       if (await turnedAway(response)) refused = true
       return response
-    }))
+    }), locale)
     if (!refused) return found
   } catch (error) {
     if (!refused) throw error
@@ -114,7 +114,7 @@ async function mountedAccount(send: Send) {
 
 async function mountedAccess(send: Send, expected: string) {
   try {
-    const managed = await mountedAccount(send)
+    const managed = await mountedAccount(send, "en")
     return managed === "stopped" ? stopped : rolesOf(managed.data)
   } catch (error) {
     if (worked === expected) throw error
@@ -176,7 +176,7 @@ function steady(once: Send): Send {
 export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en", entered = "") {
   const send = steady(once)
   const sample = origin === sampleOrigin
-  const {profile, data} = await readProfile(send, sample)
+  const {profile, data} = await readProfile(send, locale, sample)
   const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
@@ -191,7 +191,7 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
-  const managed = await mountedAccount(send).catch(() => null)
+  const managed = await mountedAccount(send, locale).catch(() => null)
   worked = managed ? expected : ""
   if (managed === "stopped") return { ...entry, access: stopped, inactive: true }
   entry.access = rolesOf(managed?.data)
@@ -200,7 +200,7 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   if (managed.data.standing === "inactive") return { ...entry, inactive: true }
   const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale,known)
   if (!apps.unread && !apps.designer && !apps.workApps.length) return entry
-  const current = await readProfile(send)
+  const current = await readProfile(send, locale)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
   return { ...apps, ...profile, access: entry.access, operations:false, workspacePin, browserTools }
