@@ -31,7 +31,9 @@ export function phraseBook(table: Table, told: (text: string, say: (text: string
     .sort((a, b) => b.weight - a.weight)
 
   function word(text: string, { names, labels, ours }: Words) {
-    return !ours && names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : arabicDate(text)
+    if (!ours && names.has(text)) return undefined
+    const [first, second] = ours ? [table, labels] : [labels, table]
+    return Object.hasOwn(first, text) ? first[text] : Object.hasOwn(second, text) ? second[text] : arabicDate(text)
   }
 
   function paired(text: string, words: Words) {
