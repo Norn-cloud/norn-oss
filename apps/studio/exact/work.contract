@@ -2374,7 +2374,7 @@ component WorkSteps
     every(5000, watch)
   action heed
     let found = match watched { case some(r) => r.gate, case none => "" }
-    if !busy and found != "" and (confirming or doubtful)
+    if !busy and found != "" and found != "offline" and (confirming or doubtful)
       restate(found)
     doubtful = false
   action renew
