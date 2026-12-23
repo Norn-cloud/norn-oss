@@ -37,6 +37,7 @@ routes nav
     installedApp "/apps/:page"
     workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
+    chat "/chats/:space/:chat"
   tab studio "/studio"
     studioPage "/studio/:page"
     companyTool "/studio/company/:section"
@@ -238,6 +239,9 @@ component App
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
+  state chatsSeen = "" persist
+  action seeChat(id: string, number: number)
+    chatsSeen = [`${identity.owner}/${id}=${number}`].concat(chatsSeen.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${id}=`))).slice(0, 200).join("|")
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -248,7 +252,7 @@ component App
   derive toolApp = top(nav).name == "appTool" or top(nav).name == "appItem" ? top(nav).params.app : ""
   derive toolSection = toolRoute ? top(nav).params.section : ""
   derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
-  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail" or top(nav).name == "chat"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
@@ -674,7 +678,8 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = depth(nav) > 1 ? back(nav) : open(nav, "/")
-  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : top(nav).name == "chat" ? (match first(identity.workspaces.filter(g => g.id == top(nav).params.space)) { case some(g) => g.home, case none => identity.workHome }) : identity.workHome
+  derive chatOpen = top(nav).name == "chat" ? top(nav).params.chat : ""
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
@@ -711,6 +716,11 @@ component App
       openPublished(page)
     else
       follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+  action visitChat(space: string, id: string)
+    if chatOpen == "new" and id != "all"
+      nav = replace(nav, path("chat", space, id))
+    else
+      follow(path("chat", space, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
@@ -863,7 +873,7 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, chatSpaces=identity.chatSpaces, chat=chatOpen, visitChat=visitChat, seenChats=chatsSeen, seeChat=seeChat, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
