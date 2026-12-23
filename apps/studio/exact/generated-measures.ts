@@ -131,6 +131,10 @@ export function pathOf(type: string, property: string, actions: readonly Tracked
   return moves.length && starts.length ? { property, starts, moves } : null
 }
 
+export const standingOf = (type: string, property: string, actions: readonly Tracked[]) => [...new Set(actions.flatMap(action =>
+  action.bindings.filter(binding => binding.objectType === type && binding.mode !== "produce" && !action.moves.some(move => move.binding === binding.name)).flatMap(binding =>
+    action.evidence.needs.flatMap(need => need.binding === binding.name && need.property === property && !need.other && !need.not && typeof need.value === "string" ? [need.value] : []))))]
+
 export function trendOf(type: string, measures: readonly Measure[], actions: readonly Tracked[], priced: ReadonlySet<string>, grouping: ReadonlySet<string>): Trend | null {
   const limited = new Set(measures.flatMap(item => item.kind === "limit" ? [item.field] : []))
   for (const action of actions) for (const limit of action.evidence.limits) {

@@ -146,7 +146,6 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
-  blocked?: boolean
   primary?: boolean
   recovery?: boolean
   effects?: WorkEffect[]
@@ -166,7 +165,8 @@ export type Offer = {
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
-export type Fact = { id?: string; label: string; value: string; reading?: string; technical?: boolean }
+export type FactSource = { how: "same" | "minus"; fields: readonly string[] }
+export type Fact = { id?: string; label: string; value: string; reading?: string; from?: FactSource; technical?: boolean }
 export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
@@ -203,9 +203,12 @@ export type WorkItem = {
   when?: RecordDates
   apart?: string
   icon?: string
+  initials?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
+  amountField?: string
+  stateField?: string
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
@@ -215,7 +218,7 @@ export type WorkItem = {
   offers: Offer[]
 }
 
-const emptyWords = { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." } as const
+const emptyWords = { attention: "Nothing needs your attention here.", first: "Nothing here yet.", none: "No records yet. They appear here when someone adds them." } as const
 
 export function emptyList(held: boolean, addable: boolean) {
   const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"

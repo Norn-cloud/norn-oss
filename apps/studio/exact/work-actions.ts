@@ -133,8 +133,8 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const primary = direct.find(o => o.primary)?.id ?? (direct.length === 1 ? direct[0]!.id : undefined)
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false, primary: o.id === primary || !primary && !!o.blocked && !!o.primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
-    outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
+    outcomes: o.outcomes ?? [], subject: "", supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
   }))
 }
 
@@ -142,16 +142,15 @@ const facts = (values: Fact[]) => values.map(({ id, label, value }, i) => ({ id:
 const events = (values: WorkEvent[]) => values.map(({ label, value, amount, by, at }, i) =>
   ({ id: String(i), label, value, amount: amount ?? "", by: by ?? "", at: at ?? "" }))
 
-const step = (next = "", nextForm = "") => ({ next, nextForm: next && nextForm })
+const step = (next = "") => ({ next })
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return step()
   const actions = row.offers.filter(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
-  if (actions.length > 2) return step(String(actions.length), "count")
   if (actions.length) return step(actions.map(action => action.label).join(" · "))
   if (row.intake && permit(work,row.intake.action,"import")) return step(row.intake.label)
   const hidden = work.active.versionedReveal ? row.reveals?.[0] : undefined
-  return hidden?.subject ? step(hidden.subject, "reveal") : step(hidden?.label)
+  return step(hidden?.subject || hidden?.label)
 }
 
 const needsYou = (row: WorkItem, work: Workspace) => row.attention && (work.incomplete || !!assignedStep(row,work).next)
@@ -160,7 +159,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const { id, title, amount, status, tone, owner, attention } = row
   const reason = !work.active.versionedReveal && row.reveals?.length
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
-  const initials = recordInitials(title)
+  const initials = row.initials ?? recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
@@ -363,7 +362,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, guarded: false, effects: [], effectSummary: "",
-        outcomes: [], subject: field.subject ?? "", blocked: false, supplied: "",
+        outcomes: [], subject: field.subject ?? "", supplied: "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)

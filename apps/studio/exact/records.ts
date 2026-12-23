@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, newRecordLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { emptyList, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -91,12 +91,12 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Limi
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
 }
 
-function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
+function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
   const action = modelNamespace(app) + ".create"
   return {
-    action, id: "create-record", label: "Create " + recordTypeLabel(app),
+    action, id: "create-record", label: newRecordLabel(app, locale),
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
@@ -163,10 +163,10 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
-  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—" }))
-  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
-    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
-    { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
+  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—", from: { how: "same", fields: [field.key] } }))
+  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown", from: { how: "same", fields: ["created_by"] } },
+    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown", from: { how: "same", fields: ["updated_by"] } },
+    { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—", from: { how: "same", fields: ["revision"] } })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
@@ -198,7 +198,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
-    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: stageLabel(stage),
+    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", ...amount && summaryField ? { amountField: summaryField.key } : {}, stateField: "stage", status: stageLabel(stage),
     tone: taskAvailable ? "amber" : app.model.steps.length && !stageSteps.length ? "emerald" : "indigo",
     owner,
     reason,
@@ -231,7 +231,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
       const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
-        ? initialRecord(app, fields) : undefined
+        ? initialRecord(app, fields, context.locale) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,

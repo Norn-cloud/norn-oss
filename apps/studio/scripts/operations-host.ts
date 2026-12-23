@@ -1,14 +1,15 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
-import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type WorkClaims } from "./work-identity.ts"
+import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
+import { appletFiles, fittedApplets, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
+import { eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
@@ -16,7 +17,7 @@ import { sampleSessions } from "./operations-sample.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
 
 const audience = "norn-cell"
@@ -85,7 +86,7 @@ export type OperationsHostOptions = {
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): WorkClaims {
+function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): MemberClaims {
   const subject = userSubject(session.user.id)
   return {
     iss: issuer,
@@ -106,7 +107,7 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
 
 function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
   const now = Math.floor(Date.now() / 1000)
-  const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
+  const claims: WorkClaims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
   if (definitions) claims.norn.role = "admin"
   return workToken(privateKey,claims)
 }
@@ -283,23 +284,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
-  const applets=async (workspace:OperationsWorkspace,artifacts:unknown[]) => {
-    const found=new Set(Object.values(workspace.sourcePaths).flatMap(source => [join(dirname(source),"applet.json"),join(dirname(source),"..","applet.json")]))
-    const specs:AppletSpec[]=[]
-    for (const file of found) {
-      const raw=await readFile(file,"utf8").catch(() => null)
-      if (raw===null) continue
-      try {
-        const parsed:unknown=JSON.parse(raw)
-        specs.push(appletSpec(parsed,artifacts))
-        warnIcons(file,parsed)
-      }
-      catch (cause) {
-        const refused=Error(file+": "+(cause instanceof Error ? cause.message : "is not a valid applet"),{cause})
-        console.error(refused.message)
-        throw refused
-      }
-    }
+  const applets=(workspace:OperationsWorkspace,artifacts:unknown[]) => {
+    const files=appletFiles(Object.values(workspace.sourcePaths)), {specs,problems}=fittedApplets(files,artifacts)
+    for (const {file,raw} of files) warnIcons(file,raw)
+    for (const problem of problems) console.warn(workspace.id+": "+problem+". That part of the page is left out.")
     return specs
   }
   const installedModel=(workspace:OperationsWorkspace,session:Parameters<typeof signJwt>[3],revision:string,origin:string) => {
@@ -307,10 +295,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     let entry=installedModels.get(key)
     if (!entry) {
       const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
-      entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
+      entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:applets(workspace,catalog.artifacts)}))
       if (installedModels.size>16) installedModels.clear()
       installedModels.set(key,entry)
-      entry.catch(() => installedModels.delete(key))
+      entry.catch(error => {
+        console.error(error instanceof Error ? error.message : error)
+        installedModels.delete(key)
+      })
     }
     return entry.catch(() => null)
   }
@@ -497,7 +488,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets),areas()))
+        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets),areas())
+        return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 
       if (gateway) {
@@ -645,7 +637,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           user:{id:"studio-recovery",name:"Studio",email:""}, organization:null,
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
+        const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
+          pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),

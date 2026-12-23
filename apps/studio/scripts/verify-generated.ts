@@ -168,7 +168,7 @@ async function verify() {
     assert(treasury.actions.length === 4 && tills.length === treasury.actions.length &&
       new Set(tills.map(point => point.action)).size === treasury.actions.length && tills.every(point => areas.has(point.page)),
       "Some granted treasury actions have no generated entry point: " + JSON.stringify(tills))
-    assert(desk.workspaces.some(group => group.title === "Finance") && !areas.has(generatedPageId("treasury.CountVariance")) &&
+    assert(desk.workspaces.some(space => space.pins.some(app => app.label === "Finance")) && !areas.has(generatedPageId("treasury.CountVariance")) &&
       treasury.objects.every(object => object.domain === "treasury"), "The cash count applet did not group or hide treasury objects")
     journey.push("treasury navigation: " + desk.workApps.length + " generated areas, " + tills.length + "/" + treasury.actions.length + " supervisor actions reachable, variances hidden")
     const till = generatedPageId("treasury.CashAccount"), tillPin = desk.workPin

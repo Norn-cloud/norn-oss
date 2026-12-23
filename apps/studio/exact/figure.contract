@@ -118,9 +118,10 @@ component LimitBar
   view
     if data.ready
       column gap="space.sm" min-width=0 role="group" aria-label=`${limitSays(data, limitLabel)}. ${label} ${data.value}. ${limitLabel} ${data.limit}` testId=tid
-        FigureSays(says=limitSays(data, limitLabel), alarm=(data.state == "over"), tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
-          FigureValue(label=label, shown=data.value)
+          row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
+            text data.value font="type.stat" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+            text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           FigureValue(label=limitLabel, shown=data.limit)
         view position="relative" height="space.xl" aria-hidden=true testId=`${tid}-bar`
           row position="absolute" inset-inline-start=0 top="space.xs" width="100%" height="space.md" border-radius="radius.pill" overflow="hidden" background-color="viz.track"
@@ -128,6 +129,10 @@ component LimitBar
             if data.state == "over"
               view flex=1 background-color="viz.rose"
           view position="absolute" top=0 bottom=0 inset-inline-start=`${data.mark}%` width="focus.ring" margin-inline-start=(data.mark == 100 ? -2 : -1) border-radius="radius.mark" background-color="ink.primary"
+        row gap="space.sm" align-items="baseline" min-width=0
+          if data.state == "over"
+            view class=Dot background-color="viz.rose" aria-hidden=true
+          text limitSays(data, limitLabel) font="type.meta" color=(data.state == "over" ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
 
 component PartsBar
   props

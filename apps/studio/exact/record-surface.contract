@@ -4,6 +4,7 @@ use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
+use OriginValue, OriginLinkAction from "./value-origin.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -48,6 +49,7 @@ shape DetailStep
 
 shape DetailFact
   id: string
+  explained: bool
   label: string
   value: string
   icon: string
@@ -109,6 +111,8 @@ shape DetailLayers
   step: string
   lead: string
   leadLabel: string
+  leadField: string
+  figureField: string
   visual: string
   label: string
   other: string
@@ -139,7 +143,6 @@ shape WorkRow
   reason: string
   attention: bool
   next: string
-  nextForm: string
   icon: string
   lane: string
   aside: string
@@ -252,6 +255,7 @@ component RecordFieldValue
     openLink: action
     reveal: action
     revealable: bool
+    explain: action
   view
     if item.state == "withheld"
       text t("Not shared with you") font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -267,18 +271,20 @@ component RecordFieldValue
     else if item.kind == "reference" and item.linkType != ""
       button class=WorkLink margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
-    else if item.kind == "bool"
-      text cellWord(item.value) font="type.row" color="ink.primary"
-    else if item.kind == "enum" and item.tone != ""
-      row gap="space.sm" align-items="center" min-width=0
-        view class=Dot background-color=vizColor(item.tone) aria-hidden=true
-        text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
-    else if ["money", "number", "date", "instant"].includes(item.kind)
-      text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
-    else if item.kind == "json"
-      text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
     else
-      text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
+      OriginValue(label=(item.label + ": " + item.value), press=explain(item.id), tid=`origin-of-${item.id}`)
+        if item.kind == "bool"
+          text cellWord(item.value) font="type.row" color="ink.primary"
+        else if item.kind == "enum" and item.tone != ""
+          row gap="space.sm" align-items="center" min-width=0
+            view class=Dot background-color=vizColor(item.tone) aria-hidden=true
+            text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
+        else if ["money", "number", "date", "instant"].includes(item.kind)
+          text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+        else if item.kind == "json"
+          text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
+        else
+          text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
 
 component RecordFields
   props
@@ -286,6 +292,7 @@ component RecordFields
     openLink: action
     reveal: action
     canReveal: string[]
+    explain: action
   derive unset = groups.filter(g => g.code == "unset")
   derive shown = groups.filter(g => g.code != "unset")
   view
@@ -303,7 +310,7 @@ component RecordFields
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
                     text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   dd display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 margin=0
-                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id))
+                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id), explain=explain)
         for group in unset key=group.id
           text (t("Not filled in:") + " " + group.values.map(item => item.label).join(t(", ")) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-unset"
 
@@ -323,6 +330,7 @@ component StepRow
   props
     step: DetailStep
     last: bool
+    explain: action
   slot
   view
     row role="listitem" gap="space.lg" min-width=0 align-items="stretch" aria-current=(step.state == "current" ? "step" : "") testId=`record-step-${step.id}`
@@ -332,7 +340,11 @@ component StepRow
           view flex=1 width="focus.ring" min-height="space.md" border-radius="radius.mark" background-color=(step.state == "done" ? "viz.emerald" : "line.border") aria-hidden=true
       column flex=1 min-width=0 padding-bottom=(last ? "0" : "space.xl")
         row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0 min-height="size.line"
-          text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
+          if step.state == "upcoming"
+            text step.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          else
+            OriginValue(label=step.label, press=explain("@status"), tid=`origin-of-step-${step.id}`)
+              text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
           if step.by != "" or step.at != ""
             row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
               if step.by != "" and (step.state != "current" or step.at == "")
@@ -344,27 +356,29 @@ component StepRow
 component RecordWork
   props
     steps: DetailStep[]
+    explain: action
   slot
   derive ahead = steps.filter(s => s.state == "upcoming")
   view
     column role="list" aria-label=t("Progress") min-width=0 testId="record-work"
       for step in steps.filter(s => s.state == "done") key=step.id
-        StepRow(step=step, last=false)
+        StepRow(step=step, last=false, explain=explain)
           view height=0
       match first(steps.filter(s => s.state == "current"))
         case some(step)
-          StepRow(step=step, last=(ahead.length == 0))
+          StepRow(step=step, last=(ahead.length == 0), explain=explain)
             column min-width=0 padding-top="space.md"
               children
         case none
           view height=0
       for step, index in ahead key=step.id
-        StepRow(step=step, last=(index == ahead.length - 1))
+        StepRow(step=step, last=(index == ahead.length - 1), explain=explain)
           view height=0
 
 component RecordSteps
   props
     steps: DetailStep[]
+    explain: action
   state open = false
   derive reached = steps.filter(s => s.state != "upcoming")
   derive now = steps.filter(s => s.state == "current").concat(reached.slice(reached.length - 1)).slice(0, 1)
@@ -388,10 +402,10 @@ component RecordSteps
         if open
           column role="list" aria-label=t("Progress") min-width=0 padding-top="space.md"
             for step, index in steps key=step.id
-              StepRow(step=step, last=(index == steps.length - 1))
+              StepRow(step=step, last=(index == steps.length - 1), explain=explain)
                 view height=0
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + "." : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component CompareBars
   props
@@ -411,6 +425,7 @@ component RecordFigure
     layers: DetailLayers
     canReveal: string[]
     reveal: action
+    explain: action
   view
     if layers.visual == "limit"
       LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
@@ -434,7 +449,9 @@ component RecordFigure
     else if layers.visual == "dates"
       DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
     else if layers.visual == "steps"
-      RecordSteps(steps=layers.steps)
+      RecordSteps(steps=layers.steps, explain=explain)
+    if layers.figureField != ""
+      OriginLinkAction(label=layers.label, press=explain(layers.figureField), tid="origin-of-figure")
 
 component Framed
   props
@@ -496,6 +513,7 @@ component RecordFact
     fact: DetailFact
     openLink: action
     reveal: action
+    explain: action
     dir: string
   view
     row gap="space.lg" align-items="flex-start" min-width=0 testId=`fact-${fact.id}`
@@ -513,8 +531,10 @@ component RecordFact
               margin="-13px -7px"
             text fact.value font="type.strong" min-width=0 overflow-wrap="anywhere"
             image glyphDir("forward", dir) class=IconSmall color="ink.muted" aria-hidden=true
+        else if !fact.explained
+          text fact.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
         else
-          row gap="space.sm" align-items="center" min-width=0
+          OriginValue(label=(fact.label + ": " + cellWord(fact.value)), press=explain(fact.id), tid=`origin-of-${fact.id}`)
             if fact.tone != ""
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
@@ -535,6 +555,7 @@ component RecordDetails
     openLink: action
     reveal: action
     canReveal: string[]
+    explain: action
   slot
   state open = false
   state term = ""
@@ -556,7 +577,7 @@ component RecordDetails
           input type="search" value=term input=search class=TextField aria-label=t("Search details") placeholder=t("Search details") testId="record-details-search"
           if found.length == 0
             text t("No details match this search.") role="status" font="type.row" color="ink.muted"
-          RecordFields(groups=found, openLink=openLink, reveal=reveal, canReveal=canReveal)
+          RecordFields(groups=found, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
           if term.trim() == ""
             children
 
@@ -612,12 +633,13 @@ component RecordFacts
     facts: DetailFact[]
     openLink: action
     reveal: action
+    explain: action
     dir: string
   view
     if facts.length > 0
       view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
         for fact in facts key=fact.id
-          RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
+          RecordFact(fact=fact, openLink=openLink, reveal=reveal, explain=explain, dir=dir)
 
 component RecordOverview
   props
@@ -629,6 +651,7 @@ component RecordOverview
     reveal: action
     canReveal: string[]
     seeAll: action
+    explain: action
     dir: string
   slot
   derive told = layers.facts.map(f => f.id)
@@ -640,13 +663,13 @@ component RecordOverview
       if layers.lines.count > 0 or layers.listed.count > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
         column gap=22 min-width=0
           if !worked or layers.visual != "steps"
-            RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+            RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
           if layers.visual == "compare"
-            RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, dir=dir)
+            RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, explain=explain, dir=dir)
           RecordLines(lines=layers.listed, openLink=openLink, tid="record-listed")
           RecordLines(lines=layers.lines, openLink=openLink, tid="record-lines")
       if layers.visual != "compare"
-        RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, dir=dir)
+        RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, explain=explain, dir=dir)
       if layers.events.count > 0 or entries.length > 0
         column gap="space.sm" min-width=0
           row align-items="center" min-width=0
@@ -660,7 +683,7 @@ component RecordOverview
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
       RecordLines(lines=layers.others, openLink=openLink, tid="record-lines")
-      RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal)
+      RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
         children
 
 component RecordLifecycle
