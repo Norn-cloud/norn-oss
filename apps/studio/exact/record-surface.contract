@@ -648,8 +648,9 @@ component RecordOverview
               text t("See all")
               image glyphDir("forward", dir) class=IconSmall aria-hidden=true
           if layers.events.count > 0
-            Timeline(data=layers.events, label=t("Recent activity"), selected="", against="", follow=false, fit=true, act=opened, tid="record-events")
-              view height=0
+            column min-width=0 margin-inline=-8
+              Timeline(data=layers.events, label=t("Recent activity"), selected="", against="", follow=false, fit=true, act=opened, tid="record-events")
+                view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
       RecordLines(lines=layers.others, openLink=openLink)

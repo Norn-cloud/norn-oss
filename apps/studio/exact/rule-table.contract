@@ -211,6 +211,8 @@ fn currencyOf(list: RuleColumn[], key: string): string = match first(list.filter
 fn valuesOf(list: RuleColumn[], key: string): RuleValueName[] = match first(list.filter(f => f.key == key)) { case some(f) => f.values, case none => [] }
 fn wordless(sign: string): bool = sign == "present" or sign == "empty"
 
+fn tableHeight(compact: bool, height: number, past: bool, locked: number, open: bool, notices: number): number = compact ? 4000 : max(160, height - 100 - (past ? 88 : 0) - (locked > 0 ? 44 + (open ? 22 * locked : 0) : 0) - 28 * min(4, notices))
+
 component RuleEditor
   props
     sheet: RuleSheet
@@ -374,7 +376,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=(drawn.locked.length > 0 ? t("No rules that can be edited here.") : t("No rules yet. Everything is allowed.")), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=tableHeight(compact, height, drawn.past.title != "" and !looking, drawn.locked.length, fixed, drawn.notices.length), selectable=false, flush=!compact, emptyLabel=(drawn.locked.length > 0 ? t("No rules that can be edited here.") : t("No rules yet. Everything is allowed.")), act=act, tid="rule")
             if drawn.locked.length > 0
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
                 button class=StudioLink press=toggleFixed aria-expanded=fixed align-self="flex-start" padding="space.xs 0px" testId="rule-locked-toggle"
