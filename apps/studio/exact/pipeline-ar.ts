@@ -41,7 +41,7 @@ export const messages = {
   "The same record appears earlier in this file.": "يظهر السجل نفسه في موضع سابق من هذا الملف.",
   "This key appears with different values in this file.": "يظهر هذا المفتاح بقيم مختلفة في هذا الملف.",
   "This key already exists with different values.": "هذا المفتاح موجود بالفعل بقيم مختلفة.",
-  "Step “{step}” cannot evaluate because {name} is not a valid {type}.": "تعذّر تقييم الخطوة «{step}» لأن {name} ليس من النوع الصحيح ({type}).",
+  "Step “{step}” cannot evaluate because {name} is not a valid {type}.": "تعذّر تقييم الخطوة «{step}» لأن قيمة {name} ليست من النوع الصحيح ({type}).",
   "Step “{step}” requires a non-blank value.": "تتطلب الخطوة «{step}» قيمة غير فارغة.",
   "Step “{step}” requires the exact value “{value}”.": "تتطلب الخطوة «{step}» القيمة «{value}» بالضبط.",
   "Step “{step}” rejects the value “{value}”.": "ترفض الخطوة «{step}» القيمة «{value}».",

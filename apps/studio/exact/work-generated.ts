@@ -10,7 +10,7 @@ import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked, type Measure } from "./generated-measures.ts"
-import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, leaves, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
@@ -682,6 +682,16 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     return undefined
   }
+  const fixes = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]) => {
+    const broken = action.limits.find(rule => rule.code === code && brokenLimit(rule, input, binding => held(binding, answers), [], () => undefined))
+    const used = broken ? [...leaves(broken.value), ...leaves(broken.bound)] : undefined
+    const read = used ? [{ inputs: used.flatMap(leaf => "input" in leaf ? [leaf.input] : []), bindings: used.flatMap(leaf => "binding" in leaf ? [leaf.binding] : []) }] : (action.reads ?? []).filter(rule => rule.code === code)
+    const keys = new Set(read.flatMap(rule => [...rule.bindings.map(refKey), ...rule.inputs.map(key => {
+      const copied = auto.find(item => item.key === key)
+      return copied ? copied.follow ? refKey(copied.follow.binding) : "" : key
+    })]))
+    return [...new Set(fields.filter(field => keys.has(field.key) && field.code !== "source" && !(field.options && field.options.length < 2)).map(field => field.label))]
+  }
   const changes = (input: Command["input"]) => {
     const found: ChangeText[] = [], calculated: string[] = [], seen = new Set<string>()
     if (row) for (const item of action.saved) {
@@ -713,7 +723,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     return [amount, reference === title ? "" : reference, title]
   }
   return {
-    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
+    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, fixes, ...row ? { changes } : {},
     ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && action.id !== object.primary && !approves(object, action) : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,

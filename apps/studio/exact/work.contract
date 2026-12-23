@@ -3,7 +3,7 @@ use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, Wor
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
+use ActionConfirm, ActionProblem, ActionReceipt, ActionStatus, actionNext, shortHash from "./action.contract"
 use DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
@@ -184,6 +184,7 @@ shape WorkResult
   limit: LimitText
   changes: ChangeText[]
   calculated: string[]
+  fixes: string[]
   status: string
   message: string
   proof: string
@@ -323,6 +324,7 @@ fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most")
 fn heldText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held" ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + heldText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
+fn fixText(fixes: string[]): string = fixes.length == 0 ? "" : fixes.length == 1 ? t("Change {name}, then check again.", name=fixes.join("")) : fixes.length == 2 ? t("Change {first} or {second}, then check again.", first=fixes.slice(0, 1).join(""), second=fixes.slice(1).join("")) : t("Change the fields named above, then check again.")
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
@@ -453,6 +455,7 @@ component WorkProblem
   props
     status: string
     message: string
+    fixes: string[]
     busy: bool
     again: action
   view
@@ -464,8 +467,10 @@ component WorkProblem
         text message font="type.row" color="ink.primary" overflow-wrap="anywhere" testId="work-problem-reason"
         if status == "withheld"
           text t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-problem-next"
+        else if fixes.length > 0
+          text fixText(fixes) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-problem-next"
     else
-      ActionRefusal(status=status, reason=message, code="", busy=busy, again=again, tid="work-problem")
+      ActionProblem(status=status, reason=message, next=(status == "refused" ? fixText(fixes) : actionNext(status)), code="", busy=busy, again=again, tid="work-problem")
 
 component WorkNotice
   props
@@ -495,7 +500,7 @@ component WorkNotice
         if problem
           row gap="space.md" align-items="flex-start" min-width=0
             column flex=1 min-width=0
-              WorkProblem(status=status, message=message, busy=false, again=again)
+              WorkProblem(status=status, message=message, fixes=[], busy=false, again=again)
             button class=WorkIcon press=dismiss aria-label=t("Dismiss message")
               image glyph("close") font-size="size.iconControl" aria-hidden=true
         else
@@ -2366,16 +2371,16 @@ component WorkSteps
       else if ended
         WorkSessionEnded(gate=gate, kept=(shelf != "" and gate == "expired"))
       else if failed(prepared)
-        WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), busy=busy, again=check)
+        WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), fixes=[], busy=busy, again=check)
       else if !ready
         match prepared
           case some(r)
-            WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
+            WorkProblem(status=problemStatus(r), message=resultText(r), fixes=r.fixes, busy=busy, again=check)
           case none
             if unsent
               match applied
                 case some(r)
-                  WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
+                  WorkProblem(status=problemStatus(r), message=resultText(r), fixes=r.fixes, busy=busy, again=check)
                 case none
                   view height=0
             else if note != ""

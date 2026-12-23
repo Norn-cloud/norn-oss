@@ -26,7 +26,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: [] as string[], ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -59,8 +59,9 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
 
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
-  const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  return limit ? { ...answer, limit } : answer
+  if (answer.status !== "refused") return answer
+  const limit = offer.limit?.(result.code, answers, command.input)
+  return { ...answer, ...limit ? { limit } : {}, fixes: offer.fixes?.(result.code, answers, command.input) ?? [] }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
