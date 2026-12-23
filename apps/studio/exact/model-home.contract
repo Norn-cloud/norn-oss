@@ -109,7 +109,7 @@ component ModelTypeCard
               ModelHeading(label=t("Fields"), count=item.fields.length)
               view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 15rem), 1fr))" column-gap="space.xl" min-width=0
                 for field in item.fields key=field.id
-                  row align-items="baseline" gap="space.md" min-width=0 padding-block="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                  row align-items="baseline" gap="space.md" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                     column flex=1 min-width=0 gap="space.xs"
                       text field.label font="type.row" overflow-wrap="anywhere"
                       if field.note != ""
@@ -123,7 +123,7 @@ component ModelTypeCard
                 text t("No actions yet") font="type.row" color="ink.muted"
               view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 15rem), 1fr))" column-gap="space.xl" min-width=0
                 for step in item.actions key=step.id
-                  column gap="space.xs" min-width=0 padding-block="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                  column gap="space.xs" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                     text step.label font="type.row" overflow-wrap="anywhere"
                     if step.people != ""
                       text step.people font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -133,7 +133,7 @@ component ModelTypeCard
                 text t("No rules yet") font="type.row" color="ink.muted"
               column min-width=0
                 for rule in rules key=rule.id
-                  text rule.label font="type.row" padding-block="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" overflow-wrap="anywhere"
+                  text rule.label font="type.row" padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" overflow-wrap="anywhere"
               if item.rules.length > short
                 button class=StudioLink press=showEvery aria-expanded=every align-self="flex-start" testId=`model-rules-all-${item.id}`
                   text (every ? t("Show fewer") : t("Show all {count}", count=formatNumber(item.rules.length, "decimal"))) font="type.row"
@@ -170,7 +170,7 @@ component ModelLibrary
   view
     row flex=1 min-width=0 min-height=0 width="100%" align-items="stretch" testId="model-home"
       if listing
-        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto") border-inline-end-width=(compact ? 0 : 1) border-inline-end-style="solid" border-inline-end-color="line.hairline"
+        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
           row align-items="center" gap="space.md" min-width=0
             text t("Models") font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
             button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
@@ -187,6 +187,8 @@ component ModelLibrary
             ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
           if compact and home.problem == "" and home.models.length == 0
             text t("No models yet. Create one to describe your records.") font="type.row" color="ink.muted" role="status" testId="model-empty"
+      if !compact
+        view width="space.hair" flex-shrink=0 background-color="line.hairline" aria-hidden=true
       if reading
         column flex=1 min-width=0 min-height=0 gap="space.xl" padding=(compact ? 0 : "1.4rem 1.6rem 2.2rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
           if compact
