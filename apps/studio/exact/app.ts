@@ -304,12 +304,12 @@ export async function session(persisted = "", locale = "en") {
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
-export function accounts(pin: string) {
-  return tab.accounts(pin)
+export function accounts(pin: string, locale: string) {
+  return tab.accounts(pin, locale)
 }
 
-export async function organizationDirectory(pin: string): Promise<OrganizationDirectory & { staff: boolean }> {
-  const found = await tab.directory(pin)
+export async function organizationDirectory(pin: string, locale: string): Promise<OrganizationDirectory> {
+  const found = await tab.directory(pin, locale)
   return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
 }
 
@@ -434,10 +434,10 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     return session(...args as [string?, string?])
   }
-  if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return accounts(args[0])
-  if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return organizationDirectory(args[0])
+  if (!preview && name === "accounts" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return accounts(args[0], args[1])
+  if (!preview && name === "organizationDirectory" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return organizationDirectory(args[0], args[1])
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")

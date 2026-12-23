@@ -1,4 +1,4 @@
-use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
+use glyph, IconAction, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
 use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
@@ -79,8 +79,8 @@ component SignOutChoice
           button class=PrimaryAction press=signOut testId=`${tid}-now`
             text t("Sign out")
     else
-      button class=SettingChoice press=askSignOut testId=tid flex="none" justify-content="flex-start"
-        image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true
+      button class=SettingChoice press=askSignOut testId=tid flex="none" gap="space.md" margin-inline=-9 justify-content="flex-start"
+        image glyph("logout") class=IconAction color="ink.muted" aria-hidden=true
         text t("Sign out")
 
 component Preferences
@@ -113,16 +113,17 @@ component Preferences
           text t("Settings") role="heading" aria-level=2 font="type.stat" flex=1
           button class=Tool commandfor="preferences" command="close" aria-label=t("Close settings")
             image glyph("close") font-size="size.iconAction" color="ink.primary" aria-hidden=true
-        row gap=12 align-items="center"
-          row width=42 height=42 border-radius="radius.pill" background-color="viz.violet.soft" align-items="center" justify-content="center"
-            image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
-          column flex=1 gap=4 min-width=0
-            text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
-            text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-        if canChangePerson
-          button class=SettingChoice press=changePerson testId="preferences-change-person" flex="none" justify-content="flex-start"
-            image glyph("people") class=IconControl color="ink.muted" aria-hidden=true
-            text t("Change person")
+        column gap="space.xs"
+          row gap=12 align-items="center"
+            row width=42 height=42 border-radius="radius.pill" background-color="viz.violet.soft" align-items="center" justify-content="center"
+              image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
+            column flex=1 gap=4 min-width=0
+              text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
+              text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          if canChangePerson
+            button class=SettingChoice press=changePerson testId="preferences-change-person" flex="none" gap="space.md" margin-inline=-9 justify-content="flex-start"
+              image glyph("people") class=IconAction color="ink.muted" aria-hidden=true
+              text t("Change person")
         if canSwitch
           button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
@@ -141,20 +142,22 @@ component Preferences
           button class=SettingChoice press=accountHome testId="workspace-home"
             text t("Back to workspace") font="type.strong"
         column gap=12
-          row align-items="center" gap=8
-            image glyph("moon") font-size="size.iconAction" color="ink.muted" aria-hidden=true
+          row align-items="center" gap="space.md"
+            image glyph("moon") class=IconAction color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
           PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
-          text t("@panel.tint.title") font="type.strong"
+          row align-items="center" gap="space.md"
+            image glyph("palette") class=IconAction color="ink.muted" aria-hidden=true
+            text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
             for color in ["@panel.tint.options"] key=color
               button class=SettingChoice press=setAccent(color) aria-pressed=(accent == color) testId=`tint-${color}` flex-direction="column" height=58 min-width=0 gap=6 padding=4 background-color=(accent == color ? "surface.well" : "transparent")
                 view height=22 width=34 border-radius="radius.row" border-width=1 border-style="solid" border-color=(accent == color ? "rail.focus" : "line.border") background-color=(color == "mint" ? "space.credit" : color == "honey" ? "space.gold" : color == "iris" ? "space.studio" : color == "sky" ? "space.operations" : "surface.island")
                 text "@panel.tint.label" font="type.meta"
         column gap=12
-          row align-items="center" gap=8
-            image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
+          row align-items="center" gap="space.md"
+            image glyph("globe") class=IconAction color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
           PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
         if canSignOut
@@ -180,7 +183,8 @@ component OrganizationSwitcher
     evict: action
     settings: action
     signOut: action
-  resource directory = organizationDirectory(pin) when pin != "" as shape OrganizationDirectory else empty()
+  resource language = exactPage() as shape Language
+  resource directory = organizationDirectory(pin, language.lang) when pin != "" as shape OrganizationDirectory else empty()
   action again
     retry()
     if pin != ""

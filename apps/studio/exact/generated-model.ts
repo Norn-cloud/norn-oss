@@ -6,7 +6,7 @@ import { appMarks, type AppMark } from "./navigation.ts"
 import { markedApps } from "./app-marks.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type ActionEvidence, type InputEvidence, type Mine, type Need, type Opening, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type ActionEvidence, type InputEvidence, type ApartPlace, type Mine, type Need, type Opening, type Place, type Written } from "./generated-inputs.ts"
 import { lateOf, madeOf, makerOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
@@ -97,7 +97,7 @@ export type GeneratedAction = {
   effectSummary: string
   timers: GeneratedTimer[]
   separation: string[]
-  apart: Place[]
+  apart: ApartPlace[]
   mine: Mine[]
   opens: Opening[]
   timezone: string

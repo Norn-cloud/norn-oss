@@ -45,7 +45,7 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
     return value && (locale.startsWith("ar") && value.arabic || value.label)
   }
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
-  const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
+  const written = (field: RuleField, part: RulePart) => !part.other && !part.value && (part.operator === "eq" || part.operator === "ne") ? say(signs[part.operator === "eq" ? "empty" : "present"]) : say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : comma)
   const allowed = (part: RulePart) => say((measured(part.field).kind === "date" && dateAllows[part.operator]) || allows[part.operator], { name: measured(part.field).label, value: against(measured(part.field), part) })
   const stated = (parts: RulePart[], either: boolean) => parts.length === 1 ? allowed(parts[0]!).replace(/\.$/, "") : spoken(parts, either)
