@@ -44,6 +44,7 @@ export type {
   ObjectView,
   OwnedRows,
   Pattern,
+  PrincipalRef,
   ReceiptSpec,
   ReviewSpec,
   RefuseIf,

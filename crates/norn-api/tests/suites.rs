@@ -54,6 +54,7 @@ mod host_perimeter;
 mod issues;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod parallel_reads;
+mod live_updates;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;

@@ -6,7 +6,31 @@ import { chromium } from "playwright-core"
 import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
 
-const dist = process.argv[2]!
+const sweep = process.argv[2] === "--sweep"
+if (sweep && process.argv[3] === "--help") {
+  console.log(`Run from apps/studio with Chromium and FFmpeg installed by playwright-core.
+Studio requires EXACT_CHECKOUT, EXACT_PREVIEW_HOME and norn on PATH.
+Run bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
+For a different app run bun scripts/check-exact-ui.ts --sweep ./config.ts on its browser host.
+Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contracts (directory),
+routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
+Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
+Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
+The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
+Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
+Set budget and findingsBudget to paths relative to the project root.
+Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
+  process.exit(0)
+}
+const configPath = process.argv.slice(3).find(value => value !== "--write")
+if (sweep && configPath) {
+  const { runConfig } = await import("./sweep.ts")
+  await runConfig(configPath)
+  process.exit(process.exitCode ?? 0)
+}
+const pack = sweep ? process.env.EXACT_PREVIEW_HOME : process.env.EXACT_LIVE_TEST
+if (sweep && !pack) throw Error("Set EXACT_PREVIEW_HOME and run bun run pack:preview first, or pass --sweep ./config.ts")
+const dist = sweep ? join(pack!,readFileSync(join(pack!,"current"),"utf8").trim(),"dist") : process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
 const db = join(temp, "preview.db")
 const file = join(temp, "collections.screen.ts")
@@ -20,6 +44,7 @@ function run(args: string[], reject?: RegExp) {
     return
   }
   assert.equal(p.exitCode, 0, p.stderr.toString())
+  if (args[0] === "seed-orders") console.error(p.stderr.toString().trim())
   return JSON.parse(p.stdout.toString())
 }
 function digest() {
@@ -128,32 +153,67 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
 }
 
 const before = digest()
-const pack = process.env.EXACT_LIVE_TEST
 const themePath = join(temp, "app.forma")
 const original = readFileSync(join(import.meta.dir, "../exact/app.forma"), "utf8")
-writeFileSync(themePath, original)
-const launch = pack ? ["live", pack, db, temp] : ["serve", dist, db]
-const scope = join(temp, "cell", "purchasing-v2")
-mkdirSync(scope, { recursive: true })
-copyFileSync(join(import.meta.dir, "../exact/purchasing.norn.ts"), join(scope, "purchasing.ts"))
-assert.equal(run(["seed-orders", scope]), 6)
-writeFileSync(join(scope, "ready"), "")
-const proc = Bun.spawn([...cli, ...launch], {
-  env: { ...process.env, EXACT_PROOF_CELL_HOME: temp }, stdout: "pipe", stderr: "inherit",
-})
+const url = "http://127.0.0.1:8765/"
+
+async function startPreview(home:string) {
+  const database = join(home,"preview.db")
+  const launch = pack ? ["live",pack,database,home] : ["serve",dist,database]
+  const scope = join(home,"cell","purchasing-v2")
+  mkdirSync(scope,{recursive:true})
+  writeFileSync(join(home,"app.forma"),original)
+  copyFileSync(join(import.meta.dir,"../exact/purchasing.norn.ts"),join(scope,"purchasing.ts"))
+  assert.equal(run(["seed-orders",scope]),6)
+  writeFileSync(join(scope,"ready"),"")
+  const proc = Bun.spawn([...cli,...launch],{
+    env:{...process.env,EXACT_PROOF_CELL_HOME:home},stdout:"pipe",stderr:"inherit",
+  })
+  const stop = async () => {
+    proc.kill()
+    await proc.exited
+  }
+  try {
+    const ready = await proc.stdout.getReader().read()
+    assert.equal(new TextDecoder().decode(ready.value).trim(),url)
+    return stop
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
 try {
-  const ready = await proc.stdout.getReader().read()
-  const url = new TextDecoder().decode(ready.value).trim()
-  assert.equal(url, "http://127.0.0.1:8765/")
-  if (process.argv[3] === "--contract") {
-    const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
-      stdout: "inherit", stderr: "inherit",
-    })
-    assert.equal(await test.exited, 0)
-  } else await checkPreview(url)
+  if (sweep) {
+    const { runSweep } = await import("./sweep.ts")
+    const { studio } = await import("./sweep-studio.ts")
+    const { startDemo } = await import("./sweep-work.ts")
+    await runSweep({...studio(url),async setup(pass) {
+      const home = join(temp,String(pass))
+      const stop = await startPreview(home)
+      try {
+        const work = await startDemo(join(home,"sample"))
+        return async () => {
+          try { await work.close() }
+          finally { await stop() }
+        }
+      } catch (error) {
+        await stop()
+        throw error
+      }
+    }})
+  } else {
+    const stop = await startPreview(temp)
+    try {
+      if (process.argv[3] === "--contract") {
+        const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
+          stdout: "inherit", stderr: "inherit",
+        })
+        assert.equal(await test.exited, 0)
+      } else await checkPreview(url)
+    } finally { await stop() }
+  }
 } finally {
-  proc.kill()
-  await proc.exited
   rmSync(temp, { recursive: true, force: true })
 }
 
@@ -417,6 +477,7 @@ async function checkPreview(url: string) {
     await text("Deposit history").waitFor()
     await page.getByTestId("back-orders").click()
     await button("Studio").click()
+    await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-explorer").waitFor()
     await currentPin("studio-lake", 5)
     for (const id of ["lake", "ontology", "mapper", "flows", "connections"]) {
@@ -610,7 +671,13 @@ async function checkPreview(url: string) {
         const paths = [...document.querySelectorAll<SVGPathElement>("svg path[d]")].filter(p => /^M[\d.]+ [\d.]+ [QC]/.test(p.getAttribute("d")!))
         const offsets = paths.flatMap(path => [0,path.getTotalLength()].map(length => {
           const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!)
-          return Math.min(...nodes.map(n => Math.abs(Math.hypot(n.x+n.width/2-point.x,n.y+n.height/2-point.y)-n.width/2)))
+          return Math.min(...nodes.map(n => {
+            const dx = Math.max(n.left - point.x, 0, point.x - n.right)
+            const dy = Math.max(n.top - point.y, 0, point.y - n.bottom)
+            const outside = Math.hypot(dx, dy)
+            if (outside > 0) return outside
+            return Math.max(0, Math.min(point.x - n.left, n.right - point.x, point.y - n.top, n.bottom - point.y))
+          }))
         }))
         return {count:paths.length, max:Math.max(...offsets)}
       })
@@ -652,7 +719,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("ask-sources").click()
     await text("Deposit by source").waitFor()
     await capture("ontology-assistant")
-    await button("Open Lineage ↗").click()
+    await button("Open Lineage").click()
     await button("Status chart").click()
     await text("Status across 6 records").waitFor()
     await button("Close assistant").click()
@@ -674,6 +741,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("discard-what-if").click()
     await page.getByTestId("what-if-baseline").waitFor({ state: "detached" })
     await button("Open Data lake").click()
+    await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-Orders").click()
     await text("ORD-1040").waitFor()
     await capture("bulk")

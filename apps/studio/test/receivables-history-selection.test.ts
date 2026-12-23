@@ -121,7 +121,7 @@ test("a proposal is valid through the local expiry day and a fresh default never
   expect(after.date).toBe("2028-03-01")
   const lastDay = (await receivables.load({ ...work, clock: before })).rows[0]!
   expect(lastDay.offers.map(offer => offer.id)).toContain("approved")
-  expect(lastDay.facts.find(fact => fact.label === "Requested by")?.value).toContain("Valid through 2028-02-29")
+  expect(lastDay.facts.find(fact => fact.label === "Valid through")?.value).toBe("29 Feb 2028")
   const nextDay = (await receivables.load({ ...work, clock: after })).rows[0]!
   expect(nextDay.status).toBe("Review required again")
   expect(nextDay.offers.map(offer => offer.id)).not.toContain("approved")

@@ -419,24 +419,26 @@ mod confidential_outcome {
                 e["refusals"],
             ) = (json!([]), json!([]), json!([]));
         }
-        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into()).expect("a");
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
+        let vault = put_row(
+            "treasury.Vault",
+            "v1",
+            [("label", "main".into()), ("balance", bal.into())],
+        );
+        fixture_from(&docs, &[ledger, vault])
+    }
+
+    fn fixture_from(docs: &[Value], rows: &[norn_cell::FactWriteRow]) -> TreasuryFixture {
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.to_vec().into()).expect("a");
         let policy = V2Policy::from_artifacts(&arts).expect("policy");
         let action_env = &arts[3];
         let action: ActionRoot = action_env.payload.to_json_value().decode().expect("action");
         let make_store = || {
             let mut s: HostStore<NativeEngine> =
-                super::super::action_cell::admitted_store(&docs, |m| {
+                super::super::action_cell::admitted_store(docs, |m| {
                     norn_api::kernel_set::prepare_action_model_for(m, &arts)
                 });
-            let rows = vec![
-                put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
-                put_row(
-                    "treasury.Vault",
-                    "v1",
-                    [("label", "main".into()), ("balance", bal.into())],
-                ),
-            ];
-            s.commit(&writes("org_demo/dev".into(), 2, rows))
+            s.commit(&writes("org_demo/dev".into(), 2, rows.to_vec()))
                 .expect("seed");
             s
         };
@@ -462,12 +464,13 @@ mod confidential_outcome {
         map
     }
 
-    fn disburse(
+    fn commit_vault(
         f: &mut TreasuryFixture,
         actor: &str,
         key: &str,
-        amount: i64,
-    ) -> Result<ActionReceipt, (u16, String)> {
+        input: BTreeMap<String, RuntimeValue>,
+        now: LogicalTime,
+    ) -> Result<ActionOutcome, Box<ActionRefusal<norn_cell::CellError>>> {
         let scope = BTreeMap::from([
             ("orgId".into(), "org_demo".into()),
             ("environmentId".into(), "dev".into()),
@@ -479,30 +482,40 @@ mod confidential_outcome {
             scope,
             actor: actor.into(),
             approved_intent: None,
-            input: disburse_input(amount),
+            input,
             idempotency_key: key.into(),
             object_type: None,
             turn: DecisionTurn {
                 id: format!("turn-{key}"),
-                now: LogicalTime::from_millis(10_000),
+                now,
                 world: World::Main,
                 consumes: None,
             },
             trace: None,
         };
-        f.cell.advance_to(LogicalTime::from_millis(10_000));
+        f.cell.advance_to(now);
         let model = f.cell.owner().model().clone();
-        let catalog = TypeCatalog::new(model.object_types());
+        let catalog = model.action_catalog();
         let authz = TreasuryPolicyAuthz {
             policy: &f.policy,
             actor_release: false,
         };
-        let outcome = commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| {
+        commit_action(&mut f.cell, &catalog, &call, &authz).map_err(Box::new)
+    }
+
+    fn disburse(
+        f: &mut TreasuryFixture,
+        actor: &str,
+        key: &str,
+        amount: i64,
+    ) -> Result<ActionReceipt, (u16, String)> {
+        let now = LogicalTime::from_millis(10_000);
+        let outcome = commit_vault(f, actor, key, disburse_input(amount), now).map_err(|err| {
             #[expect(
                 clippy::wildcard_enum_match_arm,
                 reason = "test harness only distinguishes 422/409/403 from unexpected 500 refusals"
             )]
-            match err {
+            match *err {
                 ActionRefusal::V2Domain { refusal, .. } => (422, refusal.code),
                 ActionRefusal::IdempotencyConflict { .. } => {
                     (409, "action.idempotency_conflict".into())
@@ -648,6 +661,84 @@ mod confidential_outcome {
             begin: action("begin_count"),
             reconcile: action("reconcile_count"),
         }
+    }
+
+    #[test]
+    fn a_pinned_repeat_returns_only_what_the_caller_may_still_read() {
+        use norn_api::actions::v2::{Caller, HostedCell};
+        use norn_kernel::{
+            CellCommit, CellHost as _, FactExpectation, FactKey, FactMutation, FactWrite,
+        };
+        let mut f = count_fixture(true, true);
+        let mut set = f
+            .cell
+            .owner()
+            .read()
+            .installed_definitions(None)
+            .unwrap()
+            .unwrap();
+        let mut docs: Vec<Value> = serde_json::from_str(&set.canonical_set).unwrap();
+        let begin = docs
+            .iter_mut()
+            .find(|doc| doc["artifactId"] == "treasury.begin_count.action")
+            .unwrap();
+        *begin
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode")
+            .unwrap() = json!("consume");
+        set.canonical_set = serde_json::to_string(&docs).unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let hosted = HostedCell::from_installed(&set, &demo_scope(), key, 60_000)
+            .unwrap()
+            .unwrap();
+        let msg = serde_json::from_value(json!({"actionId":"treasury.begin_count",
+            "ids":{"shift":"shift-1"},"input":{},"idempotencyKey":"pinned-begin"}))
+        .unwrap();
+        let status = |cell: &mut ActionCell, readable: bool, clearance: &[&str]| {
+            let caller = Caller {
+                principal: serde_json::from_value(json!({"subject":"cashier","kind":"user",
+                    "roles":["cashier"],"clearance":clearance}))
+                .unwrap(),
+                now_ms: 10_000,
+                permitted: true,
+                readable: &|_, _| readable,
+            };
+            let mut done = hosted.commit(cell, &caller, &msg).unwrap();
+            done.output
+                .remove("shift")
+                .and_then(|mut shift| shift.remove("status"))
+                .unwrap()
+        };
+        let recorded = RuntimeValue::from("counting");
+        assert_eq!(status(&mut f.cell, true, &[]), recorded);
+        assert_eq!(status(&mut f.cell, true, &[]), recorded);
+        assert_eq!(status(&mut f.cell, false, &[]), RuntimeValue::Null);
+        let shift = FactKey::new("treasury.CashShift", "shift-1");
+        let drawer = FactKey::new("treasury.CashDrawer", "drawer-1");
+        let writes = vec![FactWrite {
+            expected: f.cell.load(&shift).unwrap().version,
+            key: shift,
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    ("opened_on".into(), "2026-01-01".into()),
+                    ("status".into(), "closed".into()),
+                ]),
+            },
+        }];
+        let events = f.cell.lifecycle_events(&writes).unwrap();
+        f.cell
+            .commit(CellCommit {
+                reads: vec![FactExpectation {
+                    expected: f.cell.load(&drawer).unwrap().version,
+                    key: drawer,
+                }],
+                writes,
+                events,
+                ..CellCommit::empty()
+            })
+            .unwrap();
+        let marked = "treasury.blind_count";
+        assert_eq!(status(&mut f.cell, true, &[marked]), recorded);
+        assert_eq!(status(&mut f.cell, true, &[]), RuntimeValue::Null);
     }
 
     fn served_count_host() -> DevHost<NativeEngine> {
@@ -1126,6 +1217,24 @@ mod confidential_outcome {
         assert_eq!(j1, jstr(&r1));
         assert_eq!(jstr(&disburse(&mut ch, "operator", "k1", amt).unwrap()), j1);
         assert_eq!(jstr(&disburse(&mut rh, "operator", "k1", amt).unwrap()), j1);
+        for fixture in [&mut ch, &mut rh] {
+            let reader = fixture.cell.owner().read();
+            let marks = |version| {
+                reader
+                    .effective_markings(
+                        norn_cell::MAIN_WORLD,
+                        norn_kernel::ACTION_CALL_TYPE,
+                        "treasury.disburse/k1",
+                        version,
+                    )
+                    .unwrap()
+                    .unwrap()
+            };
+            let saved = marks(None);
+            assert_eq!(saved, marks(Some(1)));
+            assert_eq!(saved["input"], ["treasury.balance"]);
+            assert_eq!(jstr(&disburse(fixture, "operator", "k1", amt).unwrap()), j1);
+        }
         let alt = amt.saturating_add(1);
         assert_eq!(
             disburse(&mut ch, "operator", "k1", alt).unwrap_err(),
@@ -1341,6 +1450,742 @@ mod confidential_outcome {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["refusal"]["code"], "action.v2_refused");
         assert_ne!(body["refusal"]["message"], "Interpolated {band}");
+    }
+
+    use norn_api::object_routes::activity::{ActivityParams, get_activity};
+
+    const DAY_MS: u64 = 86_400_000;
+
+    type Revision = (u64, &'static str, i64, i64);
+
+    fn revise_documents(guarded: bool) -> Vec<Value> {
+        let mut docs: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json")).unwrap();
+        let number = json!({"kind": "int", "lo": 0, "hi": 1000});
+        *docs[2]
+            .pointer_mut("/payload/objectType/properties/0/type")
+            .unwrap() = json!({"kind": "integer"});
+        *docs[2]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties/label/type")
+            .unwrap() = number.clone();
+        docs[3]["payload"]["inputSchema"]["properties"]["input"] = json!({
+            "type": "object",
+            "properties": {"balance": {"type": "integer"}, "label": {"type": "integer"}},
+            "required": ["balance", "label"], "additionalProperties": false
+        });
+        let extension = docs[3]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0")
+            .unwrap();
+        let slice = extension["action"]["slice"].clone();
+        let rule = |id: &str, param: &str, output: Value, body: Value| {
+            json!({
+                "ruleId": id, "ruleVersion": "3", "params": {param: number}, "output": output,
+                "slice": slice,
+                "program": {"params": [{"name": param, "ty": number}], "body": body}
+            })
+        };
+        let writes: Vec<Value> = ["balance", "label"]
+            .iter()
+            .map(|property| {
+                json!({
+                    "binding": "vault", "objectType": "treasury.Vault", "property": property,
+                    "rule": rule(
+                        &format!("treasury.disburse.write.vault.{property}"), property, number.clone(),
+                        json!({"lets": [{"id": 0, "ty": number, "op": {"kind": "param", "param": 0}}], "result": 0})
+                    )
+                })
+            })
+            .collect();
+        let guard = rule(
+            "treasury.disburse.refuse.0",
+            "label",
+            json!({"kind": "bool"}),
+            json!({"lets": [
+                {"id": 0, "ty": number, "op": {"kind": "read", "path": {"alias": "vault", "property": "label"}}},
+                {"id": 1, "ty": number, "op": {"kind": "param", "param": 0}},
+                {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 0, "rhs": 1}}
+            ], "result": 2}),
+        );
+        let action = extension["action"].as_object_mut().unwrap();
+        action.remove("confidentialOutcome");
+        action["inputSchema"] = json!({"balance": number, "label": number});
+        action["writes"] = json!(writes);
+        if guarded {
+            action["preconditions"][0]["rule"] = guard;
+        } else {
+            action["preconditions"] = json!([]);
+            action["refusals"] = json!([]);
+            extension["refusals"] = json!([]);
+        }
+        docs
+    }
+
+    fn revised(guarded: bool, revisions: &[Revision]) -> DevHost<NativeEngine> {
+        dev_host(
+            revised_store(guarded, revisions),
+            demo_scope(),
+            TreasuryAuthz,
+        )
+        .unwrap()
+    }
+
+    fn revised_store(guarded: bool, revisions: &[Revision]) -> HostStore<NativeEngine> {
+        let ((_, _, label, balance), later) = revisions.split_first().unwrap();
+        let vault = |key: &str| {
+            put_row(
+                "treasury.Vault",
+                key,
+                [("label", (*label).into()), ("balance", (*balance).into())],
+            )
+        };
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
+        let rows = [ledger, vault("till"), vault("other")];
+        let mut f = fixture_from(&revise_documents(guarded), &rows);
+        for (index, (day, key, label, balance)) in (3_u64..).zip(later) {
+            let RuntimeValue::Object(input) = serde_json::from_value(json!({
+                "ids": {"ledger": "l1", "vault": key},
+                "input": {"label": label, "balance": balance}
+            }))
+            .unwrap() else {
+                panic!("expected object");
+            };
+            let now = LogicalTime::from_millis(day.saturating_mul(DAY_MS).saturating_add(index));
+            let outcome = commit_vault(&mut f, "operator", &format!("r{index}"), input, now);
+            assert!(
+                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
+                "{outcome:?}"
+            );
+        }
+        f.cell.into_store()
+    }
+
+    struct AuditedTreasury;
+    impl Authorizer for AuditedTreasury {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.read(request)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            TreasuryAuthz.reveal(actor, marking)
+        }
+        fn audits(&self, actor: &str) -> bool {
+            actor == "supervisor"
+        }
+    }
+
+    fn activity(
+        host: &DevHost<NativeEngine>,
+        actor: &str,
+        params: &ActivityParams,
+    ) -> Result<Value, Refusal> {
+        get_activity(
+            &host.reads(),
+            &super::super::cell_fixture::demo_query(),
+            Some(actor),
+            params,
+            &super::super::hosted_read::Mapping,
+        )
+        .map(|page| serde_json::to_value(page).unwrap())
+    }
+
+    fn till() -> ActivityParams {
+        ActivityParams {
+            object_type: Some("treasury.Vault".into()),
+            id: Some("till".into()),
+            ..ActivityParams::default()
+        }
+    }
+
+    fn history(host: &DevHost<NativeEngine>, actor: &str) -> Value {
+        let doc = norn_api::object_routes::lineage::get_object_lineage(
+            host,
+            &super::super::cell_fixture::demo_query(),
+            Some(actor),
+            "treasury.Vault",
+            "till",
+            &super::super::hosted_read::Mapping,
+        )
+        .unwrap();
+        serde_json::to_value(doc).unwrap()
+    }
+
+    fn partial(days: &[String], truncated: bool) -> Value {
+        let days: Vec<Value> = days
+            .iter()
+            .map(|day| {
+                json!({"day": day, "changedProperties": ["label"], "withheldProperties": ["balance"]})
+            })
+            .collect();
+        json!({"objectType": "treasury.Vault", "id": "till", "versions": [],
+            "truncated": truncated, "partial": true, "days": days})
+    }
+
+    fn changed(full: &Value) -> Vec<Value> {
+        let versions = full["versions"].as_array().unwrap();
+        versions
+            .iter()
+            .map(|version| version["changedProperties"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_withheld_property_leaves_no_trace_in_the_history() {
+        let base: &[Revision] = &[
+            (0, "till", 1, 70),
+            (2, "till", 2, 70),
+            (5, "till", 3, 71),
+            (5, "till", 4, 71),
+        ];
+        let shown = partial(
+            &["1970-01-06", "1970-01-03", "1970-01-01"].map(Into::into),
+            false,
+        );
+        let host = revised(true, base);
+        let full = history(&host, "auditor");
+        assert_eq!(history(&host, "operator"), shown);
+        assert_eq!(
+            (&full["partial"], &full["days"]),
+            (&Value::Null, &Value::Null)
+        );
+        let both = json!(["balance", "label"]);
+        assert_eq!(
+            changed(&full),
+            [json!(["label"]), both.clone(), json!(["label"]), both]
+        );
+        let leaks: [(&str, &[Revision]); 6] = [
+            (
+                "value",
+                &[
+                    (0, "till", 1, 90),
+                    (2, "till", 2, 90),
+                    (5, "till", 3, 91),
+                    (5, "till", 4, 91),
+                ],
+            ),
+            (
+                "whether it changed",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (5, "till", 3, 70),
+                    (5, "till", 4, 70),
+                ],
+            ),
+            (
+                "change beside a visible one",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 71),
+                    (5, "till", 3, 71),
+                    (5, "till", 4, 71),
+                ],
+            ),
+            (
+                "count of entries",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (2, "till", 2, 71),
+                    (2, "till", 2, 72),
+                    (5, "till", 4, 72),
+                ],
+            ),
+            (
+                "time of an entry",
+                &[
+                    (0, "till", 1, 70),
+                    (2, "till", 2, 70),
+                    (3, "till", 2, 71),
+                    (5, "till", 4, 71),
+                    (9, "till", 4, 72),
+                ],
+            ),
+            (
+                "commit and receipt",
+                &[
+                    (0, "till", 1, 70),
+                    (1, "other", 5, 80),
+                    (2, "till", 2, 70),
+                    (5, "till", 3, 71),
+                    (5, "till", 4, 71),
+                ],
+            ),
+        ];
+        for (leak, revisions) in leaks {
+            let host = revised(true, revisions);
+            assert_eq!(history(&host, "operator"), shown, "{leak}");
+            assert_eq!(history(&host, "auditor") == full, leak == "value", "{leak}");
+        }
+        assert_eq!(
+            history(&revised(false, base), "operator"),
+            partial(&[], false),
+            "an update that reads nothing marks every property it changes"
+        );
+    }
+
+    const TILL: &[Revision] = &[
+        (0, "till", 1, 70),
+        (2, "till", 2, 70),
+        (5, "till", 3, 71),
+        (5, "till", 4, 71),
+    ];
+
+    #[test]
+    fn activity_names_the_person_action_and_values_only_to_a_full_reader() {
+        let host = revised(true, TILL);
+        let full = activity(&host, "auditor", &till()).unwrap();
+        let entries = full["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0]["day"], "1970-01-06");
+        assert_eq!(entries[0]["partial"], false);
+        let newest = &entries[0]["change"];
+        assert!(newest.get("version").is_none());
+        assert_eq!(newest["at"], 5 * DAY_MS + 5);
+        assert_eq!(
+            newest["actions"],
+            json!([{"actionId": "treasury.disburse", "actor": "operator"}])
+        );
+        assert_eq!(
+            newest["fields"],
+            json!([{"property": "label", "masked": false, "before": 3, "after": 4}])
+        );
+        assert_eq!(
+            (&newest["kind"], &newest["attribution"]),
+            (&json!("changed"), &json!("recorded"))
+        );
+        assert_eq!(
+            entries[1]["change"]["fields"],
+            json!([
+                {"property": "balance", "masked": true},
+                {"property": "label", "masked": false, "before": 2, "after": 3}
+            ])
+        );
+        let sent = full["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry["change"]["fields"].as_array().unwrap())
+            .flat_map(|field| [&field["before"], &field["after"]])
+            .collect::<Vec<_>>();
+        assert!(!sent.contains(&&json!(70)) && !sent.contains(&&json!(71)));
+        assert_eq!(entries[3]["change"]["kind"], "created");
+        assert_eq!(entries[3]["change"]["attribution"], "none");
+        assert_eq!(entries[3]["change"]["actions"], json!([]));
+
+        let reduced = |day: &str| {
+            json!({"objectType": "treasury.Vault", "id": "till", "day": day,
+                "partial": true, "changedProperties": ["label"]})
+        };
+        let days = ["1970-01-06", "1970-01-03", "1970-01-01"].map(reduced);
+        let shown = json!({"entries": days});
+        assert_eq!(activity(&host, "operator", &till()).unwrap(), shown);
+        let hidden_changes: [&[Revision]; 3] = [
+            &[
+                (0, "till", 1, 90),
+                (2, "till", 2, 91),
+                (5, "till", 3, 91),
+                (5, "till", 4, 91),
+            ],
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (3, "till", 2, 71),
+                (5, "till", 4, 71),
+                (9, "till", 4, 72),
+            ],
+            &[
+                (0, "till", 1, 70),
+                (1, "other", 5, 80),
+                (2, "till", 2, 70),
+                (5, "till", 4, 70),
+            ],
+        ];
+        for revisions in hidden_changes {
+            let host = revised(true, revisions);
+            assert_eq!(activity(&host, "operator", &till()).unwrap(), shown);
+        }
+    }
+
+    #[test]
+    fn activity_filters_never_place_a_reduced_record_inside_a_day() {
+        let host = revised(true, TILL);
+        let days = |params| {
+            let page = activity(&host, "operator", &params).unwrap();
+            let entries = page["entries"].as_array().unwrap();
+            entries
+                .iter()
+                .map(|entry| entry["day"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let from = |time: u64| ActivityParams {
+            from: Some(time.to_string()),
+            object_type: Some("treasury.Vault".into()),
+            ..ActivityParams::default()
+        };
+        assert_eq!(days(from(5 * DAY_MS)), ["1970-01-06"]);
+        assert_eq!(days(from(5 * DAY_MS + 1)), [""; 0]);
+        for (actor, action_id) in [
+            (Some("operator"), None),
+            (None, Some("treasury.disburse")),
+            (Some("auditor"), None),
+        ] {
+            let params = ActivityParams {
+                actor: actor.map(Into::into),
+                action_id: action_id.map(Into::into),
+                ..ActivityParams::default()
+            };
+            assert_eq!(days(params), [""; 0]);
+        }
+        let until = ActivityParams {
+            to: Some((5 * DAY_MS + 5).to_string()),
+            ..till()
+        };
+        let page = activity(&host, "auditor", &until).unwrap();
+        assert_eq!(page["entries"][0]["change"]["fields"][1]["after"], 3);
+        assert_eq!(
+            activity(
+                &host,
+                "operator",
+                &ActivityParams {
+                    id: Some("absent".into()),
+                    ..till()
+                }
+            )
+            .unwrap_err()
+            .status,
+            404
+        );
+    }
+
+    #[test]
+    fn activity_pages_join_into_the_same_list() {
+        let host = revised(
+            true,
+            &[
+                (0, "till", 1, 70),
+                (1, "other", 5, 80),
+                (2, "till", 2, 70),
+                (2, "other", 6, 80),
+                (5, "till", 3, 71),
+                (5, "other", 7, 81),
+                (5, "till", 4, 71),
+            ],
+        );
+        for reader in ["auditor", "operator"] {
+            let whole = activity(&host, reader, &ActivityParams::default()).unwrap();
+            assert!(whole.get("nextCursor").is_none());
+            let whole = whole["entries"].as_array().unwrap().clone();
+            for limit in 1..=3 {
+                let mut joined = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = activity(
+                        &host,
+                        reader,
+                        &ActivityParams {
+                            limit: Some(limit.to_string()),
+                            cursor: cursor.take(),
+                            ..ActivityParams::default()
+                        },
+                    )
+                    .unwrap();
+                    joined.extend(page["entries"].as_array().unwrap().iter().cloned());
+                    cursor = page["nextCursor"].as_str().map(str::to_owned);
+                    if cursor.is_none() || joined.len() > whole.len() {
+                        break;
+                    }
+                }
+                assert_eq!(joined, whole, "{reader} {limit}");
+            }
+            let first = activity(
+                &host,
+                reader,
+                &ActivityParams {
+                    limit: Some("1".into()),
+                    ..ActivityParams::default()
+                },
+            )
+            .unwrap();
+            let reused = ActivityParams {
+                cursor: first["nextCursor"].as_str().map(str::to_owned),
+                ..till()
+            };
+            assert_eq!(activity(&host, reader, &reused).unwrap_err().status, 400);
+        }
+    }
+
+    #[test]
+    fn a_cursor_continues_only_from_a_listed_change() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let host = revised(
+            true,
+            &[(0, "till", 1, 70), (1, "other", 5, 80), (2, "till", 2, 70)],
+        );
+        let one = |reader: &str, cursor: Option<String>| {
+            let asked = ActivityParams {
+                limit: Some("1".into()),
+                cursor,
+                ..till()
+            };
+            activity(&host, reader, &asked)
+        };
+        let page = one("auditor", None).unwrap();
+        let (listed, cursor) = (&page["entries"][0]["change"]["commit"], &page["nextCursor"]);
+        let (header, position) = cursor.as_str().unwrap().split_once('.').unwrap();
+        let position = String::from_utf8(URL_SAFE_NO_PAD.decode(position).unwrap()).unwrap();
+        assert_eq!(position, format!("2/{listed}/0/treasury.Vault/till"));
+        assert!(one("auditor", cursor.as_str().map(str::to_owned)).is_ok());
+        let commit = listed.as_u64().unwrap();
+        for other in [commit - 1, commit + 1] {
+            let moved = URL_SAFE_NO_PAD.encode(format!("2/{other}/0/treasury.Vault/till"));
+            let refused = one("auditor", Some(format!("{header}.{moved}"))).unwrap_err();
+            assert_eq!(refused.status, 400);
+        }
+    }
+
+    #[test]
+    fn activity_keeps_changes_older_than_256_versions() {
+        let revisions: Vec<Revision> = (1..=260).map(|label| (0, "till", label, 70)).collect();
+        let host = revised(true, &revisions);
+        let listed = |asked: &dyn Fn() -> ActivityParams| {
+            let (mut versions, mut cursor) = (Vec::new(), None);
+            loop {
+                let page = activity(
+                    &host,
+                    "auditor",
+                    &ActivityParams {
+                        limit: Some("100".into()),
+                        cursor,
+                        ..asked()
+                    },
+                )
+                .unwrap();
+                assert!(page.get("truncated").is_none());
+                versions.extend(
+                    page["entries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|entry| entry["id"] == "till")
+                        .map(|entry| {
+                            let fields = entry["change"]["fields"].as_array().unwrap();
+                            let label = fields.iter().find(|field| field["property"] == "label");
+                            label.unwrap()["after"].as_i64().unwrap()
+                        }),
+                );
+                cursor = page["nextCursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break versions;
+                }
+            }
+        };
+        let every: Vec<i64> = (1..=260).rev().collect();
+        assert_eq!(listed(&till), every);
+        assert_eq!(listed(&ActivityParams::default), every);
+    }
+
+    #[test]
+    fn a_list_does_not_tell_a_day_with_only_a_hidden_change_from_an_empty_day() {
+        let mut revisions: Vec<Revision> = (1..=300).map(|label| (0, "till", label, 70)).collect();
+        revisions.push((6, "till", 300, 71));
+        let host = revised(true, &revisions);
+        let listed = |day: u64| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Vault".into()),
+                from: Some((day * DAY_MS).to_string()),
+                to: Some(((day + 1) * DAY_MS).to_string()),
+                ..ActivityParams::default()
+            };
+            activity(&host, "operator", &asked).unwrap()
+        };
+        assert_eq!(listed(6), json!({"entries": []}));
+        assert_eq!(listed(6), listed(7));
+        assert_eq!(listed(6), listed(3));
+    }
+
+    #[test]
+    fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
+        let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
+        let page = activity(&host, "supervisor", &till()).unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        for entry in entries {
+            assert_eq!(entry["partial"], true);
+            assert_eq!(entry["changedProperties"], json!(["label"]));
+        }
+        assert_eq!(entries[1]["change"]["actions"][0]["actor"], "operator");
+        assert_eq!(entries[1]["change"]["at"], 5 * DAY_MS + 4);
+        assert!(!page.to_string().contains("balance"));
+        let other = activity(&host, "operator", &till()).unwrap();
+        assert!(other["entries"][0].get("change").is_none());
+
+        let unseen: &[Revision] = &[(0, "till", 1, 70), (3, "till", 1, 71)];
+        let host = dev_host(revised_store(true, unseen), demo_scope(), AuditedTreasury).unwrap();
+        let page = activity(&host, "supervisor", &till()).unwrap();
+        let newest = &page["entries"][0];
+        assert_eq!(newest["change"]["at"], 3 * DAY_MS + 3);
+        assert_eq!(newest["change"]["actions"][0]["actor"], "operator");
+        assert_eq!(newest["change"]["fields"], json!([]));
+        assert!(!page.to_string().contains("balance"));
+        let other = activity(&host, "operator", &till()).unwrap();
+        assert_eq!(other["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_change_reads_the_same_whether_or_not_a_hidden_property_changed_with_it() {
+        let read = |balance: i64, actor: &str| {
+            let changed: &[Revision] = &[
+                (0, "till", 1, 70),
+                (2, "till", 2, balance),
+                (5, "till", 3, 70),
+            ];
+            let host = dev_host(revised_store(true, changed), demo_scope(), AuditedTreasury);
+            activity(&host.unwrap(), actor, &till()).unwrap()
+        };
+        for actor in ["supervisor", "operator"] {
+            assert_eq!(read(70, actor), read(71, actor), "{actor}");
+        }
+        assert_ne!(read(70, "auditor"), read(71, "auditor"));
+    }
+
+    struct Reserved;
+    impl Authorizer for Reserved {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            if request.access.resource().id == "other" {
+                return Err(norn_api::authz::read_denied());
+            }
+            TreasuryAuthz.read(request)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            TreasuryAuthz.reveal(actor, marking)
+        }
+        fn audits(&self, actor: &str) -> bool {
+            actor == "supervisor"
+        }
+    }
+
+    fn shared_change(changed: norn_cell::FactWriteRow) -> HostStore<NativeEngine> {
+        let ty = norn_kernel::ACTION_CALL_TYPE;
+        let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+        let first = store
+            .read()
+            .object(norn_cell::MAIN_WORLD, ty, "treasury.disburse/r3")
+            .unwrap()
+            .unwrap();
+        let first = norn_kernel::ActionCallRecord::from_values(&first.values).unwrap();
+        let call = |actor: &str, vault: &str| {
+            let mut call = first.clone();
+            actor.clone_into(&mut call.actor);
+            call.object = norn_kernel::FactKey::new("treasury.Vault", vault);
+            norn_cell::FactWriteRow::Put {
+                object_type: ty.to_owned(),
+                key: format!("treasury.disburse/{actor}"),
+                values: call.to_values(),
+            }
+        };
+        let rows = vec![changed, call("kim", "till"), call("sam", "other")];
+        store
+            .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn a_change_names_every_recorded_action_the_reader_may_see() {
+        let taken = |actor: &str| json!({"actionId": "treasury.disburse", "actor": actor});
+        let named = |host: &DevHost<NativeEngine>, by: Option<&str>| {
+            let asked = ActivityParams {
+                actor: by.map(str::to_owned),
+                ..till()
+            };
+            activity(host, "auditor", &asked).unwrap()["entries"][0]["change"].clone()
+        };
+        let vault = put_row(
+            "treasury.Vault",
+            "till",
+            [("label", 3_i64.into()), ("balance", 70_i64.into())],
+        );
+        let open = dev_host(shared_change(vault.clone()), demo_scope(), TreasuryAuthz).unwrap();
+        let change = named(&open, None);
+        assert_eq!(change["attribution"], "recorded");
+        assert_eq!(change["actions"], json!([taken("kim"), taken("sam")]));
+        assert_eq!(named(&open, Some("sam")), change);
+
+        let counted = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
+        let filed = dev_host(shared_change(counted), demo_scope(), TreasuryAuthz).unwrap();
+        let ledger = |actor: &str| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Ledger".into()),
+                id: Some("l1".into()),
+                ..ActivityParams::default()
+            };
+            activity(&filed, actor, &asked).unwrap()["entries"][0]["change"].clone()
+        };
+        assert_eq!(
+            ledger("auditor")["actions"],
+            json!([taken("kim"), taken("sam")])
+        );
+        let change = ledger("operator");
+        assert_eq!(
+            (&change["attribution"], &change["actions"]),
+            (&json!("unclear"), &json!([]))
+        );
+
+        let reserved = dev_host(shared_change(vault), demo_scope(), Reserved).unwrap();
+        let change = named(&reserved, None);
+        assert_eq!(change["attribution"], "recorded");
+        assert_eq!(change["actions"], json!([taken("kim")]));
+        assert_eq!(named(&reserved, Some("kim")), change);
+        assert_eq!(named(&reserved, Some("sam")), Value::Null);
+    }
+
+    #[hegel::test(crate::hegel_cases(24))]
+    fn a_partial_history_is_a_function_of_the_visible_changes(tc: hegel::TestCase) {
+        let days = || crate::ints::<u64>(0, 58);
+        let visible: Vec<u64> = tc.draw(hegel::generators::vecs(days()).max_size(48));
+        let hidden: Vec<u64> = tc.draw(hegel::generators::vecs(days()).max_size(8));
+        let mut events: Vec<(u64, bool)> = visible.iter().map(|day| (*day, false)).collect();
+        events.extend(hidden.iter().map(|day| (*day, true)));
+        if tc.draw(hegel::generators::booleans()) {
+            events.reverse();
+        }
+        events.sort_by_key(|(day, _)| *day);
+        let (mut label, mut balance) = (1, 1);
+        let mut revisions: Vec<Revision> = vec![(0, "till", label, balance)];
+        let mut expected = vec![json!(["balance", "label"])];
+        for (day, protected) in events {
+            if protected {
+                balance = i64::saturating_add(balance, 1);
+                expected.push(json!(["balance"]));
+            } else {
+                label = i64::saturating_add(label, 1);
+                expected.push(json!(["label"]));
+            }
+            revisions.push((day, "till", label, balance));
+        }
+        let host = revised(true, &revisions);
+        let shown: std::collections::BTreeSet<u64> = visible.into_iter().chain([0]).collect();
+        let names: Vec<String> = shown
+            .iter()
+            .rev()
+            .take(32)
+            .map(|day| match day {
+                0..=30 => format!("1970-01-{:02}", day.saturating_add(1)),
+                _ => format!("1970-02-{:02}", day.saturating_sub(30)),
+            })
+            .collect();
+        assert_eq!(
+            history(&host, "operator"),
+            partial(&names, shown.len() > 32)
+        );
+        expected.reverse();
+        expected.truncate(32);
+        assert_eq!(changed(&history(&host, "auditor")), expected);
     }
 }
 

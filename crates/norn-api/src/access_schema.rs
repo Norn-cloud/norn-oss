@@ -24,6 +24,7 @@ pub(crate) struct AccessSchemas<'a> {
     property_types: &'a [PropertyTypeDef],
     actions: &'a [ActionRoot],
     plain: CedarSchemaProjection,
+    scalars: Arc<ScalarAttributes>,
     host: String,
     by_principal: BTreeMap<PrincipalAttributes, Arc<ProjectedSchema>>,
 }
@@ -35,12 +36,14 @@ impl<'a> AccessSchemas<'a> {
         property_types: &'a [PropertyTypeDef],
         actions: &'a [ActionRoot],
     ) -> Self {
+        let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, actions);
         Self {
             types,
             interfaces,
             property_types,
             actions,
-            plain: project_cedar_schema_with_catalog(types, interfaces, property_types, actions),
+            scalars: Arc::new(scalar_attributes(&plain)),
+            plain,
             host: project_host_access_schema(types),
             by_principal: BTreeMap::new(),
         }
@@ -48,6 +51,10 @@ impl<'a> AccessSchemas<'a> {
 
     pub(crate) const fn plain(&self) -> &CedarSchemaProjection {
         &self.plain
+    }
+
+    pub(crate) fn scalars(&self) -> Arc<ScalarAttributes> {
+        Arc::clone(&self.scalars)
     }
 
     pub(crate) fn for_principal(

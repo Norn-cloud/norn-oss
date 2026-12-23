@@ -174,6 +174,16 @@ impl CellThread {
                     CellGone::Panicked
                 });
             if opening && let Some(runtime) = &slot.runtime {
+                let ignored = runtime.ignored_read_rules().into_iter().map(|rule| {
+                    format!(
+                        "ignored an installed rule on a built-in type; remove it from the policy and install the policy again: {rule}"
+                    )
+                });
+                for line in ignored.chain(runtime.access_refusals(false)) {
+                    if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
+                        tracing::warn!("{line}");
+                    }
+                }
                 local_slots()
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

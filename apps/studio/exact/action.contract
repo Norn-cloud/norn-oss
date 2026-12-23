@@ -1,0 +1,127 @@
+use glyph, IconMicro, IconControl, PrimaryAction, PillAction from "./controls.contract"
+use tagInk, vizColor, softColor from "./registry.contract"
+
+fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
+
+fn actionTone(status: string): string = status == "confirmed" ? "emerald" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
+
+fn actionTitle(status: string): string = status == "confirmed" ? t("Recorded") : status == "partial" ? t("Partly recorded") : status == "denied" ? t("Not allowed") : status == "refused" ? t("Not accepted") : status == "stale" ? t("Record changed") : status == "unknown" ? t("Not confirmed") : status == "unchecked" ? t("Not checked") : status == "failed" ? t("Couldn’t finish") : status == "offline" ? t("Connection problem") : status == "expired" ? t("Session ended") : status == "updating" ? t("Still updating") : status == "invalid" ? t("Check the values") : ""
+
+fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace admin for this duty, or open another record.") : status == "refused" ? t("Change what the rule names, then check again.") : status == "stale" ? t("Refresh to see the latest record, then try again.") : status == "unknown" ? t("Refresh and check the record before retrying.") : status == "unchecked" ? t("Run the check again before confirming.") : status == "failed" ? t("Nothing was recorded. Try again.") : status == "offline" ? t("Check your connection, then try again.") : status == "expired" ? t("Reload the workspace and sign in again.") : status == "updating" ? t("Wait a moment, then refresh.") : status == "invalid" ? t("Correct the values, then check again.") : ""
+
+fn actionRetry(status: string): string = status == "expired" ? t("Reload workspace") : status == "offline" or status == "failed" ? t("Try again") : status == "stale" or status == "unknown" or status == "updating" ? t("Refresh") : ""
+
+style ActionTool
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
+  height=32 min-width=32 padding="0 8px" border-radius="radius.row" border-width=0 cursor="pointer"
+  font="type.meta" color="ink.muted" background-color="transparent"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.5
+  @media (max-width: 819px)
+    height=44 min-width=44
+
+component ActionStatus
+  props
+    status: string
+    label: string
+    tid: string
+  view
+    row align-items="center" gap=6 min-width=0 testId=tid
+      view width=7 height=7 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(actionTone(status)) aria-hidden=true
+      text (label != "" ? label : actionTitle(status)) font="type.strong" color=tagInk(actionTone(status)) overflow-wrap="anywhere"
+
+component ActionConfirm
+  props
+    title: string
+    effect: string
+    policy: string
+    allowed: bool
+    confirmLabel: string
+    busyLabel: string
+    busy: bool
+    confirm: action
+    cancel: action
+    tid: string
+  slot
+  view
+    column gap=12 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
+      if title != "" or effect != ""
+        column gap=4 min-width=0
+          if title != ""
+            text title font="type.strong" overflow-wrap="anywhere"
+          if effect != ""
+            text effect font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-effect`
+      children
+      if policy != ""
+        ActionStatus(status=(allowed ? "confirmed" : "denied"), label=policy, tid=`${tid}-policy`)
+      row gap=8 align-items="center" flex-wrap="wrap"
+        button class=PrimaryAction press=confirm disabled=(busy or !allowed) testId=`${tid}-confirm`
+          text (!busy ? confirmLabel : busyLabel != "" ? busyLabel : t("Recording…")) aria-live="polite"
+        button class=PillAction press=cancel disabled=busy testId=`${tid}-cancel`
+          text t("Cancel")
+
+component ActionReceipt
+  props
+    status: string
+    message: string
+    who: string
+    at: string
+    version: string
+    receipt: string
+    receiptTid: string
+    linkLabel: string
+    open: action
+    dismiss: action
+    tid: string
+  state copied = ""
+  action copy
+    copyText(receipt)
+    copied = receipt
+  view
+    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
+      row align-items="center" gap=10 min-width=0 role="status"
+        image glyph("checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
+        column flex=1 min-width=0
+          if actionTitle(status) != ""
+            text actionTitle(status) font="type.strong" overflow-wrap="anywhere"
+          if message != ""
+            text message font=(actionTitle(status) != "" ? "type.row" : "type.strong") overflow-wrap="anywhere" testId=`${tid}-message`
+        button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+          image glyph("close") class=IconMicro aria-hidden=true
+      if who != "" or at != "" or version != ""
+        text [who, at, version].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-facts`
+      if receipt != "" or linkLabel != ""
+        row align-items="center" gap=8 flex-wrap="wrap" min-width=0
+          if receipt != ""
+            text t("Receipt") font="type.meta" color="ink.muted"
+            text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" direction="ltr" testId=receiptTid
+            button class=ActionTool press=copy aria-label=t("Copy receipt") testId=`${tid}-copy`
+              text (copied == receipt ? t("Copied") : t("Copy")) font="type.meta" color="ink.primary" aria-live="polite"
+          if linkLabel != ""
+            button class=ActionTool press=open testId=`${tid}-open`
+              text linkLabel font="type.meta" color="ink.primary"
+
+component ActionRefusal
+  props
+    status: string
+    reason: string
+    code: string
+    busy: bool
+    again: action
+    tid: string
+  view
+    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
+      ActionStatus(status=status, label="", tid=`${tid}-status`)
+      if reason != ""
+        text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+      if actionNext(status) != ""
+        text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
+      if code != ""
+        text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId=`${tid}-code`
+      if actionRetry(status) != ""
+        button class=PillAction press=again disabled=busy align-self="flex-start" testId=`${tid}-again`
+          text actionRetry(status)

@@ -15,6 +15,7 @@
       "specContracts": [
         "DESIGN.md",
         "apps/studio/exact/app.contract",
+        "apps/studio/exact/app-dashboards.contract",
         "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "partial",
@@ -48,7 +49,8 @@
       "specContracts": [
         "sdks/openapi/norn-api.openapi.json",
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "apps/studio/exact/app-automation.contract"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
@@ -73,7 +75,12 @@
       "domain": "studio-ui",
       "specContracts": [
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "apps/studio/exact/app-frame.contract",
+        "apps/studio/exact/shell.contract",
+        "apps/studio/exact/action.contract",
+        "apps/studio/exact/app-account.contract",
+        "apps/studio/exact/app-connectors.contract"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
@@ -176,7 +183,11 @@
       "domain": "studio-ui",
       "specContracts": [
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "apps/studio/exact/app-data.contract",
+        "apps/studio/exact/app-ontology-model.contract",
+        "apps/studio/exact/app-ontology.contract",
+        "apps/studio/exact/app-records.contract"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
@@ -201,7 +212,8 @@
       "domain": "studio-ui",
       "specContracts": [
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "apps/studio/exact/app-automation.contract"
       ],
       "status": "partial",
       "evidenceTier": "unverified",

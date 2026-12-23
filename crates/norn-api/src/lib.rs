@@ -23,6 +23,7 @@ pub mod intelligence_routes;
 pub mod issue_routes;
 pub mod kernel_set;
 pub mod label_routes;
+pub mod live;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod local_cell;
 pub mod mcp;

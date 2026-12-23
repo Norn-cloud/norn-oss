@@ -1,0 +1,98 @@
+name: Studio screen sweep
+on:
+  push:
+    branches: [product/harness]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Record the public Studio rebuild trial
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
+      SWEEP_BASE: ${{ github.event.before || 'HEAD' }}
+      EXACT_STUDIO_PREBUILT_ONLY: "1"
+      EXACT_CHECKOUT: ${{ github.workspace }}/sdk
+      EXACT_PREVIEW_HOME: ${{ github.workspace }}/preview
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Fetch pinned Exact web tools
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50627707275
+          name: exact-tools-linux-x86_64-bd65cc14
+          path: tools-bundle
+      - name: Install checked tools
+        run: |
+          set -euo pipefail
+          git init -q sdk
+          git -C sdk fetch --no-tags --depth=1 https://github.com/expo/exact.git bd65cc14719c60eec5823098dd8f2d532248ff55
+          git -C sdk checkout --detach FETCH_HEAD
+          (cd sdk && bun install --frozen-lockfile)
+          python3 scripts/tools/install-exact.py --archive tools-bundle/exact-tools.tar.gz \
+            --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
+      - name: Build CLI from the same commit
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked -p norn-cli --bin norn
+          ln -s "$GITHUB_WORKSPACE/registry" target/debug/registry
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - name: Build sample and sweep screens
+        working-directory: apps/studio
+        run: |
+          (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          bun install --frozen-lockfile --ignore-scripts --backend copyfile
+          bun run pack:preview
+          bash scripts/exact-studio.sh sweep-work
+          node node_modules/playwright-core/cli.js install chromium --only-shell
+          bun scripts/check-exact-ui.ts --sweep
+      - name: Record the public rebuild
+        if: ${{ !cancelled() && inputs.rebuild }}
+        working-directory: apps/studio
+        run: bun scripts/rebuild/browser.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && inputs.rebuild }}
+        with:
+          name: studio-rebuild
+          path: apps/studio/dist/rebuild
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: studio-sweep
+          path: apps/studio/dist/sweep
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: builder-recording
+          path: apps/studio/dist/sweep/builder.webm
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: work-recording
+          path: apps/studio/dist/sweep/work.webm
+          if-no-files-found: error
+          retention-days: 14

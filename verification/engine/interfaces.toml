@@ -65,6 +65,7 @@ commit = [
 "crates/norn-cell/src/search" = "derived"
 "crates/norn-cell-rivet/build.rs" = "source"
 "crates/norn-cell-rivet/src" = "external"
+"crates/norn-cell-rivet/src/ignored_rule.rs" = "delivery"
 "crates/norn-cell-rivet/src/router.rs" = "delivery"
 "crates/norn-cell-rivet/src/access.rs" = "authority"
 "crates/norn-cell-rivet/src/analytics_actor.rs" = "derived"
