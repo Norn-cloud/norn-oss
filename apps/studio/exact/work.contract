@@ -1093,7 +1093,8 @@ component WorkBoard
   derive filling = mode == "create" or mode == "import" or typingRecord
   action typeOn(place: string)
     typedOn = place
-  derive ready = current(board) or (seen == app.id and !failed(board))
+  derive turning = arrived != app.id and selected == "" and requestedFilter == "" and filter == "attention" and current(board) and board.available and !board.incomplete and board.waiting == 0 and board.all > 0
+  derive ready = !turning and (current(board) or (seen == app.id and !failed(board)))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
@@ -1164,6 +1165,8 @@ component WorkBoard
   action findRecord
     if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
       requestedFilter = openingFilter(0)
+    if turning
+      requestedFilter = openingFilter(board.waiting)
     arrived = app.id
   task arrive when current(board) key=app.id
     after(1, findRecord)

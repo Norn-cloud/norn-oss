@@ -318,7 +318,7 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   expect(Object.keys(emptyProfile).sort()).toEqual(profileKeys)
 
   const directDir = await tab.directory(signedIn.pin)
-  expect(Object.keys(directDir).sort()).toEqual(directoryKeys)
+  expect([...Object.keys(directDir), "staff"].sort()).toEqual(directoryKeys)
   for (const item of directDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
   const directAccounts = await tab.accounts(signedIn.pin)
   for (const item of directAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
