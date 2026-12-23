@@ -451,6 +451,28 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+type Followed = { pin: string; mark: string; apart: ReadonlySet<string> }
+const keptFor = 25_000, joinedFor = 500
+const keptRows = new Map<string, { at: number; pages: ReturnType<typeof readRows> }>()
+let followed: Followed | undefined
+
+export const forgetRows = () => keptRows.clear()
+
+function follow(next?: Followed) {
+  if (next?.pin !== followed?.pin || next?.mark !== followed?.mark) forgetRows()
+  followed = next
+}
+
+function joinedRows(active: Active, type: string, read: () => ReturnType<typeof readRows>) {
+  const key = JSON.stringify([active.pin, type]), held = keptRows.get(key)
+  const told = followed?.pin === active.pin && !followed.apart.has(type) && !!active.model?.objects.some(object => object.type === type)
+  if (held && Date.now() - held.at <= (told ? keptFor : joinedFor)) return held.pages
+  const made = { at: Date.now(), pages: read() }
+  keptRows.set(key, made)
+  made.pages.catch(() => { if (keptRows.get(key) === made) keptRows.delete(key) })
+  return made.pages
+}
+
 const namesWait = 1_000
 export type ReadGroup = { reading: number; confirmed?: Promise<unknown> | undefined }
 
@@ -468,11 +490,17 @@ export const newsAsked = "changes:"
 const later = (least: number, spread: number) => least + crypto.getRandomValues(new Uint16Array(1))[0]! % spread
 
 export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
-  try { return await askChanges(send, adapters, pin, heard) }
-  catch { return { ready: true, mark: heard, whole: true, wait: later(12_000, 6_000) } }
+  try {
+    const { apart, ...news } = await askChanges(send, adapters, pin, heard)
+    follow(apart && { pin, mark: news.mark, apart: new Set(apart) })
+    return news
+  } catch {
+    follow()
+    return { ready: true, mark: heard, whole: true, wait: later(12_000, 6_000) }
+  }
 }
 
-async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
+async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string): Promise<{ ready: boolean; mark: string; whole: boolean; wait: number; apart?: string[] }> {
   const ended = { ready: false, mark: heard, whole: true, wait: 0 }, over = (status: number) => status === 401 || status === 403 || status === 409
   const me = await send("/api/me", readOptions)
   if (over(me.status)) return ended
@@ -487,13 +515,14 @@ async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: str
     return { ready: true, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) + later(0, 4_000) }
   }
   const answer: unknown = response.ok ? await response.json() : null
-  if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128 || typeof answer.whole !== "boolean")
+  if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128 || typeof answer.whole !== "boolean" ||
+      !Array.isArray(answer.apart) || !answer.apart.every(type => typeof type === "string"))
     throw Error("No news")
-  return { ready: true, mark: answer.mark, whole: answer.whole, wait: 0 }
+  return { ready: true, mark: answer.mark, whole: answer.whole, wait: 0, apart: answer.apart }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",settled = false,shared,group,patience = movedWait}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare; group?: ReadGroup; patience?: number} = {}) {
+  {snapshot,detail = "",locale = "en",settled = false,joined = false,shared,group,patience = movedWait}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; joined?: boolean; shared?: ReadShare; group?: ReadGroup; patience?: number} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
   let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
   const check = () => {
@@ -585,7 +614,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".") && !adapter.reads?.includes(type)) throw Error("Wrong application")
-      const pages = shared?.get(type) ?? patientRows(patience, confirm, read, active.org + "/" + active.env, type)
+      const fresh = () => patientRows(patience, confirm, read, active.org + "/" + active.env, type)
+      const pages = shared?.get(type) ?? (joined ? joinedRows(active, type, fresh) : fresh())
       shared?.set(type,pages)
       reading++
       if (group) group.reading++
@@ -599,7 +629,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
         }
       }
       incomplete ||= data.incomplete
-      for (const row of data.rows) {
+      const rows = joined && detail ? structuredClone(data.rows) : data.rows
+      for (const row of rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {
           if (!detail) return true
           const key = revealKey(active.pin, detail, type, row.id, row.version, property)
@@ -614,8 +645,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
           return false
         })
       }
-      await resolveNames(data.rows)
-      return data.rows
+      await resolveNames(rows)
+      return rows
     },
   }
   const timeline = async (reference:string) => {
