@@ -197,7 +197,7 @@ function inTurn(benches: Bench[], work: () => Promise<Ran>): Promise<Ran> {
 
 async function runTests(dir: string, count: number, cache: string): Promise<Ran> {
   const files = Array.from({ length: count }, (_, index) => join(dir, "past-" + index + ".json"))
-  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--cache-dir", cache, "--jobs", String(count), ...files], { cwd: dir, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
+  const run = Bun.spawn([nativeCli(), "test", "--foundation", "--json", "--cache-dir", cache, "--jobs", String(count), ...files], { cwd: dir, env: { ...process.env, MALLOC_ARENA_MAX: undefined }, timeout: 50_000, stdout: "pipe", stderr: "pipe" })
   const [output, problem] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
   return { output, problem, stopped: run.signalCode !== null }
 }
