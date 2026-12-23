@@ -247,7 +247,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             active.replace(expected)
         };
         let _guard = ActionDefinitionsGuard { slot, previous };
-        Ok(run(self))
+        self.memo.restart(true);
+        let result = run(self);
+        self.memo.restart(false);
+        Ok(result)
     }
 
     pub(super) fn dispatch_lineage(

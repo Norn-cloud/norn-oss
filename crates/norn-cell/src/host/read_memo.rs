@@ -11,6 +11,7 @@ const MAX_ENTRIES: usize = 64;
 
 #[derive(Default)]
 struct Entries {
+    open: bool,
     revision: Option<(u64, u64)>,
     facts: BTreeMap<FactKey, FactState>,
     markings: BTreeMap<(FactKey, u64), RecordedMarkings>,
@@ -20,11 +21,22 @@ struct Entries {
 pub(super) struct ReadMemo(RefCell<Entries>);
 
 impl ReadMemo {
+    pub(super) fn restart(&self, open: bool) {
+        *self.0.borrow_mut() = Entries {
+            open,
+            ..Entries::default()
+        };
+    }
+
     fn holds<S: SqlEngine>(&self, conn: &S) -> Result<bool, CellError> {
+        if !self.0.borrow().open {
+            return Ok(false);
+        }
         let revision = conn.read_cache_revision()?;
         let mut entries = self.0.borrow_mut();
         if entries.revision != revision {
             *entries = Entries {
+                open: true,
                 revision,
                 ..Entries::default()
             };
