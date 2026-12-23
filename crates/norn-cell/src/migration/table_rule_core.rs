@@ -14,11 +14,11 @@ pub(crate) enum Change {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) open spec fn names_definition_table(name: Seq<u8>) -> bool {
+    pub(crate) closed spec fn names_definition_table(name: Seq<u8>) -> bool {
         name.len() >= 2 && (name[0] == 0x6f || name[0] == 0x6c) && name[1] == 0x3a
     }
 
-    pub(crate) open spec fn loses_recorded_values(change: Change) -> bool {
+    pub(crate) closed spec fn loses_recorded_values(change: Change) -> bool {
         match change {
             Change::Add | Change::RemoveIndex => false,
             Change::RemoveTable { derived, filled } => filled && !derived,
@@ -26,7 +26,7 @@ verus! {
         }
     }
 
-    pub(crate) open spec fn keeps_every_recorded_value(changes: Seq<Change>) -> bool {
+    pub(crate) closed spec fn keeps_every_recorded_value(changes: Seq<Change>) -> bool {
         forall |i: int| 0 <= i < changes.len() ==> !loses_recorded_values(#[trigger] changes[i])
     }
 
