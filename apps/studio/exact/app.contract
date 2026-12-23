@@ -118,6 +118,7 @@ component App
   state tabSession = "" persist window
   state choosing = false persist window
   state rechecking = false
+  state doubting = false
   state watching = false
   state question = 0
   state judged = ""
@@ -129,7 +130,7 @@ component App
   state restarting = false
   derive noticePending = noticed >= 0 and sessionNotice != noticed
   derive signOutHeard = noticePending and sessionNotice % 2 == 1 and !identity.signedOut
-  derive clearing = signOutHeard or (rechecking and pending(identity)) or departing
+  derive clearing = signOutHeard or doubting or (rechecking and pending(identity)) or departing
   derive painted = mounted and !foreignRoute and !clearing
   derive standing = identity.signedOut ? "out" : identity.pin != "" ? "in" : ""
   derive settled = noticed >= 0 and !noticePending and current(identity) and !pending(identity) and !failed(identity) and !changing
@@ -165,7 +166,12 @@ component App
       rechecking = true
       refresh identity
     else
+      doubting = true
       askAccount()
+  action endDoubt
+    doubting = false
+  task settleDoubt when doubting and !noticePending and (!guarded or (watching and !pending(presence) and (failed(presence) or (current(presence) and (agreed or presenceMark == judged)))))
+    after(1, endDoubt)
   task followNotice when noticePending
     after(1, hearNotice)
   action endRecheck
@@ -182,6 +188,7 @@ component App
     after(1, tellSession)
   action loseAccess
     judged = presenceMark
+    doubting = false
     overheard = true
     announce(presence.signedOut)
     if presence.signedOut
