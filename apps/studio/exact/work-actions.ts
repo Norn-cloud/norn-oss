@@ -16,7 +16,7 @@ import { itemSheets, sinceShown, type ItemSheet, type ItemView } from "./item-ro
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { doneText } from "./work-done.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, readRows, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, readRows, readText, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -77,6 +77,18 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
   if (!found) return { ...answer, fixes }
   const { written, ...limit } = found
   return { ...answer, limit: { ...limit, said: written ? isolate(ended(answer.message)) : "" }, fixes }
+}
+
+const taken = (code: string) => ["claim.already_produced", "claim.already_consumed", "action.write.unique_conflict"].includes(code)
+
+async function usedNumber(work: Workspace, offer: Offer, answers: Record<string, string>, command: Command) {
+  const { org, env } = work.active
+  const found = await Promise.all((offer.typedKeys?.(answers, command.input) ?? []).map(async ({ type, field, where }) => {
+    const { rows } = await readRows(async path => readText(await work.request(path, {}), Error("Read unavailable")), org + "/" + env, type, where)
+    return rows.some(row => where.every(part => row.values[part.property] === part.value)) ? [field] : []
+  }).map(read => read.catch(() => [])))
+  const field = found.flat()[0]
+  return field === undefined ? undefined : response("invalid", "", "", "", "", { ...noProblem, rule: "used", cell: field })
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -521,9 +533,11 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const { current, proof, offer, command, token, review, answers, retried, items } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
+    const used = (result.kind === "ready" ? !result.replay && !retried : result.kind === "refused" && taken(result.code)) ? await usedNumber(work, offer, answers, command) : undefined
     await work.check()
     if (result.kind === "unknown") return { ...unchecked(retried), items }
-    if (result.kind === "refused") return { ...retried && clashed(result.code) ? recordedBefore() : await stopped(result, work.adapter, offer, answers, command, locale), items }
+    if (result.kind === "refused") return { ...retried && clashed(result.code) ? recordedBefore() : used ?? await stopped(result, work.adapter, offer, answers, command, locale), items }
+    if (used) return { ...used, items }
     if (items.some(view => view.state === "failed")) return { ...retried ? unchecked(true) : response("failed", "Couldn’t load the items, so this can’t be confirmed. Try again."), items }
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, { ...review, items })
     return response("ready", offer.consequence, "", proof, "", noProblem, { ...review, items })
@@ -562,9 +576,10 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
       return work.request(path,init)
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
+    const used = result.kind === "refused" && taken(result.code) ? await usedNumber(work, offer, answers, command) : undefined
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked(retried)
-    if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : { ...await stopped(result, work.adapter, offer, answers, command, locale), items: await renewed(work, offer, id) }
+    if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : { ...used ?? await stopped(result, work.adapter, offer, answers, command, locale), items: await renewed(work, offer, id) }
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers, before), after = place.record ? "record" : binding.after
     if ((result.replayed || recorded) && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
