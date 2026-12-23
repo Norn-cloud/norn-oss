@@ -78,7 +78,7 @@ test("web-only server operations and typed argument positions fail closed", () =
   expect(assertHostBinding(projection,"recordImport",[...review,"proof","ar"],false,"web").effect).toBe("action")
   expect(() => assertHostBinding(projection,"recordImport",[...review,"proof","ar"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"recordImport",[...review,"proof","ar"],false,"native")).toThrow("Norn denied")
-  expect(assertHostBinding(projection,"studioView",["pin","app","model","name","en"],false,"web").effect).toBe("read")
+  expect(assertHostBinding(projection,"studioView",["pin","app","model","name","en","live"],false,"web").effect).toBe("read")
   const edit = ["pin","app","model","name","stamp",{ command:"save", values:[] }]
   expect(assertHostBinding(projection,"studioEdit",edit,false,"web").effect).toBe("action")
   expect(() => assertHostBinding(projection,"studioEdit",edit,false,"native")).toThrow("Norn denied")
