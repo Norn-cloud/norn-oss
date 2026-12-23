@@ -420,11 +420,12 @@ impl<E: SqlEngine> Follower<'_, E> {
         let Some(held) = self.stored.tables.get(table.table) else {
             return Ok(());
         };
-        let added = table
-            .columns
-            .iter()
-            .filter_map(|column| column.column.as_deref())
-            .any(|column| !known.contains(column));
+        let added = !table.derived
+            && table
+                .columns
+                .iter()
+                .filter_map(|column| column.column.as_deref())
+                .any(|column| !known.contains(column));
         let follows = *held == stored_form(table.create) && !added;
         if !follows {
             let filled = table_has_rows(self.engine, table.table)?;
