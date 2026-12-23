@@ -18,8 +18,9 @@ export const WorkBindingSchema = Schema.Struct({
   ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
   inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),
 })
+export const workTints = ["emerald","amber","violet","sky","indigo","gold"] as const
 const pageFields = {
-  id:Text,title:Text,accent:Schema.Literals(["indigo","amber","emerald","violet"]),
+  id:Text,title:Text,accent:Schema.Literals(workTints),
   source:Text,
 }
 const Widgets=Schema.Array(ViewWidgetSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24))

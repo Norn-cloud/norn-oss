@@ -12,7 +12,6 @@ import { chosenFacts, detailBars, detailDates, detailEvents, detailFigure, detai
 import { walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
-const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
 const optionLimit = 200
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
@@ -355,7 +354,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
+  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
   const compared = object.detail.compare.flatMap(id => object.fields.find(field => field.key === id) ?? [])
   const alike = new Set(compared.map(field => inner(field.type).kind + currencyIn(field, row.values))).size === 1
@@ -1085,10 +1084,10 @@ function pageParts(model: MemberModel, object: GeneratedObject): { adapter: Work
 }
 
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
-  const shown = model.domains.flatMap((domain, index) => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type, accent: accents[index % accents.length]! })))
+  const shown = model.domains.flatMap(domain => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
-  return shown.flatMap(({ domain, type, accent }) => {
-    const object = model.objects.find(item => item.type === type)!
+  return shown.flatMap(({ domain, type }) => {
+    const object = model.objects.find(item => item.type === type)!, accent = object.tint
     if (object.desk) return []
     const { adapter, bindings, problem } = pageParts(model, object)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
