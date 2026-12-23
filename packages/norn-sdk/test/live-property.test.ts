@@ -157,3 +157,34 @@ test("a screen that follows changes holds exactly what the server holds, once an
     stop()
   }),
 )))
+
+test("a page counts as caught up only when none of its answers was refused", () => Effect.runPromise(checkProperty(
+  "caught up is true exactly when every followed answer was given",
+  Arbitrary.array(literals([true, false]), { minLength: 1, maxLength: 5 }),
+  refusals => Effect.gen(function* () {
+    const sockets: FakeSocket[] = []
+    const client = new LiveClient({
+      url: () => "wss://studio/api/host/v1/subscribe",
+      connect: (target) => {
+        const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+        sockets.push(socket)
+        return socket
+      },
+      schedule: () => 0,
+    })
+    const stops = refusals.map((_, index) => client.subscribe(`/page/${index}`, () => {}))
+    yield* Effect.promise(() => new Promise(done => { setTimeout(done, 2) }))
+    const socket = sockets[0]!
+    socket.emit("open")
+    const asked = socket.sent as { readonly type: string; readonly id: string }[]
+    asked.filter(message => message.type === "subscribe").forEach(({ id }, index) => {
+      socket.emit("message", { data: refusals[index]
+        ? `{"type":"refused","id":"${id}","code":"live.not_subscribable","message":"no"}`
+        : `{"type":"snapshot","id":"${id}","status":200,"digest":"d","at":1,"body":{}}` })
+    })
+    const known = client.caughtUp()
+    socket.emit("message", { data: `{"type":"caughtUp","id":"${asked.at(-1)!.id}"}` })
+    assert.equal(yield* Effect.promise(() => known), refusals.every(refused => !refused))
+    for (const stop of stops) stop()
+  }),
+)))

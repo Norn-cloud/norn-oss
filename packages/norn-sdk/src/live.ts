@@ -486,7 +486,7 @@ export class LiveClient {
     const waiting = typeof message.id === "string" ? this.#waiting.get(message.id) : undefined
     if (waiting !== undefined && typeof message.id === "string") {
       this.#waiting.delete(message.id)
-      return waiting(message.type === "caughtUp")
+      return waiting(message.type === "caughtUp" && [...this.#entries.values()].every(entry => entry.refused === undefined))
     }
     if (message.type === "current") {
       this.#point = point

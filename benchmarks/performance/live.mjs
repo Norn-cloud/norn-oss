@@ -33,6 +33,11 @@ function heldKiB(pid) {
   const held = readFileSync("/proc/" + pid + "/smaps_rollup", "utf8").match(/^Private_Dirty:\s+(\d+) kB$/m)
   return Number(held[1])
 }
+function engineOf(child) {
+  if (!traced) return child.pid
+  const children = readFileSync("/proc/" + child.pid + "/task/" + child.pid + "/children", "utf8").trim()
+  return children ? Number(children.split(" ")[0]) : undefined
+}
 function calls(folder) {
   const found = []
   for (const thread of readdirSync(folder))
@@ -123,7 +128,7 @@ async function measure({ child, base, headers, trace }) {
   let quantity = 20000
   const fanout = async (subscriptions, path, reader = () => headers, rounds = writes) => {
     const sockets = []
-    const heldBefore = heldKiB(child.pid)
+    const heldBefore = heldKiB(engineOf(child))
     let waiting = 0
     let shows = (text) => text.includes('"type":"snapshot"')
     let settle
@@ -176,7 +181,8 @@ async function measure({ child, base, headers, trace }) {
       }
     }
     await ready
-    const heldOpen = heldKiB(child.pid)
+    const heldOpen = heldKiB(engineOf(child))
+    let largest = 0
     const confirmed = []
     const first = []
     const last = []
@@ -195,6 +201,7 @@ async function measure({ child, base, headers, trace }) {
       const replied = now()
       confirmed.push(replied - began)
       await updated
+      largest = Math.max(largest, ...bytes)
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
       writer.push(writerSaw - began)
@@ -203,7 +210,7 @@ async function measure({ child, base, headers, trace }) {
       seen.push({ began: wall(began), first: wall(Math.min(...arrivals)), last: wall(Math.max(...arrivals)) })
     }
     if (!traced) await Bun.sleep(10000)
-    const heldAfter = heldKiB(child.pid)
+    const heldAfter = heldKiB(engineOf(child))
     await Promise.all(sockets.map((socket) => new Promise((ok) => {
       socket.onclose = ok
       socket.close()
@@ -214,7 +221,7 @@ async function measure({ child, base, headers, trace }) {
       subscriptions,
       updated: interested,
       sockets: sockets.length,
-      frameBytes: Math.max(...bytes),
+      frameBytes: largest,
       heldKiB: { before: heldBefore, open: heldOpen, afterWrites: heldAfter },
       confirmedMs: summary(confirmed),
       firstUpdateMs: summary(first),
@@ -260,8 +267,8 @@ try {
   console.error("The engine said:", server?.said.last)
   throw failure
 } finally {
-  const engine = traced && server ? readFileSync("/proc/" + server.child.pid + "/task/" + server.child.pid + "/children", "utf8").trim() : ""
-  if (engine) process.kill(Number(engine.split(" ")[0]))
+  const engine = traced && server ? engineOf(server.child) : undefined
+  if (engine) process.kill(engine)
   else server?.child.kill()
   await server?.child.exited
   rmSync(scratch, { recursive: true, force: true })

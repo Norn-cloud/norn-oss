@@ -360,7 +360,11 @@ struct Writers {
 
 impl Writers {
     fn wrote(&mut self, writer: Option<&str>, seq: u64) {
-        self.last.insert(writer.map(str::to_owned), seq);
+        let latest = seq.max(self.others);
+        self.last
+            .entry(writer.map(str::to_owned))
+            .and_modify(|held| *held = (*held).max(seq))
+            .or_insert(latest);
         while self.last.len() > MAX_WRITERS {
             let oldest = self.last.iter().min_by_key(|(_, seq)| **seq);
             let Some((oldest, seq)) = oldest.map(|(writer, seq)| (writer.clone(), *seq)) else {
@@ -849,6 +853,7 @@ impl LiveSession {
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
         if resumed
+            && !subscription.moving
             && out.is_empty()
             && let Some(held) = &subscription.sent
         {

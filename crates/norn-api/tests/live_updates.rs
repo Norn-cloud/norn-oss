@@ -427,6 +427,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
 struct Busy {
     cell: Cell,
     moves: RefCell<u32>,
+    late: RefCell<Option<u64>>,
 }
 
 impl LiveCell for Busy {
@@ -435,7 +436,7 @@ impl LiveCell for Busy {
     }
 
     fn head(&self) -> u64 {
-        self.cell.head()
+        self.late.borrow().unwrap_or_else(|| self.cell.head())
     }
 
     fn rules(&self) -> Rules {
@@ -494,6 +495,7 @@ fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCas
     let busy = Busy {
         cell: Cell(RefCell::default(), RefCell::default()),
         moves: RefCell::new(tc.draw(crate::ints(0_u32, 20))),
+        late: RefCell::default(),
     };
     for person in 0..2 {
         busy.cell.0.borrow_mut().rows.push(Row {
@@ -529,4 +531,84 @@ fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCas
         "{out:?}"
     );
     busy.show(&mut screen, out);
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+    };
+    busy.cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    screen.subscribe(&busy.cell, &reads, false);
+    for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
+        let before = busy.cell.head();
+        for _ in 0..tc.draw(crate::ints(1_u8, 4)) {
+            let mut world = busy.cell.0.borrow_mut();
+            world.rows[0].edits += 1;
+            world.seq += 1;
+        }
+        let mut told = vec![busy.cell.head()];
+        for _ in 0..tc.draw(crate::ints(0_usize, 3)) {
+            told.push(tc.draw(crate::ints(before, busy.cell.head())));
+        }
+        if tc.draw(gs::booleans()) {
+            told.reverse();
+        }
+        for head in told {
+            *busy.late.borrow_mut() = Some(head);
+            reads.committed(&busy, Some(PEOPLE[0]));
+        }
+        *busy.late.borrow_mut() = None;
+        let ask = r#"{"type":"catchUp","id":"mine"}"#;
+        let out = screen.session.receive(&reads, &busy, ask);
+        assert!(
+            matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"caughtUp""#)),
+            "{out:?}"
+        );
+        screen.settle(&busy.cell, out);
+    }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
+    tc: hegel::TestCase,
+) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+    };
+    busy.cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    screen.subscribe(&busy.cell, &reads, false);
+    let held = screen.held.as_ref().unwrap().0.clone();
+    {
+        let mut world = busy.cell.0.borrow_mut();
+        world.rows[0].edits += 1;
+        world.seq += 1;
+    }
+    reads.committed(&busy, Some(PEOPLE[1]));
+    *busy.moves.borrow_mut() = tc.draw(crate::ints(0_u32, 20));
+    screen.session = Screen::open(0).session;
+    let ask = json!({
+        "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50", "since": held
+    });
+    let out = screen.session.receive(&reads, &busy, &ask.to_string());
+    busy.show(&mut screen, out);
+    *busy.moves.borrow_mut() = 0;
+    let out = screen.session.pulse(&reads, &busy);
+    screen.settle(&busy.cell, out);
 }

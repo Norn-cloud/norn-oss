@@ -614,6 +614,10 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
 fn send_live_messages(socket: &mut Socket<'_>, stream: &mut TcpStream, out: Vec<Outgoing>) -> bool {
     for outgoing in out {
         let sent = match outgoing {
+            Outgoing::Message(_) if caller_expired(&socket.caller) => {
+                let _closed = write_ws_close(stream, 4401, "token expired");
+                false
+            }
             Outgoing::Message(text) => socket.write_text(stream, &text).is_ok(),
             Outgoing::Close { code, reason } => {
                 let _closed = write_ws_close(stream, code, reason);

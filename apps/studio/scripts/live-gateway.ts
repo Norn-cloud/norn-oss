@@ -10,7 +10,8 @@ export type LiveGrant = {
   permits: (path: string) => Promise<boolean>
 }
 type Link = { renewAt: number; confirmedAt: number; timer: ReturnType<typeof setInterval>; asked: Promise<void>; answers: Array<string | ArrayBuffer>; busy: boolean }
-export type LiveConnection = LiveGrant & { upstream: WebSocket; link?: Link }
+type Frame = string | ArrayBuffer
+export type LiveConnection = LiveGrant & { upstream: WebSocket; early: Frame[]; link?: Link }
 type Browser = ServerWebSocket<LiveConnection>
 
 export const livePath = "/v1/subscribe"
@@ -26,12 +27,14 @@ export async function connectLive(grant: LiveGrant, header: string | null) {
     protocols: protocols.filter(protocol => offered.includes(protocol)),
   } as unknown as string[])
   upstream.binaryType = "arraybuffer"
+  const early: Frame[] = []
+  upstream.onmessage = ({ data }) => early.push(data as Frame)
   const opened = await new Promise<boolean>(done => {
     upstream.onopen = () => done(true)
     upstream.onclose = () => done(false)
     setTimeout(() => done(false), 10_000)
   })
-  if (opened) return upstream
+  if (opened) return { upstream, early }
   upstream.close()
   return null
 }
@@ -98,7 +101,8 @@ export const liveGateway: WebSocketHandler<LiveConnection> = {
     }, Math.min(checkEveryMs, renewEvery / 3))
     const link: Link = { renewAt: Date.now() + renewEvery, confirmedAt: Date.now(), timer, asked: Promise.resolve(), answers: [], busy: false }
     grant.link = link
-    upstream.onmessage = ({ data }) => answer(browser, link, data as string | ArrayBuffer)
+    upstream.onmessage = ({ data }) => answer(browser, link, data as Frame)
+    for (const held of grant.early.splice(0)) answer(browser, link, held)
     upstream.onclose = ({ code, reason }) => {
       browser.close(code === 1000 || code === 1001 || code === 1009 || code >= 4000 ? code : 1011, reason.slice(0, 120))
     }
