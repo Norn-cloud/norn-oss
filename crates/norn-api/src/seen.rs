@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
 use norn_cell::{
@@ -152,17 +152,29 @@ fn properties<E: SqlEngine>(
     Ok(names)
 }
 
+type RecordKey = (String, String);
+
 fn shown<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
     reader: &str,
-    (object_type, id): (&str, &str),
-) -> Result<Option<NornQueriedRecord>, Refusal> {
+    wanted: BTreeSet<RecordKey>,
+) -> Result<BTreeMap<RecordKey, Option<NornQueriedRecord>>, Refusal> {
     let read = store.read();
-    let row = read
-        .object(MAIN_WORLD, object_type, id)
-        .map_err(Refusal::host)?;
-    let rows = rows_with_sources(&read, Ok(row.into_iter().collect()))?;
+    let mut stored = BTreeMap::new();
+    let mut kept_as = BTreeMap::new();
+    for key in wanted {
+        let row = read
+            .object(MAIN_WORLD, &key.0, &key.1)
+            .map_err(Refusal::host)?;
+        let kept = row.map(|row| {
+            let kept = (row.object_type.clone(), row.id.clone());
+            stored.insert(kept.clone(), row);
+            kept
+        });
+        kept_as.insert(key, kept);
+    }
+    let rows = rows_with_sources(&read, Ok(stored.into_values().collect()))?;
     let mut visibility = RowVisibilityCache::new(host, &PolicyObjectAccess, reader);
     let seen = grid_visibility_cached(&mut visibility, rows);
     let catalog = host.marking_catalog(&read)?;
@@ -183,18 +195,24 @@ fn shown<E: SqlEngine>(
             (values, identity, payload)
         })
         .collect();
-    let mut rows: Vec<ObservedRow> = disclose_matching_rows(pending, evidence)
+    let rows: Vec<ObservedRow> = disclose_matching_rows(pending, evidence)
         .ok_or_else(|| Refusal::host("the record and its markings differ"))?;
-    Ok(rows
-        .pop()
-        .and_then(|row| project_listed_row(host, reader, &catalog, row))
+    let readable: BTreeMap<RecordKey, NornQueriedRecord> = rows
+        .into_iter()
+        .filter_map(|row| project_listed_row(host, reader, &catalog, row))
         .map(|listed| listed.to_queried().as_inner().clone())
-        .filter(|record| !record.withheld))
+        .filter(|record| !record.withheld)
+        .map(|record| ((record.object_type.clone(), record.id.clone()), record))
+        .collect();
+    Ok(kept_as
+        .into_iter()
+        .map(|(key, kept)| (key, kept.and_then(|kept| readable.get(&kept).cloned())))
+        .collect())
 }
 
 pub(crate) struct GivenMark {
     pub(crate) binding: String,
-    pub(crate) record: Option<(String, String)>,
+    pub(crate) record: Option<RecordKey>,
     pub(crate) mark: String,
 }
 
@@ -206,44 +224,51 @@ pub(crate) struct Subject {
 }
 
 pub(crate) struct ShownNow<'a, E: SqlEngine> {
-    host: &'a DevHost<E>,
     store: &'a HostStore<E>,
     reader: &'a str,
-    rows: BTreeMap<(String, String), Option<NornQueriedRecord>>,
+    rows: BTreeMap<RecordKey, Option<NornQueriedRecord>>,
 }
 
 impl<'a, E: SqlEngine> ShownNow<'a, E> {
-    pub(crate) const fn new(
-        host: &'a DevHost<E>,
+    pub(crate) fn new(
+        host: &DevHost<E>,
         store: &'a HostStore<E>,
         reader: &'a str,
-    ) -> Self {
-        Self {
-            host,
+        (given, subjects): (&[GivenMark], &[Subject]),
+    ) -> Result<Self, Refusal> {
+        let wanted = given
+            .iter()
+            .filter_map(|mark| mark.record.clone())
+            .chain(
+                subjects
+                    .iter()
+                    .map(|subject| (subject.object_type.clone(), subject.id.clone())),
+            )
+            .collect();
+        Ok(Self {
             store,
             reader,
-            rows: BTreeMap::new(),
-        }
+            rows: shown(host, store, reader, wanted)?,
+        })
     }
 
-    fn row(&mut self, object_type: &str, id: &str) -> Result<Option<&NornQueriedRecord>, Refusal> {
-        let key = (object_type.to_owned(), id.to_owned());
-        if !self.rows.contains_key(&key) {
-            let row = shown(self.host, self.store, self.reader, (object_type, id))?;
-            self.rows.insert(key.clone(), row);
-        }
-        Ok(self.rows.get(&key).and_then(Option::as_ref))
+    fn row(&self, key: &RecordKey) -> Result<Option<&NornQueriedRecord>, Refusal> {
+        self.rows
+            .get(key)
+            .map(Option::as_ref)
+            .ok_or_else(|| Refusal::host("a record of the action was not read"))
     }
 
     pub(crate) fn sights(
-        &mut self,
+        &self,
         subjects: Vec<Subject>,
         given: &BTreeMap<String, u64>,
     ) -> Result<BTreeMap<String, RecordSight>, Refusal> {
         subjects
             .into_iter()
             .map(|subject| {
-                let row = self.row(&subject.object_type, &subject.id)?;
+                let key = (subject.object_type, subject.id);
+                let row = self.row(&key)?;
                 let written = subject
                     .written
                     .into_iter()
@@ -255,7 +280,7 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
                 let acted_on = self
                     .store
                     .read()
-                    .version(MAIN_WORLD, &subject.object_type, &subject.id)
+                    .version(MAIN_WORLD, &key.0, &key.1)
                     .map_err(Refusal::host)?;
                 let given = given
                     .get(&subject.binding)
@@ -263,8 +288,8 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
                         GivenVersion::Version(*version)
                     });
                 let sight = RecordSight {
-                    object_type: subject.object_type,
-                    object_id: subject.id,
+                    object_type: key.0,
+                    object_id: key.1,
                     given,
                     acted_on,
                     written,
@@ -282,7 +307,7 @@ fn in_the_clear(row: &NornQueriedRecord, field: &str) -> bool {
 }
 
 pub(crate) fn compared<E: SqlEngine>(
-    now: &mut ShownNow<'_, E>,
+    now: &ShownNow<'_, E>,
     marks: &SeenMarks,
     given: Vec<GivenMark>,
 ) -> Result<(SeenRecords, BTreeMap<String, u64>), Refusal> {
@@ -296,7 +321,7 @@ pub(crate) fn compared<E: SqlEngine>(
     {
         let seen = match record {
             None => SeenRecord::Unusable,
-            Some((object_type, id)) => match now.row(&object_type, &id)? {
+            Some(key) => match now.row(&key)? {
                 None => SeenRecord::Gone,
                 Some(row) => {
                     let properties = properties(store, &row.object_type)?;
