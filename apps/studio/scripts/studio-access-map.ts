@@ -102,6 +102,12 @@ export function roleLabels(project: Blueprint) {
   }))
 }
 
+export function roleChoice(project: Blueprint,id: string) {
+  const {label} = project.duties.find(duty=>duty.id===id)!
+  const used = project.objects.filter(object=>Object.values(object.bindings).includes(id)).map(object=>object.name)
+  return label+" · "+(used.join(", ") || "not bound to an object")
+}
+
 export const cellKey = (source: string,action: string,duty: string) => JSON.stringify([source,action,duty])
 
 export function accessColumns(project: Blueprint,source: string): AccessGridColumn[] {
