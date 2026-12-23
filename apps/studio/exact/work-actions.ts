@@ -210,6 +210,22 @@ async function objectActivity(work: Workspace, type: string, id: string, names: 
   return { history: [], activity: [], activityState: state, activityMore: false }
 }
 
+const knownCommits = new Map<string, readonly number[]>()
+
+async function withRecalled(work: Workspace, offer: Offer): Promise<Offer> {
+  const values = await offer.recall!(async (type, row) => {
+    const key = JSON.stringify([work.active.pin, type, row.id, row.version]), known = knownCommits.get(key)
+    if (known) return known
+    const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(row.id) + "/lineage", {})
+    const doc: unknown = response.ok ? JSON.parse(await response.text()) : undefined
+    const commits = doc === undefined || (doc as { truncated?: unknown }).truncated === true ? [] : historyRows(doc, type, row.id).map(version => version.commit)
+    if (knownCommits.size > 2000) knownCommits.clear()
+    knownCommits.set(key, commits)
+    return commits
+  }).catch((): Record<string, undefined> => ({}))
+  return { ...offer, fields: (offer.fields ?? []).map(field => values[field.key] === undefined ? field : { ...field, value: values[field.key]!, code: "" }) }
+}
+
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
   const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
@@ -353,9 +369,10 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const measure = metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? metric.id : undefined
   const rows = matching.slice(start, start + size).map(r => summary(r,work,measure))
   const selected = id ? list.rows.find(r => r.id === id) : undefined
+  const recalled = selected && !work.incomplete ? await Promise.all(selected.offers.map(offer => offer.recall && permit(work, offer.action, "record") ? withRecalled(work, offer) : offer)) : []
   const incomplete = work.incomplete
   const offers = incomplete || (id && !selected) ? [] :
-    presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
+    presented(selected ? recalled : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
@@ -426,7 +443,7 @@ function formValue(raw: unknown) {
     if (!rawAnswer || typeof rawAnswer !== "object" || Array.isArray(rawAnswer)) throw Error("Invalid form values")
     const answer = rawAnswer as { key?: unknown; value?: unknown }
     if (typeof answer.key !== "string" || !/^[a-z][a-z0-9_]{0,47}$/.test(answer.key) ||
-        typeof answer.value !== "string" || new TextEncoder().encode(answer.value).length > 4096 ||
+        typeof answer.value !== "string" || new TextEncoder().encode(answer.value).length > 65536 ||
         Object.hasOwn(answers, answer.key)) throw Error("Invalid form values")
     answers[answer.key] = answer.value
   }

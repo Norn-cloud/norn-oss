@@ -143,6 +143,8 @@ export type FilledValue = { key: string; label: string; shown: string; value: st
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
+export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
+
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding
   action: string
@@ -163,6 +165,7 @@ export type Offer = {
   numbered?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
+  recall?: (commits: Commits) => Promise<Record<string, string | undefined>>
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>

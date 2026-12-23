@@ -88,6 +88,7 @@ export const messages = {
   "Lowered from {value} by {name}, {date}": "خفضه {name} من {value}، {date}",
   "A separate limit also applies.": "يسري أيضًا حد منفصل.",
   "The {name} also applies.": "مع مراعاة {name} أيضًا.",
+  "Saving replaces every item here. The items saved now can’t be shown.": "يستبدل الحفظ كل البنود هنا. لا يمكن عرض البنود المحفوظة الآن.",
   "Item {row}": "البند {row}",
   "Remove item {row}": "حذف البند {row}",
   "Add an item": "إضافة بند",
