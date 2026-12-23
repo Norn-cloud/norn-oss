@@ -674,6 +674,8 @@ component WorkSpace
     misses = misses + 1
   task lookSlowly when awake
     every(30000, lookAnyway)
+  task lookOften when awake and !live and apps.filter(a => a.id == page and (a.view == "counter" or a.view == "stock")).length > 0
+    every(2000, lookAnyway)
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
   action pick(id: string)
     visit(id, "")
@@ -754,7 +756,7 @@ component WorkSpace
                     else if app.view == "schedule"
                       SchedulePage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected)
                     else if app.view == "counter"
-                      CounterPage(live=live, changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
+                      CounterPage(changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
                     else if app.view == "stock"
                       StockPage(changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
