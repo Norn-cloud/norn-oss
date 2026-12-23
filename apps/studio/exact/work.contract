@@ -849,6 +849,12 @@ shape InboxGroup
 fn resting(g: InboxGroup): bool = g.available and !g.incomplete and !g.sourceUnavailable and g.incoming == 0 and g.waiting == 0
 fn named(names: string[]): string = names.length > 3 ? names.slice(0, 3).join(t(", ")) + " " + t("and {count} more", count=names.length - 3) : names.length < 2 ? names.join("") : t("{names} and {last}", names=names.slice(0, names.length - 1).join(t(", ")), last=names.slice(names.length - 1).join(""))
 
+shape InboxTab
+  visibilityState: string
+
+fn unanswered(groups: InboxGroup[]): bool = groups.filter(g => !g.available or g.sourceUnavailable).length > 0
+fn askingPause(tries: number): number = tries == 0 ? 2000 : tries == 1 ? 4000 : tries == 2 ? 8000 : tries == 3 ? 16000 : 30000
+
 component WorkInbox
   props
     person: string
@@ -881,6 +887,20 @@ component WorkInbox
     heldFor = person
   task keepPlace when current(inboxes) key=person
     change(holdPlace)
+  resource tab = exactPage() as shape InboxTab
+  state tries = 0
+  derive looking = tab.visibilityState != "hidden"
+  derive answered = current(inboxes) and !pending(inboxes)
+  derive missing = answered and unanswered(inboxes)
+  action askAgain
+    tries = tries + 1
+    refresh inboxes
+  task askMissing when missing and looking and tries < 5 key=tries
+    after(askingPause(tries), askAgain)
+  action askFresh
+    tries = 0
+  task forgetTries when tries > 0 and (!looking or (answered and !missing))
+    after(1, askFresh)
   derive idle = shown and message == "" and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
   state typedOn = ""
   derive typing = !compact and currentRow != "" and typedOn == active + ":" + currentRow
