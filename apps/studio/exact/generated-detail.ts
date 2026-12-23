@@ -6,7 +6,7 @@ import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts
 import { apart, clockTime, formatNumber, happened, localDate, localDayOf, took } from "./record-model.ts"
 import type { HistoryRow } from "./record-surface.ts"
 
-export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
+export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, named: 6, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
 export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
@@ -16,7 +16,7 @@ export type DetailLine = { id: string; title: string; code: string; status: stri
 export type DetailLines = { label: string; page: string; count: number; open: number; next: string; late: number; ended: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
-export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
+export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told" | "later"
 export type DetailLayers = {
   icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines

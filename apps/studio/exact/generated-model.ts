@@ -6,7 +6,7 @@ import { isCurrency, type WorkEffect } from "./work-items.ts"
 import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type ActionEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type ActionEvidence, type InputEvidence, type Need, type Opening, type Place, type Written } from "./generated-inputs.ts"
 import { lateOf, madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
@@ -98,6 +98,8 @@ export type GeneratedAction = {
   separation: string[]
   apart: Place[]
   mine: Place[]
+  opens: Opening[]
+  timezone: string
   roles: string[]
   desk: string
 }
@@ -161,7 +163,7 @@ export const AppletSpecSchema = Schema.Struct({
     detail: Schema.optionalKey(Schema.Struct({
       lead: Schema.optionalKey(Field),
       visual: Schema.optionalKey(Schema.Literals(["none", "limit", "part", "pair"])),
-      facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
+      facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.named))),
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
     })),
@@ -544,6 +546,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
       needs, limits, ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      opens: (known?.opens ?? []).filter(place => shownPlace(objects, bindings, place)), timezone: text(action.timezone) || "UTC",
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }

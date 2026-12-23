@@ -338,7 +338,7 @@ component StepRow
               text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
           if step.by != "" or step.at != ""
             row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
-              if step.by != "" and (step.state != "current" or step.at == "")
+              if step.by != ""
                 text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if step.at != ""
                 text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -384,6 +384,8 @@ component RecordSteps
         row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0
           for step in now key=step.id
             text step.label font="type.strong" overflow-wrap="anywhere"
+            if step.by != ""
+              text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if step.at != ""
               text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           view flex=1
@@ -396,7 +398,7 @@ component RecordSteps
               StepRow(step=step, last=(index == steps.length - 1), explain=explain)
                 view height=0
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? (step == "" ? t("Waiting for someone else.") : t("Waiting for someone else:") + " " + step + ".") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? (step == "" ? t("Waiting for someone else.") : t("Waiting for someone else:") + " " + step + ".") : turn == "later" ? t("The next step is possible from {date}.", date=step) : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props

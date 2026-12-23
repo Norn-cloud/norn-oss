@@ -190,7 +190,7 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? row.changed.slice(0, 12).map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
+    const changed = row.version > 1 && row.changed?.length ? row.changed.filter(key => !Object.keys(names).length || Object.hasOwn(names, key)).slice(0, 12).map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,

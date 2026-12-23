@@ -1896,6 +1896,7 @@ export const messages = {
   "Not possible at this stage.": "غير ممكن في هذه المرحلة.",
   "Waiting for someone else.": "بانتظار شخص آخر.",
   "Waiting for someone else:": "بانتظار شخص آخر:",
+  "The next step is possible from {date}.": "يمكن تنفيذ الخطوة التالية بدءًا من {date}.",
   "Nothing still open": "لا شيء مفتوح",
   "open": "مفتوح",
   "still open": "لا يزال مفتوحًا",

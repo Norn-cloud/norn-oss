@@ -8,8 +8,9 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
+export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; opens: Opening[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -47,7 +48,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], opens: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
@@ -73,6 +74,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         if (!input || !field) continue
         const pinned = { binding: field.binding, property: field.property }
         const fun = input === left ? text(op.fun) : flipped[text(op.fun)] ?? text(op.fun)
+        if (input.key === "__norn_today" && (fun === "lt" || fun === "le")) found.opens.push({ ...pinned, after: fun === "le" })
         if (fun === "ne") found.exact.set(input.key, pinned)
         else if (fun === "le" || fun === "lt") found.floor.set(input.key, { ...pinned, above: fun === "le" })
       }
