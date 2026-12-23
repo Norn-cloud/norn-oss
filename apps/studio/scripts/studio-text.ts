@@ -90,7 +90,8 @@ const access = (page: AccessPage, visit: Visit): AccessPage => {
   }
 }
 
-const named = (panel: StudioPanel, field: { key: string }) => panel.section === "roles" && field.key === "label"
+const area = "Finance"
+const named = (panel: StudioPanel, field: { key: string }) => field.key === "label" ? panel.section === "roles" || panel.section === "workflow" : field.key === "space" || field.key === "firstField"
 const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
   const all = (texts: string[]) => texts.map(text => visit(text, "named"))
   return { ...told, access: told.access.map(line => ({ ...line, values: Object.fromEntries(Object.entries(line.values).map(([key, text]) => [key, visit(text, "named")])) })),
@@ -141,7 +142,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
 
 
 const given = [starterModel(), starterModel(undefined, false)].flatMap(({ fields, roles, steps, initial }) =>
-  [...[...fields, ...roles, ...steps].map(item => item.label), ...[initial, ...steps.flatMap(step => [step.from, step.to])].map(stageLabel)])
+  [...[...fields, ...roles, ...steps].map(item => item.label), ...[initial, ...steps.flatMap(step => [step.from, step.to])].map(stageLabel)]).concat(area)
 
 export function authored(project: Blueprint) {
   const found = new Set<string>()
@@ -196,7 +197,8 @@ export const typedValues = (panel: StudioPanel, values: readonly string[], words
   const visit = visitor(words)
   return values.map((value, index) => {
     const field = panel.fields[index]
-    return field && named(panel, field) && value === visit(field.value, "named") ? field.value : value
+    if (!field || !named(panel, field)) return value
+    return value === visit(field.value, "named") ? field.value : field.key === "space" && value === visit(area, "named") ? area : value
   })
 }
 
