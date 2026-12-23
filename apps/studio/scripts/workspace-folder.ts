@@ -40,6 +40,25 @@ function declaredNamespace(file: string) {
   return namespace
 }
 
+const written = (node: ts.Node | undefined, key: string) => node && ts.isObjectLiteralExpression(node)
+  ? node.properties.find((entry): entry is ts.PropertyAssignment => ts.isPropertyAssignment(entry) && entry.name.getText() === key)?.initializer : undefined
+
+export function roleRecords({ sourcePaths }: Pick<WorkspaceFolder, "sourcePaths">) {
+  return Object.entries(sourcePaths).flatMap(([namespace, file]) => {
+    const found: string[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.getText() === "Norn.object") {
+        const type = node.arguments[1], name = written(type, "name"), properties = written(type, "properties")
+        const keys = properties && ts.isObjectLiteralExpression(properties) ? properties.properties.map(entry => entry.name?.getText() ?? "") : []
+        if (name && ts.isStringLiteral(name) && written(type, "lifecycle") && keys.includes("role") && keys.some(key => key.startsWith("principal"))) found.push(namespace + "." + name.text)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true))
+    return found
+  })
+}
+
 function projectFiles(folder: string) {
   const { sources } = read(Project, join(folder, "norn.json"), "ignore")
   return [...new Set(sources.flatMap(source => readdirSync(resolve(folder, source), { recursive: true, withFileTypes: true })
