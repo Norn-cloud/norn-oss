@@ -7,10 +7,13 @@ const cookieFor = (request: Request) => "norn_sample_" + (new URL(request.url).p
 const token = () => randomBytes(32).toString("base64url")
 const stored = (id: string) => createHash("sha256").update(id).digest("hex")
 const lifetime = 8 * 60 * 60
+const openHeader = "x-norn-open-person"
+const cookieText = (cookie: string, id: string, secure: boolean, root: string) =>
+  cookie + "=" + id + "; HttpOnly; SameSite=Strict; Path=" + root + "; Max-Age=" + (id ? lifetime : 0) + (secure ? "; Secure" : "")
 const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = false, root = "/") => Response.json(value, {
   status, headers: {
     "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
-    ...(id === undefined ? {} : { "set-cookie": cookie + "=" + id + "; HttpOnly; SameSite=Strict; Path=" + root + "; Max-Age=" + (id ? lifetime : 0) + (secure ? "; Secure" : "") }),
+    ...(id === undefined ? {} : { "set-cookie": cookieText(cookie, id, secure, root) }),
   },
 })
 
@@ -35,6 +38,23 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
   const inside = (item: OperationsWorkspace | undefined) => item
     ? { organization: { id: item.id, name: item.name, role: "member" }, environmentId: item.environmentId }
     : { organization: null, environmentId: null }
+  const start = (person: OperationsHostUser) => {
+    for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
+    if (sessions.size >= 128) return ""
+    const id = token(), own = assignedTo(person)
+    sessions.set(stored(id), {
+      user: { id: person.id, name: person.name, email: person.id + "@example.org" },
+      ...inside(own.length === 1 ? own[0] : undefined), pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
+    })
+    keep()
+    return id
+  }
+  function opened(request: Request, secure: boolean) {
+    if (request.method !== "GET" || request.headers.get(openHeader) !== "1" || read(request)) return ""
+    const openers = [...users.values()].filter(user => user.opens)
+    const id = openers.length === 1 ? start(openers[0]!) : ""
+    return id && cookieText(cookieFor(request), id, secure, root)
+  }
   function handle(request: Request, path: string, secure: boolean) {
     const post = request.method === "POST"
     if (request.method === "GET" && path === "/api/demo/actors")
@@ -44,15 +64,8 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
       const person = users.get(enter[1]!)
       if (!person || request.headers.get("content-type") !== "application/json") return reply({}, 404)
       sessions.delete(key(request))
-      for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
-      if (sessions.size >= 128) return reply({}, 429)
-      const id = token(), own = assignedTo(person)
-      sessions.set(stored(id), {
-        user: { id: person.id, name: person.name, email: person.id + "@example.org" },
-        ...inside(own.length === 1 ? own[0] : undefined), pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
-      })
-      keep()
-      return reply({ success: true }, 200, id, cookieFor(request), secure, root)
+      const id = start(person)
+      return id ? reply({ success: true }, 200, id, cookieFor(request), secure, root) : reply({}, 429)
     }
     const session = read(request)
     if (!session) return null
@@ -74,5 +87,5 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     keep()
     return reply({ activeOrganizationId: next.id })
   }
-  return { handle, read, clear: () => sessions.clear() }
+  return { handle, opened, read, clear: () => sessions.clear() }
 }
