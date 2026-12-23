@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,6 +36,8 @@ struct PackJsonCandidateBundle {
     artifacts: Vec<Box<RawValue>>,
     #[serde(default)]
     scope: Option<Value>,
+    #[serde(default, rename = "baseArtifactIds")]
+    base_artifact_ids: Vec<String>,
 }
 
 fn parse_candidate_bundle(text: &str) -> Option<PackJsonCandidateBundle> {
@@ -80,6 +83,28 @@ fn infer_bundle_scope(candidates: &Candidates) -> CheckScope {
 }
 
 impl Candidates {
+    fn holds_its_base(&self) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            #[serde(rename = "artifactId")]
+            artifact_id: String,
+        }
+        let Self::File(text) = self else {
+            return false;
+        };
+        let Some(bundle) = parse_candidate_bundle(text) else {
+            return false;
+        };
+        let held: BTreeSet<String> = bundle
+            .artifacts
+            .iter()
+            .filter_map(|raw| serde_json::from_str::<Named>(raw.get()).ok())
+            .map(|named| named.artifact_id)
+            .collect();
+        !bundle.base_artifact_ids.is_empty()
+            && bundle.base_artifact_ids.iter().all(|id| held.contains(id))
+    }
+
     fn json(self, path: &Path) -> Result<String, String> {
         match self {
             Self::File(json) => {
@@ -166,6 +191,13 @@ fn check_artifacts(
     if let Some(root) = project.app_root.as_deref() {
         super::project::check_layout(root, &mut budget)?;
     }
+    let mut requested_base = req.base.to_vec();
+    if candidates.holds_its_base() {
+        project.foundation = FoundationPolicy::Disabled;
+        for packs in [&mut project.base_packs, &mut requested_base] {
+            packs.retain(|path| !base_packs::is_foundation_alias(path));
+        }
+    }
     let foundation = project.foundation.is_enabled();
     let strict_anchoring = project.anchoring.is_strict();
     let has_manifest_base_packs = !project.base_packs.is_empty();
@@ -175,9 +207,9 @@ fn check_artifacts(
         Vec::new()
     };
     let effective_base = if has_manifest_base_packs {
-        req.base.to_vec()
+        requested_base
     } else {
-        base_packs::expand_foundation_base(foundation, req.base)
+        base_packs::expand_foundation_base(foundation, &requested_base)
     };
     let scope = explicit
         .or(project.scope)

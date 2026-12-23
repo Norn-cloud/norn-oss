@@ -19,6 +19,8 @@ use store::{
 };
 use upstream::Upstream;
 
+pub(crate) struct GitAccess(());
+
 const DEFAULT_REPOSITORY: &str = "Norn-cloud/norn-packs";
 const UPDATE_FORMAT: &str = "norn-pack-update/3";
 

@@ -16,7 +16,7 @@ macro_rules! disclosure_types { ($($item:item)*) => {$($item)*}; }
 
 disclosure_types! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    pub enum DisclosureRole { Read, Export, Mirror, Declassify }
+    pub enum DisclosureRole { Read, Declassify }
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
     pub struct DeclassificationGrant {
         pub object_type: String, pub key: String, pub property: String,
@@ -38,8 +38,6 @@ disclosure_types! {
     pub struct DisclosedObject(DisclosedRow);
     #[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
     pub struct DisclosedRow { object_type: String, id: String, fields: BTreeMap<String, DisclosedField> }
-    #[derive(Debug, Clone, PartialEq, Serialize)]
-    pub struct DisclosedExportBatch { rows: Vec<DisclosedRow> }
     #[derive(Debug, Clone)]
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
     pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
@@ -170,13 +168,6 @@ impl DisclosedRow {
         &self.fields
     }
 }
-impl DisclosedExportBatch {
-    #[must_use]
-    pub fn rows(&self) -> &[DisclosedRow] {
-        &self.rows
-    }
-}
-
 fn catalog<E: SqlEngine>(
     store: &HostStore<E>,
     reader: &HostReader<'_, E>,
@@ -319,40 +310,6 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         limit: usize,
     ) -> Result<Vec<DisclosedRow>, DisclosureError> {
         self.select(DisclosureRole::Read, object_type, filter, after, limit)
-    }
-
-    pub fn export(
-        &self,
-        object_type: &str,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<DisclosedExportBatch, DisclosureError> {
-        Ok(DisclosedExportBatch {
-            rows: self.select(
-                DisclosureRole::Export,
-                object_type,
-                &BTreeMap::new(),
-                after,
-                limit,
-            )?,
-        })
-    }
-
-    pub fn mirror(
-        &self,
-        object_type: &str,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<DisclosedExportBatch, DisclosureError> {
-        Ok(DisclosedExportBatch {
-            rows: self.select(
-                DisclosureRole::Mirror,
-                object_type,
-                &BTreeMap::new(),
-                after,
-                limit,
-            )?,
-        })
     }
 
     fn select(
