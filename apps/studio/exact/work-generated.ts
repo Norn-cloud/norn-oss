@@ -209,7 +209,7 @@ function faceOf(object: GeneratedObject, row: CellRow, title: string): { icon: s
   const name = (words.length > 1 && cards.has(words.at(-1)!) ? words.at(-2) : words.at(-1)) ?? "", called = sort ? String(row.values[sort.key]) : name
   const icon = people.has(called) ? "person" : companies.has(called) ? "company" : "", initials = icon && title !== row.id && !coded(title) ? recordInitials(title) : ""
   const account = icon === "person" ? object.fields.find(field => field.person && accounts.has(field.key)) : undefined
-  const held = account && row.values[account.key] || (icon === "person" ? linkedIds(row, "agent")[0] : "")
+  const held = account && row.values[account.key] || (icon === "person" ? row.values[called + "_code"] : "")
   return initials ? { icon, initials, face: typeof held === "string" && held ? held : row.id } : undefined
 }
 
