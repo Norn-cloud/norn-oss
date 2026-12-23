@@ -838,10 +838,10 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
-  derive idle = !compact and current(inboxes) and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
   state typedOn = ""
   state heldFor = ""
   derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))
+  derive idle = !compact and shown and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
   action holdPlace
     heldFor = person
   task keepPlace when current(inboxes) key=person
