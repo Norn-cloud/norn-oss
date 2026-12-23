@@ -26,14 +26,14 @@ component ExpressionDrawer
       row gap="expression.toolbar" align-items="center" min-width=0 flex-wrap="wrap"
         text field.label font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
         button class=StudioLink press=toggle aria-expanded=opened disabled=busy
-          text (locale == "ar" ? "إدراج" : "Insert") font="type.meta"
+          text t("Insert") font="type.meta"
       textarea class=StudioText rows=3 direction="ltr" value=value input=changeValue(field.index) id=("expression-" + field.key) testId=("studio-field-" + field.key) aria-label=field.label aria-describedby=hint disabled=busy font="type.mono"
       text field.hint id=hint role="status" font="type.meta" color=(field.hint.startsWith("!") ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" white-space="pre-wrap"
       if opened
-        input class=StudioText value=search input=searchNames aria-label=(locale == "ar" ? "بحث في النطاق" : "Search in scope") placeholder=(locale == "ar" ? "حقل أو دالة" : "Field or function") disabled=busy
+        input class=StudioText value=search input=searchNames aria-label=t("Search in scope") placeholder=t("Field or function") disabled=busy
         column min-width=0 max-height="expression.menu" overflow="auto"
           for entry in matches.slice(0,32) key=entry.id
             button class=StudioLink press=insert(entry.id) disabled=busy flex-shrink=0
               text entry.label font="type.mono" color="ink.primary" overflow-wrap="anywhere" min-width=0
           if matches.length == 0
-            text (locale == "ar" ? "لا توجد نتائج" : "No matches") font="type.meta" color="ink.muted"
+            text t("No matches") font="type.meta" color="ink.muted"

@@ -364,7 +364,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    return answered("refused", { code: result.code, message: open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean) ?? "", rule: broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
+    return answered("refused", { code: result.code, message: (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean) ?? "", rule: broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
     return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed")
   }

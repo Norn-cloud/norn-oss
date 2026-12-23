@@ -193,7 +193,7 @@ export function modelWorkflow(f: Form, ctx: Active, record: RecordCase) {
     if (!ctx.objectOnly) f.select("after", "After completion", directions, step ? app.destinations[app.source + "." + step.key] ?? "record" : undefined)
     const when = stepConditions(f, app.model.fields, step?.when)
     if (step) f.panel.decisions = decisionRows(app, step.key)
-    if (!editor.assign) f.note("Changing duties requires access management permission.")
+    if (!editor.assign) f.note("Changing roles requires access management permission.")
     else {
       prepare = v => {
         const taken = steps.map(item => item.key), label = fieldValue(v, "label")

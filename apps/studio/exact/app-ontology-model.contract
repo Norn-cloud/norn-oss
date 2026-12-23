@@ -177,7 +177,7 @@ style SourceTile
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
 
-fn mappingSummary(total: number, gaps: number): string = gaps == 0 ? `${total} ${total == 1 ? "mapping" : "mappings"}` : `${total - gaps} ${total - gaps == 1 ? "mapping" : "mappings"} · ${gaps} ${gaps == 1 ? "gap" : "gaps"}`
+fn mappingSummary(total: number, gaps: number): string = (total - gaps == 1 ? t("1 mapping") : t("{count} mappings", count=total - gaps)) + (gaps == 0 ? "" : " · " + (gaps == 1 ? t("1 gap") : t("{count} gaps", count=gaps)))
 
 component LinkProperty
   props
@@ -193,7 +193,7 @@ component LinkProperty
         if edge.description != ""
           text edge.description font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
       text edge.property font="type.meta" color=tagInk(edge.tone) max-width=140 overflow-wrap="anywhere"
-      text (incoming ? "Incoming" : "Outgoing") font="type.meta" color="ink.muted"
+      text (incoming ? t("Incoming") : t("Outgoing")) font="type.meta" color="ink.muted"
       image glyphDir("forward", writing.dir) color="ink.muted" font-size="size.iconControl" aria-hidden=true
 
 shape GraphQuery

@@ -17,7 +17,7 @@ test.skipIf(!checkout)("the chart, grid, record figures, time line and schedule 
   try {
     const app = join(root, "catalog")
     run(["bun", join(checkout!, "scripts/exact.mjs"), "new", app, "--name", "Catalog"], root)
-    for (const file of ["app.forma", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "days.ts", "schedule.contract", "schedule.ts", "cardinality.ts", "registry.contract", "action.contract", "identity.contract", "identity.ts", "intent.contract", "figure.contract", "figure.ts", "timeline.contract", "timeline.ts", "lanes.contract", "lanes.ts", "calendar.contract", "calendar.ts"])
+    for (const file of ["app.forma", "area-text.ts", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "days.ts", "schedule.contract", "schedule.ts", "cardinality.ts", "registry.contract", "action.contract", "identity.contract", "identity.ts", "intent.contract", "figure.contract", "figure.ts", "timeline.contract", "timeline.ts", "lanes.contract", "lanes.ts", "calendar.contract", "calendar.ts"])
       copyFileSync(join(studio, "exact", file), join(app, file))
     for (const file of ["app.contract", "app.ts"]) copyFileSync(join(import.meta.dir, "fixtures/catalog", file), join(app, file))
     writeFileSync(join(app, "record-surface.contract"), readFileSync(join(studio, "exact/record-surface.contract"), "utf8").split("\n").filter(line => line.startsWith("fn moveReason(")).join("\n") + "\n")

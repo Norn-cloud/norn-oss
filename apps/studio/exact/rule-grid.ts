@@ -1,3 +1,4 @@
+import { isArabic, isolate } from "./area-text.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
@@ -33,7 +34,8 @@ const reasons: Record<string, string> = {
 
 export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[], proof: RuleProof, at: RulePlace, narrow: boolean): RuleGrid {
   const say = (text: string, values: Record<string, string | number> = {}) =>
-    behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => "\u2068" + String(values[key] ?? "") + "\u2069")
+    behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => isolate(String(values[key] ?? "")))
+  const comma = isArabic(locale) ? "، " : ", "
   const amount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const place = new Map(sheet.rows.map((row, i) => [row.key, i + 1]))
   const actionName = (id: string) => behaviorText(sheet.actions.find(item => item.id === id)?.label ?? id, locale)
@@ -41,8 +43,8 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : amountText(field, value)
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
   const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
-  const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : ", ")
-  const listed = (rows: string[]) => rows.map(key => place.get(key)).filter(Boolean).join(", ")
+  const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : comma)
+  const listed = (rows: string[]) => rows.map(key => place.get(key)).filter(Boolean).join(comma)
   const finding = (item: RuleFinding) => {
     const row = sheet.rows.find(entry => entry.key === item.key)!
     const blank = row.parts.map(part => part.operator === "empty" && sheet.fields.find(field => field.key === part.field && field.required)).find(Boolean)
@@ -75,7 +77,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const factOf = (item: PastRecord) => {
     const facts = item.facts.map(fact => {
       const field = measured(fact.field), value = fact.value ? shownValue(field, fact.value) : behaviorText("Empty", locale)
-      return field.label + " \u2068" + value + "\u2069"
+      return field.label + " " + isolate(value)
     })
     const mark = item.change === "added" ? [say("Newly refused")] : item.change === "freed" ? [say("No longer refused")] : []
     return [...mark, ...facts, item.person ? actionName(item.action) + " · " + item.person : actionName(item.action)].join(" · ")
@@ -133,7 +135,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   ]
   const cell = (row: RuleRow, field: RuleField): GridValueInput => {
     const parts = row.parts.filter(part => part.field === field.key)
-    const text = parts.map(part => written(field, part)).join(", ")
+    const text = parts.map(part => written(field, part)).join(comma)
     if (field.kind === "bool" && parts.length < 2 && !row.either && parts.every(part => part.operator === "eq" || part.operator === "ne")) {
       const part = parts[0]
       const value = part ? (part.operator === "eq") === (part.value === "true") ? "true" : "false" : ""
@@ -165,5 +167,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: fixed(say("Otherwise")), on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, fixed(say("Any"))])), past: fixed(" "), add: fixed(" "), label: { ...fixed(say("Allow")), tone: "emerald" } },
   }
-  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: sheet.locked.map(item => item.label).join(", ") }) : "", verdict, notices, past: summary, own }
+  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: sheet.locked.map(item => item.label).join(comma) }) : "", verdict, notices, past: summary, own }
 }

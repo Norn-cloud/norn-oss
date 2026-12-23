@@ -16,6 +16,8 @@ shape StudioInput
 
 fn priorValue(item: option<StudioInput>): string = match item { case some(f) => f.value, case none => "" }
 
+fn leaning(value: string, locale: string): string = locale == "ar" and (value == "" or !"/abcdefghijklmnopqrstuvwxyz".includes(value.slice(0, 1).toLowerCase())) ? "rtl" : "ltr"
+
 fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale == "es" ? "Elegir…" : locale == "ar" ? "اختر…" : "Choose…"
 
 style StudioPress
@@ -125,6 +127,7 @@ component StudioField
     busy: bool
     inspector: bool
     inline: bool
+    locale: string
   derive aligned = inline and !field.multiline
   derive wrong = field.hint.startsWith("! ")
   derive hintId = field.hint == "" ? "" : ((wrong ? "studio-problem-" : "studio-hint-") + field.key)
@@ -133,11 +136,11 @@ component StudioField
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
         if field.options.length > 0
-          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale="", describedBy=hintId)
+          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale=locale, describedBy=hintId)
         else if field.multiline
-          textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"
+          textarea class=StudioText direction=leaning(field.value, locale) text-align=(locale == "ar" ? "right" : "left") rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"
         else
-          input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy testId=("studio-field-" + field.key)
+          input class=StudioText direction=leaning(field.value, locale) text-align=(locale == "ar" ? "right" : "left") value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy testId=("studio-field-" + field.key)
         if wrong
           FieldProblem(name=field.key, hint=field.hint)
         else if field.hint != ""

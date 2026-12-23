@@ -90,7 +90,7 @@ fn cellInk(tone: string): string = tone == "indigo" ? "ink.indigo" : tone == "em
 fn lightCell(c: GridCell): bool = (c.tone != "" or c.ref != "") and c.editor == "" and c.kind != "action" and c.note == "" and c.reason == "" and c.mark == "" and !c.disabled
 fn plainCell(c: GridCell): bool = c.tone == "" and c.ref == "" and c.editor == "" and c.kind != "action" and c.note == ""
 fn markWord(mark: string): string = mark == "added" ? t("Added in this draft") : mark == "removed" ? t("Removed in this draft") : mark == "saving" ? t("Saving") : mark == "off" ? t("Turned off") : ""
-fn joined(parts: string[]): string = parts.filter(p => p != "").join(", ")
+fn joined(parts: string[]): string = parts.filter(p => p != "").join(t(", "))
 fn cellLabel(c: GridCell): string = joined([c.editor == "switch" ? c.label : c.kind == "action" or c.editor != "" ? `${c.label}: ${c.full == "" ? c.text : c.full}` : c.full == "" ? c.text : c.full, c.note, markWord(c.mark), c.reason])
 fn rowAt(rows: GridRow[], at: number): GridRow[] = at < 0 ? [] : rows.slice(at, at + 1)
 

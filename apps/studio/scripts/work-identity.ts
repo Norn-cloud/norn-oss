@@ -22,6 +22,7 @@ export type WorkClaims = {
   iss:string; aud:string; sub:string; iat:number; exp:number
   norn:{ kind:string; org:string; env:string; role:"member" | "admin"; amr:string; domainRoles:string[] }
 }
+export type MemberClaims = WorkClaims & { norn:{ role:"member" } }
 
 type SessionTicket = {
   iss:string; aud:string; sub:string; iat:number; exp:number

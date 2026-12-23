@@ -66,7 +66,7 @@ export function sessionSources(active: {
   const sources = new Set<string>()
   if (active.catalog) {
     sources.add("ontology")
-    sources.add("workspaceMaps")
+    sources.add("studioAccess")
     sources.add("installedViews")
     if (active.purchases) sources.add("orderBook")
     if (active.automation) sources.add("automationCatalog")
