@@ -401,6 +401,11 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         Ok(seen)
     }
 
+    pub(crate) fn reads(&mut self, object_type: &str, id: &str) -> Result<bool, Refusal> {
+        self.start = None;
+        Ok(absent(self.visible(object_type, id, false))?.is_some())
+    }
+
     fn saw(&mut self, revision: Revision) -> Result<bool, Refusal> {
         if let Some(saw) = self.revisions.get(&revision) {
             return Ok(*saw);

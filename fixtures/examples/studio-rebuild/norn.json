@@ -4,7 +4,7 @@
   "sources": ["src"],
   "foundation": true,
   "strictAnchoring": true,
-  "scope": { "orgId": "org_purchasing", "environmentId": "dev" },
+  "scope": { "orgId": "org_routing", "environmentId": "dev" },
   "dev": { "port": 4174, "actor": "local:developer" },
   "cell": ".norn/cell.sqlite"
 }

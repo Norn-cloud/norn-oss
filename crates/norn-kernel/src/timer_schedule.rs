@@ -197,6 +197,82 @@ pub const fn wake_after_turn(
 
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    check_every == None ==> r == next,
+    match next { Some(due) => r != None && r->0 <= due, None => true },
+    match check_every {
+        Some(every) => r != None && r->0 as int <= now as int + every as int,
+        None => true,
+    },
+    r == None ==> next == None && check_every == None,
+))]
+pub const fn timer_wake(now: u64, next: Option<u64>, check_every: Option<u64>) -> Option<u64> {
+    let check = match check_every {
+        Some(every) => match now.checked_add(every) {
+            Some(at) => Some(at),
+            None => Some(u64::MAX),
+        },
+        None => None,
+    };
+    earliest(next, check)
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    match next { Some(at) => r != None && r->0 <= at, None => true },
+    match requested { Some(at) => r != None && r->0 <= at, None => true },
+    match stored { Some(at) => r != None && r->0 <= at, None => true },
+    r == next || r == requested || r == stored,
+))]
+pub const fn alarm_after_firing(
+    next: Option<u64>,
+    requested: Option<u64>,
+    stored: Option<u64>,
+) -> Option<u64> {
+    earliest(earliest(next, requested), stored)
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (wall as int > expected as int + allowed as int),
+))]
+pub const fn jumped_ahead(wall: u64, expected: u64, allowed: u64) -> bool {
+    match expected.checked_add(allowed) {
+        Some(latest) => wall > latest,
+        None => false,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r <= first,
+    r <= second,
+    r == first || r == second,
+))]
+pub const fn agreed_time(first: u64, second: u64) -> u64 {
+    if first <= second { first } else { second }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r >= wall,
+    r >= anchor,
+    r == wall || r as int <= anchor as int + elapsed as int / 2,
+    r == u64::MAX || r as int >= anchor as int + elapsed as int / 2,
+))]
+pub const fn steady_now(wall: u64, anchor: u64, elapsed: u64) -> u64 {
+    let half = match elapsed.checked_div(2) {
+        Some(half) => half,
+        None => 0,
+    };
+    let slow = match anchor.checked_add(half) {
+        Some(at) => at,
+        None => u64::MAX,
+    };
+    if wall >= slow { wall } else { slow }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r as int == effective_now_spec(sample, floor),
     r >= sample,
     r >= floor,

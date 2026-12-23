@@ -101,7 +101,7 @@ impl ScenarioActions {
     }
 }
 
-fn installed<E: SqlEngine>(
+pub(in crate::actions) fn installed<E: SqlEngine>(
     mount: &mut Mount,
     cell: &ActionCell<E>,
     version: Option<u64>,

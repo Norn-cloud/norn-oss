@@ -423,6 +423,62 @@
       },
       "x-norn-commits": []
     },
+    "/v1/cell/timers": {
+      "get": {
+        "tags": [
+          "crate::runtime::timers"
+        ],
+        "operationId": "get_overdue_timers",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted, among the 1,000 oldest. `refused` counts those that wait because they are not permitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimedActions"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell:provision": {
       "post": {
         "tags": [
@@ -5143,6 +5199,60 @@
           }
         },
         "additionalProperties": false
+      },
+      "TimedAction": {
+        "type": "object",
+        "required": [
+          "action",
+          "overdue",
+          "oldest",
+          "refused"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present when `refused` is not zero: what happened and what makes the action run again."
+          },
+          "oldest": {
+            "type": "string",
+            "description": "How long the oldest one has waited: `hours`, `days` or `weeks`."
+          },
+          "overdue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TimedActions": {
+        "type": "object",
+        "required": [
+          "actions",
+          "partial"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimedAction"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when more timed actions were overdue than one answer looks at. Only the oldest 1,000 were looked at."
+          }
+        }
       }
     },
     "securitySchemes": {
