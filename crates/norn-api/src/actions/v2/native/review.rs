@@ -110,9 +110,6 @@ fn review<E: SqlEngine>(
     }
     let _epoch = host.definition_read()?;
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
-    if mount.pinned.is_some() {
-        return Err(not_found());
-    }
     let mut cell = host.cell()?;
     let snapshot = version_of(&cell.owner().read())?;
     if access.read_version().is_some_and(|pin| pin != snapshot) {

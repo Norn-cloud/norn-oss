@@ -25,6 +25,8 @@ use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_in
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
 mod drive;
+mod service_plan;
+mod service_units;
 
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
 pub(super) const CELL_DB: &str = "cell.db";
@@ -48,6 +50,8 @@ enum ServeAction {
     Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
+    #[command(about = "Check that production can run independently of collectors")]
+    CheckServices(service_plan::CheckServicesArgs),
     #[doc = " Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API."]
     Backup(BackupArgs),
 }
@@ -228,10 +232,12 @@ fn configure_auth(
             _ => None,
         }
     };
-    if token.is_some() && host.is_none() {
-        log(
-            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url",
-        );
+    if token.is_some() {
+        log(if host.is_none() {
+            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url"
+        } else {
+            "warning: this server accepts signed sign-ins and the shared token. Remove --token-file once no script uses that token"
+        });
     }
     (ServeAuth { token, host }).into_resolver()
 }
@@ -241,6 +247,10 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         return match action {
             ServeAction::InitSystemd(init) => execute_init_systemd(init),
             ServeAction::Backup(backup) => execute_backup(backup),
+            ServeAction::CheckServices(check) => match service_plan::check(check) {
+                Ok(stdout) => CommandOutput::ok(stdout),
+                Err(message) => CommandOutput::usage_or_io_error(&message),
+            },
             ServeAction::Drive(args) => match drive::run(args) {
                 Ok(()) => CommandOutput::ok(String::new()),
                 Err(message) => CommandOutput::usage_or_io_error(&message),
@@ -290,12 +300,12 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
-    for rule in cell.ignored_read_rules() {
+    for rule in cell.ignored_rules() {
         log(&format!(
-            "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"
+            "norn serve found an installed rule without effect: {rule}. Correct the policy and install it again; other definition changes are refused until then"
         ));
     }
-    for refusal in cell.access_refusals(resolver.static_token.is_some()) {
+    for refusal in cell.access_refusals(resolver.accepts_unverified_callers(cell.scope())) {
         log(&format!("warning: {refusal}"));
     }
     let listener = match TcpListener::bind(addr) {

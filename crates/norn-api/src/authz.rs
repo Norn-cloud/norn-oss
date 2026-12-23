@@ -115,9 +115,6 @@ pub trait Authorizer: Send + Sync {
     fn hides_target(&self, _request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
         false
     }
-    fn conceals_ids(&self, _object_type: &str) -> bool {
-        false
-    }
     fn action_read(
         &self,
         _request: &norn_kernel::ActionReadAuthzRequest<'_>,
@@ -240,9 +237,6 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     }
     fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
         self.0.hides_target(request)
-    }
-    fn conceals_ids(&self, object_type: &norn_ir::ObjectTypeName) -> bool {
-        self.0.conceals_ids(object_type.as_str())
     }
     fn authorize_read(
         &self,

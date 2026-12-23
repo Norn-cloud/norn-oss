@@ -6,6 +6,7 @@ const scope = ["orgId", "environmentId"] as const
 const policyScope = { dimensions: ["org", "environment"] } as const
 const access = { artifactId: "xpa.access.policy", version }
 const currencyPin = { artifactId: "std.value_types.entity", version: "0.2.0", kind: "entity" } as const
+const workEntity = (name: "TimeEntry" | "Payslip") => ({ artifactId: `work.${name}.entity`, version, kind: "entity" }) as const
 export const MarketObservation = Norn.type({
   name: "xpa.MarketObservation", title: "Market observation", version,
   implements: ["core.Observation"],
@@ -96,6 +97,7 @@ const payrollReaders = { role: { anyOf: ["cfo", "finance_controller"] } } as con
 
 export const XpaAccess = Norn.access({
   id: "xpa.access", title: "Scoped finance and market observation access", version,
+  dependencies: [workEntity("TimeEntry"), workEntity("Payslip")],
   rules: [
     { ruleId: "read_market", resourceType: MarketObservation, actions: ["norn.read"], scope: policyScope,
       allOf: [financeReaders] },
