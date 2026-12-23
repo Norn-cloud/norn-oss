@@ -475,7 +475,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             },
             bearer:() => signJwt(privateKey,issuer,workspace,reader,userRoles,tokenLifetime),
           },since,request.signal,{steady:() => standing()===entered,confirm:async () => await sameAccount() && releaseCurrent()})
-          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark,whole:answer.whole})
+          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark,whole:answer.whole,changed:answer.changed})
           if (answer.status===409) return json({status:"stale"},409)
           return new Response(null,{status:answer.status,headers:{"cache-control":"no-store","retry-after":answer.status===429 ? "20" : "15"}})
         }
