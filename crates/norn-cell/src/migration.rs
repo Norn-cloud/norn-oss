@@ -610,6 +610,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
         table_rules::refuse_link_columns(engine, previous, candidate)?;
+        table_rules::refuse_held_values(engine, previous, candidate)?;
         table_rules::refuse_repeats(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {

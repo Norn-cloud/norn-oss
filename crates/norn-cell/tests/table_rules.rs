@@ -21,9 +21,12 @@ const TARGET: &str = "yard.Shelf";
 const FIELDS: [&str; 5] = ["p0", "p1", "p2", "c0", "c1"];
 const INHERITED: usize = 3;
 
+const KINDS: [&str; 5] = ["text", "integer", "decimal", "boolean", "json-ext"];
+const PLAIN_KINDS: usize = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Field {
-    number: bool,
+    kind: usize,
     required: bool,
     default: bool,
 }
@@ -49,7 +52,7 @@ fn flag(tc: &TestCase) -> bool {
 
 fn field(tc: &TestCase) -> Option<Field> {
     flag(tc).then(|| Field {
-        number: flag(tc),
+        kind: draw(tc, 0..KINDS.len()),
         required: flag(tc),
         default: draw(tc, 0_usize..4) == 0,
     })
@@ -73,31 +76,57 @@ fn yard(tc: &TestCase) -> Yard {
 
 impl Field {
     fn declared(self, id: &str) -> Value {
-        let kind = if self.number { "integer" } else { "text" };
-        let mut declared = json!({"id": id, "type": {"kind": kind}});
+        let mut declared = json!({"id": id, "type": {"kind": KINDS.get(self.kind)}});
         if !self.required {
             declared["constraints"] = json!({"nullable": true});
         }
-        if self.default {
-            declared["default"] = json!(if self.number { "0" } else { "v0" });
+        let default = match self.kind {
+            0 => json!("v0"),
+            1 => json!("0"),
+            2 => json!("0.5"),
+            3 => json!(false),
+            _ => Value::Null,
+        };
+        if self.default && default != Value::Null {
+            declared["default"] = default;
         }
         declared
     }
 
     fn value(self, seed: usize) -> Value {
-        if self.number {
-            json!(seed)
-        } else {
-            json!(format!("v{seed}"))
+        match self.kind {
+            0 => json!(format!("v{seed}")),
+            1 | 2 => json!(seed),
+            3 => json!(seed == 0),
+            _ => json!({"seed": seed}),
         }
     }
 }
 
 impl Yard {
     fn required(&self, at: usize) -> bool {
-        self.fields
-            .get(at)
-            .is_some_and(|field| field.is_some_and(|field| field.required))
+        self.fields.get(at).is_some_and(|field| {
+            field.is_some_and(|field| field.required && field.kind < PLAIN_KINDS)
+        })
+    }
+
+    fn changed(&self, tc: &TestCase) -> Self {
+        let mut next = yard(tc);
+        if flag(tc) {
+            return next;
+        }
+        let fresh = std::mem::replace(&mut next, self.clone());
+        match draw(tc, 0_usize..8) {
+            5 => next.parent_key = !next.parent_key,
+            6 => next.child_key = !next.child_key,
+            7 => next.shelf = fresh.shelf,
+            at => {
+                for (field, value) in next.fields.iter_mut().zip(fresh.fields).skip(at).take(1) {
+                    *field = value;
+                }
+            }
+        }
+        next
     }
 
     fn keyed(&self) -> bool {
@@ -178,7 +207,7 @@ impl Yard {
     }
 
     fn retypes(&self, next: &Self) -> bool {
-        let changed = |before: Option<Field>, after: Option<Field>| matches!((before, after), (Some(a), Some(b)) if a.number != b.number);
+        let changed = |before: Option<Field>, after: Option<Field>| matches!((before, after), (Some(a), Some(b)) if a.kind != b.kind);
         self.fields
             .iter()
             .zip(&next.fields)
@@ -276,14 +305,14 @@ fn assert_follows(path: &Path, yard: &Yard, strict: bool) -> Outcome<()> {
         if strict {
             assert_eq!(held.indexes, wanted.indexes, "{name}");
         } else {
-            let unique = |shape: &Shape| -> BTreeSet<String> {
-                let rules = shape.indexes.iter();
+            let unique = |shape: &Shape| -> BTreeSet<(String, String)> {
+                let rules = shape.indexes.clone().into_iter();
                 rules
                     .filter(|(_, sql)| sql.starts_with("CREATE UNIQUE "))
-                    .map(|(index, _)| index.clone())
                     .collect()
             };
             assert!(unique(held).is_subset(&unique(wanted)), "{name}");
+            assert!(held.filled || held.indexes == wanted.indexes, "{name}");
         }
         assert_eq!(held.references, wanted.references, "{name}");
         for (column, (kind, required, key, default)) in &wanted.columns {
@@ -320,6 +349,7 @@ struct Life {
     at: u64,
     version: u64,
     live: BTreeSet<String>,
+    taken: BTreeSet<String>,
 }
 
 impl Life {
@@ -333,6 +363,7 @@ impl Life {
             at: 1,
             version: 1,
             live: BTreeSet::new(),
+            taken: BTreeSet::new(),
         })
     }
 
@@ -363,15 +394,22 @@ impl Life {
             links.push(link);
         }
         let free = !self.yard.keyed() && links.is_empty();
-        let one_crate = self.yard.shelf.is_some_and(|shelf| shelf.one_crate) && !links.is_empty();
+        let linked = !links.is_empty();
+        let full = linked
+            && self.taken.contains(&shelf)
+            && self.yard.shelf.is_some_and(|shelf| shelf.one_crate);
         let batch = writes_links_batch(SCOPE, self.at, writes, links);
         match self.store.commit(&batch) {
             Ok(_) => {
                 self.live.insert(id);
+                assert!(!full, "{:?} takes a full shelf", self.yard);
+                if linked {
+                    self.taken.insert(shelf);
+                }
             }
             Err(error) => {
                 self.live.remove(&shelf);
-                let taken = one_crate
+                let taken = full
                     && error
                         .to_string()
                         .contains("UNIQUE constraint failed: l:yard.Crate.shelf._world, l:yard.Crate.shelf._target");
@@ -394,6 +432,7 @@ impl Life {
 
     fn empty(&mut self) -> Outcome<()> {
         self.at = self.at.saturating_add(1);
+        self.taken.clear();
         let writes = std::mem::take(&mut self.live)
             .iter()
             .map(|id| {
@@ -445,7 +484,7 @@ fn after_any_accepted_changes_the_tables_equal_ones_built_from_the_final_definit
             let mut life = Life::begin(&path, yard(&tc))?;
             for _ in 0..draw(&tc, 1_usize..8) {
                 match draw(&tc, 0_usize..6) {
-                    0..=2 => life.publish(yard(&tc))?,
+                    0..=2 => life.publish(life.yard.changed(&tc))?,
                     3 | 4 => life.save(&tc)?,
                     _ => life.empty()?,
                 }
@@ -468,7 +507,7 @@ fn age(tc: &TestCase, path: &Path) -> Outcome<(Yard, u64, u64, BTreeSet<String>)
     as_earlier_engine(|| {
         let mut life = Life::begin(path, yard(tc))?;
         for _ in 0..draw(tc, 1_usize..5) {
-            let next = yard(tc);
+            let next = life.yard.changed(tc);
             life.at = life.at.saturating_add(1);
             let (model, input) = next.definitions(life.at)?;
             let installed = life
@@ -522,12 +561,14 @@ fn opening_a_store_of_an_earlier_engine_repairs_its_tables_once_and_loses_nothin
             let switch = FaultSwitch::default();
             switch.arm(EngineFault {
                 kind: EngineFaultKind::Io,
-                transaction: 0,
+                transaction: draw(&tc, 0_u32..2),
                 at_statement: draw(&tc, 0_u32..120),
             });
             let faulty = FaultEngine::new(NativeEngine::open(&path, options())?, switch);
-            let interrupted = HostStore::from_engine(faulty, model.clone());
-            assert!(interrupted.is_err());
+            if let Ok(opened) = HostStore::from_engine(faulty, model.clone()) {
+                let listed = opened.read().list_after(MAIN_WORLD, CHILD, None, 100)?;
+                assert_eq!(listed.len(), before.len());
+            }
 
             let mut store = HostStore::open(&path, model.clone(), options())?;
             assert_eq!(records(&store)?, before);
@@ -542,6 +583,7 @@ fn opening_a_store_of_an_earlier_engine_repairs_its_tables_once_and_loses_nothin
                 at,
                 version,
                 live,
+                taken: BTreeSet::new(),
             };
             life.save(&tc)?;
             let after = records(&life.store)?;
@@ -550,6 +592,50 @@ fn opening_a_store_of_an_earlier_engine_repairs_its_tables_once_and_loses_nothin
                 as_earlier_engine(|| records(&HostStore::open(&path, model.clone(), options())?))?;
             assert_eq!(earlier, after);
             Ok(())
+        };
+        let ended = run();
+        assert!(ended.is_ok(), "{ended:?}");
+    });
+}
+
+#[test]
+fn a_publish_cut_at_any_statement_leaves_the_tables_as_they_were() {
+    assert_hegel(24, |tc| {
+        let run = || -> Outcome<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("yard.db");
+            let mut life = Life::begin(&path, yard(&tc))?;
+            for _ in 0..draw(&tc, 0_usize..4) {
+                life.save(&tc)?;
+            }
+            let (from, version, at) = (life.yard.clone(), life.version, life.at.saturating_add(1));
+            drop(life);
+            let next = from.changed(&tc);
+            let before = shapes(&path)?;
+            for at_statement in 0_u32..2_000 {
+                let switch = FaultSwitch::default();
+                let engine = NativeEngine::open(&path, StoreOptions::default())?;
+                let faulty = FaultEngine::new(engine, switch.clone());
+                let mut store = HostStore::from_engine(faulty, from.definitions(1)?.0)?;
+                switch.arm(EngineFault {
+                    kind: EngineFaultKind::Io,
+                    transaction: 0,
+                    at_statement,
+                });
+                let (model, input) = next.definitions(at)?;
+                let said = store.install_definitions(model, input, Some(version), SCOPE);
+                let cut = switch.disarm();
+                drop(store);
+                if said.is_ok() {
+                    assert_follows(&path, &next, true)?;
+                    return Ok(());
+                }
+                assert_eq!(shapes(&path)?, before);
+                if !cut {
+                    return Ok(());
+                }
+            }
+            Err("the publish never ends".into())
         };
         let ended = run();
         assert!(ended.is_ok(), "{ended:?}");

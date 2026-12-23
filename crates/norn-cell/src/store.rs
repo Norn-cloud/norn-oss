@@ -1202,11 +1202,9 @@ impl<E: SqlEngine> HostStore<E> {
         crate::system::init_core_tables(conn)?;
         export_journal::init(conn)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
-        crate::migration::table_rules::follow_definitions(conn, None, model)?;
         for statement in model.schema().statements() {
             conn.execute_batch(statement)?;
         }
-        crate::migration::table_rules::add_link_columns(conn, model)?;
         let current_seq = conn
             .query_optional(
                 "SELECT \"commit_seq\" FROM \"_norn_clock\" WHERE \"id\"=1",
@@ -1333,6 +1331,12 @@ impl<E: SqlEngine> HostStore<E> {
             .set(fork.as_ref().map(|_| crate::fork::ForkState::Open));
         store.fork = fork;
         store.conn.admitted()?;
+        let repaired = store
+            .conn
+            .transaction(|| crate::migration::table_rules::repair(&store.conn, &store.model));
+        if let Err(error) = repaired {
+            tracing::warn!(%error, "table rules differ from the installed definitions until the next publish");
+        }
         Ok(store)
     }
 
