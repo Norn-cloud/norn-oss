@@ -94,11 +94,32 @@ export async function turnedAway(response: Response) {
   return record(body) && body.status === "inactive"
 }
 
-async function mountedAccess(send: Send) {
-  const response = await mountedWork(send)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error", headers: { "x-norn-session-projection": "1" } })
-  if ([401, 403, 404].includes(response.status)) return ""
-  if (!response.ok) throw Error("Work session unavailable")
-  return rolesOf(await response.json())
+const stopped = rolesOf({ roles: [], standing: "inactive" })
+let worked = ""
+
+async function mountedAccount(send: Send) {
+  let refused = false
+  try {
+    const found = await readProfile(mountedWork(async (path, init) => {
+      const response = await send(path, init)
+      if (await turnedAway(response)) refused = true
+      return response
+    }))
+    if (!refused) return found
+  } catch (error) {
+    if (!refused) throw error
+  }
+  return "stopped"
+}
+
+async function mountedAccess(send: Send, expected: string) {
+  try {
+    const managed = await mountedAccount(send)
+    return managed === "stopped" ? stopped : rolesOf(managed.data)
+  } catch (error) {
+    if (worked === expected) throw error
+    return ""
+  }
 }
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
@@ -160,12 +181,14 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
   const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
   if (profile.signedOut || !locale && !mounted) return entry
-  if (!locale) return { ...entry, access: await mountedAccess(send) }
+  if (!locale) return { ...entry, access: await mountedAccess(send, scope(data)) }
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
-  const managed = await readProfile(mountedWork(send)).catch(() => null)
+  const managed = await mountedAccount(send).catch(() => null)
+  worked = managed ? expected : ""
+  if (managed === "stopped") return { ...entry, access: stopped, inactive: true }
   entry.access = rolesOf(managed?.data)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
