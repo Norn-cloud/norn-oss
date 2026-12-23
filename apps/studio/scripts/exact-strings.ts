@@ -37,7 +37,7 @@ export const messages = {
   "Allow {count} hours over the weekly limit": "السماح بعدد {count} من الساعات فوق الحد الأسبوعي",
   "Allow {count} more nights": "السماح بعدد {count} من الليالي الإضافية",
   "Allow {count} shorter rests": "السماح بعدد {count} من فترات الراحة الأقصر",
-  "Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.": "تُراعى دائمًا: {rest} ساعة راحة، وحدود الأسبوع والليالي، والمهارات، والإجازات، وأوقات عدم التوفر.",
+  "Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.": "تُراعى دائمًا: ساعات الراحة ({rest})، وحدود الأسبوع والليالي، والمهارات، والإجازات، وأوقات عدم التوفر.",
   "Another schedule is being made. Try again in a moment.": "يجري إعداد جدول آخر. حاول مرة أخرى بعد لحظات.",
   "Ask 1 person to work when not available": "الطلب من شخص واحد العمل وهو غير متاح",
   "Being planned": "قيد التخطيط",
