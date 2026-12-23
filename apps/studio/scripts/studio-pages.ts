@@ -1,4 +1,4 @@
-import ts from "typescript"
+import { parseSource, variables } from "./source-ast.ts"
 import { addDesign, addObject, companyObject, projectionOf, resolveApp } from "./studio-ontology.ts"
 import { appIcon, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
@@ -158,16 +158,15 @@ export function page(f: Form, {app,dir}: Active) {
 
 export function definitions(f: Form, {app,dir,project}: Active) {
   const code = typedSource(dir,companyObject(project,app.source))
-  const source = ts.createSourceFile("model.norn.ts",code,ts.ScriptTarget.Latest)
-  const items = source.statements.flatMap(node => {
-    if (!ts.isVariableStatement(node)) return []
-    return node.declarationList.declarations.flatMap(variable => {
-      if (!variable.initializer || !ts.isCallExpression(variable.initializer)) return []
-      const type = variable.initializer.expression.getText(source)
+  const source = parseSource(code)
+  const items = variables(source).flatMap(({statement,node}) => {
+    return node.declarations.flatMap(variable => {
+      if (variable.init?.type !== "CallExpression") return []
+      const type = source.text(variable.init.callee)
       if (!type.startsWith("Norn.")) return []
-      const name = variable.name.getText(source)
+      const name = source.text(variable.id)
       const symbol = app.kind === "records" ? name.slice(app.source.length + 2) : name
-      return [{symbol,kind:type.slice(5),text:node.getText(source)}]
+      return [{symbol,kind:type.slice(5),text:source.text(statement)}]
     })
   })
   const id = f.list("Definitions","Inspect the typed definitions that Studio sends to the native checker.","Declarations",

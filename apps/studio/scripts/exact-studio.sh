@@ -196,7 +196,7 @@ client="$PWD/node_modules/@norn/authoring"
 rm -rf -- "$client"
 mkdir "$client"
 cp -R "$source_dir/../node_modules/@norn/authoring/src" "$client/"
-bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
+"$source_dir/../node_modules/.bin/tsrs" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
 bun -e '
   const sdk = await Bun.file(process.argv[1]).json()
   await Bun.write("node_modules/@norn/authoring/src/v2/index.d.ts",

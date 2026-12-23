@@ -8,7 +8,7 @@ const studio = resolve(import.meta.dir, "..")
 const modules = join(studio, "node_modules")
 
 function compile(cwd: string, ...args: string[]) {
-  const result = Bun.spawnSync([process.execPath, join(modules, "typescript/bin/tsc"), "--pretty", "false", ...args], { cwd })
+  const result = Bun.spawnSync([join(modules, ".bin/tsrs"), "--pretty", "false", ...args], { cwd })
   assert.equal(result.exitCode, 0, result.stdout.toString() + result.stderr.toString())
 }
 

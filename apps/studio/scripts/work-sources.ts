@@ -1,4 +1,4 @@
-import ts from "typescript"
+import { parseSource, stringLiteral } from "./source-ast.ts"
 import { lstatSync, readFileSync, realpathSync, readdirSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -238,12 +238,12 @@ function inspectPack(dir:string,id:string,report:boolean) {
 }
 
 function inferScreenSource(code:string,screen:string,id:string) {
-  if (Buffer.byteLength(code)>16384 || code.startsWith("#!") || ts.transpileModule(code,{reportDiagnostics:true}).diagnostics?.length)
+  if (Buffer.byteLength(code)>16384 || code.startsWith("#!"))
     throw Error("Invalid page source")
-  const source=ts.createSourceFile(screen+".screen.ts",code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
+  const source=parseSource(code,"Invalid page source")
   const {source:name,fields:[pageId]}=pageFields(source)
   if (!sourceNamePattern.test(name)) throw Error("Invalid source object in "+screen+".screen.ts.")
-  if (!ts.isStringLiteral(pageId) || pageId.text!==id) throw Error("Screen page id does not match app pack "+id+".")
+  if (!stringLiteral(pageId) || pageId.value!==id) throw Error("Screen page id does not match app pack "+id+".")
   return name
 }
 

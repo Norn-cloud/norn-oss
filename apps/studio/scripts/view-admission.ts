@@ -1,4 +1,5 @@
-import ts from "typescript"
+import type { Expression } from "oxc-parser"
+import { parseSource, stringLiteral } from "./source-ast.ts"
 import { installedView } from "./view-access.ts"
 import { Norn } from "@norn/authoring/v2"
 import { type ViewPage } from "../exact/studio-boundary.ts"
@@ -12,17 +13,16 @@ type Artifacts = ReturnType<typeof load>["artifacts"]
 type Owner = {id:string;namespace:string;roles?:readonly string[]}
 type Source = {file:string;source:Capitalize<string>;namespace:string}
 
-export function literal(v?:ts.Expression) {
-  if (!v || !ts.isStringLiteral(v)) throw Error("Expected a literal binding")
-  return v.text
+export function literal(v?:Expression) {
+  if (!stringLiteral(v)) throw Error("Expected a literal binding")
+  return v.value
 }
 
 export function boundPage(code:string,domain:string,namespace:string,source:string,file:string,allowLocal=false) {
-  if (Buffer.byteLength(code)>16384 || code.startsWith("#!") || ts.transpileModule(code,{reportDiagnostics:true}).diagnostics?.length)
+  if (Buffer.byteLength(code)>16384 || code.startsWith("#!"))
     throw Error("Invalid page source")
-  const ast=ts.createSourceFile("app.screen.ts",code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
-  const local=allowLocal && ast.statements.some(statement => ts.isImportDeclaration(statement) &&
-    ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text==="./screens.ts")
+  const ast=parseSource(code,"Invalid page source")
+  const local=allowLocal && ast.body.some(statement => statement.type==="ImportDeclaration" && statement.source.value==="./screens.ts")
   const {fields:[id,title,accent,...blocks],imports}=pageDeclaration(ast,
     [source,local ? "./"+file.slice(file.lastIndexOf("/")+1) : "../"+file],
     local ? "./screens.ts" : "@norn/exact-studio/screens",viewExports(domain,namespace,source))

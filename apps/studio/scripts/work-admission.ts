@@ -1,4 +1,3 @@
-import ts from "typescript"
 import { Norn } from "@norn/authoring/v2"
 import { projectFile, workModule, type WorkModule } from "./work-sources.ts"
 import { isDeepStrictEqual } from "node:util"
@@ -15,9 +14,9 @@ function parsePage(code: string, module: WorkModule, adapter: WorkAdapter) {
     code,projectFile(module.domainPath),adapter.namespace,module.source,"src/" + module.file + ".norn.ts",true)
   if (!queue) throw Error("Missing work queue")
   const call = memberCall(queue, "UI")
-  if (call.name !== "workQueue" || call.args.length !== 1 || !ts.isNumericLiteral(call.args[0]!))
+  if (call.name !== "workQueue" || call.args.length !== 1 || call.args[0]?.type !== "Literal" || typeof call.args[0].value !== "number")
     throw Error("Expected a bounded work queue")
-  const list = workQueue(Number(call.args[0].text))
+  const list = workQueue(call.args[0].value)
   const widgets: ViewWidget[] = []
   let commandsStarted=false
   const actions = steps.flatMap(step => {

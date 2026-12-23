@@ -9,7 +9,7 @@
     "check": "bash scripts/exact-studio.sh check",
     "proof": "bash scripts/exact-studio.sh proof",
     "verify:work": "bun scripts/verify-operations.ts",
-    "check:types": "tsc -p tsconfig.authoring.json",
+    "check:types": "tsrs -p tsconfig.authoring.json --noEmit",
     "check:authoring": "bun run check:types && bun run check:schema && bun scripts/check-flow-graph.ts && bun scripts/check-template-flow.ts && bun scripts/check-template-limits.ts && bun scripts/check-layout-preview.ts && bun scripts/check-record-blocks.ts && bun scripts/check-studio-views.ts && bun scripts/check-studio-surfaces.ts && bun scripts/check-studio-transfer.ts && bun scripts/check-studio-feeds.ts && bun scripts/check-studio-intent.ts && bun scripts/check-studio-access.ts && bun scripts/check-studio-duty-grid.ts && bun scripts/check-studio-decisions.ts && bun scripts/check-studio-groups.ts && bun scripts/check-studio-findings.ts && bun scripts/check-studio-impact.ts && bun scripts/check-studio-rebase.ts && bun scripts/check-pipeline.ts && bun scripts/check-ui-lint.ts && bun scripts/coverage-admission.ts",
     "verify:authoring": "bun run verify:ontology && bun scripts/check-counterexample.ts && bun scripts/check-template-limits.ts --examples && bun scripts/check-scenario.ts && bun scripts/check-studio-policy.ts && bun scripts/check-studio-authoring.ts && bun scripts/check-studio-authoring.ts --account",
     "pack:work": "bash scripts/exact-studio.sh operations",
@@ -28,15 +28,16 @@
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource-variable/manrope": "5.3.2",
     "@norn/authoring": "file:../../tools/norn-ts",
-    "@openuidev/lang-core": "1.3.0",
-    "effect": "4.2.0",
-    "loro-crdt": "1.21.1"
+    "@openuidev/lang-core": "1.4.2",
+    "effect": "4.2.2",
+    "loro-crdt": "1.21.2"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
     "@w3c/webmcp-polyfill": "0.2.2",
     "lucide-static": "1.67.0",
+    "oxc-parser": "0.164.0",
     "playwright-core": "1.56.1",
-    "typescript": "6.0.3"
+    "tsrs": "7.1.0"
   }
 }
