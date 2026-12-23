@@ -45,6 +45,7 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
                 "30000",
                 "scripts/ci/name-gate.test.ts",
                 "scripts/ci/affected.test.ts",
+                "scripts/ci/comparison-base.test.ts",
                 "scripts/ci/test-tiers.test.ts",
                 "scripts/ci/test-report.test.ts",
                 "scripts/ci/local-fast-loop.test.ts",
