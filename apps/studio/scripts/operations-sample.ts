@@ -45,7 +45,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
   function handle(request: Request, path: string, secure: boolean, signOutPath = "") {
     const post = request.method === "POST"
     if (request.method === "GET" && path === "/api/demo/actors")
-      return reply({ people: [...users.values()].map(({ id, name, note = "", opens }) => ({ id, name, note, ...opens ? { opens } : {} })), ...signOutPath ? { signOutPath } : {} })
+      return reply({ people: [...users.values()].map(({ id, name, note = "", noteArabic, opens }) => ({ id, name, note, ...noteArabic ? { noteArabic } : {}, ...opens ? { opens } : {} })), ...signOutPath ? { signOutPath } : {} })
     const enter = /^\/api\/demo\/actors\/([a-z0-9-]+)$/.exec(path)
     if (enter && post) {
       const person = users.get(enter[1]!)
