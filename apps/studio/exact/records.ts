@@ -109,6 +109,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
     fixes: code => ruleFields(app, code),
+    typedKeys: (_answers, { reference }) => typeof reference === "string" ? [{ type: modelNamespace(app) + ".Record", field: "reference", where: [{ property: "reference", value: reference }] }] : [],
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")

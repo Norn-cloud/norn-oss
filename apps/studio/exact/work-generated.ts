@@ -7,7 +7,7 @@ import { amountIn, readRows, rowLines, rowsTotal, rowType, shownColumns, shownLi
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
-  businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
+  type TypedKey, businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import { doneText } from "./work-done.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
@@ -750,6 +750,16 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       .filter(keys => keys.every(part => part && !blank(valueOf(part)))).map(keys => keys.map(part => String(valueOf(part!))))
     return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", attempt])).slice(0, 40)
   }
+  const typedKeys = (answers: Readonly<Record<string, string>>, input: Command["input"]): TypedKey[] => action.bindings.filter(binding => binding.mode === "produce").flatMap(binding =>
+    (model.objects.find(item => item.type === binding.objectType)?.keys ?? []).flatMap(keys => {
+      const parts = keys.map(key => action.parts.find(part => part.binding === binding.name && part.property === key))
+      const where = parts.flatMap(part => {
+        const value = part && (part.from ? held(part.from.binding, answers)?.[part.from.property] : input[part.input])
+        return part && (typeof value === "string" && value.trim() || typeof value === "number") ? [{ property: part.property, value }] : []
+      })
+      const field = entered.findLast(item => ["text", "int"].includes(inner(item.type).kind) && !item.person && !item.choice && parts.some(part => part?.input === item.key))
+      return field && where.length === keys.length ? [{ type: binding.objectType, field: field.key, where }] : []
+    }))
   const supply = async (answers: Record<string, string>, attempt: string) => {
     checkRefs(answers)
     const input: Record<string, unknown> = typed(entered, answers)
@@ -884,6 +894,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     command: () => { throw Error("Enter the action fields") },
     ...!row && action.bindings.some(binding => numbered(model, binding)) ? { numbered: true } : {},
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
+    ...action.bindings.some(binding => binding.mode === "produce") ? { typedKeys } : {},
     ...landing ? { lands: landing } : {}, told,
     ...adds.length ? { adds } : {},
     ...itemised ? { items: { type: lines!.input.rows!.type, view: (commits, rows) => itemView(model, object, row!, scope, commits, rows ?? scope.rows.get(lines!.input.rows!.type) ?? []) } } : {},

@@ -2274,6 +2274,7 @@ component WorkSteps
   derive attempt = lost.filter(a => a.key == "@unsure")
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
+  derive told = busy or ready ? [] : (match prepared { case some(r) => [r], case none => [] }).concat(match applied { case some(r) => [r], case none => [] })
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
   derive filled = match prepared { case some(r) => r.filled, case none => [] }
   derive stated = filled.filter(item => item.stated)
@@ -2505,7 +2506,7 @@ component WorkSteps
               column flex=1 min-width=0
                 @media (max-width: 1039px)
                   flex="none"
-                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem="", edit=editField)
+                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem=told.filter(r => r.problem.cell == arg.key).map(r => resultText(r)).join(" "), edit=editField)
                 for start in step.adds.filter(a => a.key == arg.key and answerOf(answers, arg.key, arg.value) == "") key=start.page
                   button class=WorkLink press=visit(start.page, "") align-self="flex-start" testId=`step-${arg.key}-add`
                     text start.label font="type.meta" overflow-wrap="anywhere"
