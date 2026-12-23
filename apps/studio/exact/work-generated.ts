@@ -11,6 +11,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
   type RecordDates, businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials, samePerson } from "./work-items.ts"
 import { doneText } from "./work-done.ts"
+import { faceId, faceKeys, kindWords } from "./identity.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
@@ -57,7 +58,7 @@ const asTyped = (values: Readonly<Record<string, unknown>>) => Object.fromEntrie
 
 function worded(object: GeneratedObject, row: CellRow): GeneratedObject {
   if (!object.entry || row.values[object.entry.field] !== object.entry.value) return object
-  return { ...object, fields: object.fields.map(field => field.entryLabel ? { ...field, label: field.entryLabel } : field) }
+  return { ...object, fields: object.fields.map(field => field.entryLabel && !field.hours ? { ...field, label: field.entryLabel } : field) }
 }
 
 export function phrase(labels: readonly string[], locale = "en", article: "a" | "the" = "a") {
@@ -100,6 +101,7 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
     return signedText(minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency), locale)
   }
+  if (type.kind === "int" && field?.hours) return signedText(formatNumber(String(Math.round(Number(value) / 0.6) / 100)) + (isArabic(locale) ? " س" : " h"), locale)
   if (type.kind === "int" || type.kind === "decimal") return signedText(formatNumber(typeof value === "number" ? value : String(value)), locale)
   if (type.kind === "quantity" && value && typeof value === "object") {
     const amount = (value as Record<string, unknown>).amount
@@ -225,17 +227,14 @@ function doneBy(object: GeneratedObject, row: CellRow): Pick<WorkItem, "initials
 
 const people = new Set(["employee", "person", "worker", "contact", "candidate", "applicant", "patient", "student", "driver", "technician", "volunteer"])
 const cards = new Set(["profile", "master", "card", "file"])
-const accounts = new Set(["user", "user_id", "account", "account_id", "principal", "principal_id", "subject", "login", "actor_id", "member_id"])
 const companies = new Set(["supplier", "vendor", "company", "organization", "organisation", "customer", "client", "manufacturer", "bank", "carrier"])
 
 function faceOf(object: GeneratedObject, row: CellRow, title: string): { icon: string; initials: string; face: string } | undefined {
   const sort = object.fields.find(field => !field.marking && inner(field.type).kind === "enum" && ["person", "organization"].every(value => Object.hasOwn(field.values, value)))
-  const words = object.type.slice(object.type.lastIndexOf(".") + 1).split(/(?=[A-Z])|_/).map(word => word.toLowerCase()).filter(Boolean)
+  const words = kindWords(object.type)
   const name = (words.length > 1 && cards.has(words.at(-1)!) ? words.at(-2) : words.at(-1)) ?? "", called = sort ? String(row.values[sort.key]) : name
   const icon = people.has(called) ? "person" : companies.has(called) ? "company" : "", initials = icon && title !== row.id && !coded(title) ? recordInitials(title) : ""
-  const account = icon === "person" ? object.fields.find(field => field.person && accounts.has(field.key)) : undefined
-  const held = account && row.values[account.key] || (icon === "person" ? row.values[called + "_code"] : "")
-  return initials ? { icon, initials, face: typeof held === "string" && held ? held : row.id } : undefined
+  return initials ? { icon, initials, face: icon === "person" ? faceId(faceKeys(object.fields, called), row.values, row.id) : row.id } : undefined
 }
 
 const retold = (object: GeneratedObject) => object.type === object.domain + ".StepEvent" &&
@@ -840,7 +839,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   if (row) for (const field of fields) {
     const kept = action.saved.find(item => item.binding === own?.name && item.input === field.key)
     const from = kept && object.fields.find(item => item.key === kept.property)
-    if (from && inner(from.type).kind !== "bool") field.now = cellText(from, row.values[from.key], asTyped(row.values), scope.context.locale)
+    if (from && inner(from.type).kind !== "bool") field.now = cellText({ ...from, hours: undefined }, row.values[from.key], asTyped(row.values), scope.context.locale)
   }
   for (const field of fields) if (action.input.some(input => input.key === field.key && markedInput(model, action, input))) field.guarded = true
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id

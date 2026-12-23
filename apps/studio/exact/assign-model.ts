@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { faceKeys, kindWords } from "./identity.ts"
 import type { GeneratedAction, GeneratedObject } from "./generated-model.ts"
 
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$/))
@@ -15,7 +16,7 @@ export const AssignSpecSchema = Schema.Struct({
   actions: Schema.Struct({ send: Name, publish: Name, giveBack: Name }),
 })
 export type AssignSpec = typeof AssignSpecSchema.Type
-export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; decides: string; workers: string[]; seesPay: boolean }
+export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; decides: string; workers: string[]; seesPay: boolean; faces: string[] }
 
 const shapes = {
   site: { name: "text", calendar: "list", shifts: "list", skill_names: "list", rest: "int", night_shift: "int", weekend: "list", late_from: "int", night_more: "int", overtime_more: "int", most: "list", nights: "list", skills: "list", away: "list", offs: "list" },
@@ -38,7 +39,7 @@ export function projectAssign(spec: AssignSpec, objects: ReadonlyMap<string, Gen
     if (!action || action.bindings.some(binding => binding.mode !== "pin") || action.bindings.map(binding => binding.name).sort().join() !== pins[step].join() ||
       action.input.map(input => input.key).sort().join() !== inputs[step].join()) throw broken("an action for " + step)
   }
-  return { ...spec, label, domain: spec.week.split(".")[0]!, can: [...steps], decides: "", workers: [], seesPay: false }
+  return { ...spec, label, domain: spec.week.split(".")[0]!, can: [...steps], decides: "", workers: [], seesPay: false, faces: faceKeys(objects.get(spec.person)!.fields, kindWords(spec.person).at(-1) ?? "") }
 }
 
 export const readableAssigns = (items: readonly GeneratedAssign[], reads: ReadonlySet<string>, actions: readonly GeneratedAction[], objects: readonly GeneratedObject[]) =>

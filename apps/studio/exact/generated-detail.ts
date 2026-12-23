@@ -50,6 +50,7 @@ export function fieldIcon(field: GeneratedField, icons: Readonly<Record<string, 
   if (icons[field.key]) return icons[field.key]!
   if (field.person) return "person"
   if (field.money) return "money"
+  if (field.hours) return "timer"
   if (kind === "date" || kind === "instant") return "calendar"
   const meant = meanings.find(([pattern]) => pattern.test(field.key))?.[1]
   return meant ?? (kind === "int" || kind === "decimal" || kind === "quantity" ? "quantity" : kind === "bool" ? "checkmark" : "tag")

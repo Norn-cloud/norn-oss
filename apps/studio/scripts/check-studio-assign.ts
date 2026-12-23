@@ -121,7 +121,7 @@ function checkProblem(p: AssignProblem) {
 
 const words = { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift", purpose: "Cost a week" }
 function checkScreen(p: AssignProblem) {
-  const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
+  const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, face: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
   const worked = !pick(3), ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]
   const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places: p.places, rides: [], proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "user:a", at: "2026-12-22T10:00:00Z", worked: false, ...more })
   const book = { site: { id: "main", name: "Main", rest: p.rest, nightShift: 2, weekend: [...p.weekend], lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 107 })), offs: p.offs },
@@ -140,7 +140,7 @@ function checkScreen(p: AssignProblem) {
 }
 
 function checkGrid() {
-  const day = (at: number) => "2026-12-" + (20 + at), clock = (hour: number) => String(hour).padStart(2, "0") + ":00", rows = ["a", "b", "c"].map(id => ({ id, label: id, detail: "", mark: personMark({ id, name: id }), limit: 480 }))
+  const day = (at: number) => "2026-12-" + (20 + at), clock = (hour: number) => String(hour).padStart(2, "0") + ":00", rows = ["a", "b", "c"].map(id => ({ id, label: id, detail: "", mark: personMark({ face: id, name: id }), limit: 480 }))
   const blocks = Array.from({ length: pick(9) }, (_, at): ScheduleBlockInput => { const on = pick(7), from = pick(24), hours = 1 + pick(12), end = from + hours; return { id: "s" + at, row: rows[pick(3)]!.id, start: day(on) + "T" + clock(from), end: day(on + (end > 23 ? 1 : 0)) + "T" + clock(end % 24), label: "s", tone: "blue", problem: "", change: pick(5) ? "" : "was", move: null } })
   const needs = [0, 1, 2, 3, 4, 5, 6].flatMap(on => ["Early", "Night"].filter(() => pick(3)).map(shift => ({ day: day(on), shift, have: pick(5), need: pick(5) })))
   const input = { rows, blocks, needs, closed: [], from: day(0), days: 7 as const, today: day(2), locale: "en", adds: false }, view = scheduleView(input)

@@ -34,6 +34,7 @@ export type GeneratedField = {
   person: boolean
   technical: boolean
   money: FieldMoney | null
+  hours?: true | undefined
   entered?: true
   once?: string
   rule?: FieldRule
@@ -177,6 +178,7 @@ export const AppletSpecSchema = Schema.Struct({
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
     })),
     hidden: Schema.optionalKey(Schema.Boolean),
+    hours: Schema.optionalKey(Schema.Record(Field, Text)),
     technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
     supplied: Schema.optionalKey(Schema.Record(Field, Schema.Literals(["identity", "version", "digest", "now"]))),
     entry: Schema.optionalKey(Schema.Struct({ field: Field, value: Label, labels: Schema.optionalKey(Schema.Record(Field, Text)) })),
@@ -423,7 +425,8 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
     ...Object.entries(item.objects ?? {}).flatMap(([type, object]) => [
       ...object.label ? [["objectType:" + type, object.label] as [string, typeof object.label]] : [],
       ...object.plural ? [["plural:" + type, object.plural] as [string, typeof object.plural]] : [],
-      ...Object.entries(object.entry?.labels ?? {}).map(([key, label]) => ["entry:" + type + "." + key, label] as [string, typeof label])]),
+      ...Object.entries(object.entry?.labels ?? {}).map(([key, label]) => ["entry:" + type + "." + key, label] as [string, typeof label]),
+      ...Object.entries(object.hours ?? {}).map(([key, label]) => ["hours:" + type + "." + key, label] as [string, typeof label])]),
     ...Object.entries(item.roles ?? {}).map(([id, label]) => ["role:" + id, label] as [string, typeof label]),
     ...Object.entries(item.actions ?? {}).flatMap(([id, action]) => [
       ...action.label ? [["action:" + id, action.label] as [string, typeof action.label]] : [],
@@ -521,7 +524,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         const name = word("enumValue:" + type + "." + key + "=" + option) || text(info.label)
         if (name) values[option] = name
       }
-      return [{ key, label: word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), entryLabel: word("entry:" + type + "." + key) ?? "", type: value.type as CoreType,
+      const own = word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), hours = Object.hasOwn(override?.hours ?? {}, key)
+      return [{ key, label: hours ? word("hours:" + type + "." + key) || own : own, entryLabel: hours ? own : word("entry:" + type + "." + key) ?? "", ...hours ? { hours: true as const } : {}, type: value.type as CoreType,
         marking: strings(value.markings)[0] ?? "", revealable: false, tones, values, person: people.fields.has(type + "." + key), money: null,
         technical: hint.technical === true || !!override?.technical?.includes(key) || Object.hasOwn(override?.supplied ?? {}, key) }]
     }), spans(Object.keys(properties)))
@@ -747,7 +751,7 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const supply = entry ? "entry" as const : person ? "" : exact && open(exact) ? "exact" as const : spot && open(spot) ? "spot" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
     const own = from && objects.get(from.type)!.fields.find(field => field.key === from.property)
     const told = word("input:" + id + "." + key) ?? (shown ? objects.get(shown.type)!.fields.find(field => field.key === shown.property)!.entryLabel : undefined)
-    return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
+    return [{ key, label: told ?? (own ? own.hours ? own.entryLabel : own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
       follow: supply === "exact" ? { ...exact!, above: false } : supply === "spot" ? { ...spot!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
       money: inputMoney(objects, bindings, found, places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null,
@@ -953,8 +957,8 @@ function labelKeys(model: MemberModel, area: string): LabelKey[] {
   for (const object of own) add("group:" + object.type, object.group)
   for (const object of own) {
     for (const field of object.fields) {
-      add("property:" + object.type + "." + field.key, field.label)
-      add("entry:" + object.type + "." + field.key, field.entryLabel)
+      add((field.hours ? "hours:" : "property:") + object.type + "." + field.key, field.label)
+      add((field.hours ? "property:" : "entry:") + object.type + "." + field.key, field.entryLabel)
       for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option, field.values[option] ?? option)
     }
     for (const trace of object.traces) add("action:" + trace.action, trace.label)
@@ -1024,7 +1028,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
       group: word("group:" + object.type, object.group),
-      fields: object.fields.map(field => ({ ...field, label: word("property:" + object.type + "." + field.key, field.label), entryLabel: word("entry:" + object.type + "." + field.key, field.entryLabel),
+      fields: object.fields.map(field => ({ ...field, label: word((field.hours ? "hours:" : "property:") + object.type + "." + field.key, field.label), entryLabel: word((field.hours ? "property:" : "entry:") + object.type + "." + field.key, field.entryLabel),
         values: values("enumValue:" + object.type + "." + field.key, enumValues(field.type), field.values) })),
       traces: object.traces.map(trace => ({ ...trace, label: word("action:" + trace.action, trace.label) })),
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
@@ -1098,6 +1102,8 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
   const open = (key: string) => held(key) && (!fields.get(key)!.marking || void refuse(Error("A protected value cannot lead " + type)))
   const next: Draft<ObjectSpec> = { ...item }
   if (item.technical) next.technical = item.technical.filter(held)
+  if (item.hours) next.hours = Object.fromEntries(Object.entries(item.hours).filter(([key]) => held(key) &&
+    (plain(fields.get(key)!.type).kind === "int" && !fields.get(key)!.money || void refuse(Error("The applet can only show whole minutes as hours: " + type + "." + key)))))
   if (item.supplied) next.supplied = Object.fromEntries(Object.entries(item.supplied).filter(([name, how]) => {
     const kind = fields.get(name), value = kind && plain(kind.type)
     const fits = !value ? false : how === "now" ? value.kind === "instant" : how === "version" ? value.kind === "int"

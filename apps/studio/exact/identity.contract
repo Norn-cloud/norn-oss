@@ -1,9 +1,10 @@
-use glyph, IconAction from "./controls.contract"
+use glyph, IconAction, personTone from "./controls.contract"
+use softColor, tagInk from "./registry.contract"
 
 shape IdentityMark
   initials: string
   icon: string
-  tone: string
+  face: string
 
 fn identityInk(tone: string): string = tone == "blue" ? "identity.blue.ink" : tone == "sky" ? "identity.sky.ink" : tone == "petrol" ? "identity.petrol.ink" : tone == "violet" ? "identity.violet.ink" : tone == "plum" ? "identity.plum.ink" : tone == "clay" ? "identity.clay.ink" : tone == "slate" ? "identity.slate.ink" : "ink.muted"
 fn identitySoft(tone: string): string = tone == "blue" ? "identity.blue.soft" : tone == "sky" ? "identity.sky.soft" : tone == "petrol" ? "identity.petrol.soft" : tone == "violet" ? "identity.violet.soft" : tone == "plum" ? "identity.plum.soft" : tone == "clay" ? "identity.clay.soft" : tone == "slate" ? "identity.slate.soft" : "viz.neutral.soft"
@@ -13,8 +14,8 @@ component Identity
   props
     mark: IdentityMark
   view
-    row width="identity.row" height="identity.row" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(mark.icon == "person" ? "radius.pill" : "radius.row") background-color=identitySoft(mark.tone) aria-hidden=true
+    row width="identity.row" height="identity.row" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(mark.icon == "person" ? "radius.pill" : "radius.row") background-color=softColor(personTone(mark.face)) aria-hidden=true
       if mark.initials != ""
-        text mark.initials font="type.initials.row" letter-spacing="0" color=identityInk(mark.tone) white-space="nowrap"
+        text mark.initials font="type.initials.row" letter-spacing="0" color=tagInk(personTone(mark.face)) white-space="nowrap"
       else
-        image glyph(mark.icon) class=IconAction color=identityInk(mark.tone)
+        image glyph(mark.icon) class=IconAction color=tagInk(personTone(mark.face))

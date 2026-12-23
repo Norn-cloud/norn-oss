@@ -3,7 +3,7 @@ import { breaks, inOrder, placeGroup, placeSeats, score, unplaced, type AssignBr
 import type { AssignStep, GeneratedAssign } from "./assign-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { halted, localeText, Missing, openWork, refusalText, type OpenWork } from "./decide.ts"
-import { personMark } from "./identity.ts"
+import { faceId, personMark } from "./identity.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { apart, localInstant, localShortDate } from "./record-model.ts"
 import { scheduleView, type ScheduleData } from "./schedule.ts"
@@ -23,7 +23,7 @@ const Book = Schema.Struct({
     skills: Schema.Array(Schema.Struct({ person: Whole, skill: Whole })), away: Schema.Array(Schema.Struct({ person: Whole, day: Whole })), offs: Schema.Array(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole })) }),
   weeks: Schema.Array(Schema.Struct({ id: Text, monday: Text, firstDay: Whole, revision: Whole, stage: Text, places: Schema.Array(Place), rides: Schema.Array(Ride), proposal: Schema.Array(Cell), published: Schema.Array(Cell), gaps: Schema.Array(Whole),
     gapReason: Text, returned: Text, by: Text, at: Text, worked: Schema.Boolean })),
-  people: Schema.Array(Schema.Struct({ id: Text, number: Whole, name: Text, nameAr: Text, contract: Whole, most: Whole, nights: Whole })),
+  people: Schema.Array(Schema.Struct({ id: Text, face: Text, number: Whole, name: Text, nameAr: Text, contract: Whole, most: Whole, nights: Whole })),
   wishes: Schema.Array(Schema.Struct({ person: Whole, want: Schema.Boolean, weekday: Schema.NullOr(Whole), shift: Schema.NullOr(Whole), strength: Whole })),
   pay: Schema.Array(Schema.Struct({ id: Text, version: Whole, number: Whole })), currency: Text, seesPay: Schema.Boolean,
   can: Schema.Array(Schema.Literals(["send", "publish", "giveBack"])), actor: Text, names: Schema.Record(Text, Text),
@@ -105,7 +105,7 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
     weeks: weeks!.rows.map(row => ({ id: row.id, monday: textOf(row, "monday"), firstDay: wholeOf(row, "first_day"), revision: wholeOf(row, "revision"), stage: textOf(row, "stage"), places: readList(Place, row.values.places), rides: readList(Ride, row.values.rides),
       proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, textOf(row, "stage") === "published" ? "published_by" : "sent_by"), at: textOf(row, textOf(row, "stage") === "published" ? "published_at" : "sent_at"), worked: plan.workers.some(key => samePerson(row.values[key], active.actor)) }))
       .sort((a, b) => a.firstDay - b.firstDay),
-    people: people!.rows.map(row => ({ id: row.id, number: wholeOf(row, "number"), name: textOf(row, "name"), nameAr: textOf(row, "name_ar"), contract: wholeOf(row, "contract"), most: wholeOf(row, "most"), nights: wholeOf(row, "nights") })).sort((a, b) => a.number - b.number),
+    people: people!.rows.map(row => ({ id: row.id, face: faceId(plan.faces, row.values, row.id), number: wholeOf(row, "number"), name: textOf(row, "name"), nameAr: textOf(row, "name_ar"), contract: wholeOf(row, "contract"), most: wholeOf(row, "most"), nights: wholeOf(row, "nights") })).sort((a, b) => a.number - b.number),
     wishes: wishes!.rows.filter(row => row.values.state === "confirmed").map(row => ({ person: wholeOf(row, "number"), want: row.values.wish === "want", weekday: maybe(row.values.weekday), shift: maybe(row.values.shift), strength: wholeOf(row, "strength") }))
       .sort((a, b) => a.person - b.person || Number(a.want) - Number(b.want) || (a.weekday ?? 9) - (b.weekday ?? 9) || (a.shift ?? 9) - (b.shift ?? 9)),
     pay: pay!.rows.map(row => ({ id: row.id, version: row.version, number: wholeOf(row, "number") })).sort((a, b) => a.number - b.number), currency: isCurrency(currency) ? currency : "",
@@ -231,7 +231,7 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
   const grown = p.base.length ? Math.max(...p.base.map(cell => cell.place)) + 1 : p.places.length
   const isRow = (person: number) => String(person)
   const bad = new Set(found.map(item => item.place)), rows = book.people.map(person => ({ id: isRow(person.number), label: say.person(person.number),
-    detail: book.site.skills.filter(item => item.person === person.number).map(item => say.skill(item.skill)).join(arabic(ask.locale) ? "، " : ", "), mark: personMark({ id: person.id, name: say.person(person.number) }), limit: ask.days === 1 ? null : person.most * ask.days / 7 }))
+    detail: book.site.skills.filter(item => item.person === person.number).map(item => say.skill(item.skill)).join(arabic(ask.locale) ? "، " : ", "), mark: personMark({ face: person.face, name: say.person(person.number) }), limit: ask.days === 1 ? null : person.most * ask.days / 7 }))
   const shifts = book.site.shifts.map((_, at) => at)
   const next = ask.days === 14 ? neighbours(book, week).after : undefined, later = new Map(next?.published.map(cell => [cell.place, cell.person]))
   const first = ask.days === 1 && weekDays.some(day => say.iso(day) === ask.from) ? ask.from : week.monday
@@ -242,7 +242,7 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
   const shut = (from: number) => book.people.flatMap(person => weekDays.filter(day => (from ? book.site.away.some(item => item.person === person.number && item.day === week.firstDay + from + day) : p.away.some(item => item.person === person.number && item.day === day)) ||
     shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(from + day), label: ask.words.away })))
   return scheduleView({
-    rows: [{ id: openRow, label: ask.words.open, detail: "", mark: { initials: "", icon: "people", tone: "neutral" as const }, limit: null }, ...rows],
+    rows: [{ id: openRow, label: ask.words.open, detail: "", mark: { initials: "", icon: "people", face: "" }, limit: null }, ...rows],
     blocks: [...p.places.map((place, at) => {
       const person = held.get(at)
       return { id: "p" + at, row: person === undefined ? openRow : isRow(person), start: say.wall(place.starts), end: say.wall(place.ends), label: say.shift(place.shift) + " · " + say.skill(place.skill), tone: shiftTones[place.shift] ?? "neutral",
