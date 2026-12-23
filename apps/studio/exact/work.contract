@@ -1055,12 +1055,19 @@ component WorkBoard
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
+  state pinnedOn = ""
+  state pinnedTo = ""
+  state pinnedIn = WorkWindow(term="", start=0, filter="", locale="", versions=false)
+  derive pinned = pinnedOn == app.id ? pinnedTo : ""
+  derive at = selected != "" ? selected : pinned
+  derive activeId = mode != "" ? "" : at != "" ? at : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
   state typedOn = ""
   derive typingRecord = activeId != "" and typedOn == app.id + ":" + activeId
   derive typing = mode == "import" or (mode == "create" and draftOf != "") or typingRecord
+  derive around = pinned != "" and pinned == activeId ? pinnedIn : WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+  derive filling = mode == "create" or mode == "import" or typingRecord
   action typeOn(place: string)
     typedOn = place
   derive ready = current(board) or (seen == app.id and !failed(board))
@@ -1068,7 +1075,7 @@ component WorkBoard
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
-  derive shownView = selected == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
+  derive shownView = at == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1108,7 +1115,11 @@ component WorkBoard
     refresh board
     recount()
   action refreshList(id: string)
-    refreshWork()
+    if filling
+      dismiss()
+      reread()
+    else
+      refreshWork()
   action reread
     refresh board
     recount()
@@ -1117,7 +1128,9 @@ component WorkBoard
     refresh board
     recount()
   action seeQueue
-    chooseFilter(board.waiting > 0 ? "attention" : "all")
+    list()
+    last = ""
+    showFilter(board.waiting > 0 ? "attention" : "all")
   action switchPage
     finding = false
     query = ""
@@ -1125,6 +1138,7 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
+    pinnedTo = ""
     if arriving != app.id
       dismiss()
     arriving = ""
@@ -1157,34 +1171,46 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
+    pinnedTo = ""
     clearMode()
     dismiss()
     if selected != id
       visit(app.id, id)
   action moveRecord(id: string, position: number)
-    start = position
+    if pinned == ""
+      start = position
     openRecord(id)
   action list
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       returnToList(app.id)
     if !compact and chosenView == "list-detail"
       mode = "overview"
+  action listAround
+    if !filling
+      list()
+    else if typingRecord
+      if pinned != activeId
+        pinnedIn = WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+        pinnedOn = app.id
+        pinnedTo = activeId
   action showFilter(name: string)
     requestedFilter = name
     term = ""
     query = ""
     start = 0
   action chooseFilter(name: string)
-    list()
+    listAround()
     last = ""
     showFilter(name)
   action showLanded
@@ -1193,19 +1219,19 @@ component WorkBoard
   task keepLanded when landed.length > 0 and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
     after(1, showLanded)
   action pageAt(position: number)
-    list()
+    listAround()
     last = ""
     start = position
   action typeSearch(value: string)
     query = value
   action search
     if query.trim().length <= 200
-      list()
+      listAround()
       last = ""
       term = query.trim()
       start = 0
   action clearSearch
-    list()
+    listAround()
     query = ""
     last = ""
     term = ""
@@ -1228,7 +1254,7 @@ component WorkBoard
     rememberView(app.id, view)
     dismiss()
     if view != "list-detail"
-      list()
+      listAround()
   action sortTable(column: string)
     sortDown = sortColumn == column and !sortDown
     sortColumn = column
@@ -1412,7 +1438,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, lost=offline, typeOn=typeOn, shelf=shelf, shelve=shelve)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, lost=offline, typeOn=typeOn, shelf=shelf, shelve=shelve)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
