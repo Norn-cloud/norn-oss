@@ -493,7 +493,7 @@ function usedBefore(object: GeneratedObject, input: GeneratedInput, scope: Offer
 const numbered = (model: MemberModel, binding: GeneratedBinding) => binding.mode === "produce" && !!model.objects.find(item => item.type === binding.objectType)?.numbered
 const sentIds = (model: MemberModel, action: GeneratedAction) => action.bindings.filter(binding => !numbered(model, binding)).map(binding => binding.name)
 
-const columnRank = (column: WorkColumn) => column.left ? 6 : column.options.length ? 0 : /^(sku|item|product)/.test(column.key) ? 1 : { text: 2, enum: 2, bool: 2, date: 3, int: 4 }[column.kind as "text"] ?? 5
+const columnRank = (column: WorkColumn, chosen: boolean) => column.left ? 5 : chosen || /^(sku|item|product)/.test(column.key) ? 0 : { text: 1, enum: 1, bool: 1, date: 2, int: 3 }[column.kind as "text"] ?? 4
 
 function rowColumns(model: MemberModel, input: GeneratedInput, scope: OfferScope): WorkColumn[] {
   const shape = rowType(input.type), object = model.objects.find(item => item.type === input.rows?.type)
@@ -505,7 +505,7 @@ function rowColumns(model: MemberModel, input: GeneratedInput, scope: OfferScope
       : choice ? choiceOptions(model, { input: [base] }, base, scope) : kind === "currency" ? [...scope.currencies] : known
     return { key, label: base.label, kind: kind as WorkColumn["kind"], required: true, code: known ? "known" : "", type: JSON.stringify(type), money: !!field?.money, left: worked?.left ?? "", right: worked?.right ?? "",
       options: (picked ?? []).map(({ id, label }) => ({ id, label })) }
-  }).sort((a, b) => columnRank(a) - columnRank(b))
+  }).sort((a, b) => columnRank(a, !!input.rows?.choices[a.key]) - columnRank(b, !!input.rows?.choices[b.key]))
 }
 
 const enumOf = (type: CoreType) => { const own = inner(type); return own.kind === "enum" ? own.values : [] }
