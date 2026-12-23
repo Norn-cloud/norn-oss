@@ -245,7 +245,7 @@ impl CellThread {
             if slot
                 .runtime
                 .as_ref()
-                .is_some_and(|runtime| runtime.has_unproven_records())
+                .is_some_and(norn_api::CellRuntime::has_unproven_records)
             {
                 let (slot, proving, wake) = prover;
                 if proving.swap(true, Ordering::AcqRel) {
