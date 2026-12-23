@@ -144,11 +144,26 @@ pub(crate) fn commit_on<S: SqlEngine>(
     if !batch.effects.is_empty() {
         return Err(unsupported("effects"));
     }
+    let carried = CommitBatch {
+        world: batch.world.clone(),
+        scope: batch.scope.clone(),
+        logical_time: batch.logical_time,
+        writes: batch.writes.clone(),
+        facts: batch.facts.clone(),
+        links: batch.links.clone(),
+        events: batch.events.clone(),
+        marking_reads: batch.marking_reads.clone(),
+        ..CommitBatch::default()
+    };
+    if &carried != batch {
+        return Err(unsupported("marking input but plain reads"));
+    }
     let mut writes = fact_writes(cell, &batch.writes)?;
     writes.extend(creates(&batch.facts)?);
     let links = link_writes(cell, &batch.links)?;
     cell.advance_to(LogicalTime::from_millis(batch.logical_time));
     cell.commit(CellCommit {
+        reads: batch.marking_reads.clone(),
         writes,
         links,
         events: batch.events.clone(),

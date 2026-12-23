@@ -252,11 +252,11 @@ def apply_model(cell: Cell, model_id: str, version_id: str, predict: Callable[[p
     input_type = model["input"]["objectType"]
     features = list(model["features"])
 
-    rows = cell.rows(input_type, features)
+    rows = cell.rows(input_type)
     missing = [name for name in features if name not in rows.columns]
     if len(rows) and missing:
         raise ValueError(f"{input_type} has no column {', '.join(missing)}")
-    input_revision = rows.attrs.get("snapshot") or revision(rows)
+    input_revision = revision(rows)
     subjects = [str(subject) for subject in rows["id"]] if len(rows) else []
     frame = rows[features].reset_index(drop=True) if len(rows) else pd.DataFrame(columns=features)
 

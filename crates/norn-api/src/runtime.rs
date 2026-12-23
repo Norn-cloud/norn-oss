@@ -793,18 +793,6 @@ impl<E: SqlEngine> CellRuntime<E> {
             let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
             let actor_id = actor.map(|a| a.user_id.as_str());
             with_actor(actor, || {
-                if let Some(hosted) = crate::actions::v2::pinned(&self.host)? {
-                    return crate::actions::v2::native::call_pinned(
-                        &self.host,
-                        &hosted,
-                        actor_id,
-                        action_id,
-                        body,
-                        self.clock_ms(),
-                        query.version,
-                    )
-                    .map(ActionAnswer::Receipt);
-                }
                 crate::actions::v2::native::run(
                     &self.host,
                     actor_id,

@@ -357,11 +357,19 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             {
                 return Err(CommitError::TypeMismatch {
                     key: write.key.clone(),
-                    concrete,
                 });
             }
         } else {
             check_fact_version(&write.key, write.expected, Ok(current))?;
+            if view
+                .concrete(canonical.as_fact_key())
+                .map_err(CommitError::Host)?
+                .is_some_and(|concrete| !model.is_a(&concrete, &write.key.object_type))
+            {
+                return Err(CommitError::TypeMismatch {
+                    key: write.key.clone(),
+                });
+            }
             has_deletes = true;
         }
         let next = current.checked_next().ok_or(CommitError::Overflow)?;

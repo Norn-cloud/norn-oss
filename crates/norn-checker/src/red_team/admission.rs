@@ -354,7 +354,7 @@ fn emit_missing_write(finding: &MissingWritePolicyFinding, index: &ArtifactIndex
         artifact_id,
         Some("/payload/access".to_owned()),
         format!(
-            "Action `{}` mutates governed or sensitive object type `{}` without access policy coverage ({})",
+            "No role can run action `{}` yet: no access policy covers it, and it writes governed or sensitive object type `{}` ({})",
             finding.action_id,
             finding.object_type,
             finding.reasons.join(", ")
