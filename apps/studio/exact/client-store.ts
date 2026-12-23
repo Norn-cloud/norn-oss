@@ -6,7 +6,7 @@ type Entry = { value: unknown; at: number; order: number; overdue?: boolean }
 type Pulse = { at: number }
 type Reply = Answer & { body: string }
 type Asking = { answer: Promise<Reply>; pulses: Set<Pulse>; started: number }
-type Run = { pulse: Pulse; next?: Run; started: number; order: number; promise: Promise<unknown>; mark: string; shown: number; painted?: unknown; settled: number; value?: unknown }
+type Run = { pulse: Pulse; next?: Run; started: number; order: number; promise: Promise<unknown>; mark: string; shown: number; painted?: unknown; settled?: number; value?: unknown }
 export type Ask<T> = {
   key: readonly unknown[]
   owner: string
@@ -30,6 +30,7 @@ const lifetime = 300_000
 const accountLifetime = 60_000
 const vouching = 20_000
 const patience = 5_000
+const surrender = 30_000
 const claimable = 2_000
 const limit = 48
 const attempts = 5
@@ -45,7 +46,7 @@ function parsed(body: string) {
   } catch { return {} }
 }
 
-const looks = new Set(["validate", "try", "past", "trace"])
+export const looks = new Set(["validate", "try", "past", "trace"])
 
 function commandOf(body: unknown) {
   const { input } = typeof body === "string" ? parsed(body) : {}
@@ -259,7 +260,7 @@ export function createClientStore(options: StoreOptions = {}) {
   function begin<T>(key: string, ask: Ask<T>, left = attempts, doubts = suspicion): Run {
     const active = running.get(key)
     if (active?.mark === mark() && now() - Math.max(active.started, beatOf(active)) < 2 * patience) return active
-    const run: Run = { pulse: { at: -Infinity }, started: now(), order: ++order, mark: mark(), shown: 0, settled: 0, promise: Promise.resolve() }
+    const run: Run = { pulse: { at: -Infinity }, started: now(), order: ++order, mark: mark(), shown: 0, promise: Promise.resolve() }
     const outer = loading
     loading = run.pulse
     let answer: Promise<T>
@@ -303,14 +304,14 @@ export function createClientStore(options: StoreOptions = {}) {
   function pendingRun(key: string) {
     const due = owed.get(key)
     if (!due) return undefined
-    if (due.mark === mark() && (!due.settled || now() - due.settled <= claimable)) return due
+    if (due.mark === mark() && (due.settled === undefined || now() - due.settled <= claimable)) return due
     owed.delete(key)
     return undefined
   }
 
   async function inTime(key: string, run: Run, shown: number): Promise<boolean> {
-    while (!run.settled) {
-      const left = Math.min(Math.max(beatOf(run), shown) + patience, Math.max(vouched, shown) + vouching) - now()
+    while (run.settled === undefined) {
+      const left = Math.min(Math.max(beatOf(run), shown) + patience, vouched + vouching) - now()
       if (left <= 0) {
         const entry = entries.get(key)
         if (entry) entry.overdue = true
@@ -321,20 +322,33 @@ export function createClientStore(options: StoreOptions = {}) {
     return true
   }
 
+  async function answered(key: string, run: Run): Promise<unknown> {
+    while (run.settled === undefined) {
+      const left = Math.max(beatOf(run), run.started) + surrender - now()
+      if (left <= 0) {
+        if (running.get(key) === run) running.delete(key)
+        if (owed.get(key) === run) owed.delete(key)
+        throw Error("The server stopped answering")
+      }
+      await Promise.race([run.promise, wait(left)])
+    }
+    return run.promise
+  }
+
   function show<T>(ask: Ask<T>): T | Promise<T> {
     if (!ask.owner) return ask.load().then(value => ask.mark(value, false, false))
     const key = JSON.stringify([ask.owner, ask.key]), held = alive(key), due = pendingRun(key)
     const kept = now() - vouched < vouching && !held?.overdue ? held : undefined
     const landed = async (run: Run) => {
       const { shown, painted } = run
-      return shown && !await inTime(key, run, shown) ? ask.mark(painted as T, true, true) : ask.mark(await run.promise as T, false, false)
+      return shown && !await inTime(key, run, shown) ? ask.mark(painted as T, true, true) : ask.mark(await answered(key, run) as T, false, false)
     }
-    if (due && (due.settled || due.shown || !kept)) {
+    if (due && (due.settled !== undefined || due.shown || !kept)) {
       owed.delete(key)
-      return due.settled && "value" in due ? ask.mark(due.value as T, false, false) : landed(due)
+      return due.settled !== undefined && "value" in due ? ask.mark(due.value as T, false, false) : landed(due)
     }
     const run = due ?? begin(key, ask)
-    if (!kept) return run.promise.then(value => ask.mark(value as T, false, false))
+    if (!kept) return answered(key, run).then(value => ask.mark(value as T, false, false))
     run.shown = now()
     run.painted = kept.value
     owed.set(key, run)
