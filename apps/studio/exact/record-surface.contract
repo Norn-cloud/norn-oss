@@ -293,9 +293,7 @@ component RecordFields
           column gap="space.sm" min-width=0 testId=`record-group-${group.id}`
             if groupHeading(group) != ""
               text groupHeading(group) font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
-            dl display="grid" grid-template-columns="minmax(0, 1fr)" column-gap=32 margin=0 min-width=0
-              @media (min-width: 820px)
-                grid-template-columns="repeat(2, minmax(0, 1fr))"
+            dl display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 300px), 1fr))" column-gap=32 margin=0 min-width=0
               for item in group.values key=item.id
                 row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0

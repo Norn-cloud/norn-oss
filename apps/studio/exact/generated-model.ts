@@ -222,6 +222,17 @@ export function domainLabel(namespace: string) {
   return fieldLabel(namespace)
 }
 
+const dated = (type: CoreType) => ["date", "instant"].includes((type.kind === "option" ? type.inner : type).kind)
+
+function startFirst<T extends { key: string; type: CoreType }>(list: readonly T[], orders: readonly { first: string; last: string }[]): T[] {
+  return orders.reduce((all, order) => {
+    const from = all.findIndex(item => item.key === order.first), to = all.findIndex(item => item.key === order.last)
+    if (to < 0 || from < to || !dated(all[from]!.type) || !dated(all[to]!.type)) return all
+    const rest = all.filter((_, at) => at !== from)
+    return [...rest.slice(0, to), all[from]!, ...rest.slice(to)]
+  }, [...list])
+}
+
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
 
 function titleField(fields: GeneratedField[], keys: string[][], hint: string) {
@@ -523,7 +534,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType),
           ...told(id, text(binding.name)) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
-    const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
+    const input = startFirst(inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word }), evidence.actions.get(id)?.orders ?? [])
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
     const known = evidence.actions.get(id)
@@ -541,8 +552,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         ? [{ type: made.get(item.binding)!.type, field: item.property, by: by.objectType }] : []
     }))
     const moves = saved.flatMap(({ binding, property, value }) => {
-      const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
-      return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
+      const need = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)
+      return (need?.any ?? [need?.value]).flatMap(from => typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : [])
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
       needs, limits, ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),

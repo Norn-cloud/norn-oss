@@ -390,8 +390,8 @@ export const apart = (text: string, locale: string) => text && readsRight(locale
 const past: Record<string, string> = { accept: "accepted", add: "added", allocate: "allocated", approve: "approved", archive: "archived", ask: "asked", assign: "assigned", book: "booked", bring: "brought", cancel: "cancelled",
   change: "changed", check: "checked", close: "closed", complete: "completed", confirm: "confirmed", correct: "corrected", create: "created", decide: "decided", decline: "declined", deliver: "delivered", edit: "edited", finish: "finished",
   issue: "issued", mark: "marked", match: "matched", move: "moved", open: "opened", pay: "paid", place: "placed", post: "posted", propose: "proposed", publish: "published", receive: "received", record: "recorded", refund: "refunded",
-  reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
-  ship: "shipped", sign: "signed", start: "started", submit: "submitted", suspend: "suspended", transfer: "transferred", update: "updated", verify: "verified", void: "voided", withdraw: "withdrawn" }
+  reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", restore: "restored", retire: "retired", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
+  ship: "shipped", sign: "signed", start: "started", submit: "submitted", suspend: "suspended", terminate: "terminated", transfer: "transferred", update: "updated", verify: "verified", void: "voided", withdraw: "withdrawn" }
 export function happened(label: string): string {
   const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
   if (done) return [done[0]!.toUpperCase() + done.slice(1), ...rest].join(" ")
