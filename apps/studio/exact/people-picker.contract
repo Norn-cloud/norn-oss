@@ -5,6 +5,7 @@ use StudioChoice, StudioInput, StudioText, FieldProblem from "./intent.contract"
 fn nameMark(word: string): string = (word.startsWith("ال") and word.length > 3 ? word.slice(2) : word).slice(0, 1)
 fn personInitials(name: string): string = name.trim().split(" ").filter(word => word != "").slice(0, 2).map(word => nameMark(word)).join("").toUpperCase()
 fn personNote(people: StudioChoice[], person: StudioChoice): string = people.filter(p => p.label == person.label).length > 1 ? person.id : ""
+fn personCalled(people: StudioChoice[], person: StudioChoice): string = `${person.label} ${personNote(people, person)}`.trim()
 
 component PersonFace
   props
@@ -52,6 +53,7 @@ component PeoplePicker
     at = 0
     put(ids.concat([id]))
     focus(`${tid}-search`)
+    scrollIntoView(`${tid}-list`, block="nearest")
   action drop(id: string)
     put(ids.filter(other => other != id))
     focus(`${tid}-search`)
@@ -87,9 +89,9 @@ component PeoplePicker
       if chosen.length > 0
         row gap="space.sm" flex-wrap="wrap" min-width=0 role="group" aria-label=field.label testId=`${tid}-chosen`
           for person in chosen key=person.id
-            button class=PillAction press=drop(person.id) disabled=busy max-width="100%" gap="space.sm" aria-label=t("Remove {name}", name=person.label) testId=`${tid}-drop-${person.id}`
+            button class=PillAction press=drop(person.id) disabled=busy max-width="100%" gap="space.sm" aria-label=t("Remove {name}", name=personCalled(field.options, person)) testId=`${tid}-drop-${person.id}`
               PersonFace(name=person.label)
-              text person.label min-width=0 overflow-wrap="anywhere"
+              text person.label min-width=0 text-align="start" overflow-wrap="anywhere"
               if personNote(field.options, person) != ""
                 text person.id font="type.meta" color="ink.muted" direction="ltr" min-width=0 overflow-wrap="anywhere"
               image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
