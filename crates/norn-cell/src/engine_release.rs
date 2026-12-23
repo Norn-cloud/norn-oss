@@ -8,20 +8,35 @@ pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
 pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
-pub const LINK_ORDER_VERSION: u32 = 15;
-const _: () = assert!(
-    STORAGE_VERSION != LINK_ORDER_VERSION,
-    "this number already marks export records whose link changes need the current order"
-);
+pub const LINK_ORDER_VERSION: u32 = 16;
+pub const RECORD_VERSIONS: [(u32, &str); 1] = [(
+    LINK_ORDER_VERSION,
+    "a commit adds a link before it removes the one that held its place",
+)];
 pub const EXPORT_READER: EngineVersion = EngineVersion {
-    storage: export_version(true),
+    storage: raised(LINK_ORDER_VERSION),
     upgrades_from: UPGRADES_FROM,
 };
+const _: () = {
+    let [(version, _)] = RECORD_VERSIONS;
+    assert!(
+        version != STORAGE_VERSION,
+        "a record version already has another meaning"
+    );
+};
+
+const fn raised(needed: u32) -> u32 {
+    if STORAGE_VERSION < needed {
+        needed
+    } else {
+        STORAGE_VERSION
+    }
+}
 
 #[must_use]
 pub const fn export_version(link_order: bool) -> u32 {
-    if link_order && STORAGE_VERSION < LINK_ORDER_VERSION {
-        LINK_ORDER_VERSION
+    if link_order {
+        raised(LINK_ORDER_VERSION)
     } else {
         STORAGE_VERSION
     }
