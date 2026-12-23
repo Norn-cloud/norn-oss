@@ -240,7 +240,7 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
   const named = (key: string) => measure(key)?.label ?? formulaWords(parseFormula(key), words)
   const valued = (key: string, value: string) => {
     const field = measure(key)
-    return field ? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
+    return field ? field.values?.find(item => item.id === value)?.label ?? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
   }
   return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }

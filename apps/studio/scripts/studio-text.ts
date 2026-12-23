@@ -3,6 +3,7 @@ import { isolate } from "../exact/area-text.ts"
 import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { LayoutPreview } from "../exact/layout-preview.ts"
 import type { GraphInput } from "../exact/graph.ts"
+import type { ReleaseStory } from "../exact/release-review.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
@@ -69,6 +70,13 @@ const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample =>
 
 const spoken = (text: string, visit: Visit) => visit(text, "named").replace(/^[\u2066-\u2068]([^\u2066-\u2069]*)\u2069$/, "$1")
 
+const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
+  const all = (texts: string[]) => texts.map(text => visit(text, "named"))
+  return { ...told, access: told.access.map(line => ({ ...line, values: Object.fromEntries(Object.entries(line.values).map(([key, text]) => [key, visit(text, "named")])) })),
+    unknown: all(told.unknown), changes: all(told.changes), gains: all(told.gains), losses: all(told.losses), concerns: all(told.concerns),
+    findings: told.findings.map(item => ({ ...item, action: visit(item.action, "named"), object: visit(item.object, "named") })) }
+}
+
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
@@ -80,6 +88,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
+    ...(panel.story ? { story: story(panel.story, visit) } : {}),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     layouts: panel.layouts.map(layout => preview(layout, visit)),
     ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),

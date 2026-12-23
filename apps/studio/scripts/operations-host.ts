@@ -7,7 +7,7 @@ import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
-import { appletFiles, fittedApplets, pageProblems } from "./applet-files.ts"
+import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
@@ -640,6 +640,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
+          openPages:(artifacts,person,roles) => openPages(files,artifacts,[...roles,...workspace.seedRoles?.[person] ?? []]),
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),

@@ -17,25 +17,28 @@ import { readBlueprint } from "./studio-ontology.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
-import { accessChanges } from "./studio-access-map.ts"
+import { accessChanges, accessObjects } from "./studio-access-map.ts"
 import { advisorySummary, findings, isWriteGapLine, writeGaps, type WriteGap } from "./studio-findings.ts"
-import { differences, listedChanges, releaseStory, ruleEffects, type CheckedEffect, type StoryReaders } from "./studio-release-story.ts"
-import type { ReleaseDifference, ReleaseStory } from "../exact/release-review.ts"
+import { differences, listedChanges, pageChanges, releaseStory, ruleEffects, type CheckedEffect, type StoryReaders } from "./studio-release-story.ts"
+import type { PageChange, ReleaseDifference, ReleaseStory } from "../exact/release-review.ts"
+import type { OpenPage } from "./applet-files.ts"
+import { readSourceRules } from "./source-rules.ts"
 import { Unpublished } from "./studio-form-errors.ts"
 import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
-import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type PageProblems = (artifacts: readonly unknown[], people: readonly (readonly string[])[]) => string[]
+export type OpenPages = (artifacts: readonly unknown[], person: string, roles: readonly string[]) => OpenPage[]
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: CheckedEffect[] }
 
 type Applied = { digest:string; snapshot:string; at:string; groups:ReleaseGroup[] }
 type Sent = { request:string; applied?:Applied }
-type Preview = Review & { recordsAt:number; answers?:string; differs?:ReleaseDifference[]; binding:string; impactContext:string; artifacts:string; inputs:string; compiled:Compilation }
+type Preview = Review & { pages:PageChange[]; recordsAt:number; answers?:string; differs?:ReleaseDifference[]; binding:string; impactContext:string; artifacts:string; inputs:string; compiled:Compilation }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -55,7 +58,7 @@ function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog
   if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Put it back, or discard this draft.")
 }
 
-export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
+export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[],openPages:OpenPages=()=>[]) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -114,7 +117,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function active() {
     return live
   }
-  const untold:ReleaseStory={access:[],unknown:[],failed:true,released:false,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],concerns:[],differs:[]}
+  const untold:ReleaseStory={access:[],unknown:[],failed:true,released:false,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],pages:[],concerns:[],differs:[]}
   function original(revision:number) {
     if (!revision) return initial().blueprint
     if (revision===live.revision) return live.blueprint
@@ -244,7 +247,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function compareDraft(editor: Editor, stamp: string) {
     const current = assertCurrent(editor,stamp,true)
     if (!current.saved || current.base >= live.revision) throw Error("There is no newer release to compare.")
-    const result = rebaseDraft(original(current.base),live.blueprint,current.project,financePolicy)
+    const result = rebaseDraft(original(current.base),live.blueprint,current.project,financePolicy,
+      current.project.sourceRules?.length || live.blueprint.sourceRules?.length ? readSourceRules(sources(live.blueprint)) : [])
     if (!result.conflicts.length) {
       try {
         checkAccessChange(live.blueprint,result.project,editor)
@@ -342,6 +346,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     return releaseGroup("Saved tests",rows,caution ? "caution" : "normal")
   }
+  function caseConcerns(actor:string,project:Blueprint) {
+    return project.apps.flatMap(app=>{
+      const states=(app.examples ?? []).map(test=>results.get(actor)?.get(app.id+"/"+test.key))
+      const told=(state:string|undefined,text:string)=>{ const count=states.filter(item=>item===state).length; return count ? [text+" "+count+"."] : [] }
+      return [...told("changed","Saved tests of "+app.title+" that give a different result now:"),
+        ...told("unavailable","Saved tests of "+app.title+" that could not run:"),
+        ...told(undefined,"Saved tests of "+app.title+" that have not been run on this draft:")]
+    })
+  }
   const changeText=(sides:Sides)=>listedChanges(sides,sources(sides.project))
   let compared:{key:string;changes:ReleaseChanges}|undefined
   function draftChanges(actor:string,project:Blueprint) {
@@ -356,7 +369,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const sides={live:original(row?.revision ?? 0),project:original(revision)}
     const changes=releaseChanges(sides,people,"",{before:financePolicy,after:financePolicy},changeText), model=domainImpact(sides.live,sides.project), modules=sources(sides.project)
     return {
-      story:releaseStory(sides.live,sides.project,modules,{...changes,released:true,gains:[],losses:[],model:[...model.removals,...model.changes],concerns:[]}),
+      story:releaseStory(sides.live,sides.project,modules,{...changes,released:true,gains:[],losses:[],concerns:[]}),
       groups:[...changeGroups(changes),releaseGroup("Changes",[...model.removals,...model.changes,...impact(sides.live,sides.project,modules,Infinity)])].filter(group=>group.rows.length),
     }
   }
@@ -401,15 +414,19 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return earlier.keys
   }
   function coverageOf(project:Blueprint) {
-    const assignments = objectGrants(project)
-    return project.objects.flatMap(object => {
-      const grants = assignments.filter(a => a.source === object.source)
-      const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
-      const warn = missing.length ? [object.name + " · Unassigned roles · " + missing.map(r => r.label).join(", ")] : []
+    const assignments = objectGrants(project), held = new Set(assignedDuties(project))
+    return accessObjects(project,financePolicy).flatMap(({source,actions}) => {
+      const object = project.objects.find(item => item.source === source)
+      if (!object) return []
+      const grants = assignments.filter(a => a.source === source)
+      const warn = rolesOf(object).filter(role => !grants.some(grant => grant.role === role.key)).map(role => {
+        const duty = object.bindings[role.key]!, idle = actions.filter(action => action.holders.has(duty) && ![...action.holders.keys()].some(id => held.has(id)))
+        return "Nobody has the " + role.label + " role in " + object.name + " yet" + (idle.length ? ", so nobody can do this: " + idle.map(action => action.label).join(", ") : "") + "."
+      })
       const independent = object.kind !== "records" || object.model.steps.some(s => s.independent) ||
         enforcedRules(object.model).some(rule => rule.kind && rule.kind !== "condition")
       if (independent && new Set(grants.map(g => g.user)).size < 2)
-        warn.push(object.name + " · Independent review needs a second person.")
+        warn.push(object.name + " needs a second person with a role. Nobody can review their own work.")
       return warn
     })
   }
@@ -441,7 +458,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       ...(nextReports ? [nextReports.pages] : [])])
     const same = prior?.recordsAt===from && prior.impactContext===impactContext && prior.artifacts===compiled.artifacts ? prior : undefined
     const pinned = same?.plan
-    const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers) : Promise.resolve<CheckedEffect[]>([])
+    const pagesOf = (blueprint:Blueprint,artifacts:readonly unknown[]) => (person:string) => openPages(artifacts,person,assignedRoles(blueprint,person))
+    const mine = pagesOf(live.blueprint,installed)(editor.id)
+    const pageOf = (type:string) => {
+      const [source] = type.split("."), own = live.blueprint.objects.some(object => object.source===source)
+      if (!own) return !mine.some(page => page.type===type) ? "" : live.pages.find(page => page.source===type)?.id ?? mine.find(page => page.type===type)!.id
+      return objectGrants(live.blueprint).some(grant => grant.user===editor.id && grant.source===source) ? live.blueprint.apps.find(app => app.source===source)?.id ?? "" : ""
+    }
+    const pages = pageChanges(live.blueprint,project,sources(project),people,editor.id,pagesOf(live.blueprint,installed),pagesOf(project,JSON.parse(compiled.artifacts)))
+    const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers,pageOf) : Promise.resolve<CheckedEffect[]>([])
     effects.catch(()=>undefined)
     steps.set(editor.id,"Checking what the engine will change")
     const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
@@ -480,7 +505,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     steps.set(editor.id,"Checking past records")
     const checked = await effects
     if (recordsAt!==from) throw new Outdated("Records kept changing during the check. Review the release again.")
-    return { reviewed:{ digest,groups,plan,gaps:fresh,coverage:coverage.filter(line=>!covered.includes(line)),effects:checked,impactContext,recordsAt:from,binding:session.binding,artifacts:compiled.artifacts,inputs,compiled }, compiled, project, nextReports }
+    return { reviewed:{ digest,groups,plan,gaps:fresh,pages,coverage:coverage.filter(line=>!covered.includes(line)),effects:checked,impactContext,recordsAt:from,binding:session.binding,artifacts:compiled.artifacts,inputs,compiled }, compiled, project, nextReports }
   }
   function activeReview(actor:string,binding:string) {
     const preview=previews.get(actor)
@@ -494,8 +519,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const review=activeReview(actor,binding), groups=draftGroups(actor,project)
     const lines=(label:string,tone?:string)=>groups.filter(group=>group.label===label && (!tone || group.tone===tone)).flatMap(group=>group.rows.map(row=>row.label))
     return releaseStory(live.blueprint,project,sources(project),{...draftChanges(actor,project),
-      gains:lines("People who gain access"),losses:lines("People who lose access"),model:[...lines(modelGroups.removed),...lines(modelGroups.changed)],
-      concerns:[...review?.coverage ?? [],...review ? lines("Saved tests","caution") : []],...review ? {effects:review.effects.map(({hits:_,...effect})=>effect),gaps:review.gaps,...review.differs ? {differs:review.differs} : {}} : {},
+      gains:lines("People who gain access"),losses:lines("People who lose access"),
+      concerns:[...review?.coverage ?? [],...review ? caseConcerns(actor,project) : []],...review ? {pages:review.pages,effects:review.effects.map(({hits:_,...effect})=>effect),gaps:review.gaps,...review.differs ? {differs:review.differs} : {}} : {},
     })
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession,readers?:StoryReaders) {
