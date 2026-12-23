@@ -9,6 +9,7 @@ import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { names } from "./studio-form.ts"
+import { starterModel } from "./model-source.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { sourceLabels } from "./source-rules.ts"
@@ -109,6 +110,8 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
 }
 
 
+const given = Object.entries(starterModel()).flatMap(([key, items]) => (key === "roles" || key === "steps") && Array.isArray(items) ? items.map(item => item.label) : [])
+
 export function authored(project: Blueprint) {
   const found = new Set<string>()
   const collect = (value: unknown, key: string, domain: boolean) => {
@@ -121,6 +124,7 @@ export function authored(project: Blueprint) {
   }
   collect({ ...project, domains: [] }, "", false)
   collect(project.domains ?? [], "", true)
+  for (const name of given) found.delete(name)
   return found
 }
 
