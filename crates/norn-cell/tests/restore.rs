@@ -315,12 +315,12 @@ fn link_changes_do_not_depend_on_their_order_and_restore_as_recorded(tc: TestCas
             let before = (store.read().dump()?, store.verified_head()?);
             let next = changed(&live, &changes);
             let outcome = if draw(&tc, 0_u8..2) == 0 {
-                match with_earlier_link_order(|| store.commit(&batch)) {
-                    Ok(outcome) => Ok(outcome),
-                    Err(_) => {
-                        assert_eq!((store.read().dump()?, store.verified_head()?), before);
-                        store.commit(&batch)
-                    }
+                let earlier = with_earlier_link_order(|| store.commit(&batch));
+                if earlier.is_ok() {
+                    earlier
+                } else {
+                    assert_eq!((store.read().dump()?, store.verified_head()?), before);
+                    store.commit(&batch)
                 }
             } else {
                 store.commit(&batch)
