@@ -874,12 +874,13 @@ export function companyPlaces(artifacts: readonly unknown[], spec: AppletSpec[],
   return { spaces: spaces.map(({ id, label }) => ({ id, label })), apps: apps.filter(app => namespaces.includes(app.domain)).map(({ id, label, icon, space }) => ({ id, label, icon, space })) }
 }
 
-export function ownedModel(model: MemberModel, namespaces?: readonly string[]): MemberModel {
+export function ownedModel(model: MemberModel, namespaces?: readonly string[], described?: readonly string[]): MemberModel {
   if (!namespaces) return model
   const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
+  const open = (object: GeneratedObject) => !described || !owned(object.type) || described.includes(object.type.split(".")[0]!) ? object : { ...object, fields: object.fields.filter(field => !field.marking || field.revealable) }
   const actions = model.actions.filter(action => owned(action.id))
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
-  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
+  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)).map(open),
     decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
 }
 
@@ -956,9 +957,9 @@ const worded = (words: ReadonlyMap<string, Readonly<Record<string, string>>>, so
   sources.flatMap(source => pickText(words.get(source), locale) || []).at(-1)
 
 export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
-  spec?: AppletSpec[], namespaces?: readonly string[], places: readonly string[] = []): MemberLabels {
+  spec?: AppletSpec[], namespaces?: readonly string[], places: readonly string[] = [], described?: readonly string[]): MemberLabels {
   const { words } = projectModel(artifacts, spec)
-  const labels = Object.fromEntries(labelKeys(ownedModel(memberModel(artifacts, roles, revision, spec, places), namespaces), area).flatMap(({ key, sources }) => {
+  const labels = Object.fromEntries(labelKeys(ownedModel(memberModel(artifacts, roles, revision, spec, places), namespaces, described), area).flatMap(({ key, sources }) => {
     const found = worded(words, sources, locale)
     return found ? [[key, found]] : []
   }))
