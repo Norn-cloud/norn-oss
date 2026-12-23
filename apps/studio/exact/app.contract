@@ -224,7 +224,7 @@ component App
   task watchAccount when awake and guarded
     every(15000, askAccount)
   state heardRefusals = 0
-  resource pulse = accountPulse(beat) when guarded as shape AccountPulse else empty()
+  resource pulse = profile("", `@${beat}`) when guarded as shape AccountPulse else empty()
   derive pulsing = guarded and current(pulse) and !pending(pulse)
   action nextBeat
     beat = beat + 1

@@ -28,7 +28,6 @@ const render = (...caps: string[]): Cover[] => caps.map(cap => ({ cap, mode: "re
 export const hostBindings: CoveredBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity + 1,min_arity:layoutArity + 1,arguments:[u,u,t,t],surfaces:web,covers:[]},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web,covers:[]},
-  {id:"accountPulse",name:"accountPulse",effect:"local",arity:1,min_arity:1,arguments:[n],surfaces:web,covers:[]},
   {id:"drawGraph",name:"drawGraph",effect:"local",arity:graphArity,min_arity:graphArity,arguments:[u,n],surfaces:web,covers:[]},
   {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web,covers:[]},
   {id:"ruleSheet",name:"ruleSheet",effect:"local",arity:ruleSheetArity,min_arity:ruleSheetArity,arguments:[t,u,u,u,u,b],surfaces:web,covers:[]},

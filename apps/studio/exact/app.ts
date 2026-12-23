@@ -471,9 +471,9 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "accountPulse" && typeof args[0] === "number" && !preview && exactHost() === "web") return { beat: args[0], at: Date.now(), refusals }
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
+    if (typeof args[1] === "string" && args[1].startsWith("@")) return { beat: Number(args[1].slice(1)), at: Date.now(), refusals }
     return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
