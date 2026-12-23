@@ -1,7 +1,6 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { behaviorText } from "./behavior-locale.ts"
 import { formatBoolean, formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
@@ -64,7 +63,7 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (value === undefined || value === null || value === "") return ""
   const type: CoreType = field ? inner(field.type) : { kind: "text" }
   const currency = currencyIn(field, values)
-  if (type.kind === "bool") return typeof value === "boolean" ? behaviorText(formatBoolean(value), locale) : String(value)
+  if (type.kind === "bool") return typeof value !== "boolean" ? String(value) : !locale.startsWith("ar") ? formatBoolean(value) : value ? "نعم" : "لا"
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
     return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
