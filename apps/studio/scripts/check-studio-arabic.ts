@@ -3,9 +3,11 @@ import { join } from "node:path"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { noWords } from "../exact/phrase.ts"
 import { localizeModel, projectModel } from "../exact/generated-model.ts"
+import { spokenAnswer } from "../exact/page-text.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as workMessages } from "../exact/work-ar.ts"
+import { timestamp } from "../exact/work-items.ts"
 import { sampleStudio, walkPanels } from "../test/studio-walk.ts"
 import { messages } from "./exact-strings.ts"
 import { sourceLabels } from "./source-rules.ts"
@@ -27,6 +29,13 @@ const kept = (panel: StudioPanel) => JSON.stringify([panel.stamp, panel.review, 
 none("Arabic interface text is forced to read from the left.", forced)
 none("An Arabic message is empty or does not keep the slots of its English text.", [panelMessages, pageMessages, pipelineMessages, workMessages, messages].flatMap(table =>
   Object.entries(table).filter(([key, text]) => !text.trim() || slots(text).join() !== slots(key).join()).map(([key]) => key)))
+
+const moment = timestamp("2026-12-22T22:26:34.714Z")
+const timed = { saved: [{ tiles: [{ status: "Out of date · as of " + moment }] }],
+  readAutomationRun: { run: { steps: [{ started: moment, ended: moment }] } }, connectorRequirements: [{ sync: moment }],
+  installedViews: [{ rows: [{ fields: [{ display: moment }] }] }], objectTimeline: [{ events: [{ recordedAt: moment }] }], fieldLineage: [{ recordedAt: moment, observedAt: moment }] }
+const spoken = await Promise.all(Object.entries(timed).map(async ([name, answer]) => [name, JSON.stringify(await spokenAnswer(name, "ar", answer))] as const))
+none("A time keeps its English month in Arabic.", spoken.filter(([, text]) => text.includes("Dec")).map(([name]) => name))
 
 const pack = readFileSync(join(import.meta.dir, "../packs/app-receivables/src/receivables.norn.ts"), "utf8")
 const labels = [pack, pack.replace(/Norn\.lexicon\(\w+, /, "Norn.lexicon(")].map((source, at) => sourceLabels([{ path: at + ".norn.ts", source }]))

@@ -103,6 +103,7 @@ component App
   state workDraft = "" persist window
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
   state routeOwner = "" persist window
+  state shownAddress = "" persist window
   derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
   derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
   state mounted = false
@@ -194,13 +195,20 @@ component App
   task firstPaint when identityShown and !mounted
     after(1, markMounted)
   action claimRoute
+    let address = top(nav).url
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
       workDraft = ""
+      if address != shownAddress
+        nav = open(nav, address)
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
     after(1, claimRoute)
+  action noteAddress
+    shownAddress = top(nav).url
+  task followAddress when ownerKnown and routeOwner == identity.owner and shownAddress != top(nav).url
+    after(1, noteAddress)
   action shelveDraft(value: string)
     workDraft = value
   state workViews = "" persist
