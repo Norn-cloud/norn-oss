@@ -2,6 +2,7 @@ use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./con
 use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
+use ChatSpace from "./chat.contract"
 
 shape SamplePerson
   id: string
@@ -24,6 +25,7 @@ shape Profile
   practice: bool
   workHome: string
   workApps: WorkApp[]
+  chatSpaces: ChatSpace[]
   spaces: Choice[]
   workspaces: PublishedSpace[]
   designer: bool

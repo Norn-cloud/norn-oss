@@ -25,7 +25,7 @@ type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitT
 const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
-function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
+export function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
 }
 
@@ -440,7 +440,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
 const formLocale = (raw: unknown) => raw && typeof raw === "object" && "locale" in raw ? localeOf(raw.locale) : "en"
 
-function formValue(raw: unknown) {
+export function formValue(raw: unknown) {
   if (typeof raw === "string") return { value: raw, answers: {} as Record<string, string>, attempt: "" }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid form values")
   const form = raw as { value?: unknown; answers?: unknown }

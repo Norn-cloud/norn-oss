@@ -1091,7 +1091,7 @@ component SpaceContents
               height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
               background-color=(selected == "@chat:" + item.id ? (raised ? "fill.hover" : "rail.current") : "transparent") box-shadow=(selected == "@chat:" + item.id and !raised ? "shadow.control" : "none")
               column flex=1 min-width=0
-                text item.title font=(item.unread or selected == "@chat:" + item.id ? "type.strong" : "type.row") text-align="start" min-width=0 overflow-wrap="anywhere"
+                text item.title font=(item.unread or selected == "@chat:" + item.id ? "type.strong" : "type.row") direction=labelDirection(item.title) align-self="flex-start" text-align="start" min-width=0 overflow-wrap="anywhere"
                 row gap="space.sm" min-width=0 flex-wrap="wrap"
                   text item.lastSender font="type.meta" color="space.caption" min-width=0 overflow-wrap="anywhere"
                   text item.when font="type.meta" color="space.caption"

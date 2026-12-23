@@ -1,0 +1,529 @@
+use glyph, glyphDir, Writing, IconSmall, IconControl, IconAction, IconHero, HeadAction, PrimaryAction, PillAction, TextField, Dot, WorkMark from "./controls.contract"
+use GridField, writingCell from "./grid.contract"
+use Choice, RailView, Well, vizColor, labelDirection from "./registry.contract"
+use WorkFormAnswer, WorkFormValue from "./action.contract"
+use WorkResult from "./work-answer.contract"
+use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
+use Skeleton, SkeletonLine from "./shell.contract"
+
+shape ChatSpace
+  space: string
+  source: string
+  canStart: bool
+
+shape ChatLine
+  id: string
+  title: string
+  lastSender: string
+  when: string
+  page: string
+  number: number
+  mine: bool
+  archived: bool
+
+shape ChatCard
+  kind: string
+  state: string
+  title: string
+  status: string
+  tone: string
+  note: string
+  label: string
+  reference: string
+  page: string
+  record: string
+  icon: string
+
+shape ChatMessage
+  id: string
+  number: number
+  sender: string
+  initials: string
+  mine: bool
+  lead: bool
+  time: string
+  words: string
+  edited: bool
+  deleted: bool
+  cards: ChatCard[]
+
+shape ChatDay
+  id: string
+  label: string
+  messages: ChatMessage[]
+
+shape ChatAnswer
+  canStart: bool
+  rows: ChatLine[]
+  more: number
+  cards: ChatCard[]
+  state: string
+  id: string
+  title: string
+  canWrite: bool
+  opener: bool
+  archived: bool
+  older: bool
+  last: number
+  lastMine: bool
+  broughtIn: string
+  about: ChatCard[]
+  days: ChatDay[]
+
+shape ChatAsk
+  ask: string
+  page: string
+  record: string
+  locale: string
+
+shape ChatPlace
+  page: string
+  record: string
+
+shape Presence
+  visibilityState: string
+
+fn chatProblem(result: WorkResult): string = result.status == "offline" ? t("Couldn’t reach the workspace. Check your connection, then try again.") : result.status == "unsure" ? t("Couldn’t confirm that. Try again: the same message is never sent twice.") : result.status == "stale" ? t("That didn’t go through. Your access or the app changed. Copy anything you wrote, then reload the page.") : result.message == "chat_archived" ? t("This chat is archived, so nothing more can be written in it.") : result.message == "not_your_message" ? t("Only the person who wrote a message can change it.") : result.message == "not_the_opener" ? t("Only the person who started this chat can do that.") : result.message == "message_deleted" ? t("This message was already deleted.") : result.message == "too_long" ? t("This is too long. Make it shorter.") : result.message == "no_title" ? t("Give the chat a title.") : result.message == "nothing_said" ? t("Write something or attach a record.") : t("This wasn’t allowed. Your access may have changed.")
+fn draft(message: string, words: string, title: string, page: string, record: string): WorkFormValue = WorkFormValue(value=words, locale="", answers=[WorkFormAnswer(key="message", value=message), WorkFormAnswer(key="title", value=title), WorkFormAnswer(key="page", value=page), WorkFormAnswer(key="record", value=record)])
+
+fn readersOf(spaceTitle: string): string = t("Everyone in {space} chats can read this.", space=spaceTitle)
+fn chatUnread(chat: ChatLine, person: string, seen: string): bool = !chat.mine and chat.number > 0 and !seen.split("|").includes(`${person}/${chat.id}=${chat.number}`)
+
+component AttachedCard
+  props
+    card: ChatCard
+    visit: action
+    tid: string
+  resource writing = exactPage() as shape Writing
+  view
+    if card.state != "ready"
+      row class=Well gap="space.md" align-items="center" min-width=0 max-width="26rem" padding="space.md space.lg" testId=tid
+        image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
+        text t("You don’t have access to this") font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+    else
+      button class=Well press=visit(card.page, card.record) display="flex" flex-direction="row" gap="space.md" align-items="center" text-align="start" min-width=0 max-width="26rem" padding="space.md space.lg" cursor="pointer" color="ink.primary" testId=tid
+        :hover
+          border-color="line.input"
+        :focus-visible
+          outline="focus.ring solid rail.focus" outline-offset="space.hair"
+        image glyph(card.icon) class=IconControl color="ink.muted" aria-hidden=true
+        column flex=1 min-width=0 gap="space.xs"
+          text card.title font="type.strong" overflow-wrap="anywhere"
+          row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+            if card.kind == "page"
+              text t("Page") font="type.meta" color="ink.muted"
+            else
+              text card.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if card.reference != ""
+                text card.reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
+              if card.status != ""
+                row gap="space.sm" align-items="center" min-width=0
+                  view class=Dot background-color=vizColor(card.tone) aria-hidden=true
+                  text card.status font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if card.note != ""
+                text card.note font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+        image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
+
+component MessageLine
+  props
+    message: ChatMessage
+    canChange: bool
+    busy: bool
+    save: action
+    remove: action
+    visit: action
+  state editing = false
+  state removing = false
+  state words = ""
+  action write(value: string)
+    words = value
+  action edit(id: string)
+    words = message.words
+    editing = true
+    removing = false
+  action askRemoval(id: string)
+    removing = true
+    editing = false
+  action stop
+    editing = false
+    removing = false
+  action keep
+    editing = false
+    save(message.id, words)
+  action finish(value: string, stay: bool)
+    keep()
+  action leave(stay: bool)
+    stop()
+  action drop
+    removing = false
+    remove(message.id)
+  view
+    row gap="space.lg" align-items="flex-start" min-width=0 padding-top=(message.lead ? "space.lg" : "space.xs") testId=`chat-message-${message.number}`
+      if message.lead
+        view aria-hidden=true flex-shrink=0
+          WorkMark(initials=message.initials, icon=(message.initials == "" ? "person" : ""), large=false)
+      else
+        view width="segment.desktop" flex-shrink=0
+      column flex=1 min-width=0 gap="space.xs"
+        if message.lead
+          row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+            text (message.sender == "" ? t("Former member") : message.sender) font="type.strong" min-width=0 overflow-wrap="anywhere"
+            text message.time font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+        if message.deleted
+          text t("Message deleted") font="type.row" color="ink.muted"
+        else if editing
+          column gap="space.md" min-width=0
+            GridField(cell=writingCell("note", t("Edit message"), words, labelDirection(words), busy), label=t("Edit message"), place=`chat-edit-words-${message.number}`, commit=finish, cancel=leave, live=write, tid="chat-edit-words")
+            row gap="space.md" flex-wrap="wrap"
+              button class=PrimaryAction press=keep disabled=(busy or words.trim() == "") testId="chat-edit-save"
+                text t("Save")
+              button class=PillAction press=stop
+                text t("Cancel")
+        else
+          if message.words != ""
+            text message.words font="type.row" align-self="flex-start" max-width="100%" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(message.words)
+          match first(message.cards)
+            case some(card)
+              AttachedCard(card=card, visit=visit, tid=`chat-card-${message.number}`)
+            case none
+              view height=0
+          if message.edited
+            text t("Edited") font="type.meta" color="ink.muted"
+          if removing
+            row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
+              text t("Delete this message? It leaves the chat, but the record’s history still keeps it.") font="type.row" flex="1 1 14rem" min-width=0
+              button class=PrimaryAction press=drop disabled=busy testId="chat-delete-confirm"
+                text t("Delete")
+              button class=PillAction press=stop
+                text t("Keep")
+      if message.mine and canChange and !message.deleted and !editing and !removing
+        HeadMenu(icon="more", title="", note="", label=t("Message options"), on=false, tid=`chat-more-${message.number}`)
+          if message.words != ""
+            HeadOption(menu=`chat-more-${message.number}`, id="", icon="compose", label=t("Edit"), note="", chosen=false, busy=busy, pick=edit, tid=`chat-edit-${message.number}`)
+          HeadOption(menu=`chat-more-${message.number}`, id="", icon="close", label=t("Delete"), note="", chosen=false, busy=busy, pick=askRemoval, tid=`chat-delete-${message.number}`)
+
+component ChatProblem
+  props
+    message: string
+  view
+    if message != ""
+      text message role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId="chat-problem"
+
+component UnsentWords
+  props
+    words: string
+  view
+    if words.trim() != ""
+      column gap="space.sm" width="100%" max-width="32rem" min-width=0 testId="chat-unsent"
+        text t("You wrote this, but it wasn’t sent. Copy it if you need it.") font="type.row" color="ink.muted"
+        text words font="type.row" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(words)
+
+component ChatPage
+  props
+    pin: string
+    source: string
+    spaceTitle: string
+    chatId: string
+    compact: bool
+    last: ChatPlace
+    pages: Choice[]
+    visit: action
+    seen: action
+    changed: action
+    keep: action
+    testing: string
+    manageTest: action
+  resource writing = exactPage() as shape Writing
+  resource presence = exactPage() as shape Presence
+  resource info = chats(source, pin, chatId, ChatAsk(ask="page", page="", record="", locale=writing.lang)) when !["", "new", "all"].includes(chatId) as shape ChatAnswer else empty()
+  state words = ""
+  state page = ""
+  state record = ""
+  state reached = 0
+  state renaming = false
+  state title = ""
+  state shownFor = ""
+  resource attached = chats(source, pin, "", ChatAsk(ask="card", page=page, record=record, locale=writing.lang)) when page != "" as shape ChatAnswer else empty()
+  mutation posted as shape WorkResult then sent
+  mutation altered as shape WorkResult then settled
+  derive busy = pending(posted) or pending(altered)
+  derive awake = presence.visibilityState != "hidden"
+  derive ready = current(info) and !failed(info) and info.state == "ready" and info.id == chatId
+  derive problem = failed(posted) or failed(altered) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match posted { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => match altered { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" } }
+  action update
+    refresh info
+  task keepFresh when awake and (ready or failed(info)) and !pending(info)
+    every(5000, update)
+  task comeBack when awake key=presence.visibilityState
+    after(1, update)
+  action toEnd
+    reached = info.last
+    seen(chatId, info.last)
+    scrollIntoView("chat-end", block="end", behavior="instant")
+  action arrive
+    if shownFor != chatId
+      shownFor = chatId
+      words = ""
+      keep("")
+      page = ""
+      record = ""
+      renaming = false
+      posted = none
+      altered = none
+    toEnd()
+  task openChat when ready and (shownFor != chatId or info.lastMine) key=`${chatId}:${info.last}`
+    after(1, arrive)
+  task tellList when ready key=info.last
+    after(1, tell)
+  action tell
+    changed()
+  action write(value: string)
+    words = value
+    keep(value)
+  action attach(id: string)
+    page = id == "@record" ? last.page : id
+    record = id == "@record" ? last.record : ""
+  action detach
+    page = ""
+    record = ""
+  action post
+    if !busy and (words.trim() != "" or page != "")
+      altered = none
+      send posted = submitStep("@chats:" + source, pin, chatId, "post_message", draft("", words, "", page, record), "")
+  action finishPost(value: string, stay: bool)
+    post()
+  action ignore(stay: bool)
+    shownFor = chatId
+  action sent
+    match posted
+      case some(r)
+        if r.status == "done"
+          words = ""
+          keep("")
+          page = ""
+          record = ""
+          changed()
+          refresh info
+      case none
+        shownFor = chatId
+  action settled
+    match altered
+      case some(r)
+        if r.status == "done"
+          renaming = false
+        changed()
+        refresh info
+      case none
+        shownFor = chatId
+  action save(id: string, value: string)
+    posted = none
+    send altered = submitStep("@chats:" + source, pin, chatId, "edit_message", draft(id, value, "", "", ""), "")
+  action remove(id: string)
+    posted = none
+    send altered = submitStep("@chats:" + source, pin, chatId, "delete_message", draft(id, "", "", "", ""), "")
+  action retitle(value: string)
+    title = value
+  action startRename(id: string)
+    title = info.title
+    renaming = true
+  action shelveChat(id: string)
+    posted = none
+    send altered = submitStep("@chats:" + source, pin, chatId, (info.archived ? "reopen_chat" : "archive_chat"), draft("", "", "", "", ""), "")
+  action stopRename
+    renaming = false
+  action rename
+    if !busy and title.trim() != ""
+      posted = none
+      send altered = submitStep("@chats:" + source, pin, chatId, "rename_chat", draft("", "", title, "", ""), "")
+  action finishRename(value: string, stay: bool)
+    rename()
+  action leaveRename(stay: bool)
+    stopRename()
+  view
+    PageHead(title=(ready ? info.title : t("Chat")), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+      view flex=1
+      if ready and info.opener and info.canWrite
+        HeadMenu(icon="more", title="", note="", label=t("Chat options"), on=false, tid="chat-menu")
+          HeadOption(menu="chat-menu", id="", icon="compose", label=t("Rename"), note="", chosen=false, busy=busy, pick=startRename, tid="chat-rename")
+          HeadOption(menu="chat-menu", id="", icon="package", label=(info.archived ? t("Open again") : t("Archive")), note="", chosen=false, busy=busy, pick=shelveChat, tid="chat-archive")
+    if failed(info)
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
+        text t("Couldn’t load this chat.") role="alert" font="type.stat" text-align="center"
+        ChatProblem(message=problem)
+        UnsentWords(words=words)
+        button class=PillAction press=update
+          text t("Try again")
+    else if !current(info)
+      column flex=1 padding="space.xl" min-width=0
+        Skeleton(still=false, tid="chat-loading")
+          column gap="space.lg"
+            for at in [1, 2, 3] key=`${at}`
+              SkeletonLine(size="row", width="60%")
+    else if info.state != "ready"
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
+        text t("This chat isn’t available to you.") role="status" font="type.stat" text-align="center"
+    else
+      if renaming
+        row gap="space.md" align-items="center" flex-wrap="wrap" padding="space.lg space.xl" min-width=0
+          GridField(cell=writingCell("title", t("Chat title"), title, labelDirection(title), busy), label=t("Chat title"), place="chat-title", commit=finishRename, cancel=leaveRename, live=retitle, tid="chat-title")
+          button class=PrimaryAction press=rename disabled=(busy or title.trim() == "") testId="chat-title-save"
+            text t("Save")
+          button class=PillAction press=stopRename
+            text t("Cancel")
+      scroll flex=1 min-height=0 min-width=0 testId="chat-scroll"
+        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="space.xl" min-width=0
+          match first(info.about)
+            case some(card)
+              column gap="space.sm" min-width=0 padding-bottom="space.lg"
+                text t("About") font="type.meta" color="ink.muted"
+                AttachedCard(card=card, visit=visit, tid="chat-about")
+            case none
+              view height=0
+          if info.broughtIn != ""
+            text t("Earlier messages were brought in on {date}.", date=info.broughtIn) font="type.meta" color="ink.muted" text-align="center" testId="chat-brought-in"
+          if info.older
+            text t("Older messages aren’t shown here.") font="type.meta" color="ink.muted" text-align="center" testId="chat-older"
+          if info.days.length == 0
+            text t("No messages yet. Write the first one.") font="type.row" color="ink.muted" text-align="center" padding="space.xl 0" role="status"
+          for day in info.days key=day.id
+            row gap="space.lg" align-items="center" min-width=0 padding-top="space.xl" role="heading" aria-level=2
+              view flex=1 height="space.hair" background-color="line.hairline" aria-hidden=true
+              text day.label font="type.meta" color="ink.muted" text-align="center"
+              view flex=1 height="space.hair" background-color="line.hairline" aria-hidden=true
+            for message in day.messages key=message.id
+              MessageLine(message=message, canChange=(info.canWrite and !info.archived), busy=busy, save=save, remove=remove, visit=visit)
+          view id="chat-end" height="space.md"
+      column flex-shrink=0 width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" gap="space.md" padding="space.md space.xl space.xl" min-width=0
+        if shownFor == chatId and info.last > reached
+          button class=PillAction press=toEnd align-self="center" testId="chat-new"
+            text t("New messages")
+            image glyph("down") class=IconSmall aria-hidden=true
+        ChatProblem(message=problem)
+        if info.archived
+          text t("This chat is archived. You can read it, but not write in it.") font="type.row" color="ink.muted" text-align="center" role="status"
+        else if info.canWrite
+          column gap="space.md" min-width=0 padding="space.md" border-width="space.hair" border-style="solid" border-color="line.input" border-radius="radius.card" background-color="surface.island"
+            if page != ""
+              row gap="space.sm" align-items="center" min-width=0
+                if current(attached)
+                  match first(attached.cards)
+                    case some(card)
+                      AttachedCard(card=card, visit=visit, tid="chat-attached")
+                    case none
+                      view height=0
+                else
+                  text t("Loading…") font="type.meta" color="ink.muted"
+                HeadButton(icon="close", label=t("Remove attachment"), on=false, busy=busy, press=detach, tid="chat-detach")
+            GridField(cell=writingCell((compact ? "message-touch" : "message"), t("Write a message"), words, (words.trim() == "" ? writing.dir : labelDirection(words)), pending(posted)), label=t("Write a message"), place="chat-words", commit=finishPost, cancel=ignore, live=write, tid="chat-words")
+            row gap="space.sm" align-items="center" min-width=0
+              HeadMenu(icon="link", title="", note="", label=t("Attach"), on=(page != ""), tid="chat-attach")
+                if last.record != ""
+                  HeadOption(menu="chat-attach", id="@record", icon="document", label=t("The record you were looking at"), note=last.record, chosen=(record != ""), busy=busy, pick=attach, tid="chat-attach-record")
+                for item in pages key=item.id
+                  HeadOption(menu="chat-attach", id=item.id, icon="layers", label=item.label, note=t("Page"), chosen=(record == "" and page == item.id), busy=busy, pick=attach, tid=`chat-attach-${item.id}`)
+              view flex=1
+              button class=PrimaryAction press=post disabled=(busy or (words.trim() == "" and page == "")) testId="chat-send" gap="space.md"
+                image glyph("send") class=IconControl aria-hidden=true
+                text (pending(posted) ? t("Sending…") : t("Send"))
+        else
+          text t("You can read this chat, but not write in it.") font="type.row" color="ink.muted" text-align="center" role="status"
+
+component NewChat
+  props
+    pin: string
+    source: string
+    spaceTitle: string
+    about: ChatPlace
+    visit: action
+    opened: action
+    testing: string
+    manageTest: action
+  resource writing = exactPage() as shape Writing
+  resource attached = chats(source, pin, "", ChatAsk(ask="card", page=about.page, record=about.record, locale=writing.lang)) when about.record != "" as shape ChatAnswer else empty()
+  state title = ""
+  state touched = false
+  mutation started as shape WorkResult then finish
+  derive named = touched or about.record == "" or !current(attached) ? title : attached.cards.map(c => c.title).join("")
+  action write(value: string)
+    title = value
+    touched = true
+  action start
+    if !pending(started) and named.trim() != ""
+      send started = submitStep("@chats:" + source, pin, "", "start_chat", draft("", "", named, about.page, about.record), "")
+  action finishTitle(value: string, stay: bool)
+    start()
+  action ignore(stay: bool)
+    touched = true
+  action finish
+    match started
+      case some(r)
+        if r.status == "done"
+          opened(r.record)
+      case none
+        touched = true
+  action begin
+    focus("chat-new-title")
+  task ready when true key=about.record
+    after(1, begin)
+  view
+    PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+    column flex=1 width="100%" max-width="32rem" margin-inline="auto" box-sizing="border-box" gap="space.xl" padding="space.xl" min-width=0
+      if about.record != ""
+        column gap="space.sm" min-width=0
+          text t("About") font="type.meta" color="ink.muted"
+          if current(attached)
+            match first(attached.cards)
+              case some(card)
+                AttachedCard(card=card, visit=visit, tid="chat-about")
+              case none
+                view height=0
+          else
+            text t("Loading…") font="type.meta" color="ink.muted"
+      column gap="space.sm" min-width=0
+        text t("What is it about?") font="type.strong"
+        GridField(cell=writingCell("title", t("Chat title"), named, labelDirection(named), pending(started)), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, tid="chat-new-title")
+      ChatProblem(message=(failed(started) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match started { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" }))
+      button class=PrimaryAction press=start disabled=(pending(started) or named.trim() == "") align-self="flex-start" testId="chat-start"
+        text t("Start chat")
+
+component ChatsPage
+  props
+    pin: string
+    source: string
+    spaceTitle: string
+    person: string
+    seen: string
+    open: action
+    create: action
+    testing: string
+    manageTest: action
+  resource writing = exactPage() as shape Writing
+  resource all = chats(source, pin, "", ChatAsk(ask="all", page="", record="", locale=writing.lang)) as shape ChatAnswer else empty()
+  resource presence = exactPage() as shape Presence
+  action update
+    refresh all
+  task keepFresh when presence.visibilityState != "hidden" and !pending(all)
+    every(30000, update)
+  view
+    PageHead(title=t("Chats"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+      view flex=1
+      if current(all) and all.canStart
+        HeadButton(icon="plus", label=t("New chat"), on=false, busy=false, press=create, tid="chats-new")
+    if failed(all)
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
+        text t("Couldn’t load the chats.") role="alert" font="type.stat" text-align="center"
+        button class=PillAction press=update
+          text t("Try again")
+    else
+      scroll flex=1 min-height=0 min-width=0
+        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="space.lg" min-width=0
+          if current(all) and all.rows.length == 0
+            text t("No chats yet.") font="type.row" color="ink.muted" text-align="center" padding="space.xl 0" role="status"
+          for chat in all.rows key=chat.id
+            button class=RailView press=open(chat.id) height="auto" min-height="rail.row" padding="space.md space.lg" testId=`chats-${chat.id}`
+              column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
+                text chat.title font="type.strong" direction=labelDirection(chat.title) text-align="start" overflow-wrap="anywhere"
+                text (chat.archived ? t("Archived") : chat.lastSender == "" ? t("No messages yet") : chat.lastSender) font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+              if chatUnread(chat, person, seen)
+                view class=Dot background-color="viz.indigo" role="img" aria-label=t("Unread")
+              text chat.when font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex-shrink=0
