@@ -400,12 +400,6 @@ component SchedulePage
                   text t("People, skills and limits come from the schedule’s own list of employees. Other staff records are not linked to it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-people-note"
                   text (plan.seesPay ? t("Making a schedule opens {count} pay rates to work out the cost. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
                   text (plan.seesPay ? t("Counted here: night hours cost {night}% more and overtime {over}% more. Weekend: {days}.", night=plan.nightMore, over=plan.overMore, days=plan.weekend) : t("Counted as the weekend: {days}.", days=plan.weekend)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-premium-note"
-            if plan.outcome == "impossible" and cells == ""
-              ScheduleClash(plan=plan, take=take)
-            else if plan.outcome == "solved" and plan.stage != "sent"
-              ScheduleOptions(plan=plan, narrow=compact, choose=choose)
-            if plan.outcome != ""
-              ScheduleProof(plan=plan, choose=choose)
             if plan.stage == "published" and plan.when != ""
               text (plan.by == "" ? t("Published {when}", when=plan.when) : t("Published by {name}, {when}", name=plan.by, when=plan.when)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-published-by"
             if plan.stage == "sent"
@@ -416,9 +410,16 @@ component SchedulePage
                     ScheduleFact(label=t("Cost"), value=plan.shown.cost, note=(plan.shown.costMore != "" ? t("{money} more than now", money=plan.shown.costMore) : plan.shown.costLess != "" ? t("{money} less than now", money=plan.shown.costLess) : t("same as now")), tid="schedule-sent-cost")
                   ScheduleFact(label=t("Changed shifts"), value=`${plan.shown.changes}`, note=t("of {count}", count=plan.places), tid="schedule-sent-changes")
                   ScheduleFact(label=t("Overtime hours"), value=plan.shown.overtime, note=t("now {value}", value=plan.current.overtime), tid="schedule-sent-overtime")
-                  ScheduleFact(label=t("Open places"), value=`${plan.shown.open}`, note=plan.gapReason, tid="schedule-sent-open")
+                  ScheduleFact(label=t("Open places"), value=`${plan.shown.open}`, note=[t("now {value}", value=`${plan.current.open}`), plan.gapReason].filter(x => x != "").join(" · "), tid="schedule-sent-open")
+                  ScheduleFact(label=t("Shifts that break a rule"), value=`${plan.problems.length}`, note=t("now {value}", value=`${plan.nowBroken}`), tid="schedule-sent-broken")
                 if plan.canReturn
                   input class=TextField value=reason input=write placeholder=t("Why it goes back") aria-label=t("Why it goes back") maxlength=300 min-width=0 testId="schedule-return-reason"
+            if plan.outcome == "impossible" and cells == ""
+              ScheduleClash(plan=plan, take=take)
+            else if plan.outcome == "solved" and plan.stage != "sent"
+              ScheduleOptions(plan=plan, narrow=compact, choose=choose)
+            if plan.outcome != ""
+              ScheduleProof(plan=plan, choose=choose)
             if plan.canSend and plan.shown.open > 0
               row class=Panel gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
                 text (plan.shown.open == 1 ? t("1 place stays open. Say why before you send it.") : t("{count} places stay open. Say why before you send it.", count=plan.shown.open)) font="type.row" min-width=0 overflow-wrap="anywhere"

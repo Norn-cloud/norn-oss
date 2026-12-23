@@ -61,6 +61,7 @@ export const messages = {
   "Between cost and changes": "بين التكلفة والتغييرات",
   "Bound": "الحد المثبت",
   "Breaks a rule now": "يخالف قاعدة الآن",
+  "Shifts that break a rule": "ورديات تخالف قاعدة",
   "Changed shifts": "الورديات التي تغيّرت",
   "Checked by the rules, not compared with the best": "تحققت منه القواعد، ولم يُقارن بالأفضل",
   "Choose a person to leave out": "اختر شخصًا لاستبعاده",
