@@ -8,6 +8,7 @@ import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest,
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
 import { spokenMessage } from "./studio-form-errors.ts"
 import { observeRules, type RuleProbe } from "./studio-trace.ts"
+import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
 export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
@@ -118,7 +119,7 @@ const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", boo
 export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
   const own = project.sourceRules ?? []
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
-  if (!object || !published) throw Error("The source of this object is not installed in this workspace.")
+  if (!object || !published) throw Error(told("The source of this object is not installed in this workspace.",{}))
   const later = waiting.length ? readSourceRules(waiting, own).find(item => item.id === id) : undefined
   const editOf = (key: string) => own.find(edit => edit.object === id && edit.key === key)
   const offered = new Map<string, SourceTest | null>()

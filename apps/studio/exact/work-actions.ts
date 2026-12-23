@@ -42,12 +42,14 @@ const generic: [RegExp, string, string][] = [
   [/^the request is invalid/i, "Check the values and try again.", "invalid"],
 ]
 
+const clashed = (code: string) => code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch"
+
 async function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, locale?: string) {
   const domain = await adapter?.refusalMessage?.(code, locale)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
-  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
+  if (clashed(code))
     return response("stale", "The record changed. Refresh and review the current details.")
   if (code === "claim.already_produced") return response("invalid", "A record with this number already exists. Use a different number.")
   const hidden = /^diagnostic detail is unavailable/i.test(explanation.trim())
@@ -71,6 +73,7 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
+const recordedBefore = () => response("refused", "An earlier try was already recorded, so this one was not. Close this form and check the record.")
 const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Your session ended. Sign in again.")
@@ -87,10 +90,7 @@ function interrupted(error: unknown) {
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
-export async function identity(work: Workspace, command: Command) {
-  const { org, env, actor } = work.active
-  return digest([org, env, actor, command])
-}
+const attemptOf = (value: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(value)?.[0] ?? ""
 
 export function permit(work: Workspace, action: string, scope: WorkScope) {
   return work.page.bindings.some(b => b.action === action && b.roles.some(r => work.active.roles.includes(r)) &&
@@ -393,7 +393,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
-    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "",
+    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
@@ -411,25 +411,32 @@ const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3
 const formLocale = (raw: unknown) => raw && typeof raw === "object" && "locale" in raw ? localeOf(raw.locale) : "en"
 
 function formValue(raw: unknown) {
-  if (typeof raw === "string") return { value: raw, answers: {} as Record<string, string> }
+  if (typeof raw === "string") return { value: raw, answers: {} as Record<string, string>, attempt: "" }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid form values")
   const form = raw as { value?: unknown; answers?: unknown }
-  if (typeof form.value !== "string" || !Array.isArray(form.answers) || form.answers.length > 32)
+  if (typeof form.value !== "string" || !Array.isArray(form.answers) || form.answers.length > 33)
     throw Error("Invalid form values")
   const answers: Record<string, string> = {}
+  let attempt = ""
   for (const rawAnswer of form.answers) {
     if (!rawAnswer || typeof rawAnswer !== "object" || Array.isArray(rawAnswer)) throw Error("Invalid form values")
     const answer = rawAnswer as { key?: unknown; value?: unknown }
+    if (answer.key === "@unsure" && !attempt && typeof answer.value === "string") {
+      attempt = attemptOf(answer.value)
+      continue
+    }
     if (typeof answer.key !== "string" || !/^[a-z][a-z0-9_]{0,47}$/.test(answer.key) ||
         typeof answer.value !== "string" || new TextEncoder().encode(answer.value).length > 4096 ||
         Object.hasOwn(answers, answer.key)) throw Error("Invalid form values")
     answers[answer.key] = answer.value
   }
-  return { value: form.value, answers }
+  if (Object.keys(answers).length > 32) throw Error("Invalid form values")
+  return { value: form.value, answers, attempt }
 }
 
-async function candidate(work: Workspace, id: string, key: string, rawValue: unknown, checking = false) {
-  const { value, answers: entered } = formValue(rawValue)
+async function candidate(work: Workspace, id: string, key: string, rawValue: unknown, sent = "") {
+  const { value, answers: entered, attempt: earlier } = formValue(rawValue)
+  const attempt = attemptOf(sent) || earlier || crypto.randomUUID()
   const list = await work.adapter.load(work.context)
   const row = id ? list.rows.find(item => item.id === id) : undefined
   if ((id && !row) || work.incomplete) throw Error("Unavailable selection")
@@ -439,14 +446,17 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
       (offer.choices && !offer.choices.some(item => item.id === value))) throw Error("Unavailable input")
   const scope = row ? "record" : "setup"
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
-  const answers = checking && offer.supply ? { ...entered, ...await offer.supply(entered) } : entered
-  const command = offer.commandFields ? await offer.commandFields(answers) : offer.command(value)
+  const supplied = !!sent || Object.keys(entered).some(name => !offer.fields?.some(field => field.key === name))
+  const answers = !supplied && offer.supply ? { ...entered, ...await offer.supply(entered, attempt) } : entered
+  const command = offer.commandFields ? await offer.commandFields(answers, attempt) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = offer.bind ? offer.bind(command) : work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
-  const token = await identity(work, command)
-  const proof = await digest([current, id, key, token])
+  const { org, env, actor } = work.active
+  const token = await digest([org, env, actor, offer.once || offer.recovery ? command : attempt])
+  const proof = attempt + "." + await digest([current, id, key, token, command])
+  const recorded = !!earlier && !row && list.rows.some(item => Object.values(command.ids).includes(item.id))
   await work.check()
-  return { current, proof, offer, command, token, binding, row, answers, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
+  return { current, proof, offer, command, token, binding, row, answers, retried: !!earlier, recorded, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -454,12 +464,12 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   const locale = formLocale(value)
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
-    const { current, proof, offer, command, token, review, answers } = await candidate(work,id,key,value,true)
+    const { current, proof, offer, command, token, review, answers, retried } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
+    if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
@@ -483,7 +493,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   let started = false
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
-    const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
+    const { proof, offer, command, token, binding, row, answers, retried, recorded } = await candidate(work,id,key,value,expected || "none")
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
       if (!path.endsWith("/preflight")) started = true
@@ -492,17 +502,17 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
+    if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : stopped(result, work.adapter, offer, answers, command, locale)
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
-    if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
+    if ((result.replayed || recorded) && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return { ...response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
-        "A receipt arrived. Refresh to confirm the new record.", result.receipt, "", after), ...place }
+      return { ...retried && list && !work.incomplete ? response("replayed", offer.label, result.receipt, "", after) :
+        response("updating", "A receipt arrived. Refresh to confirm the change.", result.receipt, "", after), ...place }
     return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }

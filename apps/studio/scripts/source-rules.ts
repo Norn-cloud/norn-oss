@@ -5,6 +5,7 @@ import { formatNumber } from "../exact/record-model.ts"
 import { amountText, formulaKeys, formulaText, formulaWords, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
 import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
+import { ours, told } from "./studio-told.ts"
 
 export type SourceAction = { id: string; label: string; creates: boolean }
 export type SourceRow = RuleRow & { source: SourceTest | null; sourceLabel?: string | undefined; sourceArabic?: string | undefined; edited: boolean; clash: boolean }
@@ -248,29 +249,31 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
 type Said = { label: string; arabic: string }
 export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], installed: readonly SourceObject[] = []): string[] {
   const objectOf = (rule: SourceRule) => installed.find(object => object.id === rule.object)
-  const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
+  const tested = (rule: SourceRule, test: SourceTest = rule) => ours(testWords(test, objectOf(rule)?.fields))
   const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
-  const place = (rule: SourceRule) => " in " + (objectOf(rule)?.label ?? words(rule.object.slice(rule.object.indexOf(".") + 1))), title = (rule: SourceRule) => "rule “" + rule.label + "”" + place(rule)
+  const place = (rule: SourceRule) => ({ name: rule.label, object: objectOf(rule)?.label ?? words(rule.object.slice(rule.object.indexOf(".") + 1)) })
   const sourceLabel = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.sourceLabel ?? rule.label
   const original = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)
   const said = (rule: SourceRule) => ({ label: rule.label, arabic: rule.arabic ?? (rule.label === sourceLabel(rule) ? original(rule)?.sourceArabic ?? "" : "") })
   const sourceSaid = (rule: SourceRule) => ({ label: sourceLabel(rule), arabic: original(rule)?.sourceArabic ?? "" })
   const change = (rule: SourceRule, was: Said, now: Said, same: boolean, line: string) => [
-    ...was.label === now.label ? [] : ["Change the refusal message" + place(rule) + ": “" + was.label + "” → “" + now.label + "”."],
-    ...was.arabic === now.arabic ? [] : [!now.arabic ? "Remove the Arabic refusal message" + place(rule) + ": “" + was.arabic + "”." : was.arabic ? "Change the Arabic refusal message" + place(rule) + ": “" + was.arabic + "” → “" + now.arabic + "”." : "Add the Arabic refusal message" + place(rule) + ": “" + now.arabic + "”."],
+    ...was.label === now.label ? [] : [told("Change the refusal message in {object}: “{name}” → “{other}”.", { object: place(rule).object, name: was.label, other: now.label })],
+    ...was.arabic === now.arabic ? [] : [!now.arabic ? told("Remove the Arabic refusal message in {object}: “{name}”.", { object: place(rule).object, name: was.arabic })
+      : was.arabic ? told("Change the Arabic refusal message in {object}: “{name}” → “{other}”.", { object: place(rule).object, name: was.arabic, other: now.arabic })
+      : told("Add the Arabic refusal message in {object}: “{name}”.", { object: place(rule).object, name: now.arabic })],
     ...(was.label !== now.label || was.arabic !== now.arabic) && same ? [] : [line],
   ]
   return [
     ...after.flatMap(rule => {
       const old = before.find(same(rule)), was = old ?? sourceOf(rule)
-      if (!was) return ["Add " + title(rule) + " (refuses when " + told(rule) + ")."]
+      if (!was) return [told("Add rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
       if (old && sameTest(old, rule) && old.label === rule.label && said(old).arabic === said(rule).arabic) return []
-      return change(rule, old ? said(old) : sourceSaid(rule), said(rule), sameTest(was, rule), "Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + ".")
+      return change(rule, old ? said(old) : sourceSaid(rule), said(rule), sameTest(was, rule), told("Change rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule, was), second: tested(rule) }))
     }),
     ...before.filter(rule => !after.some(same(rule))).flatMap(rule => {
       const source = sourceOf(rule)
-      return source ? change(rule, said(rule), sourceSaid(rule), sameTest(rule, source), "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + ".") : ["Remove " + title(rule) + " (refuses when " + told(rule) + ")."]
+      return source ? change(rule, said(rule), sourceSaid(rule), sameTest(rule, source), told("Use the source again for rule “{name}” in {object}: refuses when {first} → {second}.", { ...place(rule), first: tested(rule), second: tested(rule, source) })) : [told("Remove rule “{name}” in {object} (refuses when {details}).", { ...place(rule), details: tested(rule) })]
     }),
   ]
 }

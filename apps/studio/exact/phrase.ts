@@ -24,7 +24,7 @@ export function arabicDate(text: string): string | undefined {
 
 const apart = (text: string, separator: string) => text.split(RegExp(separator + "(?![^“”]*”)"))
 
-export function phraseBook(table: Table) {
+export function phraseBook(table: Table, told: (text: string, say: (text: string) => string, label: (name: string) => string) => string | undefined = () => undefined) {
   const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
     .map(key => ({ key, weight: key.replace(slot, "").length,
       form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$|^time$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
@@ -61,6 +61,8 @@ export function phraseBook(table: Table) {
   return say
 
   function say(text: string, words: Words = noWords): string {
+    const known = told(text, part => detail(part, words), name => !words.names.has(name) && Object.hasOwn(words.labels, name) ? words.labels[name]! : name)
+    if (known !== undefined) return known
     if (!text || (!words.ours && words.names.has(text))) return text
     for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)
     const exact = word(text, words)
