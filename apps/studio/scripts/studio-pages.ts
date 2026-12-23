@@ -14,7 +14,7 @@ import { starterModel } from "./model-source.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
 import { pageActions, typedSource, type RecordMatch } from "./studio-compile.ts"
 
-export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
+export function apps(f: Form, ctx:Context, matches:RecordMatch[], ruled:(id:string)=>boolean) {
   const {project,editor,dir}=ctx
   const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
@@ -56,7 +56,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     f.note("Installed from source · "+plainName(module),
       quantity(shipped.fields.length,"field")+" · "+quantity(shipped.links.length,"link"),
       parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+plainName(module)+" changes them.")
-    f.action("rules","Edit rules",()=>({readOnly:true,app:key,section:"rules",item:"",message:""}),"quiet")
+    if (ruled(shipped.name)) f.action("rules","Edit rules",()=>({readOnly:true,app:key,section:"rules",item:"",message:""}),"quiet")
     return
   }
   const object=project.objects.find(o=>"object/"+o.source===key)
