@@ -1786,10 +1786,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             quote_identifier(SOURCE_COLUMN),
             quote_identifier(TARGET_COLUMN),
         );
-        for index in self.link_order()? {
-            let Some(change) = self.batch.links.get(index) else {
-                continue;
-            };
+        for (index, change) in self.link_order()? {
             let (ty, link, src, tgt, tgt_ty, values) = match change {
                 LinkChange::Add {
                     object_type,
@@ -1863,15 +1860,15 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &format!("DELETE FROM {qtable} WHERE {w_col}=?1 AND {s_col}=?2 AND {t_col}=?3"),
                 params![self.world, src, tgt],
             )?;
-            if let Some(vals) = values {
-                if let Err(error) = self.add_link(ty, link, src, tgt, vals) {
-                    return Err(match error.unique_key_conflict() {
-                        CellError::UniqueConflict => {
-                            self.link_taken(ty, link, src, (&target_type, tgt))?
-                        }
-                        other => other,
-                    });
-                }
+            if let Some(vals) = values
+                && let Err(error) = self.add_link(ty, link, src, tgt, vals)
+            {
+                return Err(match error.unique_key_conflict() {
+                    CellError::UniqueConflict => {
+                        self.link_taken(ty, link, src, (&target_type, tgt))?
+                    }
+                    other => other,
+                });
             }
             self.conn.execute(&format!("DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"), params![self.world, tname, src, tgt])?;
             self.conn.execute(
@@ -1901,7 +1898,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(linked.into_iter().map(|(_, row)| row).collect())
     }
 
-    fn link_order(&self) -> Result<Vec<usize>, CellError> {
+    fn link_order(&self) -> Result<Vec<(usize, &'a LinkChange)>, CellError> {
         let mut edges = BTreeSet::new();
         let (mut removes, mut adds) = (Vec::new(), Vec::new());
         for (index, change) in self.batch.links.iter().enumerate() {
@@ -1921,12 +1918,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             }) = change;
             let (_, table) = self.model.link(object_type, link)?;
             if !edges.insert((table.table.as_str(), source.as_str(), target.as_str())) {
-                return Ok((0..self.batch.links.len()).collect());
+                return Ok(self.batch.links.iter().enumerate().collect());
             }
             if matches!(change, LinkChange::Remove { .. }) {
-                removes.push(index);
+                removes.push((index, change));
             } else {
-                adds.push(index);
+                adds.push((index, change));
             }
         }
         removes.append(&mut adds);
