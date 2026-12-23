@@ -1,14 +1,14 @@
 import { Agg, E, Norn, T, marking } from "@norn/authoring/v2"
 
-export const purchasing = Norn.domain({
-  namespace: "purchasing",
+export const routing = Norn.domain({
+  namespace: "routing",
   version: "1.0.0",
   scope: ["org", "environment"],
-  access: "purchasing.requests",
+  access: "routing.requests",
 })
 
-export const Supplier = Norn.object(purchasing, {
-  name: "Supplier",
+export const Station = Norn.object(routing, {
+  name: "Station",
   implements: ["canon.Catalog"],
   properties: {
     id: T.text({ maxBytes: 64 }),
@@ -20,8 +20,8 @@ export const Supplier = Norn.object(purchasing, {
   unique: [["code"]],
 })
 
-export const PurchaseRequest = Norn.object(purchasing, {
-  name: "PurchaseRequest",
+export const ServiceRequest = Norn.object(routing, {
+  name: "ServiceRequest",
   implements: ["core.Process"],
   properties: {
     label: T.text({ maxBytes: 128 }),
@@ -34,16 +34,16 @@ export const PurchaseRequest = Norn.object(purchasing, {
     }),
     currency: T.enum(["EGP", "USD"]),
     requester: T.text({ maxBytes: 256 }),
-    internal_note: marking("purchasing.internal_note", T.text({ maxBytes: 256 })),
+    internal_note: marking("routing.internal_note", T.text({ maxBytes: 256 })),
   },
-  links: { supplier: T.link(Supplier, "one") },
+  links: { station: T.link(Station, "one") },
   invariants: {
     amount_is_positive: (request) => E.gt(request.amount, E.dec("0.00")),
   },
   lifecycle: { states: ["draft", "submitted", "approved", "rejected"], initial: "draft" },
 })
 
-export const DeliveryWindow = Norn.object(purchasing, {
+export const DeliveryWindow = Norn.object(routing, {
   name: "DeliveryWindow",
   implements: ["core.Process"],
   properties: {
@@ -57,7 +57,7 @@ export const DeliveryWindow = Norn.object(purchasing, {
   unique: [["delivery_date", "priority"]],
 })
 
-export const DeliveryNotice = Norn.object(purchasing, {
+export const DeliveryNotice = Norn.object(routing, {
   name: "DeliveryNotice",
   implements: ["source.Synced"],
   properties: {
@@ -67,32 +67,32 @@ export const DeliveryNotice = Norn.object(purchasing, {
   },
 })
 
-export const deliveryPriorityBounded = Norn.law(purchasing, {
+export const deliveryPriorityBounded = Norn.law(routing, {
   id: "delivery_priority_bounded",
   on: DeliveryWindow,
   invariant: (window) => E.ge(window.priority, 0) && E.le(window.priority, 9),
 })
 
-export const NotRequester = Norn.refusal(purchasing, { code: "not_requester", status: "permission" })
-export const NotDraft = Norn.refusal(purchasing, { code: "not_draft", status: "conflict" })
-export const NotSubmitted = Norn.refusal(purchasing, { code: "not_submitted", status: "conflict" })
-export const MissingSupplierCode = Norn.refusal(purchasing, { code: "missing_supplier_code" })
-export const SupplierCurrencyMismatch = Norn.refusal(purchasing, { code: "supplier_currency_mismatch" })
+export const NotRequester = Norn.refusal(routing, { code: "not_requester", status: "permission" })
+export const NotDraft = Norn.refusal(routing, { code: "not_draft", status: "conflict" })
+export const NotSubmitted = Norn.refusal(routing, { code: "not_submitted", status: "conflict" })
+export const MissingStationCode = Norn.refusal(routing, { code: "missing_station_code" })
+export const StationCurrencyMismatch = Norn.refusal(routing, { code: "station_currency_mismatch" })
 
-export const CreateSupplier = Norn.action(purchasing, {
-  id: "supplier_create",
-  produces: { supplier: Supplier },
-  refusal: [MissingSupplierCode],
+export const CreateStation = Norn.action(routing, {
+  id: "station_create",
+  produces: { station: Station },
+  refusal: [MissingStationCode],
   input: {
-    id: Supplier.properties.id,
-    code: Supplier.properties.code,
-    label: Supplier.properties.label,
-    currency: Supplier.properties.currency,
+    id: Station.properties.id,
+    code: Station.properties.code,
+    label: Station.properties.label,
+    currency: Station.properties.currency,
   },
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingSupplierCode)],
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingStationCode)],
     write: {
-      supplier: {
+      station: {
         id: ctx.input.id,
         code: ctx.input.code,
         label: ctx.input.label,
@@ -102,18 +102,18 @@ export const CreateSupplier = Norn.action(purchasing, {
   }),
 })
 
-export const CreateRequest = Norn.action(purchasing, {
+export const CreateRequest = Norn.action(routing, {
   id: "request_create",
-  pins: { supplier: Supplier },
-  produces: { request: PurchaseRequest },
-  refusal: [SupplierCurrencyMismatch],
+  pins: { station: Station },
+  produces: { request: ServiceRequest },
+  refusal: [StationCurrencyMismatch],
   input: {
-    label: PurchaseRequest.properties.label,
-    amount: PurchaseRequest.properties.amount,
-    currency: PurchaseRequest.properties.currency,
+    label: ServiceRequest.properties.label,
+    amount: ServiceRequest.properties.amount,
+    currency: ServiceRequest.properties.currency,
   },
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(ctx.input.currency !== ctx.supplier.currency, SupplierCurrencyMismatch)],
+    refuse: [Norn.refuseIf(ctx.input.currency !== ctx.station.currency, StationCurrencyMismatch)],
     write: {
       request: {
         label: ctx.input.label,
@@ -121,16 +121,16 @@ export const CreateRequest = Norn.action(purchasing, {
         currency: ctx.input.currency,
         internal_note: "Limit reviewed",
         requester: ctx.actor.id,
-        supplier: ctx.supplier,
+        station: ctx.station,
         status: "draft",
       },
     },
   }),
 })
 
-export const Submit = Norn.action(purchasing, {
+export const Submit = Norn.action(routing, {
   id: "request_submit",
-  pins: { request: PurchaseRequest },
+  pins: { request: ServiceRequest },
   refusal: [NotRequester, NotDraft],
   decide: (ctx) => ({
     refuse: [
@@ -141,9 +141,9 @@ export const Submit = Norn.action(purchasing, {
   }),
 })
 
-export const Approve = Norn.action(purchasing, {
+export const Approve = Norn.action(routing, {
   id: "request_approve",
-  pins: { request: PurchaseRequest },
+  pins: { request: ServiceRequest },
   refusal: [NotSubmitted],
   decide: (ctx) => ({
     refuse: [Norn.refuseIf(ctx.request.status !== "submitted", NotSubmitted)],
@@ -151,9 +151,9 @@ export const Approve = Norn.action(purchasing, {
   }),
 })
 
-export const Reject = Norn.action(purchasing, {
+export const Reject = Norn.action(routing, {
   id: "request_reject",
-  pins: { request: PurchaseRequest },
+  pins: { request: ServiceRequest },
   refusal: [NotSubmitted],
   decide: (ctx) => ({
     refuse: [Norn.refuseIf(ctx.request.status !== "submitted", NotSubmitted)],
@@ -161,17 +161,17 @@ export const Reject = Norn.action(purchasing, {
   }),
 })
 
-export const Acknowledge = Norn.action(purchasing, {
+export const Acknowledge = Norn.action(routing, {
   id: "acknowledge",
   pins: { notice: DeliveryNotice },
   commands: [{ connector: "dispatch", operation: "create", doctype: "Acknowledgement", fields: { notice: "ids.notice" } }],
   decide: (_ctx) => ({ write: { notice: { arrived: true } } }),
 })
 
-export const RequestsPolicy = Norn.access(purchasing, {
+export const RequestsPolicy = Norn.access(routing, {
   id: "requests",
   grants: {
-    member: [CreateSupplier, CreateRequest, Submit],
+    member: [CreateStation, CreateRequest, Submit],
     manager: [Approve, Reject, Acknowledge],
   },
   abac: {
@@ -180,12 +180,12 @@ export const RequestsPolicy = Norn.access(purchasing, {
       { action: Reject, requesterField: "requester" },
     ],
   },
-  reveal: { manager: ["purchasing.internal_note"] },
+  reveal: { manager: ["routing.internal_note"] },
 })
 
-export const requestTotals = Norn.view(purchasing, {
+export const requestTotals = Norn.view(routing, {
   id: "request_totals",
-  from: PurchaseRequest,
+  from: ServiceRequest,
   groupBy: ["currency"],
   select: {
     currency: (request) => request.currency,
