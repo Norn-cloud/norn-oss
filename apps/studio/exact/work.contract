@@ -610,6 +610,7 @@ component WorkSpace
     views: string
     person: string
     rememberView: action
+    noteTyped: action
     apps: WorkApp[]
     spaces: Choice[]
     groups: PublishedSpace[]
@@ -715,7 +716,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -742,11 +743,11 @@ component WorkSpace
                               text t("Switch organization")
                   case some(app)
                     if app.view == "plan"
-                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
+                      DecidePage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
                     else if app.view == "budget"
-                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
+                      BudgetPage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -773,6 +774,7 @@ component WorkInbox
     explain: action
     testing: string
     manageTest: action
+    noteTyped: action
   resource writing = exactPage() as shape Writing
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
   state inspecting = ""
@@ -790,6 +792,10 @@ component WorkInbox
   state typedOn = ""
   action typeOn(place: string)
     typedOn = place
+  action tellTyped
+    noteTyped(typedOn != "" ? "@inbox" : "")
+  task followTyped when true key=typedOn
+    change(tellTyped)
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -1020,6 +1026,7 @@ component WorkBoard
     views: string
     person: string
     rememberView: action
+    noteTyped: action
     app: WorkApp
     pin: string
     selected: string
@@ -1055,6 +1062,8 @@ component WorkBoard
   state mode = ""
   state setup = ""
   state draftOf = ""
+  state draftBasis = ""
+  state draftFor = ""
   state draft: WorkFormAnswer[] = []
   state finding = false
   state sortColumn = ""
@@ -1078,6 +1087,14 @@ component WorkBoard
   derive offline = failed(board) or (current(board) and !board.available)
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
+  state importChosen = false
+  action noteChosen(value: bool)
+    importChosen = value
+  derive typed = typingRecord or (importChosen and (mode == "import" or autoImport)) or (mode == "create" and draftOf != "")
+  action tellTyped
+    noteTyped(typed ? app.id : "")
+  task followTyped when true key=(app.id + ":" + (typed ? "typed" : ""))
+    change(tellTyped)
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
@@ -1111,6 +1128,18 @@ component WorkBoard
     resumed()
   task findForm when current(board) and board.available and resume.step != "" and resume.page == app.id and resume.record == "" and selected == "" key=resume.step
     after(1, resumeForm)
+  action carryForm
+    let own = board.basis + ":" + setup
+    if draftOf != "" and (draftFor != person + "/" + app.id or draftOf != draftBasis + ":" + setup)
+      draftOf = ""
+      draft = []
+    else if mode == "create" and draftOf != "" and draftOf != own
+      draft = draft.filter(a => a.key != "@record" and a.key != "@ready" and a.key != "@rules").concat([WorkFormAnswer(key="@rules", value="changed")])
+      draftOf = own
+    draftBasis = board.basis
+    draftFor = person + "/" + app.id
+  task followBasis when current(board) and board.available key=(person + "/" + app.id + ":" + board.basis)
+    change(carryForm)
   action clearMode
     mode = ""
     setup = ""
@@ -1455,7 +1484,7 @@ component WorkBoard
                       button class=WorkIcon press=clearMode aria-label=(mode == "import" ? t("Close import") : t("Close")) title=t("Close")
                         image glyph("close") class=IconControl aria-hidden=true
                 if board.imports and (mode == "import" or autoImport)
-                  ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
+                  ImportRecords(noteChosen=noteChosen, page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
                 else if mode == "create"
                   match first(board.offers.filter(o => o.id == setup))
                     case some(step)
@@ -1822,6 +1851,7 @@ component WorkRecord
   state followed = ""
   state chosenLang = ""
   state chosenBasis = ""
+  state chosenPin = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
@@ -1843,6 +1873,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
@@ -1865,11 +1896,12 @@ component WorkRecord
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
-      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
+      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
       chosenBasis = info.basis
+      chosenPin = pin
   task keepOffer when current(info) and info.available key=(info.stamp + writing.lang)
     change(followStamp)
   action refreshWork
@@ -1908,6 +1940,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = id
     draftOf = ""
     typeOn("")
@@ -1921,9 +1954,12 @@ component WorkRecord
     typeOn("")
   action intake
     importing = true
-    typeOn(page + ":" + recordId)
     importOutcome = ""
     offer = ""
+    typeOn(page + ":" + recordId)
+  action noteChosen(value: bool)
+    if value
+      typeOn(page + ":" + recordId)
   action afterIntake(outcome: string)
     importOutcome = outcome
   action finishIntake
@@ -2013,7 +2049,7 @@ component WorkRecord
                   text t("Statement") font="type.strong" flex=1
                   button class=WorkLink press=finishIntake
                     text t("Close import")
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
+                ImportRecords(noteChosen=noteChosen, page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
@@ -2462,6 +2498,7 @@ component WorkSteps
 
 component ImportRecords
   props
+    noteChosen: action
     page: string
     pin: string
     practice: bool
@@ -2482,6 +2519,11 @@ component ImportRecords
   derive waiting = pending(plan) or pending(saved)
   derive approval = match plan { case some(result) => result.proof, case none => "" }
   derive settled = match saved { case some(result) => result.outcome, case none => "" }
+  derive chosen = (pathName != "" or pasted != "") and !["recorded", "unchanged"].includes(settled)
+  action tellChosen
+    noteChosen(chosen)
+  task followChosen when true key=(chosen ? "chosen" : "")
+    change(tellChosen)
   action picked(files: Picked[])
     match files.at(0)
       case some(file)

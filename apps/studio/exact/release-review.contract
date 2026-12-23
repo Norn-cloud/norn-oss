@@ -100,8 +100,36 @@ component ReviewPartRows
       for line in part.lines key=line.id
         ReviewLineRow(line=line, open=open, busy=busy)
 
+shape ReviewPlace
+  id: string
+  label: string
+  tag: string
+  detail: string
+
+component ReleaseProblem
+  props
+    problem: string
+    places: ReviewPlace[]
+    again: bool
+    reload: action
+    open: action
+    busy: bool
+  view
+    row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
+      text problem font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
+      for place in places key=place.id
+        button class=StudioPress press=open(place.tag, place.detail, place.id) testId="release-open"
+          text t("Open {name}", name=place.label)
+      if again and places.length == 0
+        button class=StudioPress press=reload disabled=busy
+          text t("Reload draft")
+
 component ReleaseReview
   props
+    problem: string
+    places: ReviewPlace[]
+    again: bool
+    reload: action
     story: ReviewStory
     open: action
     busy: bool
@@ -129,6 +157,8 @@ component ReleaseReview
             ReviewLineRow(line=line, open=open, busy=busy)
           if story.more != ""
             text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if problem != ""
+        ReleaseProblem(problem=problem, places=places, again=again, reload=reload, open=open, busy=busy)
       for part in story.parts.filter(p => !leading(p.id) and (p.id != "differs" or !busy)) key=part.id
         ReviewPartRows(part=part, open=open, busy=busy)
 

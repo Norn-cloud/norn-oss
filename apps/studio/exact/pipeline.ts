@@ -132,7 +132,7 @@ function applySteps(steps: DataStep[], currentValues: { field: string; value: st
       for (const condition of step.when) {
         const field=modelFields?.get(condition.field)
         const value=values.get(condition.field) ?? ""
-        if (!field || (value.trim() === "" ? field.required || field.kind === "date" : !validValue(field,value))) {
+        if (!field || (value.trim() === "" ? field.required : !validValue(field,value))) {
           failedCondition=`cannot evaluate because ${field?.label ?? condition.field} is not a valid ${field ? typeName(field.kind) : "field value"}`
           break
         }
@@ -299,7 +299,7 @@ function mappingForRow(app: AppDesign, headers: string[], cells: string[], line:
     for (const field of app.model.fields) {
       const value = mapped.get(field.key)
       if (value === undefined || value.trim() === "") {
-        if (field.required || field.kind === "date") errors.push("“" + field.label + "” is required.")
+        if (field.required) errors.push("“" + field.label + "” is required.")
         continue
       }
       if (!validValue(field, value)) errors.push("“" + field.label + "” must be a valid " + typeName(field.kind) + ".")
@@ -444,14 +444,14 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
     for (const field of fields) {
       const text = preview.values.find(item => item.field === field.key)?.value
       const value = text ?? ""
-      if (value.trim() === "" && (field.required || field.kind === "date")) {
+      if (value.trim() === "" && field.required) {
         invalid = "“" + field.label + "” is required."; break
       }
       if (value.trim() !== "" && !validValue(field, value)) { invalid = "“" + field.label + "” must be a valid " + typeName(field.kind) + "."; break }
-      input[field.key] = wireType(field, value)
+      if (!(field.kind === "date" && value.trim() === "")) input[field.key] = wireType(field, value)
     }
     if (invalid) { row.status = "Held"; row.reason = invalid; continue }
-    row.detail=fields.map(field=>field.label+" · "+(input[field.key]===""?"—":String(input[field.key]))).join("\n")
+    row.detail=fields.map(field=>field.label+" · "+(String(input[field.key] ?? "") || "—")).join("\n")
     const repeated = accepted.get(preview.key)
     if (repeated) {
       const same = JSON.stringify(repeated) === JSON.stringify(input)

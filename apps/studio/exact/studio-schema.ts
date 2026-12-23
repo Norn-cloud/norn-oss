@@ -70,7 +70,7 @@ const LegacyModelSchema=Schema.Struct({...RecordModelSchema.fields,steps:Schema.
 export function recordCreateCommandSchema(object:Pick<CompanyObject,"model"|"history">) {
   const scalar = {int:RecordInt,bool:Bool,date:RecordDate,text:RecordText}
   const fieldTypes:Record<string,Schema.ConstraintDecoder<unknown>>={reference:RecordText}
-  for (const field of object.model.fields) fieldTypes[field.key]=scalar[field.kind]
+  for (const field of object.model.fields) fieldTypes[field.key]=field.kind==="date" && field.nullable ? Schema.optionalKey(RecordDate) : scalar[field.kind]
   const ids=object.history ? Schema.Struct({record:Text,event:Text}) : Schema.Struct({record:Text})
   return Schema.Struct({ids,input:Schema.Struct(fieldTypes),idempotencyKey:Text.check(Schema.isMinLength(1))})
 }

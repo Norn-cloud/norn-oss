@@ -93,6 +93,7 @@ function visibleValues(row:CellRow | undefined,app:AppDesign) {
   const values:Record<string,string|number|boolean>={reference:row.id}
   for (const field of app.model.fields) {
     const value=storedValue(field,row.values[field.key])
+    if (value===null && field.kind==="date" && field.nullable) continue
     if (typeof value!=="string" && typeof value!=="boolean" && typeof value!=="number") throw Error("Missing field")
     values[field.key]=value
   }

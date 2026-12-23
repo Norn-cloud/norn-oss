@@ -1,7 +1,7 @@
 import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel } from "../exact/blueprint.ts"
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
-import { checkModel, enforcedRules, plainComparison, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { checkModel, datesIn, enforcedRules, plainComparison, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
 import { fieldMeasures } from "../exact/formula.ts"
 import { conditionSource } from "./source-rules.ts"
 export { domainProgram, typeSource } from "./domain-source.ts"
@@ -14,8 +14,8 @@ const nativeType = {
   bool:"T.bool()",
   date:"T.date()",
 } satisfies Record<AppField["kind"],string>
-export const modelFieldType = (field: AppField) => nativeType[field.kind]
-const storedType = (field: AppField) => field.nullable ? `T.option(${modelFieldType(field)})` : modelFieldType(field)
+export const modelFieldType = (field: AppField) => field.kind === "date" && field.nullable ? `T.option(${nativeType.date})` : nativeType[field.kind]
+const storedType = (field: AppField) => field.nullable ? `T.option(${nativeType[field.kind]})` : nativeType[field.kind]
 const properties = (fields: AppField[]) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
@@ -29,10 +29,10 @@ const properties = (fields: AppField[]) => [
   `updated_at: T.instant()`,
 ].join(",\n    ")
 
-const blankStored = { text: quote(""), int: "E.int(0)", bool: "E.bool(false)", date: quote("") } satisfies Record<AppField["kind"], string>
+const blankStored = { text: quote(""), int: "E.int(0)", bool: "E.bool(false)", date: "E.date(\"1970-01-01\")" } satisfies Record<AppField["kind"], string>
 function value(field: AppField, source: string) {
   const read = `${source}.${field.key}`
-  return field.nullable && source !== "ctx.input" ? `E.orElse(${read}, ${blankStored[field.kind]})` : read
+  return field.nullable && (source !== "ctx.input" || field.kind === "date") ? `E.orElse(${read}, ${blankStored[field.kind]})` : read
 }
 
 function present(field: AppField, source: string) {
@@ -40,12 +40,17 @@ function present(field: AppField, source: string) {
   return `E.gt(E.len(E.trim(${value(field,source)})), 0)`
 }
 
-function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {
+function checkedComparison(comparison: Comparison, fields: AppField[], source: string, undated = false) {
+  const holds = datedComparison(comparison, fields, source), dates = datesIn(comparison, fields).map(field => `E.isSome(${source}.${field.key})`)
+  return !dates.length ? holds : undated ? `!(${all(dates)}) || (${holds})` : all([...dates, holds])
+}
+
+function datedComparison(comparison: Comparison, fields: AppField[], source: string) {
   const field = plainComparison(comparison, fields)
   if (!field) return conditionSource({ conditions: [comparison] }, fieldMeasures(fields), key => { const own = fields.find(item => item.key === key); return own ? value(own, source) : `${source}.${key}` })
   const selected = value(field, source)
   if (comparison.operator === "present") return present(field, source)
-  const literal = field.kind === "text" || field.kind === "date" ? quote(comparison.value)
+  const literal = field.kind === "date" && field.nullable ? `E.date(${quote(comparison.value)})` : field.kind === "text" || field.kind === "date" ? quote(comparison.value)
     : field.kind === "bool" ? comparison.value : String(Number(comparison.value))
   const operator = ({ eq: "===", ne: "!==", gt: ">", ge: ">=", lt: "<", le: "<=" } as const)[comparison.operator]
   return `${selected} ${operator} ${literal}`
@@ -55,7 +60,7 @@ function all(expressions: string[]) { return expressions.length ? expressions.ma
 function any(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" || ") : "false" }
 function conditionRule(rule: AppRule, fields: AppField[], source: string) {
   const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value, ...(rule.other ? { other: true } : {}) }, ...(rule.conditions ?? [])]
-  const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source))
+  const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source, true))
   return rule.combine === "any" ? any(expressions) : all(expressions)
 }
 function ruleViolation(prefix: string, rule: AppRule, fields: AppField[], record: boolean) {

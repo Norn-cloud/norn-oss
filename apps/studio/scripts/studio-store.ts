@@ -29,7 +29,7 @@ import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, Unmovable, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
-import { fieldNames, fieldPlace, fieldShapes, fieldStops, lastingText, newFields, stopText, storedText, type FieldShapes } from "./studio-field-stops.ts"
+import { fieldNames, fieldPlace, fieldShapes, fieldStops, lastingText, newFields, stopText, repeatedText, storedText, type FieldShapes } from "./studio-field-stops.ts"
 import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 import { told } from "./studio-told.ts"
 
@@ -63,7 +63,7 @@ function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[],openPages:OpenPages=()=>[],seedRoles:Record<string,readonly string[]>={},
-  versionAt:(version:number) => Promise<InstalledCatalog|undefined>=async()=>undefined) {
+  versionAt:(version:number) => Promise<InstalledCatalog|undefined>=async()=>undefined,tableRules=false) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -318,22 +318,22 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const shapes = new Map<number,FieldShapes>()
   async function checkFields(installed:InstalledCatalog["artifacts"],next:readonly unknown[],project:Blueprint) {
     const old = fieldShapes(installed), now = fieldShapes(next), past:FieldShapes[] = []
-    if (newFields(old,now)) for (let version=live.nativeVersion-1; version>0; version--) {
+    if (!tableRules && newFields(old,now)) for (let version=live.nativeVersion-1; version>0; version--) {
       const known = shapes.get(version) ?? fieldShapes(scoped(target,(await versionAt(version))?.artifacts ?? []))
       shapes.set(version,known)
       past.push(known)
     }
-    const [stop] = fieldStops(old,now,past)
+    const [stop] = fieldStops(old,now,past,tableRules)
     const names = fieldNames([project,live.blueprint],[...next,...installed])
     if (stop) throw new Stopped(stopText(stop,names),fieldPlace(project,stop.type,stop.fields,names))
-    return fieldStops(now,old,[old]).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && (!field.required || field.kind==="date")))))
+    return fieldStops(now,old,[old],tableRules).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && !field.required))))
   }
   async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
     try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }
     catch (error) {
-      if (!(error instanceof Unmovable) || !count) throw error
+      if (!(error instanceof Unmovable)) throw error
       const next = JSON.parse(compiled.artifacts), names = fieldNames([project,live.blueprint],[...next,...installed])
-      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
+      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count?.(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
       throw found ? new Stopped(found.text,fieldPlace(project,found.type,found.fields,names),error) : error
     }
   }
@@ -692,6 +692,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       } catch (error) {
         if (!(error instanceof Outdated)) previews.delete(author)
         await recover()
+        if (live.revision !== value.revision && error instanceof Unmovable) {
+          const next = JSON.parse(compiled.artifacts), installed = (await catalog()).artifacts, names = fieldNames([project,live.blueprint],[...next,...installed])
+          const found = repeatedText(fieldShapes(installed),fieldShapes(next),names)
+          throw new Stopped(found?.text ?? told("Existing records don’t fit this change.",{}),found && fieldPlace(project,found.type,found.fields,names),error)
+        }
         if (live.revision !== value.revision) throw error instanceof Outdated ? error : Error("Publication failed. Your saved draft is still available.",{cause:error})
       }
       return live

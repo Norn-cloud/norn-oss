@@ -61,16 +61,17 @@ export function fieldShapes(artifacts: readonly unknown[]): FieldShapes {
 
 export const newFields = (before: FieldShapes, after: FieldShapes) => [...after.values()].some(({ type, fields }) => { const old = before.get(type)?.fields; return !!old && [...fields.keys()].some(id => !old.has(id)) })
 
-export function fieldStops(before: FieldShapes, after: FieldShapes, earlier: readonly FieldShapes[]): FieldStop[] {
+export function fieldStops(before: FieldShapes, after: FieldShapes, earlier: readonly FieldShapes[], tableRules = false): FieldStop[] {
   return [...before.values()].flatMap(({ type, fields, unique }) => {
     const next = after.get(type)
     if (!next) return []
     const held = [...fields].filter(([, field]) => field.required)
     const lost = (kind: FieldStop["kind"], ids: string[]) => ids.map((id): FieldStop => ({ kind, type, fields: [id] }))
-    return [
+    const unfit = [...fields].flatMap(([id, field]): FieldStop[] => { const now = next.fields.get(id), found = now && narrowed(field.type, now.type); return found ? [{ ...found, type, fields: [id] }] : [] })
+    return tableRules ? unfit : [
       ...lost("removed", held.flatMap(([id]) => next.fields.has(id) ? [] : [id])),
       ...lost("optional", held.flatMap(([id]) => next.fields.get(id)?.required === false ? [id] : [])),
-      ...[...fields].flatMap(([id, field]): FieldStop[] => { const now = next.fields.get(id), found = now && narrowed(field.type, now.type); return found ? [{ ...found, type, fields: [id] }] : [] }),
+      ...unfit,
       ...unique.flatMap((ids): FieldStop[] => ids.every(id => next.fields.has(id)) && !next.unique.some(now => now.every(id => ids.includes(id))) ? [{ kind: "repeated", type, fields: ids }] : []),
       ...lost("again", [...next.fields.keys()].filter(id => !fields.has(id) && earlier.some(version => version.get(type)?.fields.has(id)))),
     ]
@@ -134,7 +135,12 @@ export async function storedText(before: FieldShapes, after: FieldShapes, names:
   const removed = await known(gone)
   if (removed) return removed
   if (changed[0]) return answer(changed[0])
-  return await known(wanted) ?? (unknown.length === 1 ? answer(unknown[0]!) : undefined)
+  return await known(wanted) ?? (new Set(unknown.map(item => item.type)).size === 1 ? answer(unknown[0]!) : undefined)
+}
+
+export function repeatedText(before: FieldShapes, after: FieldShapes, names: Names) {
+  const [found] = [...after.values()].flatMap(({ type, unique }) => { const old = before.get(type)?.fields; return old ? unique.filter(ids => ids.some(id => !old.has(id))).map(fields => ({ type, fields })) : [] })
+  return found && { ...found, text: told("“{field}” can’t refuse duplicates while “{object}” has records with the same value.", { field: found.fields.map(id => names.field(found.type, id)).join(", "), object: names.object(found.type) }) }
 }
 
 export function fieldPlace(project: Pick<Blueprint, "objects" | "apps" | "domains">, type: string, fields: string[], names: Names): Entry | undefined {
