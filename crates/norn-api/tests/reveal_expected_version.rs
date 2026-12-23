@@ -721,7 +721,9 @@ struct ReviewDesk {
 impl ReviewDesk {
     fn new() -> Test<Self> {
         let cell = VaultCell::provisioned(include_str!("fixtures/review_opened.json"))?;
-        cell.put_record(("sample.Payment", "p"), [("allocated", 0_i64.into())], 10)?;
+        for object_type in ["sample.Held", "sample.Payment"] {
+            cell.put_record((object_type, "p"), [("allocated", 0_i64.into())], 10)?;
+        }
         let mut desk = Self {
             cell,
             amount: None,

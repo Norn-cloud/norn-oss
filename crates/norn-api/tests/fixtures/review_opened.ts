@@ -4,11 +4,12 @@ export const sample = Norn.domain({ namespace: "sample", version: "1.0.0", scope
 
 export const Scan = Norn.object(sample, { name: "Scan", implements: ["finance.CashContainer"], properties: { graph: marking("sample.restricted", T.text({ maxBytes: 32768 })) } })
 export const Page = Norn.object(sample, { name: "Page", implements: ["finance.CashContainer"], properties: { graph: T.text({ maxBytes: 32768 }) } })
+export const Held = Norn.object(sample, { name: "Held", implements: ["finance.CashContainer"], properties: { allocated: marking("sample.restricted", T.int({ lo: 0, hi: 1000 })) } })
 export const Payment = Norn.object(sample, { name: "Payment", implements: ["finance.CashContainer"], properties: { allocated: T.int({ lo: 0, hi: 1000 }) } })
 
 export const from_scan = Norn.action(sample, {
   id: "from_scan",
-  pins: { payment: Payment },
+  pins: { payment: Held },
   input: { amount: Payment.properties.allocated },
   review: { subjectType: Scan, graphProperty: "graph", keys: { payment: "reference" }, inputs: { amount: "amount_minor" } },
   decide: (ctx) => ({ write: { payment: { allocated: ctx.input.amount } } }),
