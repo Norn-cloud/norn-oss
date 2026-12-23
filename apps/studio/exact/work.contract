@@ -1071,6 +1071,8 @@ component WorkBoard
   state mode = ""
   state setup = ""
   state draftOf = ""
+  state draftBasis = ""
+  state draftFor = ""
   state draft: WorkFormAnswer[] = []
   state finding = false
   state sortColumn = ""
@@ -1118,6 +1120,18 @@ component WorkBoard
     resumed()
   task findForm when current(board) and board.available and resume.step != "" and resume.page == app.id and resume.record == "" and selected == "" key=resume.step
     after(1, resumeForm)
+  action carryForm
+    let own = board.basis + ":" + setup
+    if draftOf != "" and (draftFor != person + "/" + app.id or draftOf != draftBasis + ":" + setup)
+      draftOf = ""
+      draft = []
+    else if mode == "create" and draftOf != "" and draftOf != own
+      draft = draft.filter(a => a.key != "@record" and a.key != "@ready" and a.key != "@rules").concat([WorkFormAnswer(key="@rules", value="changed")])
+      draftOf = own
+    draftBasis = board.basis
+    draftFor = person + "/" + app.id
+  task followBasis when current(board) and board.available key=(person + "/" + app.id + ":" + board.basis)
+    change(carryForm)
   action clearMode
     mode = ""
     setup = ""
@@ -1878,6 +1892,7 @@ component WorkRecord
   state followed = ""
   state chosenLang = ""
   state chosenBasis = ""
+  state chosenPin = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
@@ -1893,6 +1908,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
     typeOn(page + ":" + recordId)
@@ -1915,11 +1931,12 @@ component WorkRecord
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
-      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
+      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
       chosenBasis = info.basis
+      chosenPin = pin
   task keepOffer when current(info) and info.available key=(info.stamp + writing.lang)
     change(followStamp)
   action refreshWork
@@ -1952,6 +1969,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = id
     draftOf = ""
     typeOn("")
