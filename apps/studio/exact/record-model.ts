@@ -21,7 +21,9 @@ export function formatMoney(value: string, currency: string): string {
 export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
-const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
+const fromRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
+const turned = (text: string, locale: string) => fromRight(locale) ? "\u2067" + text + "\u2069" : text
+export const signedText = (text: string, locale: string) => fromRight(locale) ? text.replace(/^[+\u2212](?:\$|[A-Z]{3}\u00a0)?\d[\d,.]*%?/, "\u2066$&\u2069") : text
 
 function localDay(value: string, locale: string): string {
   if (english(locale)) return formatDate(value)
