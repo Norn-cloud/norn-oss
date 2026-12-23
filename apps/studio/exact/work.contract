@@ -788,11 +788,14 @@ component WorkInbox
       refresh pulse
   task follow when followable and attention.visibilityState != "hidden"
     every(2000, beat)
+  state heard = ""
   action catchUp
-    turn = turn + 1
-    refresh inboxes
+    if pulse.stamp != heard
+      heard = pulse.stamp
+      turn = turn + 1
+      refresh inboxes
   task followChange when followable and current(pulse) and pulse.stamp != "" key=pulse.stamp
-    change(catchUp)
+    after(1, catchUp)
   action reviewSource(id: string)
     clearNotice()
     reviewing = id
@@ -1102,7 +1105,7 @@ component WorkBoard
       turn = turn + 1
       refresh board
   task followChange when followable and current(pulse) and pulse.page == app.id and pulse.stamp != "" key=pulse.stamp
-    change(catchUp)
+    after(1, catchUp)
   action afterImport(outcome: string)
     mode = "import"
     refresh board
