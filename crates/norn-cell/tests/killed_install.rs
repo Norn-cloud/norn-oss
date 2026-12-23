@@ -11,7 +11,7 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, from_value, json};
 
 use crate::builders::{Bundle, put_row, stock_bundle, stock_entities, writes_batch};
-use crate::governed::GovernedCommit as _;
+use crate::governed::{GovernedCommit as _, commit_owned};
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -47,14 +47,13 @@ fn first_and_next() -> Outcome<(Bundle, Bundle)> {
     Ok((first, stock_bundle(&bin, &location, 9)?))
 }
 
-fn save(
-    store: &mut HostStore<impl norn_cell::engine::SqlEngine>,
+fn save<S: norn_cell::engine::SqlEngine>(
+    store: HostStore<S>,
     id: &str,
     at: u64,
-) -> Outcome<()> {
+) -> Outcome<HostStore<S>> {
     let row = from_value(json!({"on_hand": 5, "reserved": 1, "blocked": false}))?;
-    store.commit(&writes_batch(SCOPE, at, vec![put_row(BIN, id, row)]))?;
-    Ok(())
+    Ok(commit_owned(store, &writes_batch(SCOPE, at, vec![put_row(BIN, id, row)]))?.0)
 }
 
 fn install_until(point: &str, path: &Path) -> Outcome<()> {
@@ -62,7 +61,7 @@ fn install_until(point: &str, path: &Path) -> Outcome<()> {
     let switch = FaultSwitch::default();
     let engine = NativeEngine::open(path, StoreOptions::default())?;
     let mut store = HostStore::from_engine(FaultEngine::new(engine, switch.clone()), model)?;
-    save(&mut store, LATEST, 8)?;
+    store = save(store, LATEST, 8)?;
     if point != COMMITTED {
         switch.arm(EngineFault {
             kind: EngineFaultKind::Pause,
@@ -183,7 +182,7 @@ fn an_install_killed_at_any_point_is_whole_or_absent() -> Outcome<()> {
     let mut store = HostStore::open(&seed, model.clone(), StoreOptions::default())?;
     store.install_definitions(model, first, Some(0), SCOPE)?;
     for (at, id) in (2..).zip(EARLIER) {
-        save(&mut store, id, at)?;
+        store = save(store, id, at)?;
     }
     store.checkpoint_wal()?;
     drop(store);
