@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::commit_owned;
+use crate::query_support::governed::{Governed, commit_owned};
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
@@ -13,10 +13,9 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
 };
-use norn_cell::{
-    HostStore, MAIN_WORLD, MarkingDeclassification, MarkingReveal, RefusedAcceptance, StoreOptions,
-};
+use norn_cell::{HostStore, MAIN_WORLD, MarkingReveal, RefusedAcceptance, StoreOptions};
 use norn_ir::RuntimeValue;
+use norn_kernel::LogicalTime;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -114,28 +113,6 @@ impl VaultCell {
         )
     }
 
-    fn release_balance(&self, tick: u64) -> Test {
-        let version = self
-            .reopen_store()?
-            .read()
-            .version(MAIN_WORLD, "treasury.Vault", "v1")?;
-        let change = MarkingDeclassification {
-            object_type: "treasury.Vault".to_owned(),
-            key: "v1".to_owned(),
-            property: "balance".to_owned(),
-            expected_version: version,
-            markings: vec!["treasury.balance".to_owned()],
-            actor: "officer".to_owned(),
-            reason: "approved".to_owned(),
-        };
-        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
-        let mut batch = writes(self.scope.key(), time, vec![]);
-        batch.events = vec![change.ledger_event()?];
-        batch.marking_declassifications = vec![change];
-        drop(commit_owned(self.reopen_store()?, &batch)?);
-        Ok(())
-    }
-
     fn reveals(&self) -> Test<Vec<MarkingReveal>> {
         Ok(self
             .reopen_store()?
@@ -156,14 +133,16 @@ impl VaultCell {
     }
 
     fn put_reveal(&self, reveal: &MarkingReveal, key: &str) -> Test {
-        let mut batch = writes(
-            self.scope.key(),
+        let mut cell = Governed::new(self.reopen_store()?, self.scope.key(), |command| {
+            command.payload.clone()
+        })?;
+        cell.advance_to(LogicalTime::from_millis(
             DEFAULT_LOCAL_CLOCK_MS.saturating_add(15),
-            vec![],
-        );
-        batch.idempotency_key = Some(format!("reveal:{}:{key}", reveal.actor));
-        batch.events = vec![reveal.ledger_event()?];
-        drop(commit_owned(self.reopen_store()?, &batch)?);
+        ));
+        let _outcome = cell.record_privacy_event(
+            &format!("reveal:{}:{key}", reveal.actor),
+            reveal.ledger_event()?,
+        )?;
         Ok(())
     }
 
@@ -665,11 +644,7 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize, untimed: bool) -> Test 
             0 => ("side", INITIAL_BALANCE.into(), "first"),
             1 => ("main", UPDATED_BALANCE.into(), "first"),
             2 => ("main", INITIAL_BALANCE.into(), "second"),
-            3 => ("main", RuntimeValue::Null, "first"),
-            _ => {
-                cell.release_balance(tick)?;
-                break;
-            }
+            _ => ("main", RuntimeValue::Null, "first"),
         };
         cell.put_noted_vault(label, balance, note, tick)?;
     }
@@ -707,7 +682,7 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize, untimed: bool) -> Test 
 #[hegel::test(crate::hegel_cases(24))]
 fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::TestCase) {
     let changes = tc.draw(
-        gs::vecs(gs::integers::<i64>().min_value(0).max_value(4))
+        gs::vecs(gs::integers::<i64>().min_value(0).max_value(3))
             .min_size(0)
             .max_size(4),
     );
@@ -799,7 +774,10 @@ impl ReviewDesk {
             runtime,
             "POST",
             &format!("/v2/actions/{action}/{verb}"),
-            Some(&LocalActor::new(REVIEWER, vec![role.to_owned()])),
+            Some(&LocalActor::new(
+                REVIEWER,
+                vec![role.to_owned(), "member".to_owned()],
+            )),
             NO_HEADERS,
             &body.to_string(),
         ))

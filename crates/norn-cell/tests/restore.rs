@@ -7,7 +7,7 @@
 )]
 
 use super::builders::{add_link, put_row};
-use super::common::export_all;
+use super::common::{export_all, with_gap};
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
@@ -101,22 +101,6 @@ fn expected_fenced_state(store: &HostStore, count: u64) -> BTreeMap<String, Vec<
         expected.extend(rows);
         expected.sort();
     }
-    image
-}
-
-fn with_gap(
-    mut image: BTreeMap<String, Vec<String>>,
-    report: &norn_cell::RestoreReport,
-) -> BTreeMap<String, Vec<String>> {
-    let gap = json!([{
-        "fromCommit": 1,
-        "headHash": report.manifest.head_hash,
-        "restoredAt": null,
-        "throughCommit": report.manifest.head_commit_seq,
-    }]);
-    let metadata = image.get_mut("_norn_meta").expect("metadata");
-    metadata.push(json!(["restore:action_sight_gaps", gap.to_string()]).to_string());
-    metadata.sort();
     image
 }
 
@@ -344,13 +328,14 @@ async fn restore_replays_consumed_inputs_and_refuses_a_substituted_timer() {
     let mut exporter = Exporter::local(&dir.path().join("export")).expect("exp");
     export_all(&store, &mut exporter).await;
     let dst = dir.path().join("restored.sqlite");
-    super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
-        .await
-        .expect("restore");
+    let report =
+        super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
+            .await
+            .expect("restore");
     let replay = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
     assert_eq!(
         replay.read().dump().expect("restored"),
-        store.read().dump().expect("source")
+        with_gap(store.read().dump().expect("source"), &report)
     );
     for seq in 1..=4 {
         assert_eq!(

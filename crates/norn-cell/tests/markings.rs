@@ -538,11 +538,12 @@ fn subject_keys_declassification_lineage_and_restore_hold() {
                 norn_cell::export::Exporter::local(&dir.path().join("export")).expect("exp");
             super::common::export_all(&s, &mut exp).await;
             let dst = dir.path().join("restored.sqlite");
-            super::common::restore_with_source_identity(&mut exp, &dst, m.clone(), SCOPE)
-                .await
-                .expect("restore");
+            let report =
+                super::common::restore_with_source_identity(&mut exp, &dst, m.clone(), SCOPE)
+                    .await
+                    .expect("restore");
             let restored = open(&dst, &m);
-            assert_eq!(dump(&restored), dump(&s));
+            assert_eq!(dump(&restored), super::common::with_gap(dump(&s), &report));
         });
     })
     .settings(cfg)
