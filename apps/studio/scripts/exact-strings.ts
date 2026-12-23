@@ -2061,6 +2061,7 @@ export const messages = {
   "Access recorded. The value is available for this review.": "سُجِّل الاطلاع. القيمة متاحة لهذه المراجعة.",
   "Refine the search to see them.": "ضيّق البحث لعرضها.",
   "A record with this number already exists. Use a different number.": "يوجد سجل بهذا الرقم. استخدم رقمًا آخر.",
+  "This number or name is already in use, or was used before. Enter a new one.": "هذا الرقم أو الاسم مستخدم بالفعل، أو سبق استخدامه. أدخل رقمًا أو اسمًا جديدًا.",
   "One of the records you chose can’t be used here. Choose another one.": "أحد السجلات التي اخترتها لا يصلح هنا. اختر سجلًا آخر.",
   "Choose a workspace": "اختر مساحة عمل",
   "Couldn’t load your workspaces. Check your connection and try again, or sign in again.": "تعذّر تحميل مساحات العمل. تحقّق من الاتصال وحاول مرة أخرى، أو سجّل الدخول من جديد.",
