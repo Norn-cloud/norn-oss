@@ -106,7 +106,7 @@ component PageHead
     openView: action
   slot
   derive open = openApp(pins, destination)
-  derive titled = compact and submenu(pins, open).length > 0
+  derive titled = compact and !selected.startsWith("@artifact") and submenu(pins, open).length > 0
   action openPage(id: string)
     hidePopover("page-menu-list")
     openView(id)

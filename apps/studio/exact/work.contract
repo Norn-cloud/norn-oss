@@ -717,9 +717,11 @@ component WorkSpace
   derive firstSpace = match first(groups) { case some(group) => group.id, case none => "" }
   derive heldPage = !aside ? page : lastPage != "" ? lastPage : "@inbox"
   derive heldSpace = match first(apps.filter(a => a.id == heldPage)) { case some(app) => app.space, case none => firstSpace }
-  derive itemSpace = !aside ? "" : match first(stored.items.filter(i => "@artifact:" + i.id == page)) { case some(item) => item.space, case none => "" }
+  derive shown = stored.items.filter(i => "@artifact:" + i.id == page)
+  derive itemSpace = match first(shown) { case some(item) => item.space, case none => "" }
+  derive itemPages = shown.map(i => [i.page].concat(i.tiles.map(p => p.page))).flat()
   derive spaceId = itemSpace != "" and groups.map(g => g.id).includes(itemSpace) ? itemSpace : heldSpace
-  derive place = spaceId == heldSpace ? heldPage : match first(apps.filter(a => a.space == spaceId)) { case some(app) => app.id, case none => heldPage }
+  derive place = !aside ? page : lastPage != "" and spaceId == heldSpace ? lastPage : match first(apps.filter(a => a.space == spaceId and itemPages.includes(a.id))) { case some(app) => app.id, case none => "" }
   derive homes = spaces.filter(s => s.id != "studio")
   action keepPage
     lastPage = page
@@ -805,7 +807,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=[], artifacts=artifactLinks(stored.items.filter(i => i.space == group.id)), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, accountId=accountId, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=[], artifacts=artifactLinks(stored.items.filter(i => i.space == group.id)), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, accountId=accountId, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=place, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
