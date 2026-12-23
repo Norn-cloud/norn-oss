@@ -16,7 +16,7 @@ export function blocks(f: Form, ctx: Active) {
   const {app} = ctx
   const saved = app.blocks ?? (app.blocks = [])
   const addItems = ["field","count","list","instruction",...(app.model.fields.some(field => field.kind === "int") ? ["total"] : [])]
-  const selected = f.list("Page blocks","Add instructions and record summaries to shape the app around the work people do.","Blocks",[
+  const selected = f.list("Page blocks","Add instructions and record summaries to shape the page around the work people do.","Blocks",[
     ...saved.map(block => entry(block.key,block.label,block.kind,block.stage || "All stages")),
     entry("+","+ Add block"),
     ...addItems.map(kind => entry("+"+kind,"+ Quick add · " + kind.replace(/^./,letter => letter.toUpperCase()))),

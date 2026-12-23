@@ -12,13 +12,13 @@ export function views(f: Form, {app}: Active) {
   if (app.kind !== "records") throw Error("Saved views are available for record apps.")
   checkViews(app)
   const views = app.views ?? (app.views = [])
-  const selected = f.list("Saved views","Create named queues for records already visible in this app.","Views",[
+  const selected = f.list("Saved views","Create named queues for records already visible on this page.","Views",[
     ...views.map(view => entry(view.key,view.label,describe(view))),
     entry("+","+ Add saved view"),
   ])
   const target = views.find(view => view.key === selected)
   const stages = [choice("","All stages"),...[...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => choice(stage,names(stage)))]
-  f.heading(target ? "Edit saved view" : "New saved view",target ? "Changes apply to this app's Work queue." : "Choose a stage, then add optional field conditions.")
+  f.heading(target ? "Edit saved view" : "New saved view",target ? "Changes apply to this page's Work queue." : "Choose a stage, then add optional field conditions.")
   f.field("label","View name",target?.label)
   if (!target) f.field("key","Stable key","",[],"Optional. Use lowercase letters, digits and underscores.")
   f.select("stage","Stage",stages,target?.stage)

@@ -1,6 +1,6 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice from "./registry.contract"
-use ActionToast, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal, HeldDraft, WorkFormValue from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
 use PageHead from "./page-head.contract"
@@ -199,6 +199,43 @@ component PlanFact
       Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, words=true, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
+component PlanOffline
+  props
+    pin: string
+    unsaved: bool
+    lost: bool
+    again: action
+    tid: string
+  resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  state staying = false
+  derive settled = current(back) or failed(back)
+  derive updated = current(back) and back.gate == "updated"
+  derive renewing = updated and !unsaved
+  action restart
+    reload()
+  action stay
+    staying = true
+  task renewal when renewing
+    after(50, restart)
+  view
+    if updated and unsaved
+      column gap="space.md" align-items="flex-start" min-width=0 padding="space.lg size.iconControl" border-radius="radius.well" background-color="surface.well" role="alert" testId="plan-updated"
+        text t("This workspace was updated") font="type.strong"
+        text t("Reloading will discard your unsaved edits.") font="type.row" overflow-wrap="anywhere"
+        row gap="space.md" align-items="center" flex-wrap="wrap"
+          if !staying
+            button class=PrimaryAction press=stay testId="plan-keep"
+              text t("Keep editing")
+          button class=PillAction press=restart testId="plan-reload"
+            text t("Reload workspace")
+    else if lost and (renewing or !settled) and !unsaved
+      Skeleton(still=false, tid="plan-loading")
+        SkeletonBlock(kind="field", width="100%")
+        SkeletonBlock(kind="bar", width="62%")
+        SkeletonBlock(kind="bar", width="44%")
+    else if lost and settled
+      ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid=tid)
+
 component DecidePage
   props
     page: string
@@ -231,6 +268,9 @@ component DecidePage
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
   derive ready = plan.state == "ready"
+  derive unsaved = goal != "@cost" or typed != "" or budget != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != ""
+  derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
+  derive troubled = !gone and (failed(base) or failed(plan) or failed(check) or outcome == "failed")
   derive fresh = !sliding and !plan.budgetBad and current(base) and current(plan) and current(check) and check.status == "checked" and check.key == plan.key
   derive moved = current(check) and check.status == "moved"
   derive best = match first(plan.options.filter(o => o.chosen)) { case some(o) => o, case none => PlanOption(id="", named=[], cost="", covered=0, worst=0, changes=0, changeCost="", current=true, chosen=false, fits=false, costMore="", costLess="", weeksMore=0, weeksLess=0, missMore=0, missLess=0, overBudget="", underWeeks=0) }
@@ -334,6 +374,8 @@ component DecidePage
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
+          if troubled
+            PlanOffline(pin=pin, unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, tid="decide-failed")
           if base.state == "ready" and !fresh and !moved and ready and !plan.budgetBad
             text (failed(check) ? t("This plan couldn’t be checked") : t("Checking…")) font="type.meta" color="ink.muted" role="status" testId="decide-updating"
           if base.state == "missing"
@@ -342,8 +384,8 @@ component DecidePage
               text missingText(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="decide-missing"
               button class=PillAction press=again
                 text t("Check again")
-          else if failed(base) or failed(plan)
-            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
+          else if gone
+            PlanOffline(pin=pin, unsaved=false, lost=true, again=again, tid="decide-failed")
           else if base.state == "" or plan.state == "" or plan.weeks == 0
             Skeleton(still=false, tid="decide-loading")
               SkeletonBlock(kind="field", width="100%")
