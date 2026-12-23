@@ -482,12 +482,14 @@ fn admit_submission<E: SqlEngine>(
             active.admission_receipt.as_deref(),
             tenant,
         )
-        .map_err(|refusal| match refusal {
-            KernelRefusal::Refused(findings) => {
-                refused(crate::provision::placed(&findings, tenant))
-            }
-            KernelRefusal::Invalid(detail) => unservable(detail),
-        })
+        .map_err(|refusal| not_admitted(refusal, tenant))
+}
+
+fn not_admitted(refusal: KernelRefusal, tenant: &[ArtifactEnvelope]) -> Refusal {
+    match refusal {
+        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
+        KernelRefusal::Invalid(detail) => unservable(detail),
+    }
 }
 
 fn check_upgrade(

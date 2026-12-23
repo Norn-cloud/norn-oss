@@ -797,6 +797,10 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
         self.model_changed(&cell);
+        self.accepted_sets.forget_other_than(
+            &installed.canonical_set,
+            installed.admission_receipt.as_deref(),
+        );
         Ok(installed)
     }
 
