@@ -150,7 +150,7 @@ fn assert_each_partly_written_commit(before: &Path, after: &Path, dir: &Path) ->
     let full = std::fs::read(wal_of(after))?;
     let page = full.get(8..12).ok_or("the log has a header")?;
     let frame = usize::try_from(u32::from_be_bytes(page.try_into()?))?.saturating_add(FRAME_HEADER);
-    assert_eq!(start.len().saturating_sub(WAL_HEADER) % frame, 0);
+    assert!(start.len().saturating_sub(WAL_HEADER).is_multiple_of(frame));
     assert!(
         full.len() > start.len(),
         "the change was written to the log"
