@@ -117,6 +117,7 @@ component App
   state judged = ""
   state overheard = false
   state followed = ""
+  state followedOrg = false
   state slept = false
   state leaving = false
   state restarting = false
@@ -204,6 +205,7 @@ component App
     after(1, markMounted)
   action claimRoute
     let address = top(nav).url
+    let samePerson = first(routeOwner.split("\",\"")) == first(identity.owner.split("\",\""))
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
@@ -212,6 +214,7 @@ component App
         nav = open(nav, address)
       if overheard
         followed = identity.owner
+        followedOrg = samePerson
     overheard = false
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
@@ -224,6 +227,10 @@ component App
     after(1, noteAddress)
   action shelveDraft(value: string)
     workDraft = value
+  action dropDraft
+    workDraft = ""
+  task expireDraft when workDraft != "" key=workDraft
+    after(600000, dropDraft)
   state workViews = "" persist
   action rememberView(page: string, view: string)
     workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
@@ -737,7 +744,7 @@ component App
           OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, standalone=false, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=organizationSettings, signOut=signOutEverywhere)
       if painted and ownerKnown and followed == identity.owner
         row role="status" align-items="center" gap="space.lg" flex-shrink=0 min-width=0 padding="space.lg" background-color="space.gold" testId="person-followed"
-          text t("The person was changed in another tab. You are now {name}.", name=identity.name) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+          text (followedOrg ? t("The organization was changed in another tab. You are now in {name}.", name=identity.org) : t("The person was changed in another tab. You are now {name}.", name=identity.name)) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
           button class=PillAction press=dismissFollowed testId="person-followed-close"
             text t("Close")
       if !painted and !failed(identity)
