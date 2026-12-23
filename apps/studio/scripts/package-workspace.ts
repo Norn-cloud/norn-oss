@@ -80,10 +80,16 @@ async function openAsEveryone() {
     let said = ""
     for await (const part of server.stdout.pipeThrough(new TextDecoderStream())) if ((said += part).includes("ready ")) break
     if (!said.includes("ready ")) throw Error("The package does not start: " + (await complaints).trim())
+    const colours = new Map<string, string>()
     for (const { id, name } of workspace.people) {
       const send = await signIn(`http://127.0.0.1:${port}${base.slice(0, -1)}`, id, workspace.id)
-      const { workPin, workApps } = await studioIdentity(send), pages = workApps.filter(app => !app.view)
+      const { workPin, workApps, workspaces } = await studioIdentity(send), pages = workApps.filter(app => !app.view)
       if (!workPin || !pages.length) throw Error(`${name} cannot open ${workspace.name}`)
+      for (const { id: space, title, pins } of workspaces) {
+        const colour = pins[0]?.tone ?? "", known = colours.get(title)
+        if (space !== "inbox" && known !== undefined && known !== colour) throw Error(`${title} is ${known} for others and ${colour} for ${name}`)
+        colours.set(title, colour)
+      }
       for (const page of pages) await loadQueue(send, adapters, page.id, workPin, "", "", 0, "all")
         .catch(cause => { throw Error(`${name} cannot open ${page.title}`, { cause }) })
     }

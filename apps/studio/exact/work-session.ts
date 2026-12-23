@@ -94,7 +94,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
-      ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
+      ? {...base,refusalMessage: (code,language) => templateRefusal(app,code) ?? base.refusalMessage?.(code,language)}
       : app.views?.length && app.kind === "records" ? {...base,async load(context) {
       const result = await base.load(context)
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
@@ -210,7 +210,26 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, apps: shown.apps, spaces: shown.spaces, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+export class RecordsMoved extends Error {}
+const movedWait = 5_000, longestPause = 200
+
+export async function readText(response: Response, unavailable: Error) {
+  if (response.ok) return response.text()
+  const refusal: unknown = response.status === 409 ? await response.json().catch(() => null) : null
+  throw record(refusal) && refusal.code === "object.snapshot_moved" ? new RecordsMoved(unavailable.message) : unavailable
+}
+
+export async function readRows(...args: Parameters<typeof readOnce>) {
+  const until = Date.now() + movedWait
+  for (let pause = 50;; pause = Math.min(pause * 2, longestPause)) {
+    try { return await readOnce(...args) }
+    catch (error) { if (!(error instanceof RecordsMoved) || Date.now() >= until) throw error }
+    await new Promise(resolve => setTimeout(resolve, pause))
+  }
+}
+
+async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+  unreadable?.splice(0)
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
@@ -422,9 +441,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
-    return response.text()
+    return readText(await request(path, {}), Error("Read unavailable"))
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)

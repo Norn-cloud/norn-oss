@@ -104,7 +104,7 @@ component LayoutCanvas
     selectRecord: action
     destination: action
   resource writing = exactPage() as shape Writing
-  resource preview = studioLayout(layout, inputs, recordId) as shape LayoutScreen
+  resource preview = studioLayout(layout, inputs, recordId, writing.lang) as shape LayoutScreen
   derive selectedRow = first(preview.rows.filter(row => row.selected))
   derive featured = preview.blocks.filter(block => block.kind == "field")
   derive facts = preview.facts.filter(fact => !featured.map(block => block.field).includes(fact.id) and !preview.highlights.map(h => h.id).includes(fact.id))
@@ -128,25 +128,25 @@ component LayoutCanvas
             text preview.title font="type.strong" overflow-wrap="anywhere" testId="layout-page-title"
             row gap=5 flex-wrap="wrap" min-width=0 testId="layout-page-space"
               text preview.space font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              text `· ${preview.size} ${preview.size == 1 ? "row" : "rows"} per page` font="type.meta" color="ink.muted" direction="ltr"
+              text (preview.size == 1 ? t("1 row per page") : t("{count} rows per page", count=preview.size)) font="type.meta" color="ink.muted"
             if layout.subtitle != ""
               text layout.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="layout-page-subtitle"
           text (pending(preview) ? t("Loading…") : t("Preview")) font="type.meta" color="ink.muted" padding="4px 8px" border-radius="radius.search" background-color="surface.well" role="status" testId="layout-preview-state"
         row gap=7 flex-shrink=0 flex-wrap="wrap" padding=(compact ? "10px 0" : "10px 18px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="layout-quick-adds"
           for item in layout.quickAdds key=item.id
-            button press=pick(item.id) aria-label=`Add ${item.label}` testId=`layout-${item.id}` class=ZenChip box-sizing="border-box" display="flex" flex-direction="row" align-items="center" gap=5 padding="5px 9px" min-width=32 min-height=32 border-radius="radius.search" border-width=1 border-style="solid" border-color=(layout.selected == item.id ? "rail.focus" : "line.hairline") background-color=(layout.selected == item.id ? "rail.wash" : "surface.island") color="ink.primary" cursor="pointer"
+            button press=pick(item.id) aria-label=t("Add {name}", name=item.label) testId=`layout-${item.id}` class=ZenChip box-sizing="border-box" display="flex" flex-direction="row" align-items="center" gap=5 padding="5px 9px" min-width=32 min-height=32 border-radius="radius.search" border-width=1 border-style="solid" border-color=(layout.selected == item.id ? "rail.focus" : "line.hairline") background-color=(layout.selected == item.id ? "rail.wash" : "surface.island") color="ink.primary" cursor="pointer"
               @media (max-width: 819px)
                 min-width=44 min-height=44
               image glyph("plus") width=12 height=12 color="ink.muted" aria-hidden=true
               text item.label font="type.meta" overflow-wrap="anywhere"
         if preview.blocks.filter(item => item.kind == "count" or item.kind == "total" or item.kind == "list").length > 0
           column gap=8 flex-shrink=0 padding=(compact ? "12px 0" : "12px 18px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="layout-queue-summary"
-            text "Queue summary" font="type.meta" color="ink.muted"
+            text t("Queue summary") font="type.meta" color="ink.muted"
             row gap=0 flex-wrap="wrap"
               for block in preview.blocks.filter(item => item.kind == "count" or item.kind == "total" or item.kind == "list") key=block.id
                 button press=pick(block.id) testId=`layout-block-${block.id}` flex=1 min-width=(compact ? 114 : 150) box-sizing="border-box" display="flex" flex-direction="column" align-items="flex-start" justify-content="center" gap=3 padding="5px 14px" border-width=0 position="relative" background-color=(block.selected ? "rail.wash" : "transparent") color="ink.primary" text-align="start" cursor="pointer"
                   view position="absolute" width=(block.selected ? 2 : 1) inset-inline-start=0 top=6 bottom=6 background-color=(block.selected ? "ink.primary" : "line.hairline")
-                  text block.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                   if block.kind == "list"
                     text block.value font="type.strong" overflow-wrap="anywhere"
                   else
@@ -156,13 +156,13 @@ component LayoutCanvas
         row min-width=0 align-items="stretch" flex="1 0 auto" flex-direction=(layered ? "column" : "row")
           column width=(layered ? "100%" : "42%") max-width=(layered ? "none" : 308) flex-shrink=0 min-width=0 border-bottom-width=(layered ? 1 : 0) border-bottom-style="solid" border-bottom-color="line.hairline" box-sizing="border-box" testId="layout-queue"
             row align-items="center" gap=8 padding="12px 15px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-              text "Work queue" font="type.strong" flex=1
-              text (layout.rows.length == 1 ? "1 row" : `${layout.rows.length} rows`) font="type.meta" color="ink.muted" direction="ltr"
+              text t("Work queue") font="type.strong" flex=1
+              text (layout.rows.length == 1 ? t("1 row") : t("{count} rows", count=layout.rows.length)) font="type.meta" color="ink.muted"
             if preview.rows.length == 0
               text t("No visible rows") font="type.meta" color="ink.muted" padding=15 role="status"
             else
               for row in preview.rows key=row.id
-                button class=WorkListEntry press=selectRecord(row.id) aria-pressed=row.selected aria-label=`Select sample ${row.title}` testId=`layout-row-${row.id}` background-color=(row.selected ? "surface.well" : "surface.island")
+                button class=WorkListEntry press=selectRecord(row.id) aria-pressed=row.selected aria-label=t("Select sample {name}", name=row.title) testId=`layout-row-${row.id}` background-color=(row.selected ? "surface.well" : "surface.island")
                   if row.selected
                     view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
                   WorkListLabel(initials=row.initials, icon="", title=row.title, amount=row.amount, amountLabel=row.amountLabel, status=row.status, tone="indigo", reference=row.id, aside="")
@@ -192,16 +192,16 @@ component LayoutCanvas
                     row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                       for action in preview.actions key=action.id
                         if preview.actions.length == 1
-                          button class=WorkPrimary press=destination(action.target) aria-label=("Set destination for " + action.label) title="Set action destination" testId=("layout-action-" + action.id)
+                          button class=WorkPrimary press=destination(action.target) aria-label=t("Set destination for {name}", name=action.label) title=t("Set action destination") testId=("layout-action-" + action.id)
                             text action.label overflow-wrap="anywhere"
                         else
-                          button class=WorkButton press=destination(action.target) aria-label=("Set destination for " + action.label) title="Set action destination" testId=("layout-action-" + action.id)
+                          button class=WorkButton press=destination(action.target) aria-label=t("Set destination for {name}", name=action.label) title=t("Set action destination") testId=("layout-action-" + action.id)
                             text action.label overflow-wrap="anywhere"
                 if featured.length > 0 or preview.highlights.length > 0
                   row gap=14 flex-wrap="wrap" min-width=0
                     for block in featured key=block.id
                       button class=WorkHighlightBox press=pick(block.id) testId=`layout-block-${block.id}` display="flex" flex-direction="column" align-items="flex-start" text-align="start" background-color=(block.selected ? "rail.wash" : "surface.subtle") border-color=(block.selected ? "rail.focus" : "line.hairline") color="ink.primary" cursor="pointer"
-                        text block.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                        text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                         text block.value font="type.value" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                     for fact in preview.highlights key=fact.id
                       column class=WorkHighlightBox
@@ -210,7 +210,7 @@ component LayoutCanvas
                 WorkProgress(progress=preview.progress)
                 for block in preview.blocks.filter(item => item.kind == "instruction") key=block.id
                   button press=pick(block.id) testId=`layout-block-${block.id}` display="flex" flex-direction="column" gap=4 padding="12px 15px" border-radius="radius.well" text-align="start" border-width=1 border-style="solid" border-color=(block.selected ? "rail.focus" : "transparent") background-color=(block.selected ? "rail.wash" : "surface.well") color="ink.primary" cursor="pointer"
-                    text block.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                     text block.value font="type.row" overflow-wrap="anywhere"
                 WorkFacts(other=facts)
               case none

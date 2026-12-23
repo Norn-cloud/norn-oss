@@ -9,7 +9,7 @@ import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, 
 import { appSteps, type VersionStep } from "./record-versions.ts"
 import { limitLines } from "./value-limit.ts"
 import { addsUp, followsRule, leaves, unchanged } from "./rule-limits.ts"
-import { cellText } from "./work-generated.ts"
+import { cellText, listed } from "./work-generated.ts"
 import { currencyDigits, isCurrency, moneyTotals, type CellRow, type Fact, type WorkAdapter, type WorkItem, type WorkList } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
 
@@ -37,7 +37,6 @@ export function sumShown(texts: readonly string[]): string | undefined {
 const plain = (text: string): Known => text === "" || text === "—" ? known("empty") : shown(text)
 
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
-const listed = (items: readonly string[]) => items.join(", ")
 
 const clockTime = (iso: string, locale: string) => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 

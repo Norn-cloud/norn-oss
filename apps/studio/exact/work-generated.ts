@@ -12,7 +12,6 @@ import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, det
 import { walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
-const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
 const optionLimit = 200
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
@@ -274,7 +273,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
     due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
   const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
-  const claims = object.consumption && !cycle ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
+  const claims = object.consumption && !cycle ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: listed(consumers) }] : []
   const states = cycle?.states.length ? lifecycleStates(cycle.states.map(id => ({ id, label: stateWord(object, id) })), cycle.initial[0] ?? "", cycle.terminal, state) : []
   return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
@@ -976,7 +975,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
     page: { ...page, bindings: [...page.bindings, ...bindings] },
     adapter: { ...adapter, reads: [...adapter.reads ?? [], ...generated.reads ?? []], actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
-      refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
+      refusalMessage: async (code, language) => await adapter.refusalMessage?.(code, language) ?? await generated.refusalMessage?.(code, language),
       async load(context) {
         const reads = new Map<string, Promise<CellRow[]>>()
         const shared: WorkContext = { ...context, read: type => {
@@ -1037,6 +1036,8 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
   return chosen
 }
 
+export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
+
 function logged(model: MemberModel, type: string) {
   const object = model.objects.find(item => item.type === type)!
   if (object.group) return false
@@ -1056,10 +1057,10 @@ function pageParts(model: MemberModel, object: GeneratedObject): { adapter: Work
 }
 
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
-  const shown = model.domains.flatMap((domain, index) => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type, accent: accents[index % accents.length]! })))
+  const shown = model.domains.flatMap(domain => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
-  return shown.flatMap(({ domain, type, accent }) => {
-    const object = model.objects.find(item => item.type === type)!
+  return shown.flatMap(({ domain, type }) => {
+    const object = model.objects.find(item => item.type === type)!, accent = object.tint
     if (object.desk) return []
     const { adapter, bindings, problem } = pageParts(model, object)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,

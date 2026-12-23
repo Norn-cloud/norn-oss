@@ -1,0 +1,4 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "company_leave", "label": { "en": "Leave", "ar": "الإجازات" } }
+}

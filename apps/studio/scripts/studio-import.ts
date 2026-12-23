@@ -40,7 +40,7 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
     if (answer.kind === "unknown") throw Error("The test import did not return a decision. Run it again.")
     if (answer.kind === "refused") {
       held++
-      const rule = records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)
+      const rule = await records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)
       result("Held",rule ?? "Check this row against the current rules and the selected person’s roles.")
       continue
     }

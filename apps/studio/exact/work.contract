@@ -118,6 +118,11 @@ shape HeldDraft
   value: string
   answers: WorkFormAnswer[]
 
+shape ImportSource
+  path: string
+  contents: string
+  kind: string
+
 shape WorkOutcome
   kind: string
   value: string
@@ -285,9 +290,12 @@ fn onlyOption(field: WorkFormField, value: string): bool = field.required and fi
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
 fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.slice(0, 3).join(t(", ")) + (labels.length > 3 ? " " + t("and {count} more", count=labels.length - 3) : "")
+fn openingFilter(waiting: number): string = waiting > 0 ? "attention" : "all"
+
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
 fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn importWord(status: string): string = status == "Ready" ? t("Ready") : status == "Recorded" ? t("Recorded") : status == "Unconfirmed" ? t("Unconfirmed") : status == "Unchanged" ? t("Unchanged") : status == "Held" ? t("Held") : status
 fn valueDirection(field: WorkFormField): string = field.value != "" and ["date", "instant", "int", "decimal", "money"].includes(field.kind) ? "ltr" : "auto"
 fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
 fn effectText(effect: string, summary: string): string = effect == "irreversible" ? t("Can’t be undone") : effect == "destructive" ? t("Removes or replaces recorded data") : effect == "money" ? summary == "" ? t("Moves money") : t("Moves money") + " · " + summary : effect == "external" ? t("Sends to an outside system") : effect == "async" ? t("Finishes later. You’ll see Accepted, then the result.") : effect
@@ -952,6 +960,7 @@ component SourceReview
     inbox: InboxGroup
     pin: string
     retry: action
+  resource writing = exactPage() as shape Writing
   mutation incomingPlan as shape FileResult
   mutation incomingResult as shape FileResult
   derive busy = pending(incomingPlan) or pending(incomingResult)
@@ -959,10 +968,10 @@ component SourceReview
   action reviewSource
     if !busy and inbox.incoming > 0
       incomingResult = none
-      send incomingPlan = inspectImport(inbox.id, pin, "", "", "incoming")
+      send incomingPlan = inspectImport(inbox.id, pin, ImportSource(path="", contents="", kind="incoming"), writing.lang)
   action approveRows
     if !busy and proof != ""
-      send incomingResult = recordImport(inbox.id, pin, "", "", "incoming", proof)
+      send incomingResult = recordImport(inbox.id, pin, ImportSource(path="", contents="", kind="incoming"), proof, writing.lang)
   action finish
     if !busy
       incomingPlan = none
@@ -1142,7 +1151,7 @@ component WorkBoard
     refresh board
     recount()
   action seeQueue
-    chooseFilter(board.waiting > 0 ? "attention" : "all")
+    chooseFilter(openingFilter(board.waiting))
   action switchPage
     finding = false
     query = ""
@@ -1216,7 +1225,7 @@ component WorkBoard
     showFilter(name)
   action showLanded
     landed = ""
-    showFilter("all")
+    showFilter(openingFilter(0))
   task keepLanded when landed.length > 0 and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
     after(1, showLanded)
   action pageAt(position: number)
@@ -2466,7 +2475,7 @@ component ImportRecords
         sourceKind = "file"
         pasted = ""
         saved = none
-        send plan = inspectImport(page, pin, file.path, "", "file")
+        send plan = inspectImport(page, pin, ImportSource(path=file.path, contents="", kind="file"), writing.lang)
       case none
         pathName = ""
         fileName = ""
@@ -2480,7 +2489,7 @@ component ImportRecords
       fileName = ""
       pasted = ""
       saved = none
-      send plan = inspectImport(page, pin, "", "", "records")
+      send plan = inspectImport(page, pin, ImportSource(path="", contents="", kind="records"), writing.lang)
   action useSample
     upload = false
     pasteMode = false
@@ -2489,7 +2498,7 @@ component ImportRecords
     fileName = ""
     pasted = ""
     saved = none
-    send plan = inspectImport(page, pin, "", "", "sample")
+    send plan = inspectImport(page, pin, ImportSource(path="", contents="", kind="sample"), writing.lang)
   action chooseSource(id: string)
     if id == "sample"
       useSample()
@@ -2513,10 +2522,10 @@ component ImportRecords
   action inspectRows
     if !waiting and pasted.trim() != ""
       saved = none
-      send plan = inspectImport(page, pin, "", pasted, "file")
+      send plan = inspectImport(page, pin, ImportSource(path="", contents=pasted, kind="file"), writing.lang)
   action save
     if !waiting and approval != ""
-      send saved = recordImport(page, pin, pathName, pasted, sourceKind, approval)
+      send saved = recordImport(page, pin, ImportSource(path=pathName, contents=pasted, kind=sourceKind), approval, writing.lang)
   action complete
     plan = none
     refreshWork(settled)
@@ -2530,7 +2539,7 @@ component ImportRecords
       else if pasteMode
         inspectRows()
       else if pathName != ""
-        send plan = inspectImport(page, pin, pathName, "", "file")
+        send plan = inspectImport(page, pin, ImportSource(path=pathName, contents="", kind="file"), writing.lang)
       else
         plan = none
   view
@@ -2572,7 +2581,7 @@ component ImportRecords
             ImportResults(result=result, retry=retryPlan)
             if result.ready > 0 and !result.failed
               button class=WorkPrimary press=save testId="record-import" align-self="flex-start"
-                text (t("Import ready rows") + ` · ${result.ready}`)
+                text t("Import ready rows · {count}", count=result.ready)
           case none
             match saved
               case some(result)
@@ -2633,7 +2642,7 @@ component ImportResults
             image glyph("filter") class=IconControl aria-hidden=true
             text (issuesOnly ? t("Show all rows") : t("Needs review") + ` · ${issues.length}`) font="type.meta"
       if rows.length < result.rows.length and result.ready > 0
-        text `The ${result.ready} ready ${result.ready == 1 ? "row is" : "rows are"} hidden. Import will record ${result.ready == 1 ? "it" : "them"}.` color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
+        text (result.ready == 1 ? t("The 1 ready row is hidden. Import will record it.") : t("The {count} ready rows are hidden. Import will record them.", count=result.ready)) color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
       if rows.length > 0
         scroll max-height=(rows.length <= 8 ? "none" : 405) min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
           column gap=0 min-width=0
@@ -2642,7 +2651,7 @@ component ImportResults
                 view class=Dot margin-top=7 background-color=(line.state == "held" or line.state == "unconfirmed" ? "viz.amber" : line.state == "ready" or line.state == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
                 column gap=5 flex=1 min-width=0
                   row gap=10 align-items="center" flex-wrap="wrap"
-                    text line.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+                    text (line.label == "Row " + line.line ? t("Row {line}", line=line.line) : line.label) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
                     if line.label != "Row " + line.line
                       text (t("Row") + ` ${line.line}`) font="type.meta" color="ink.muted"
                   if line.detail != ""
@@ -2655,7 +2664,7 @@ component ImportResults
                         text (copied == line.receipt ? t("Copied") : t("Copy")) font="type.meta" aria-live="polite"
                   else
                     text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                text line.status font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
+                text importWord(line.status) font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
 
 
 component WorkLookup
