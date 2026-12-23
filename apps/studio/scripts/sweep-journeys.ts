@@ -128,9 +128,8 @@ export async function checkReturn(context:BrowserContext) {
     await queue.focus()
     assert(await readable(),"The list cannot be reached before the page is left")
     await turn("hidden")
-    await page.waitForTimeout(300)
-    assert(!await readable(),"The page stays readable while nobody looks at it")
-    await page.waitForTimeout(21000)
+    await page.waitForTimeout(21500)
+    assert(!await readable(),"The page stays readable after twenty seconds away")
     roles = then
     hold = wait
     await turn("visible")
@@ -140,12 +139,22 @@ export async function checkReturn(context:BrowserContext) {
   await queue.waitFor()
   await queue.focus()
   hold = 2000
-  await turn("hidden")
-  await page.waitForTimeout(3000)
-  assert(!await readable(),"The page stays readable while nobody looks at it")
-  await turn("visible")
-  await page.waitForTimeout(700)
-  assert(await readable() && await held(),"A short look elsewhere kept the page covered or lost its focus")
+  await page.evaluate(() => {
+    const seen = window as unknown as {covers:number;moves:number}, cover = document.getElementById("account-cover")!
+    seen.covers = seen.moves = 0
+    new MutationObserver(() => { if ((cover as HTMLDialogElement).open) seen.covers++ }).observe(cover,{attributes:true,attributeFilter:["open"]})
+    document.addEventListener("focusout",() => { seen.moves++ },true)
+  })
+  for (let look = 0; look < 20; look++) {
+    await turn("hidden")
+    await page.waitForTimeout(look % 5 ? 150 : 2500)
+    await turn("visible")
+    assert(await readable() && await held(),"A short look elsewhere covered the page or lost its focus")
+    await page.waitForTimeout(150)
+  }
+  await page.waitForTimeout(2500)
+  const seen = await page.evaluate(() => { const {covers,moves} = window as unknown as {covers:number;moves:number}; return {covers,moves} })
+  assert(seen.covers === 0 && seen.moves === 0,"A short look elsewhere showed the cover or moved the focus")
   await away("same",2000)
   assert(!await readable(),"The page came back before the account was checked")
   await notice.waitFor({timeout:1500})
