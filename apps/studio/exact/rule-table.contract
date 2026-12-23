@@ -89,6 +89,7 @@ shape RuleSheet
   source: bool
   origins: RuleOrigin[]
   locked: RuleLocked[]
+  unruled: string[]
   actions: StudioChoice[]
   paths: RulePath[]
   complete: bool
@@ -179,6 +180,7 @@ shape RulePast
 shape RuleGrid
   words: RuleWords[]
   locked: string[]
+  unruled: string
   grid: GridData
   verdict: RuleVerdict
   notices: RuleNotice[]
@@ -232,7 +234,7 @@ component RuleEditor
   state typed: RuleTyped[] = []
   state open = item
   state column = ""
-  state fixed = false
+  state fixed = true
   action toggleFixed
     fixed = !fixed
   derive inputs = fields.map(f => StudioInput(f, value=(match first(typed.filter(v => v.key == f.key)) { case some(v) => v.value, case none => f.value })))
@@ -344,13 +346,15 @@ component RuleEditor
   view
     row flex=1 min-width=0 min-height=0 align-items="stretch" flex-direction=(compact ? "column" : "row") testId="rule-editor"
       column flex=(compact ? "none" : "1") min-width=0 min-height=0
-        row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
+        row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 flex-wrap=(compact and drawn.unruled != "" ? "wrap" : "nowrap") padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) testId="rule-past"
+          if drawn.unruled != ""
+            text drawn.unruled font="type.row" color="ink.muted" flex=(compact ? "none" : "1") width=(compact ? "100%" : "auto") min-width=0 overflow-wrap="anywhere" testId="rule-unruled"
+          button class=StudioPress press=tryPast display=(sheet.actions.length == 0 ? "none" : "flex") disabled=(busy or (looking and waited < 5)) testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
             text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
-          button class=StudioPress press=addRule disabled=busy testId="rule-add"
+          button class=StudioPress press=addRule display=(sheet.actions.length == 0 ? "none" : "flex") disabled=busy testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
         if problem != "" and !(open == "+" and sent == "add") and (open == "" or sent != "cell")
@@ -369,12 +373,12 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 44 + (fixed ? 22 * drawn.locked.length : 0) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, flush=!compact, emptyLabel=(drawn.locked.length > 0 ? t("No rules that can be edited here.") : t("No rules yet. Everything is allowed.")), act=act, tid="rule")
             if drawn.locked.length > 0
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
                 button class=StudioLink press=toggleFixed aria-expanded=fixed align-self="flex-start" padding="space.xs 0px" testId="rule-locked-toggle"
                   image glyph("dropdown") class=IconControl rotate=(fixed ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
-                  text t("Also checked, but not editable here") font="type.row" color="ink.primary"
+                  text t("Also checked. These rules can’t be edited here yet.") font="type.row" color="ink.primary"
                 if fixed
                   for line in drawn.locked key=line
                     text line font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
@@ -399,7 +403,7 @@ component RuleEditor
               image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
           if open == "+"
             for once in [stamp] key=once
-              RuleStart(sheet=sheet, busy=busy, problem=(sent == "add" ? problem : ""), command=command)
+              RuleStart(sheet=sheet, unruled=(current(drawn) ? drawn.unruled : ""), busy=busy, problem=(sent == "add" ? problem : ""), command=command)
           match opened
             case some(r)
               if current(drawn)
@@ -416,7 +420,7 @@ component RuleEditor
             case none
               if open == "@past" and current(drawn) and !looking
                 RulePastList(past=drawn.past, left=[], busy=busy, fill=fill)
-        column gap="space.md" min-width=0 testId="rule-test"
+        column gap="space.md" min-width=0 display=(sheet.actions.length == 0 ? "none" : "flex") testId="rule-test"
           text t("Test a record") font="type.strong" role="heading" aria-level=2
           column gap="space.xs" min-width=0
             for field in inputs.filter(f => f.key == "try.action") key=field.key
@@ -795,6 +799,7 @@ component RuleMissing
 component RuleStart
   props
     sheet: RuleSheet
+    unruled: string
     busy: bool
     problem: string
     command: action
@@ -840,6 +845,8 @@ component RuleStart
       column gap="space.xs" min-width=0
         text t("When someone tries to") font="type.row" color="ink.muted"
         OptionPicker(items=sheet.actions.map(a => PickItem(id=a.id, label=ruleAction(a.id, a.label), note="")), selected=on, label=t("When someone tries to"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseOn, tid="rule-start-on")
+        if unruled != ""
+          text unruled font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="rule-start-unruled"
       column gap="space.xs" min-width=0
         text t("And the record’s") font="type.row" color="ink.muted"
         RuleMeasure(sheet=sheet, selected=field, like="", skip="", label=t("Field"), empty=t("Choose a field"), busy=busy, hintId="", pick=chooseField, tid="rule-start-field")
