@@ -20,7 +20,8 @@ export function workStart() {
       const response = await send(path, { headers })
       return { path, status: response.status, body: await response.text() }
     }
-    const answer = (parts: StartPart[]) => ({ format: startFormat, parts })
+    const at = Date.now()
+    const answer = (parts: StartPart[]) => ({ format: startFormat, at, parts })
     const first = await part("/api/me")
     if (first.status !== 200) return answer([first])
     let active: ReturnType<typeof workSession>
@@ -40,7 +41,6 @@ export function workStart() {
     const people = [...new Set(parts.flatMap(item => item.path.startsWith("/api/host/") ? [...item.body.matchAll(/"(user:[^\s"\\]{1,250})"/g)].map(match => match[1]!) : []))]
     const groups = Array.from({ length: Math.min(8, Math.ceil(people.length / namesPerRead)) }, (_, index) => people.slice(index * namesPerRead, (index + 1) * namesPerRead))
     parts.push(...await Promise.all(groups.map(group => part(namesPath + group.map(id => encodeURIComponent(id)).join("&id="), headers))))
-    const last = await part("/api/me")
-    return answer([first, ...parts.filter(item => item.status === 200), last])
+    return answer([first, ...parts.filter(item => item.status === 200)])
   }
 }
