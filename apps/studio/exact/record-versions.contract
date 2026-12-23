@@ -15,6 +15,7 @@ shape VersionStop
   version: number
   at: string
   by: string
+  withheld: bool
   step: string
   from: string
   to: string
@@ -48,7 +49,7 @@ shape Viewport
 
 fn stopTitle(stop: VersionStop): string = stop.step != "" and stop.step != "Created" ? stop.step : stop.version == 1 ? t("Created") : stop.source != "" ? t("Imported from source") : t("Updated")
 fn stopName(stop: VersionStop): string = stopTitle(stop) + " · " + stop.at
-fn stopWho(stop: VersionStop): string = stop.by != "" ? stop.by : t("Who made this change isn’t shown here")
+fn stopWho(stop: VersionStop): string = stop.by != "" ? stop.by : stop.withheld ? t("Part of this change isn’t shared with you, so who made it isn’t shown.") : t("Who made this change isn’t shown here")
 fn fieldName(field: VersionField): string = field.kind == "stage" ? t("Stage") : field.label
 fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Not available") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
 fn known(field: VersionField): bool = field.state == "value" or field.state == "empty"

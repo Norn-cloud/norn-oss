@@ -62,6 +62,7 @@ export type GeneratedObject = {
   measures: Measure[]
   path: Path | null
   traces: Trace[]
+  writers: { action: string; label: string }[]
   detail: DetailSpec
 }
 
@@ -438,7 +439,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [], writers: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
@@ -486,6 +487,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   }))
   const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
   const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
+  for (const object of objects.values()) object.writers = actions.filter(action => action.bindings.some(binding => binding.objectType === object.type && (binding.mode === "produce" || action.writes.includes(binding.name)))).map(action => ({ action: action.id, label: action.label }))
   for (const object of objects.values()) object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held))
   for (const object of objects.values()) {
     const property = object.lifecycle?.property ?? stateField(object)
@@ -738,6 +740,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option)
     }
     for (const trace of object.traces) add("action:" + trace.action)
+    for (const writer of object.writers) add("action:" + writer.action)
     for (const link of object.links) add("property:" + object.type + "." + link.name)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
   }
@@ -776,6 +779,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       fields: object.fields.map(field => ({ ...field, label: word("property:" + object.type + "." + field.key, field.label), entryLabel: word("entry:" + object.type + "." + field.key, field.entryLabel),
         values: values("enumValue:" + object.type + "." + field.key, enumValues(field.type), field.values) })),
       traces: object.traces.map(trace => ({ ...trace, label: word("action:" + trace.action, trace.label) })),
+      writers: object.writers.map(writer => ({ ...writer, label: word("action:" + writer.action, writer.label) })),
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
         labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),

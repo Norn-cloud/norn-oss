@@ -83,7 +83,7 @@ component CounterReceipt
     column class=Panel gap="space.lg" min-width=0 role="status" testId="counter-receipt"
       column gap="space.xs" min-width=0
         text t("Paid") font="type.hero" role="heading" aria-level=2
-        text view.sale.ref font="type.meta" color="ink.muted" direction="ltr" text-align="start" overflow-wrap="anywhere"
+        text view.sale.ref font="type.meta" color="ink.muted" direction="ltr" align-self="flex-start" overflow-wrap="anywhere"
         text [view.sale.when, view.store].filter(x => x != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       for line in view.lines key=line.id
         row justify-content="space-between" gap="space.md" min-width=0

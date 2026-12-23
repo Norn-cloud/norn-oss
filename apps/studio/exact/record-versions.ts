@@ -8,7 +8,7 @@ import { descending, utcDay } from "./record-history.ts"
 
 export type VersionField = { id: string; label: string; kind: string; value: string; state: "value" | "empty" | "unknown" | "hidden"; touched: number }
 export type VersionStop = {
-  position: number; version: number; at: string; by: string; step: string; from: string; to: string; source: string; commit: number
+  position: number; version: number; at: string; by: string; withheld: boolean; step: string; from: string; to: string; source: string; commit: number
   fields: VersionField[]
 }
 export type VersionDay = { id: string; day: string; changed: string }
@@ -64,7 +64,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
     position: index + 1, version: row.version,
-    at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
+    at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", withheld: false, step: step?.label ?? "",
     from: step && step.from !== step.to ? step.from : "", to: step?.to ?? "", source: row.source, commit: row.commit,
     fields: valued.map(field => field[index]!),
   }))
@@ -130,7 +130,7 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   const built = buildVersions(doc, type, id, selected.version, current, steps, locale), byCommit = new Map(changes.map(change => [change.commit, change]))
   const stops = built.stops.map(stop => {
     const change = stop.by ? undefined : byCommit.get(stop.commit)
-    return change ? { ...stop, by: change.by ?? "", step: stop.step || (stop.version === 1 ? "" : change.title) } : stop
+    return change ? { ...stop, by: change.by ?? "", withheld: change.withheld === true, step: stop.step || (stop.version === 1 ? "" : change.title) } : stop
   })
   return [{ ...built, stops, named: stops.every(stop => stop.by !== ""), state: "ready" }]
 }

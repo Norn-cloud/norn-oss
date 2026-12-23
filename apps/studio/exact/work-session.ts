@@ -204,7 +204,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? shown.schedules.find(item => item.week === entry.page.source)?.id ?? ""])),
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, counters: shown.counters, spaces: shown.spaces, say,
-    actionNames: new Map(shown.actions.map(action => [action.id, action.label])) }
+    actionNames: new Map(shown.objects.flatMap(object => object.writers.map(writer => [writer.action, writer.label] as const))) }
 }
 
 export class RecordsMoved extends Error {}
