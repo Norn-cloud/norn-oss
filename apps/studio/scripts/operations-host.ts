@@ -394,8 +394,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const assigned = session?.organization && workspaceById.get(session.organization.id)
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
       const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
-      if (standing === "inactive" && profile && session) return json({ user: session.user, organization: session.organization, environmentId: session.environmentId,
-        sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
+      const signedIn = session && { user: session.user, environmentId: session.environmentId, sessionPin: session.pin, operations: true, accessRecord: workspace?.membership?.record ?? "",
+        organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }, ...signOutPath ? { signOutPath } : {} }
+      if (standing === "inactive" && profile && signedIn) return json({ ...signedIn, practice: workspace?.practice ?? false, roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
       if (workspace?.studio && !runtime) return json({status:"unavailable"},503)
@@ -479,17 +480,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!releaseCurrent()) return json({status:"stale"},409)
         }
         return json({
-          user: session.user,
-          organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} },
-          environmentId: session.environmentId,
+          ...signedIn,
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),
-          operations: true,
-          accessRecord: workspace?.membership?.record ?? "",
           versionedReveal,
           revision: currentRevision,
-          sessionPin: session.pin,
-          ...(signOutPath ? {signOutPath} : {}),
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
