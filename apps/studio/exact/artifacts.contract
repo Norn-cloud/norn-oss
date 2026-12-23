@@ -192,7 +192,7 @@ component ArtifactReading
     open(tile.page)
   view
     if tile.figure != "status"
-      column gap="space.xs" min-width=0 flex=(tile.figure == "amount" ? "1 1 15rem" : "1 1 9rem") max-width=(tile.figure == "amount" ? "24rem" : "18rem") testId=`figure-${tile.id}`
+      column gap="space.xs" min-width=0 flex=(tile.figure == "amount" ? "1 1 15rem" : "1 1 9rem") testId=`figure-${tile.id}`
         button class=WorkLink press=show width="100%" padding=0 flex="1 0 auto" align-items="flex-start" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
           column flex=1 min-width=0
             text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
