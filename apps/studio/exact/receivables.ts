@@ -2,6 +2,7 @@ import { dayLabel, isCurrency, money, moneyTotals, timestamp } from "./work-item
 import type { CellRow, Command, Fact, Offer, RefusalStatus, WorkAdapter, WorkContext, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { csvHeader } from "./receivables-import.ts"
 import { fieldError } from "./work-form.ts"
+import { personWord } from "./work-words.ts"
 import { areaText, joined, type Say } from "./area-text.ts"
 import type { messages } from "./receivables-ar.ts"
 
@@ -69,7 +70,7 @@ function creditFacts(say: Speak, language: string, label: Message, credit: Row):
 
 function person(actor: string, context: WorkContext) {
   const handle = actor.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? context.names?.get(actor) ?? handle
+  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? personWord(actor, context.names, context.locale)
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, Message]>> = {

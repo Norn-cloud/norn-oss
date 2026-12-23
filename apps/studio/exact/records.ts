@@ -3,9 +3,10 @@ import { checkModel, datesIn, isRecordDate, isRecordInteger, recordTextFits, com
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { emptyList, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
+import { pageWord, personWord } from "./work-words.ts"
 import type { FoundLimit } from "./rule-limits.ts"
 
-const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
+const actor = (value: unknown, context: WorkContext) => typeof value === "string" && value.startsWith("user:") ? personWord(value, context.names, context.locale) : pageWord(context.locale ?? "en", "Unknown")
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
 
 function blankValue(field: AppField) {
@@ -110,6 +111,7 @@ function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Off
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
     fixes: code => ruleFields(app, code),
+    typedKeys: (_answers, { reference }) => typeof reference === "string" ? [{ type: modelNamespace(app) + ".Record", field: "reference", where: [{ property: "reference", value: reference }] }] : [],
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")
@@ -194,8 +196,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
   const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—", from: { how: "same", fields: [field.key] } }))
-  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown", from: { how: "same", fields: ["created_by"] } },
-    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown", from: { how: "same", fields: ["updated_by"] } },
+  facts.push({ label: "Created by", value: actor(row.values.created_by, context), from: { how: "same", fields: ["created_by"] } },
+    { label: "Last updated by", value: actor(row.values.updated_by, context), from: { how: "same", fields: ["updated_by"] } },
     { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—", from: { how: "same", fields: ["revision"] } })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
@@ -240,8 +242,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     highlights,
     progress:progressForRecord(app,stage),
     history: [
-      { label: "Created", value: actor(row.values.created_by) || "Unknown" },
-      { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +
+      { label: "Created", value: actor(row.values.created_by, context) },
+      { label: "Last updated", value: actor(row.values.updated_by, context) +
         (typeof row.values.updated_at === "string" ? " · " + localInstant(row.values.updated_at, context.locale) : "") },
     ], offers,
   }

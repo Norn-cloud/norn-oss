@@ -91,7 +91,7 @@ async function recordSteps(work: Work, item: WorkItem, row: CellRow | undefined,
   if (!own || !history || history.days) return []
   const { reference, revision } = own, names = work.context.names ?? new Map<string, string>()
   const events = await work.timeline(reference).catch(() => undefined)
-  return (events?.rows ?? []).flatMap(event => appSteps([event], reference, revision, item.version, names, own)
+  return (events?.rows ?? []).flatMap(event => appSteps([event], reference, revision, item.version, names, own, work.context.locale)
     .map((step): RecordedStep => {
       const key = work.adapter.namespace + "." + event.values.step_key, action = work.active.model?.actions.find(entry => entry.id === key) ?? loggedBy(work, event.values.step_key)
       return { ...step, label: action?.label ?? step.label, action: action?.id ?? (work.adapter.actions.includes(key) ? key : ""), who: nameOf(work, event.values.actor_id) || (made ? step.by : "") }

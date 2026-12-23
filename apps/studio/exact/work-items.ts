@@ -150,6 +150,8 @@ export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
 export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
 
+export type TypedKey = { type: string; field: string; where: { property: string; value: string | number }[] }
+
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding
   action: string
@@ -168,6 +170,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   numbered?: boolean
+  typedKeys?: (answers: Readonly<Record<string, string>>, input: Command["input"]) => TypedKey[]
   adds?: FieldStart[]
   guarded?: boolean
   elsewhere?: boolean
