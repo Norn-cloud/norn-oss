@@ -2434,6 +2434,7 @@ mod confidential_outcome {
 
     #[hegel::test(crate::hegel_cases(24))]
     fn a_moved_link_hides_a_name_only_where_marked_links_are_held(tc: hegel::TestCase) {
+        use norn_cell::engine::SqlEngine as _;
         let flag = || hegel::generators::booleans();
         let (removed, again, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
         let (held, here) = (tc.draw(flag()), tc.draw(flag()));
