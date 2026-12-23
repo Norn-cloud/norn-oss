@@ -74,7 +74,7 @@
   {
     "name": "other_row",
     "accepted": false,
-    "problem": "another record",
+    "problem": "belongs to another record",
     "edits": [
       [
         "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer }",
@@ -89,7 +89,7 @@
   {
     "name": "other_type",
     "accepted": false,
-    "problem": "",
+    "problem": "belongs to another record",
     "edits": [
       [
         "input: { reason: T.text({ maxBytes: 64 }) }, pins: { transfer: Transfer }",
@@ -113,10 +113,6 @@
       [
         "note: \"init\"",
         "note: \"init\", rejected_by: \"\""
-      ],
-      [
-        "where: (r) => E.isSome(r.rejected_by), ",
-        ""
       ]
     ]
   },
@@ -202,13 +198,106 @@
     ]
   },
   {
-    "name": "late",
+    "name": "early",
     "accepted": false,
-    "problem": "",
+    "problem": "lacks an `acceptReceipt` contract\"",
     "edits": [
       [
         "ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"rejected\"",
         "ctx.transfer.status !== \"dispatched\", BadState)], write: { transfer: { status: \"rejected\""
+      ]
+    ]
+  },
+  {
+    "name": "undeclared",
+    "accepted": false,
+    "problem": "not declared as an `emergencyStop`",
+    "edits": [
+      [
+        "separationOfDuties: [{ kind: \"emergencyStop\", action: reject }], ",
+        ""
+      ]
+    ]
+  },
+  {
+    "name": "today",
+    "accepted": true,
+    "problem": "",
+    "edits": [
+      [
+        "note: T.text({ maxBytes: 64 }), rejected_by",
+        "note: T.text({ maxBytes: 64 }), rejected_on: T.option(T.date()), rejected_by"
+      ],
+      [
+        "rejected_at: ctx.now } } }) })",
+        "rejected_at: ctx.now, rejected_on: ctx.today } } }) })"
+      ]
+    ]
+  },
+  {
+    "name": "shown",
+    "accepted": false,
+    "problem": "also used by `pay.Transfer.entity`",
+    "edits": [
+      [
+        "select: { note: (r) => r.note }",
+        "select: { note: (r) => r.note, by: (r) => r.rejected_by }"
+      ]
+    ]
+  },
+  {
+    "name": "filtered",
+    "accepted": false,
+    "problem": "also used by `pay.Transfer.entity`",
+    "edits": [
+      [
+        "from: Transfer, select",
+        "from: Transfer, where: (r) => E.isSome(r.rejected_by), select"
+      ]
+    ]
+  },
+  {
+    "name": "joined",
+    "accepted": false,
+    "problem": "also used by `pay.create.action`",
+    "edits": [
+      [
+        "id: \"create\", produces",
+        "id: \"create\", input: { transfer__rejected_by: T.text({ maxBytes: 64 }) }, produces"
+      ]
+    ]
+  },
+  {
+    "name": "second_stop",
+    "accepted": false,
+    "problem": "also used by `pay.halt.action`",
+    "edits": [
+      [
+        "export const settle",
+        "export const halt = Norn.action(pay, { id: \"halt\", pins: { transfer: Transfer }, decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.transfer.status !== \"pending\", BadState)], write: { transfer: { status: \"rejected\", rejected_by: ctx.actor.id } } }) })\nexport const settle"
+      ],
+      [
+        "action: reject }]",
+        "action: reject }, { kind: \"emergencyStop\", action: halt }]"
+      ],
+      [
+        "[dispatch, reject, settle",
+        "[dispatch, reject, halt, settle"
+      ]
+    ]
+  },
+  {
+    "name": "subtype",
+    "accepted": false,
+    "problem": "also used by `pay.Wire.entity`",
+    "edits": [
+      [
+        "export const Leave",
+        "export const Wire = Norn.object(pay, { name: \"Wire\", extends: Transfer, properties: {} })\nexport const Leave"
+      ],
+      [
+        "pins: { leave: Leave }, decide: (ctx) => ({ refuse: [Norn.refuseIf(E.isSome(ctx.leave.rejected_by), BadState)], write: { leave: { rejected_by: ctx.actor.id } }",
+        "pins: { leave: Leave, wire: Wire }, decide: (ctx) => ({ refuse: [Norn.refuseIf(E.isSome(ctx.wire.rejected_by), BadState)], write: { leave: { rejected_by: ctx.actor.id } }"
       ]
     ]
   }

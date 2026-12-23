@@ -106,7 +106,7 @@ fn a_stop_may_record_only_who_stopped_it_and_when() {
         let base = include_str!("../../tests/fixtures/stop_stamps.ts.txt");
         let cases: Vec<StopStampCase> =
             serde_json::from_str(include_str!("../../tests/fixtures/stop_stamps.json"))?;
-        assert_eq!(cases.iter().filter(|case| case.accepted).count(), 3);
+        assert_eq!(cases.iter().filter(|case| case.accepted).count(), 4);
         for case in cases {
             let mut source = base.to_owned();
             for (from, to) in &case.edits {

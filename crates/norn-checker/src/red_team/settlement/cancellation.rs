@@ -622,7 +622,7 @@ fn lifecycle_allows_local_cancel(lc: &Lifecycle, tr: &Transition) -> bool {
 fn pure_cancel_write<'a>(
     action: &'a ActionRoot,
     kind: &'a str,
-    lc: &Lifecycle,
+    lc: &'a Lifecycle,
     tr: &Transition,
 ) -> Option<StampedWrites<'a>> {
     if action.effect_program.is_some()
@@ -682,6 +682,8 @@ fn pure_cancel_write<'a>(
         }
     }
     Some(StampedWrites {
+        action_id: &action.action_id,
+        lifecycle: lc.property.as_str(),
         decl,
         binding: matched?,
         kind,
