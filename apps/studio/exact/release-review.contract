@@ -23,6 +23,7 @@ shape ReviewLine
   section: string
   item: string
   link: string
+  names: string
 
 shape ReviewPart
   id: string
@@ -55,6 +56,9 @@ component ReviewLineRow
     line: ReviewLine
     open: action
     busy: bool
+  state named = false
+  action name
+    named = !named
   action go
     open(line.app, line.section, line.item)
   view
@@ -63,6 +67,11 @@ component ReviewLineRow
         image glyph(line.tone == "good" ? "checkmark" : "alert") class=IconSmall color=(line.tone == "good" ? "ink.emerald" : "ink.amber") margin-top=3 aria-hidden=true
       column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
         text line.text font="type.row" color=(line.tone == "quiet" ? "ink.muted" : "ink.primary") max-width="100%" overflow-wrap="anywhere"
+        if line.names != ""
+          button class=StudioLink press=name aria-expanded=named padding=0 testId=("release-names-" + line.id)
+            text (named ? t("Hide them") : t("Show them")) font="type.row" color="ink.muted"
+          if named
+            text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
         if line.link != ""
           button class=StudioLink press=go disabled=busy padding=0
             text line.link font="type.row" color="ink.indigo" overflow-wrap="anywhere"
