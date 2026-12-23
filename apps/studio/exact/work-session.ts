@@ -367,7 +367,7 @@ const draftLife = 12 * 60 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
-function draftOwner(pin: string) {
+export function draftOwner(pin: string) {
   const [actor, org, env] = JSON.parse(pin) as unknown[]
   return JSON.stringify([text(actor), text(org), text(env)])
 }

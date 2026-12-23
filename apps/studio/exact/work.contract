@@ -639,9 +639,12 @@ component WorkSpace
   action resumed
     taken = true
     shelve("")
+  derive atStock = apps.filter(a => a.id == page and a.view == "stock").length > 0
   action returnToDraft
-    if held.step == "" or !apps.map(a => a.id).includes(held.page)
+    if held.step == "" or (atStock ? selected != held.record : !apps.map(a => a.id).includes(held.page))
       resumed()
+    else if atStock
+      focus("work-form")
     else if page != held.page or selected != held.record
       visit(held.page, held.record)
   task findDraft when current(held) and !taken and opened != "" key=held.step
@@ -712,7 +715,7 @@ component WorkSpace
                     else if app.view == "counter"
                       CounterPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
                     else if app.view == "stock"
-                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, shelf=shelf, shelve=shelve)
+                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else
@@ -1702,6 +1705,8 @@ component StockPage
     record: string
     visit: action
     recheck: action
+    resume: HeldDraft
+    resumed: action
     shelf: string
     shelve: action
   state detail = ""
@@ -1725,6 +1730,10 @@ component StockPage
   action renew
     dismiss()
     turn = turn + 1
+  action keepDraft(value: string)
+    shelve(value)
+    if value != ""
+      recheck()
   action leave
     visit(page, "")
   action move(id: string, position: number)
@@ -1747,7 +1756,7 @@ component StockPage
         if !compact
           view class=WorkDivider aria-hidden=true
         if record != "" and detail != ""
-          WorkRecord(page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=dismiss, shelf=shelf, shelve=shelve)
+          WorkRecord(page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=keepDraft)
         else if !compact
           column flex=1 align-items="center" justify-content="center" padding="page.side" gap="space.md" min-width=0
             image glyph("package") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -1785,6 +1794,7 @@ component WorkRecord
   state followed = ""
   state chosenLang = ""
   state chosenBasis = ""
+  state chosenPin = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
@@ -1806,6 +1816,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
@@ -1824,10 +1835,11 @@ component WorkRecord
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
   action followLanguage
-    if offer != "" and chosenLang != writing.lang and chosenBasis == info.basis
+    if offer != "" and (chosenLang != writing.lang or chosenPin != pin) and chosenBasis == info.basis
       chosenAt = info.stamp
       chosenLang = writing.lang
-  task keepOffer when current(info) and info.available key=writing.lang
+      chosenPin = pin
+  task keepOffer when current(info) and info.available key=(writing.lang + ":" + pin)
     change(followLanguage)
   action refreshWork
     offer = ""
@@ -1860,6 +1872,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = id
     if draftOf != info.basis + ":" + id
       draftOf = ""
