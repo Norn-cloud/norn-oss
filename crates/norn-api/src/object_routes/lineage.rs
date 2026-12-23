@@ -2,6 +2,7 @@ use super::{
     HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal, ScopeQuery,
     SqlEngine, collection, locked, not_found, permitted, row_readable,
 };
+use crate::host::{DevHost, Reads};
 use crate::privacy::MarkingCatalog;
 use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
@@ -456,7 +457,7 @@ impl Trail {
 pub(super) type Pin = Option<(u64, Option<(u64, u64)>)>;
 
 pub(super) struct History<'a, E: SqlEngine> {
-    pub(super) host: &'a crate::host::Reads<'a, E>,
+    pub(super) host: &'a Reads<'a, E>,
     pub(super) access: &'a dyn ObjectAccess,
     pub(super) actor: &'a str,
     pub(super) current: &'a ObjectRecord,
@@ -597,7 +598,7 @@ impl<E: SqlEngine> History<'_, E> {
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
-    host: &crate::host::Reads<'_, E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     object_type: &str,
