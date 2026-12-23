@@ -126,7 +126,14 @@ shape WorkStep
   outcomes: WorkOutcome[]
   subject: string
   supplied: string
+  adds: FieldStart[]
   guarded: bool
+
+shape FieldStart
+  key: string
+  page: string
+  step: string
+  label: string
 
 shape FilledValue
   key: string
@@ -299,7 +306,7 @@ fn countText(count: number, lang: string): string = counted(count, lang, t("1 re
 fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label == "New record" ? t("New record") : step.label
-fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
+fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "none-left" ? t("Every choice is already on this list. Add a new one first.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
 fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : t("Enter")
 fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
 fn problemText(p: FieldProblem): string = p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" ")
@@ -626,7 +633,28 @@ component WorkSpace
   resource writing = exactPage() as shape Writing
   action manageTest
     switchSpace("studio")
-  derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
+  state away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  state awayField = ""
+  state awayPage = ""
+  state awayStep = ""
+  state sent = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  derive resume = sent.step != "" ? sent : taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
+  action forgetAway
+    away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  task followAway when away.step != "" and sent.step == "" and page != awayPage key=page
+    change(forgetAway)
+  action begin(field: string, toPage: string, toStep: string, fromPage: string, record: string, step: string, value: string, answers: WorkFormAnswer[])
+    away = HeldDraft(gate="", saved="", page=fromPage, record=record, step=step, value=value, answers=answers)
+    awayField = field
+    awayPage = toPage
+    awayStep = toStep
+    sent = HeldDraft(gate="", saved="", page=toPage, record="", step=toStep, value="", answers=[])
+    visit(toPage, "")
+  action comeBack(made: string)
+    let form = away
+    sent = HeldDraft(gate="", saved="", page=form.page, record=form.record, step=form.step, value=form.value, answers=(made == "" ? form.answers : form.answers.filter(a => a.key != awayField).concat([WorkFormAnswer(key=awayField, value=made)])))
+    forgetAway()
+    visit(form.page, form.record)
   action pick(id: string)
     visit(id, "")
   state trail: OriginRef[] = []
@@ -648,6 +676,7 @@ component WorkSpace
     visit(source, id)
   action resumed
     taken = true
+    sent = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
   action returnToDraft
     if held.step == "" or !apps.map(a => a.id).includes(held.page)
       resumed()
@@ -681,7 +710,7 @@ component WorkSpace
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, begin=begin)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -715,7 +744,7 @@ component WorkSpace
                       column class=Island flex=1
                         BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened, begin=begin, awaited=(away.step != "" and page == awayPage ? awayStep : ""), comeBack=comeBack)
 
 shape InboxGroup
   id: string
@@ -740,6 +769,7 @@ component WorkInbox
     shelf: string
     shelve: action
     explain: action
+    begin: action
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
@@ -858,7 +888,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, returning=false, leave=openPage, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, returning=false, leave=openPage, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain, begin=begin)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1049,6 +1079,9 @@ component WorkBoard
     shelve: action
     explain: action
     recordsOpened: number
+    begin: action
+    awaited: string
+    comeBack: action
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
@@ -1121,6 +1154,10 @@ component WorkBoard
     mode = ""
     setup = ""
     draftOf = ""
+  action quitForm
+    clearMode()
+    if awaited != ""
+      comeBack("")
   action refreshWork
     dismiss()
     clearMode()
@@ -1314,7 +1351,10 @@ component WorkBoard
     mode = "create"
     focus("work-form")
   action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
-    if after == "record" and ref != "" and place != app.id
+    if mode == "create" and awaited == step and ref != ""
+      clearMode()
+      comeBack(ref)
+    else if after == "record" and ref != "" and place != app.id
       arriving = place
       clearMode()
       visit(place, ref)
@@ -1475,7 +1515,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, returning=returning, leave=list, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, returning=returning, leave=list, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain, begin=begin)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1492,7 +1532,7 @@ component WorkBoard
                 else if mode == "create"
                   match first(board.offers.filter(o => o.id == setup))
                     case some(step)
-                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=clearMode, again=reread, shelf=shelf, shelve=shelve)
+                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=quitForm, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                     case none
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
@@ -1866,6 +1906,7 @@ component WorkRecord
     shelf: string
     shelve: action
     explain: action
+    begin: action
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
@@ -2062,7 +2103,7 @@ component WorkRecord
                   if acting
                     match first(info.offers.filter(o => o.id == offer))
                       case some(step)
-                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                       case none
                         row gap=10 align-items="center" flex-wrap="wrap"
                           text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
@@ -2073,7 +2114,7 @@ component WorkRecord
               else if acting
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                   case none
                     row gap=10 align-items="center" flex-wrap="wrap"
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
@@ -2224,6 +2265,7 @@ component WorkSteps
     again: action
     shelf: string
     shelve: action
+    begin: action
   resource writing = exactPage() as shape Writing
   state chosenAt = ""
   state entry = ""
@@ -2304,6 +2346,9 @@ component WorkSteps
     applied = none
     keep(basis + ":" + step.id, touched(step.inputs, next))
     send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next), locale=writing.lang))
+  action startNew(field: string, toPage: string, toStep: string)
+    if !busy
+      begin(field, toPage, toStep, page, recordId, step.id, entry, touched(step.inputs, answers))
   action toggleFilled
     showFilled = !showFilled
   action store
@@ -2480,6 +2525,10 @@ component WorkSteps
                 @media (max-width: 1039px)
                   flex="none"
                 WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, edit=editField)
+                for start in step.adds.filter(a => a.key == arg.key) key=start.step
+                  button class=WorkLink press=startNew(arg.key, start.page, start.step) disabled=busy align-self="flex-start" testId=`step-${arg.key}-add`
+                    image glyph("plus") class=IconSmall aria-hidden=true
+                    text start.label font="type.meta" overflow-wrap="anywhere"
           if step.supplied != ""
             text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
         else if step.field != ""

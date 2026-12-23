@@ -136,7 +136,7 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
     recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
-    outcomes: o.outcomes ?? [], subject: "", supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
+    outcomes: o.outcomes ?? [], subject: "", supplied: (o.supplied ?? []).join(", "), adds: o.adds ?? [], guarded: !!o.guarded,
   }))
 }
 
@@ -381,7 +381,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, guarded: false, effects: [], effectSummary: "",
-        outcomes: [], subject: field.subject ?? "", supplied: "",
+        outcomes: [], subject: field.subject ?? "", supplied: "", adds: [],
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)

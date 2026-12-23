@@ -135,6 +135,7 @@ export type WorkFormField = {
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
+export type FieldStart = { key: string; page: string; step: string; label: string }
 export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
@@ -155,6 +156,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  adds?: FieldStart[]
   guarded?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
