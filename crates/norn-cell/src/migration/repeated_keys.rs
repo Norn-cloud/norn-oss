@@ -3,7 +3,7 @@ use norn_projections::sqlite_ddl::{ID_COLUMN, SCOPE_COLUMN, WORLD_COLUMN};
 
 use super::MAX_LAW_CHECKED_OBJECTS;
 use crate::engine::{SqlEngine, SqlRow, params};
-use crate::error::{CellError, RepeatedKey, RepeatedRecord};
+use crate::error::{CellError, RecordAt, RepeatedKey};
 use crate::identity::subtype::KeyRows;
 use crate::model::Model;
 use crate::read::HostReader;
@@ -96,11 +96,11 @@ fn repeated<E: SqlEngine>(
     object_type: &str,
     world: String,
     id: String,
-) -> Result<RepeatedRecord, CellError> {
+) -> Result<RecordAt, CellError> {
     let version = reader
         .object(&world, object_type, &id)?
         .map_or(0, |record| record.version);
-    Ok(RepeatedRecord { world, id, version })
+    Ok(RecordAt { world, id, version })
 }
 
 fn repeats<E: SqlEngine>(
@@ -108,7 +108,7 @@ fn repeats<E: SqlEngine>(
     previous: &Model,
     object_type: &str,
     key: &KeySpec,
-) -> Result<(Vec<Vec<RepeatedRecord>>, bool), CellError> {
+) -> Result<(Vec<Vec<RecordAt>>, bool), CellError> {
     let rows = KeyRows::new(previous, previous.table(object_type)?, true)?;
     let (world, id) = (rows.system(WORLD_COLUMN), rows.system(ID_COLUMN));
     let mut shared = vec![rows.system(SCOPE_COLUMN), world.clone()];
@@ -129,7 +129,7 @@ fn repeats<E: SqlEngine>(
     )?;
     let complete = u64::try_from(listed.len()).is_ok_and(|len| len < MAX_LAW_CHECKED_OBJECTS);
     let reader = HostReader::new(engine, previous);
-    let mut groups: Vec<Vec<RepeatedRecord>> = Vec::new();
+    let mut groups: Vec<Vec<RecordAt>> = Vec::new();
     let mut current = None;
     for values in listed {
         let row = SqlRow(values);

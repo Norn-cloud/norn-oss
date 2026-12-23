@@ -109,12 +109,12 @@ pub struct TypeMisfits {
 pub struct RepeatedKey {
     pub object_type: String,
     pub fields: Vec<String>,
-    pub groups: Vec<Vec<RepeatedRecord>>,
+    pub groups: Vec<Vec<RecordAt>>,
     pub complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepeatedRecord {
+pub struct RecordAt {
     pub world: String,
     pub id: String,
     pub version: u64,

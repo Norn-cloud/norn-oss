@@ -254,7 +254,7 @@ mod tests {
     use crate::objects::NornObjectRecord;
     use crate::privacy::{DisclosedObject, NornMaskMode, NornMaskedProperty};
     use hegel::generators as gs;
-    use norn_cell::error::{RepeatedKey, RepeatedRecord, StoredMisfit, TypeMisfits};
+    use norn_cell::error::{RecordAt, RepeatedKey, StoredMisfit, TypeMisfits};
     use std::collections::BTreeMap;
 
     const TYPE: &str = "demo.Item";
@@ -365,21 +365,18 @@ mod tests {
             .iter()
             .filter_map(|item| item.misfit(visible_only))
             .collect();
-        let mut groups = BTreeMap::<Vec<u8>, Vec<RepeatedRecord>>::new();
+        let mut groups = BTreeMap::<Vec<u8>, Vec<RecordAt>>::new();
         for item in held {
             let mut keyed = item.fields.iter().take(key);
             if visible_only && (!item.current() || keyed.any(|field| field.masked)) {
                 continue;
             }
             let value = item.fields.iter().take(key).map(|field| field.value);
-            groups
-                .entry(value.collect())
-                .or_default()
-                .push(RepeatedRecord {
-                    world: item.world.to_owned(),
-                    id: item.id.clone(),
-                    version: 1,
-                });
+            groups.entry(value.collect()).or_default().push(RecordAt {
+                world: item.world.to_owned(),
+                id: item.id.clone(),
+                version: 1,
+            });
         }
         let groups: Vec<_> = groups.into_values().filter(|all| all.len() > 1).collect();
         let repeated: usize = groups.iter().map(Vec::len).sum();
