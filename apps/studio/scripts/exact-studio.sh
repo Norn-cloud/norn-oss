@@ -417,6 +417,7 @@ if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
   bun "$source_dir/../scripts/script-policy.ts" "$work/dist"
+  bun "$source_dir/../scripts/pack-text.ts" "$work/dist"
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
     [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
