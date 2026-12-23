@@ -2,7 +2,7 @@ use norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE;
 use norn_kernel::timer_schedule::{deadline, retry_attempt};
 
 use crate::due_retry::{DueRetry, backoff};
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::{HostReader, to_i64, to_u64};
 use crate::store::{Consumption, HostStore, TimerEntry};
@@ -362,7 +362,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
             ),
             params![
                 to_i64(until, "timer time")?,
-                i64::try_from(limit).unwrap_or(i64::MAX)
+                i64::try_from(limit)
+                    .unwrap_or(MAX_SAFE_INTEGER)
+                    .min(MAX_SAFE_INTEGER)
             ],
         )?;
         rows.into_iter()
