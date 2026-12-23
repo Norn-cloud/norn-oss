@@ -141,8 +141,8 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.field("edit.arabic", "Refusal message in Arabic")
   const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
   const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
-  const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]!.id
-  f.select("try.action", "Action", actions, chosen)
+  const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]?.id ?? ""
+  f.field("try.action", "Action", chosen, actions)
   for (const field of inputsOf) {
     if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))
     else if (field.values?.length) f.select("try.value." + field.key, field.label, field.values.map(({ id, label }) => choice(id, label)), String(allowed[field.key] ?? field.values[0]!.id))
@@ -157,7 +157,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
-    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
+    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, unruled: object.unruled, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
