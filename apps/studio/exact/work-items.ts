@@ -5,6 +5,7 @@ import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
+import type { ItemView } from "./item-rows.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -113,8 +114,10 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json" | "money"
+  "currency" | "quantity" | "reference" | "json" | "money" | "rows"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
+export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: WorkFieldOption[] }
 
 export type WorkFormField = {
   key: string
@@ -129,15 +132,20 @@ export type WorkFormField = {
   code?: string
   detail?: string
   options?: WorkFieldOption[]
+  columns?: WorkColumn[]
+  summed?: string
+  most?: number
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
 export type FieldStart = { key: string; page: string; label: string }
-export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean; silent: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
+
+export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
 
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding
@@ -155,10 +163,12 @@ export type Offer = {
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
-  supplied?: string[]
+  numbered?: boolean
   adds?: FieldStart[]
   elsewhere?: boolean
   lands?: { page: string; binding: string }
+  recall?: (commits: Commits) => Promise<Record<string, string | undefined>>
+  items?: { type: string; view: (commits: Commits, rows?: readonly CellRow[]) => Promise<ItemView> }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
