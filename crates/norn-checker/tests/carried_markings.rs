@@ -545,6 +545,6 @@ fn only_the_same_finding_is_excused_and_only_once(tc: &TestCase) {
 #[test]
 fn a_change_is_excused_only_from_what_was_already_installed() {
     hegel(300, |tc| {
-        only_the_same_finding_is_excused_and_only_once(&tc)
+        only_the_same_finding_is_excused_and_only_once(&tc);
     });
 }

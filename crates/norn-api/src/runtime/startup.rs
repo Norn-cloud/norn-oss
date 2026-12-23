@@ -616,8 +616,10 @@ mod tests {
                 if role == "auditor" && !marked {
                     continue;
                 }
-                if role == "auditor" && !body.is_null() {
-                    body["idempotencyKey"] = json!("audit");
+                if role == "auditor"
+                    && let Some(fields) = body.as_object_mut()
+                {
+                    fields.insert("idempotencyKey".to_owned(), json!("audit"));
                 }
                 let (status, told) = asked(&runtime, role, path, &body)?;
                 if role == "auditor" && path.starts_with("/v1/") {

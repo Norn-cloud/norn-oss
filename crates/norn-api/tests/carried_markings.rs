@@ -39,7 +39,7 @@ type Failure = Box<dyn std::error::Error>;
 enum Form {
     Both,
     ObjectType,
-    ObjectForm,
+    Extension,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,7 +133,7 @@ fn documents(
                 view("treasury.labels", &["label"]),
             ]);
             let object = &mut extension["object"];
-            let [whole, field] = place(Form::ObjectForm);
+            let [whole, field] = place(Form::Extension);
             mark(object, &whole);
             mark(&mut object["properties"]["balance"], &field);
             for form in ["/objectType", "/extensions/norn.v2~11.0.0/object"] {
@@ -349,7 +349,7 @@ fn on_every_route(asked: &[Question]) -> Vec<Question> {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {
             "name": "norn_plan_capacity",
-            "arguments": {"viewId": "treasury.all", "goal": goal.clone()}
+            "arguments": {"viewId": "treasury.all", "goal": goal}
         }
     });
     let bodies = BTreeMap::from([
@@ -669,7 +669,7 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
 #[hegel::test(crate::hegel_cases(12))]
 fn a_marking_answers_the_same_wherever_it_is_stated(tc: hegel::TestCase) {
     let drawn = hegel::tuples!(
-        gs::sampled_from(vec![Form::Both, Form::ObjectType, Form::ObjectForm]),
+        gs::sampled_from(vec![Form::Both, Form::ObjectType, Form::Extension]),
         crate::ints(0_usize, OWNERS.len().saturating_sub(1)),
         crate::ints(0_u8, 3),
         crate::ints(0_usize, MARKINGS.len().saturating_sub(1))
