@@ -467,7 +467,7 @@ export function actionForm(
     f.select(
       "status",
       "Category",
-      statuses.map((x) => choice(x)),
+      statuses.map((x) => choice(x, x[0]!.toUpperCase() + x.slice(1))),
       r.status,
     )
     f.field("message", "Builder note", r.message, [], "The runtime returns the refusal code and payload.")
@@ -536,7 +536,7 @@ export function actionForm(
           "Message " + (i + 1),
           options,
           code,
-          i === 0 ? "The order published with the app. Checks still run in their own order." : "",
+          i === 0 ? "The order published with the page. Checks still run in their own order." : "",
         )
     }
     tryIt()

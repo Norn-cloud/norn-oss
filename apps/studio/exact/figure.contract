@@ -75,10 +75,10 @@ shape DatesData
   nowAt: number
   next: number
   days: number
+  length: number
   stops: DateStop[]
 
 fn within(label: string): string = label.slice(1, 2) == label.slice(1, 2).toLowerCase() ? label.slice(0, 1).toLowerCase() + label.slice(1) : label
-fn limitSays(data: LimitData, limit: string): string = data.state == "over" ? `${data.gap} ${t("over the")} ${within(limit)}` : data.state == "at" ? `${t("Exactly at the")} ${within(limit)}` : `${data.gap} ${t("left before the")} ${within(limit)}`
 fn partsSay(data: PartsData, label: string, rest: string): string = data.rest != "" and data.rest == data.total ? t("Nothing received yet") : data.over != "" ? `${data.over} ${t("over the")} ${within(label)}` : data.rest != "" ? `${data.rest} ${within(rest)} ${t("of")} ${data.total}` : `${t("Nothing left of")} ${data.total}`
 fn trendSays(data: TrendData, label: string): string = data.turn == "" ? "" : data.turn == "same" ? `${label}: ${t("no change since")} ${data.since}` : `${label}: ${data.turn == "up" ? t("up") : t("down")} ${data.change} ${t("since")} ${data.since}`
 fn marksSay(data: MarksData, expected: string, actual: string): string = `${actual}: ` + (data.state == "same" ? `${t("The same as")} ${within(expected)}` : `${data.gap} ${data.state == "more" ? t("more than") : t("less than")} ${within(expected)}`) + (data.allowed == "" or data.state == "same" ? "" : `${t(", ")}${data.broken ? t("outside the allowed") : t("within the allowed")} ${data.allowed}`)
@@ -117,22 +117,16 @@ component LimitBar
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${limitSays(data, limitLabel)}. ${label} ${data.value}. ${limitLabel} ${data.limit}` testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=`${label} ${data.value}. ${limitLabel} ${data.limit}` testId=tid
         row gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
           row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
             text data.value font="type.stat" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
             text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           FigureValue(label=limitLabel, shown=data.limit)
-        view position="relative" height="space.xl" aria-hidden=true testId=`${tid}-bar`
-          row position="absolute" inset-inline-start=0 top="space.xs" width="100%" height="space.md" border-radius="radius.pill" overflow="hidden" background-color="viz.track"
-            view width=`${min(data.fill, data.mark)}%` background-color="viz.indigo"
-            if data.state == "over"
-              view flex=1 background-color="viz.rose"
-          view position="absolute" top=0 bottom=0 inset-inline-start=`${data.mark}%` width="focus.ring" margin-inline-start=(data.mark == 100 ? -2 : -1) border-radius="radius.mark" background-color="ink.primary"
-        row gap="space.sm" align-items="baseline" min-width=0
-          if data.state == "over"
+        if data.state == "over"
+          row gap="space.sm" align-items="baseline" min-width=0
             view class=Dot background-color="viz.rose" aria-hidden=true
-          text limitSays(data, limitLabel) font="type.meta" color=(data.state == "over" ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
+            text `${data.gap} ${t("over the")} ${within(limitLabel)}` font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
 
 component PartsBar
   props
@@ -200,7 +194,7 @@ component TrendLine
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text p.label font="type.meta" color="ink.muted" white-space="nowrap"
               text p.shown font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${data.turn == "" ? label : trendSays(data, label)}. ${data.stops.map(p => p.label + " " + p.shown).join(", ")}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${data.turn == "" ? label : trendSays(data, label)}. ${data.stops.map(p => p.label + " " + p.shown).join(t(", "))}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           view position="absolute" inset="space.sm 0px" scale=(page.dir == "rtl" ? "-1 1" : "1 1") aria-hidden=true
@@ -284,12 +278,15 @@ component DateLine
         for s in data.stops.slice(data.next, data.next + 1) key=s.id
           FigureSays(says=datesSay(s.label, data.days, page.lang), alarm=false, tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" min-width=0 aria-live="polite" testId=`${tid}-readout`
-          for s in data.stops.slice(shown, shown + 1) key=s.id
-            text s.label font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+          if active < 0 and data.length > 0
+            text t("{from} to {to}", from=data.stops.slice(0, 1).map(s => s.shown).join(""), to=data.stops.slice(data.stops.length - 1).map(s => s.shown).join("")) font="type.label" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+            text daysSay(data.length, page.lang) font="type.meta" color="ink.muted" white-space="nowrap"
+          for s in (active < 0 and data.length > 0 ? [] : data.stops.slice(shown, shown + 1)) key=s.id
+            text (active < 0 ? "" : s.label) font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere"
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text dateWord(s.place) font="type.meta" color="ink.muted" white-space="nowrap"
               text s.shown font="type.label" color="ink.primary" white-space="nowrap"
-        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(s => s.label + " " + s.shown).join(", ")}. ${t("Today")} ${data.now}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(s => s.label + " " + s.shown).join(t(", "))}. ${t("Today")} ${data.now}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           view position="absolute" inset="0px space.md" aria-hidden=true

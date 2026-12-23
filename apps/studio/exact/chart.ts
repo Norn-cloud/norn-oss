@@ -1,3 +1,5 @@
+import { listed } from "./area-text.ts"
+
 export type ChartKind = "bar" | "grouped" | "stacked" | "line" | "area"
 export type PlotKind = "scatter" | "range" | "waterfall"
 export type ValueStyle = "number" | "currency" | "quantity" | "percent"
@@ -212,7 +214,7 @@ function scatterData(input: ScatterInput): ChartData {
     y: exact(100 - part(p.at[1], up)) })) }))
   return {
     kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [], now: -1, at: -1, cut: "",
-    summary: input.axes.map(axis => axis.label).join(", "), low: up.low, high: up.high,
+    summary: listed(input.axes.map(axis => axis.label)), low: up.low, high: up.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), everyWide: 1, everyMid: 1, everyNarrow: 1,
     axes: input.axes.map((axis, i) => ({ id: String(i), label: axis.label })),
     columns: across.values.map(value => ({ value, x: part(value, across), label: tick(value, across, 0) })),
@@ -246,7 +248,7 @@ function rangeData(input: RangeInput): ChartData {
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
     kind: "range", state, unit: unitLabel(input.format), lined: false, group: "", series, points, ticks, marks: [], columns: [], now: -1, at: state === "ready" ? pointAt(input.at, points.length) : -1, cut: "", axes: series.map(({ id, label }) => ({ id, label })),
-    summary: state === "ready" ? `${points[0]!.label} – ${points[points.length - 1]!.label}, ${show(least(all))} – ${show(most(all))}` : "", low: scale.low, high: scale.high,
+    summary: state === "ready" ? listed([`${points[0]!.label} – ${points[points.length - 1]!.label}`, `${show(least(all))} – ${show(most(all))}`]) : "", low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
     bands: kept.map(p => p.low === null || p.high === null ? { id: p.id, present: false, y: 0, h: 0, shown: "—" }
@@ -282,7 +284,7 @@ function waterfallData(input: WaterfallInput): ChartData {
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
     kind: "waterfall", state, unit: unitLabel(format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], now: -1, at: -1, cut: short ? formatTick(scale.low, scale.step, format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "", axes: series.map(({ id, label }) => ({ id, label })),
-    summary: spans.map(({ bar, total }) => bar.label + " " + show(bar.value / size, !total || !input.start)).join(", "), low: scale.low, high: scale.high,
+    summary: listed(spans.map(({ bar, total }) => bar.label + " " + show(bar.value / size, !total || !input.start))), low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
   }
 }
@@ -346,7 +348,7 @@ function barData(input: ChartInput): ChartData {
   }
   if (input.now !== undefined && !(input.now >= 0 && input.now <= 100)) throw RangeError("The mark for now must be inside the plot")
   const first = points[0], last = points[points.length - 1]
-  const summary = state === "ready" ? `${first!.label} – ${last!.label}, ${show(scale.low)} – ${show(scale.high)}` : ""
+  const summary = state === "ready" ? listed([`${first!.label} – ${last!.label}`, `${show(scale.low)} – ${show(scale.high)}`]) : ""
   return {
     kind: input.kind, state, unit, summary, low: scale.low, high: scale.high, lined, group: (groups === 1 ? 44 : groups * 22) + "px",
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),

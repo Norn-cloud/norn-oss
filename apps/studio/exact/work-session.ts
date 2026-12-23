@@ -54,7 +54,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
       if (!block) throw Error("Missing page block")
       return block
     })
-    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,icon:page.icon,size:page.size,
+    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,place:page.place,app:page.app,mark:page.mark ?? "app",icon:page.icon,size:page.size,
       titleField:page.titleField,summaryField:page.summaryField,blocks,sourceId:app.id,initialFilter:page.view ? "view:" + page.view : "all"})
   }
   return designs
@@ -96,7 +96,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
-      ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
+      ? {...base,refusalMessage: (code,language) => templateRefusal(app,code) ?? base.refusalMessage?.(code,language)}
       : app.views?.length && app.kind === "records" ? {...base,async load(context) {
       const result = await base.load(context)
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
@@ -175,12 +175,21 @@ async function areaLabels(send: Send, active: Active, area: string, locale: stri
   return pending
 }
 
+class ModelRefused extends Error {}
+export class ModelUnread extends Error {}
+
 export async function withGenerated(send: Send, active: Active, view: LabelView = { locale: "en" }): Promise<Active> {
   if (!active.memberModel) return active
   let pending = models.get(active.pin)
   if (!pending) {
     pending = send("/api/work/model", { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
-      .then(async response => response.status === 404 ? null : response.ok ? memberModel(await response.json(), active.revision) : Promise.reject(Error("Model unavailable")))
+      .then(async response => {
+        if (response.status === 404) return null
+        if (response.status === 401 || response.status === 403) throw new ModelRefused()
+        if (!response.ok) throw new ModelUnread()
+        return response.text()
+      }).catch(error => { throw error instanceof ModelRefused ? error : new ModelUnread() })
+      .then(body => body === null ? null : memberModel(JSON.parse(body), active.revision))
     if (models.size > 8) models.clear()
     models.set(active.pin, pending)
     pending.catch(() => models.delete(active.pin))
@@ -204,8 +213,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const mine = owned(shown), desked = withDesks(mine, desks), say = speaker(view.locale, model, shown)
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
-    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say)) }
-    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
+    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say, view.locale)) }
+    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say, view.locale)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
@@ -346,6 +355,9 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const cutOff = (error: unknown) => error instanceof TypeError ||
+  error instanceof Error && error.name === "FetchError" && (!("kind" in error) || error.kind !== "Refused")
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
@@ -362,7 +374,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
 async function workGate(send: Send, expected: string) {
   const response = await send("/api/me", readOptions).catch(() => undefined)
   if (response?.status === 401) return "expired"
-  if (!response?.ok) return ""
+  if (!response?.ok) return "offline"
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
     if (!record(me)) return "changed"
@@ -378,15 +390,20 @@ const draftLife = 12 * 60 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 
+const accountPin = (parts: unknown[]) => parts.length === 3
+
 function draftOwner(pin: string) {
-  const [actor, org, env] = JSON.parse(pin) as unknown[]
-  return JSON.stringify([text(actor), text(org), text(env)])
+  const parts = JSON.parse(pin) as unknown[]
+  return JSON.stringify(parts.slice(0, accountPin(parts) ? 2 : 3).map(text))
 }
 
-const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
+function draftRules(pin: string) {
+  const parts = JSON.parse(pin) as unknown[]
+  return text(parts[accountPin(parts) ? 2 : 4])
+}
 
 function draftFields(raw: unknown) {
-  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 128) throw Error("Invalid draft")
   return { value: raw.value, answers: raw.answers.map(item => {
     if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
     return { key: item.key, value: item.value }
@@ -459,7 +476,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    return readText(await readAgain(() => request(path, {})), Error("Read unavailable"))
+    return readText(await request(path, {}), Error("Read unavailable"))
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)

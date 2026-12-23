@@ -1,6 +1,9 @@
 import { enforcedRules } from "../exact/record-model.ts"
 import type { AppDesign, AppField, AppRule, AppStep, Comparison } from "../exact/blueprint.ts"
 import { matchesRecord } from "../exact/records.ts"
+import { plainComparison } from "../exact/record-model.ts"
+import { compared, fieldMeasures } from "../exact/formula.ts"
+import { boundaryValues, ruleBench, turningPoints } from "../exact/rule-table.ts"
 
 type SampleValue = string | number | boolean
 type Values = Record<string,SampleValue>
@@ -26,7 +29,7 @@ function domain(field: AppField, checks: Comparison[]): SampleValue[] {
   if (field.kind === "date") {
     let day = Date.UTC(2026,0,15)
     while (values.has(new Date(day).toISOString().slice(0,10))) day += 86_400_000
-    return [...values,new Date(day).toISOString().slice(0,10)]
+    return [...values,new Date(day).toISOString().slice(0,10),...(field.required ? [] : [""])]
   }
   let sample = "Sample"
   let suffix = 1
@@ -43,25 +46,28 @@ export function sampleValues(app: AppDesign, actions: string[], selected?: AppRu
   const required = app.model.steps.filter(s => actions.includes(s.key)).flatMap(s => s.when ?? [])
   const comparisons = [...required,...rules.flatMap(rule => [...against(rule),...rule.when ?? []])]
   const values: Values = Object.create(null)
-  const accepts = (test: Comparison) => Object.hasOwn(values,test.field) ? matchesRecord(fields,values,test) : undefined
+  const accepts = (test: Comparison, undated = false) => compared(test).every(key => Object.hasOwn(values,key)) ? matchesRecord(fields,values,test,undated) : undefined
   function possible() {
     if (required.some(test => accepts(test) === false)) return false
-    const applicability = selected?.when?.map(accepts) ?? []
+    const applicability = selected?.when?.map(test => accepts(test)) ?? []
     const applies = all(applicability)
     if (goal.selectedWhen === "match" && applies === false) return false
     if (goal.selectedWhen === "miss" && applies === true) return false
     for (const rule of rules) {
       const tests = against(rule)
       if (!tests.length) continue
-      const enabled = all((rule.when ?? []).map(accepts))
+      const enabled = all((rule.when ?? []).map(test => accepts(test)))
       if (enabled !== true) continue
-      const ok = (rule.combine === "any" ? any : all)(tests.map(accepts))
+      const ok = (rule.combine === "any" ? any : all)(tests.map(test => accepts(test,true)))
       if (ok !== undefined && ok === (refuse && selected?.key === rule.key)) return false
     }
     return true
   }
+  const measures = fieldMeasures(fields), joined = comparisons.filter(test => !plainComparison(test,fields))
+  const plain = comparisons.filter(test => plainComparison(test,fields)), points = turningPoints(joined.map(test => ({...test,other:!!test.other})),ruleBench(measures))
   const inputs = fields.map(field => ({
-    field,candidates:domain(field,comparisons),priority:comparisons.filter(c => c.field === field.key).length,
+    field,candidates:[...new Set([...domain(field,plain),...points.has(field.key) ? boundaryValues(measures.find(item => item.key === field.key)!,points.get(field.key)!) as SampleValue[] : []])],
+    priority:comparisons.filter(c => compared(c).includes(field.key)).length,
   })).sort((a,b) => b.priority - a.priority)
   let budget = 8192
   function choose(i: number): boolean {

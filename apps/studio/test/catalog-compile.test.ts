@@ -17,12 +17,12 @@ test.skipIf(!checkout)("the chart, grid, record figures and time line compile wi
   try {
     const app = join(root, "catalog")
     run(["bun", join(checkout!, "scripts/exact.mjs"), "new", app, "--name", "Catalog"], root)
-    for (const file of ["app.forma", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "figure.contract", "figure.ts", "timeline.contract", "timeline.ts", "lanes.contract", "lanes.ts", "calendar.contract", "calendar.ts"])
+    for (const file of ["app.forma", "area-text.ts", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "figure.contract", "figure.ts", "timeline.contract", "timeline.ts", "lanes.contract", "lanes.ts", "calendar.contract", "calendar.ts"])
       copyFileSync(join(studio, "exact", file), join(app, file))
     for (const file of ["app.contract", "app.ts"]) copyFileSync(join(import.meta.dir, "fixtures/catalog", file), join(app, file))
     writeFileSync(join(app, "registry.contract"), readFileSync(join(studio, "exact/registry.contract"), "utf8").split("\n").filter(line => /^fn (softColor|tagInk)\(/.test(line)).join("\n") + "\n")
     writeFileSync(join(app, "record-surface.contract"), readFileSync(join(studio, "exact/record-surface.contract"), "utf8").split("\n").filter(line => line.startsWith("fn moveReason(")).join("\n") + "\n")
-    writeFileSync(join(app, "record-model.ts"), ["localDate", "localInstant"].map(name => `export const ${name} = (value: string, locale: string) => locale + " " + value\n`).join(""))
+    writeFileSync(join(app, "record-model.ts"), ["localDate", "localInstant", "localDayOf"].map(name => `export const ${name} = (value: string, locale = "") => locale + " " + value\n`).join(""))
     mkdirSync(join(app, "assets"))
     run(["bun", join(studio, "scripts/stage-icons.ts"), join(app, "assets")], studio)
     const keys = ["chart.contract", "grid.contract", "figure.contract", "timeline.contract", "lanes.contract", "calendar.contract", "record-surface.contract"].flatMap(f =>

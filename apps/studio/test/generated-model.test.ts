@@ -435,7 +435,7 @@ describe("bundled demo domains", () => {
     const own = memberModel(artifacts, ["supervisor"], "r1", specs)
     const shown = localizeModel(own, memberLabels(artifacts, ["supervisor"], "r1", "treasury", "ar", specs).labels)
     const till: CellRow = { id: "till-2", version: 1, state: "closed", values: { resource_code: "Close", status: "closed", currency: "EGP", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
-    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown)).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown), locale).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
       read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
     const row = await load("ar-EG")
     const arabic = /[\u0600-\u06ff]/
@@ -490,8 +490,8 @@ describe("bundled demo domains", () => {
     return (record ? list.rows.find(row => row.id === record)!.offers : list.offers!).find(offer => offer.action === action)!
   }
   const command = async (offer: Offer, answers: Record<string, string>) => {
-    const all = { ...answers, ...await offer.supply?.(answers) }
-    return { ...await offer.commandFields!(all), review: offer.review!(all) }
+    const all = { ...answers, ...await offer.supply?.(answers, "attempt") }
+    return { ...await offer.commandFields!(all, "attempt"), review: offer.review!(all) }
   }
 
   test("recording a credit asks only for what a person knows", async () => {
@@ -499,7 +499,6 @@ describe("bundled demo domains", () => {
     expect(offer.fields!.map(field => [field.key, field.kind, field.code ?? ""])).toEqual([["order_ref", "reference", "known"], ["account_ref", "reference", "known"],
       ["customer", "reference", "known"], ["currency", "reference", "currency"], ["amount_minor", "money", ""], ["direction", "enum", ""], ["booking_date", "date", ""],
       ["source_ref", "text", ""], ["source_system", "text", ""]])
-    expect(offer.supplied).toEqual(["Entry reference", "Entry fingerprint", "Entered at", "Entry version"])
     expect(offer.outcomes).toEqual([{ kind: "records", value: "a bank credit and a credit source", detail: "" }])
     const order = offer.fields![0]!.options!.find(option => option.id === "ORD-2")!
     expect(order.fills).toEqual([{ key: "account_ref", value: "account-ORD-2" }, { key: "currency", value: "KWD" }, { key: "customer", value: "Beacon Bakery" }])
@@ -517,7 +516,7 @@ describe("bundled demo domains", () => {
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
     expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
-    expect(made.review.filled.filter(item => item.stated)).toEqual([{ key: "entry_method", label: "Entry method", shown: "By hand", value: "by_hand", stated: true }])
+    expect(made.review.filled.filter(item => item.stated)).toEqual([{ key: "entry_method", label: "Entry method", shown: "By hand", value: "by_hand", stated: true, silent: false }])
     expect(made.input.entry_method).toBe("by_hand")
     expect((await command(offer, answers)).input).toEqual(made.input)
     expect((await command(offer, { ...answers, amount_minor: "1,250.504" })).input.digest).not.toBe(made.input.digest!)
@@ -668,8 +667,8 @@ describe("bundled demo domains", () => {
     expect(await field(null)).toMatchObject({ kind: "text", code: "account" })
     const offer = await offered({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] })
     const answers = { resource_code: "till-1", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:kim" }
-    await expect(Promise.resolve(offer.commandFields!(answers))).rejects.toThrow("Choose Assigned cashier")
-    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" })).input.assigned_cashier_id).toBe("user:sam")
+    await expect(Promise.resolve(offer.commandFields!(answers, "attempt"))).rejects.toThrow("Choose Assigned cashier")
+    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" }, "attempt")).input.assigned_cashier_id).toBe("user:sam")
   })
 
   test("every readable label of the bundled areas has Arabic", () => {

@@ -168,9 +168,9 @@ function lawfulFigures() {
   }
 }
 
-async function lawfulDrafts(people: Awaited<ReturnType<typeof login>>[], page: string) {
+async function lawfulDrafts(people: Awaited<ReturnType<typeof login>>[], page: string, kind: "workPin" | "appPin") {
   const form = {value:"",answers:[{key:"reason",value:"Kept | as typed"}]}
-  const pins = await Promise.all(people.map(async person => (await person.profile()).workPin))
+  const pins = await Promise.all(people.map(async person => (await person.profile())[kind]))
   for (const [writer,own] of people.entries()) {
     const {saved} = await workReturn(own.send,pins[writer]!,"",page,"E-1","edit",form)
     assert(saved && !saved.includes("|"),"a kept draft can be stored")
@@ -243,6 +243,7 @@ async function setup(host: Host) {
   assert.equal((await jo.get("apps")).apps.length,0)
   await jo.run("apps","+records","create",{title:"Expenses"})
   await jo.run("apps","+records","create",{title:"Travel"})
+  await assert.rejects(jo.run("test","sam","test"),/review the available actions/)
   await jo.run("access","person:sam","change",{duty:"company_expenses_editor"})
   await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
   await jo.run("releases","@","discard",{discard:"confirm"})
@@ -537,6 +538,7 @@ async function setup(host: Host) {
   await alex.act("T-1","approve")
   assert.equal((await alex.queue()).blocks[0]?.value,"250")
   assert.equal((await alex.queue("","expenses","view:large")).count,1)
+  await assert.rejects(alex.run("test","jo","switch"),/review the available actions/)
   await alex.run("test","jo","switch",{},"travel")
   const joTask = await task((await alex.profile()).workPin)
   assert.equal(joTask?.incoming,0)
@@ -591,7 +593,8 @@ async function setup(host: Host) {
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("company_expenses_reviewer"))
   lawfulFigures()
-  await lawfulDrafts([sam,kim],"expenses")
+  await lawfulDrafts([sam,kim],"expenses","workPin")
+  await lawfulDrafts([sam,kim],"@studio","appPin")
   for (const person of [alex,sam,jo,kim,pat]) await lawfulAreas(person)
   await compareAccess(host,alex)
   await openEveryPage(alex)
@@ -693,7 +696,7 @@ async function setup(host: Host) {
   const headers = {...sam.pin,"x-norn-revision":revision}
   assert.equal((await sam.send(protectedEndpoint,{method:"POST",headers,body:"{}"})).status,404)
   assert.equal((await sam.send("/api/host/v2/actions/company_expenses.approve"+scope,{method:"POST",headers,body:"{}"})).status,403)
-  await alex.run("model","+","save",{label:"Required destination",kind:"text"})
+  await alex.run("model","+","save",{label:"Required destination",kind:"text",required:"yes"})
   await assert.rejects(alex.run("releases","@","review"),/declined|incompatible|required|stored/i)
   assert.equal((await alex.get("releases")).review,"")
   assert.equal((await kim.queue("E-3")).blocks[0]?.value,"35")

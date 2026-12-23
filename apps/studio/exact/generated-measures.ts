@@ -61,7 +61,7 @@ export const spotsIn = (type: string, measure: Measure): Spot[] => measure.kind 
 
 const clock = ["__norn_now", "__norn_today"]
 
-export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string }
+export type Trace = { type: string; join: Join[]; at: string; by: string; action: string; label: string; only: { property: string; value: string } | null; to: string; loose?: boolean }
 export type Path = { property: string; starts: string[]; moves: { from: string; to: string; back: boolean; weight: number }[] }
 export type Trend = { field: string; by: string }
 
@@ -75,7 +75,7 @@ export const madeOf = (type: string, measures: readonly Measure[], actions: read
   limit.field?.type !== type || !measures.some(item => item.kind === "limit" && item.field === limit.field!.property) ? [] : leaves(limit.value).flatMap(leaf =>
     "input" in leaf ? evidence.writes.filter(item => item.type === type && item.slot?.kind === "input" && item.slot.key === leaf.input).map(item => item.property) : []))))]
 
-type Tracked = MeasuredAction & { id: string; label: string; moves: readonly { binding: string; property: string; from: string; to: string; back: boolean }[] }
+type Tracked = MeasuredAction & { id: string; label: string; separation: readonly string[]; moves: readonly { binding: string; property: string; from: string; to: string; back: boolean }[] }
 type Shapes = (type: string) => { keys: readonly (readonly string[])[] } | undefined
 
 function joined(type: string, shapes: Shapes, action: Tracked, owner: Bound, other: Bound): Join[] {
@@ -106,6 +106,8 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const names = saved.filter(item => item.binding === binding.name && typeof item.value === "string" && item.value && !rewritten(binding.objectType, item.property))
     return by || at ? [{ action, binding, by, at, names }] : []
   }))
+  const loose = (target: string, by: string, at: string) => !!by && !!at && actions.some(({ evidence }) => evidence.writes.some(write => write.type === target && write.property === at && write.slot &&
+    !evidence.writes.some(other => other.binding === write.binding && other.property === by)))
   const traces = marks.flatMap((mark): Trace[] => {
     const { action, binding, by, at, names } = mark, own = binding.objectType === type
     const owner = own ? binding : action.bindings.find(item => item.objectType === type)
@@ -115,15 +117,22 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     const name = names.find(item => rivals.every(rival => rival.names.some(other => other.property === item.property && other.value !== item.value)))
     if (rivals.length && !name) return []
     const state = action.evidence.saved.find(item => item.binding === owner.name && item.property === property)?.value
-    return [{ type: binding.objectType, join, at, by, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "" }]
+    return [{ type: binding.objectType, join, at, by, action: action.id, label: action.label, only: rivals.length && name ? { property: name.property, value: String(name.value) } : null, to: typeof state === "string" ? state : "", ...loose(binding.objectType, by, at) ? { loose: true } : {} }]
   })
   return traces.filter(trace => trace.at || !traces.some(other => other.action === trace.action && other.at))
+}
+
+export function makerOf(type: string, actions: readonly Tracked[]): string {
+  const written = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).flatMap(binding =>
+    action.evidence.writes.filter(write => write.binding === binding.name).map(write => ({ property: write.property, signs: binding.mode === "produce" && write.slot?.kind === "actor" }))))
+  const makers = [...new Set(written.flatMap(item => item.signs ? [item.property] : []))].filter(key => written.every(item => item.property !== key || item.signs))
+  return makers.length === 1 ? makers[0]! : ""
 }
 
 export function pathOf(type: string, property: string, actions: readonly Tracked[], fixed: readonly { from: string; to: string }[], first: readonly string[]): Path | null {
   if (!property) return null
   const found = actions.flatMap(action => action.moves.filter(move => move.property === property && action.bindings.some(item => item.name === move.binding && item.objectType === type))
-    .map(({ from, to, back }) => ({ from, to, back, weight: action.bindings.some(item => item.objectType === type && item.mode === "produce") ? 0 : action.evidence.writes.length })))
+    .map(({ from, to, back }) => ({ from, to, back, weight: action.bindings.some(item => item.objectType === type && item.mode === "produce") ? 0 : action.evidence.writes.length + (action.evidence.apart.length || action.separation.length ? 100 : 0) })))
   const moves = found.length ? found : fixed.map(move => ({ ...move, back: first.includes(move.to), weight: 0 }))
   const made = actions.flatMap(action => action.evidence.saved.flatMap(item => item.property === property && typeof item.value === "string" &&
     action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce" && binding.objectType === type) ? [item.value] : []))
@@ -183,4 +192,25 @@ export function roundOf(path: Path | null, state: string): "" | "resting" | "clo
   if (!path || !state) return ""
   const start = path.starts.find(from => closes(path, walked(path, from)))
   return !start ? "" : state === start ? "resting" : walked(path, state).at(-2) === state ? "closing" : ""
+}
+
+export const onMainPath = (path: Path, state: string) => path.starts.some(start => walked(path, start).includes(state))
+
+const reached = ["completed", "resting"]
+
+export const goalTold = (outcomes: Readonly<Record<string, string>>) => Object.values(outcomes).some(outcome => reached.includes(outcome))
+
+export function movesForward(path: Path, outcomes: Readonly<Record<string, string>>, state: string, to: string): boolean {
+  const move = path.moves.find(item => item.from === state && item.to === to)
+  if (!move || outcomes[state]) return false
+  const ends = [...new Set([...path.moves.map(item => item.to), ...Object.keys(outcomes)])].filter(end => outcomes[end] || !path.moves.some(item => item.from === end))
+  const told = goalTold(outcomes), untold = ends.filter(end => !outcomes[end])
+  const far = (end: string, seen: readonly string[]): number => Math.max(path.starts.includes(end) ? 0 : -Infinity, ...path.moves.flatMap(item => item.to === end && !item.back && !seen.includes(item.from) ? [1 + far(item.from, [...seen, item.from])] : []))
+  const asked = (end: string) => Math.max(...path.moves.flatMap(item => item.to === end ? [item.weight] : []), 0)
+  const beaten = (end: string) => untold.some(other => far(other, [other]) > far(end, [end]) || far(other, [other]) === far(end, [end]) && asked(other) > asked(end))
+  const good = new Set(ends.filter(end => outcomes[end] ? reached.includes(outcomes[end]!) : !(told && !onMainPath(path, end)) && !beaten(end)))
+  const leads = (from: string, seen: readonly string[]): boolean => good.has(from) || path.moves.some(item => item.from === from && !item.back && !seen.includes(item.to) && leads(item.to, [...seen, item.to]))
+  const route = walked(path, state), round = roundOf(path, state) || path.starts.some(start => roundOf(path, start) === "resting")
+  if (!move.back) return leads(to, [state, to]) || !!round && !path.starts.includes(state) && !outcomes[to] && route[route.indexOf(state) + 1] === to
+  return roundOf(path, state) === "closing" || !path.moves.some(item => item.from === state && !item.back && leads(item.to, [state, item.to])) && leads(to, [state, to])
 }

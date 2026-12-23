@@ -1,17 +1,18 @@
-use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, PageCount, SpaceArtifacts, SpaceChats, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
-use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted, HeadAction, PillAction from "./controls.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, SpaceArtifacts, SpaceChats, Choice, Well, vizColor, tagInk, softColor, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use PageGround, PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionReceipt, ActionStatus, actionNext, actionRetry, shortHash from "./action.contract"
-use DecidePage from "./decide.contract"
+use ActionReceipt, ActionStatus, actionNext, actionRetry, ActionTool, ReceiptLine, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
+use answerOf, heldText, wholeText, LeftOut, DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
-use Framed, FrameCard, FrameFoot, RecordWork, turnSays, ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use Framed, FrameCard, FrameFoot, RecordWork, turnSays, waitingText, ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use OriginValue, OriginRef, ValueOriginPanel from "./value-origin.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
+use LineCell, ShownLine, ItemView, ItemSheet, FieldProblem, problemText, cellAt, lineWith, problemOf, workedOf from "./item-rows.contract"
 
 shape Membership
   id: string
@@ -49,6 +50,7 @@ shape WorkPhase
 shape WorkDetail
   id: string
   initials: string
+  face: string
   highlights: WorkHighlight[]
   progress: WorkPhase[]
   title: string
@@ -60,6 +62,8 @@ shape WorkDetail
   owner: string
   reason: string
   waiting: string
+  later: string
+  waitingWhy: string
   attention: bool
   next: string
   facts: WorkDatum[]
@@ -85,6 +89,18 @@ shape WorkFieldOption
   unit: string
   fills: WorkFormAnswer[]
 
+shape ItemColumn
+  key: string
+  label: string
+  kind: string
+  required: bool
+  code: string
+  type: string
+  money: bool
+  left: string
+  right: string
+  options: WorkFieldOption[]
+
 shape WorkFormField
   key: string
   label: string
@@ -97,27 +113,17 @@ shape WorkFormField
   hint: string
   code: string
   detail: string
-  options: WorkFieldOption[]
-  switched: Options
   guarded: bool
+  options: WorkFieldOption[]
+  switched: Choice[]
+  columns: ItemColumn[]
+  sheet: string
+  most: number
 
-shape WorkFormAnswer
-  key: string
-  value: string
-
-shape WorkFormValue
-  locale: string
-  value: string
-  answers: WorkFormAnswer[]
-
-shape HeldDraft
-  gate: string
-  saved: string
-  page: string
-  record: string
-  step: string
-  value: string
-  answers: WorkFormAnswer[]
+shape ImportSource
+  path: string
+  contents: string
+  kind: string
 
 shape WorkOutcome
   kind: string
@@ -138,8 +144,15 @@ shape WorkStep
   effectSummary: string
   outcomes: WorkOutcome[]
   subject: string
-  supplied: string
+  adds: FieldStart[]
   guarded: bool
+  items: ItemView[]
+
+shape FieldStart
+  key: string
+  page: string
+  step: string
+  label: string
 
 shape FilledValue
   key: string
@@ -147,21 +160,16 @@ shape FilledValue
   shown: string
   value: string
   stated: bool
+  silent: bool
 
 shape StepName
   id: string
   label: string
+  done: string
 
 shape DayEntry
   today: string
   yesterday: string
-
-shape FieldProblem
-  code: string
-  field: string
-  rule: string
-  low: string
-  high: string
 
 shape LimitText
   kind: string
@@ -170,6 +178,10 @@ shape LimitText
   bound: string
   field: string
   pass: string
+  said: string
+  ask: string
+  own: bool
+  named: bool
 
 shape ChangeText
   key: string
@@ -178,9 +190,12 @@ shape ChangeText
   after: string
 
 shape WorkResult
+  sheets: ItemSheet[]
+  items: ItemView[]
   limit: LimitText
   changes: ChangeText[]
   calculated: string[]
+  fixes: string
   status: string
   message: string
   proof: string
@@ -192,6 +207,7 @@ shape WorkResult
   problem: FieldProblem
   checked: WorkFormAnswer[]
   filled: FilledValue[]
+  trace: string
 
 shape WorkBlock
   id: string
@@ -277,23 +293,49 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
-fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
+fn holderOf(pin: string): string = match first(pin.split("],")) { case some(head) => head, case none => "" }
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
-fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value).length == 0)
+fn shownTracks(view: ItemView): string = view.columns.map(c => c.kind == "int" ? "minmax(0, 0.7fr)" : ["text", "enum", "reference"].includes(c.kind) ? "minmax(0, 1.5fr)" : "minmax(0, 1fr)").concat(view.changed ? ["minmax(0, 0.7fr)"] : []).join(" ")
+fn cellShown(cell: LineCell): string = cell.hidden == "protected" ? t("Protected") : cell.hidden != "" ? t("Not shared with you") : cell.label == "" ? "—" : cell.label
+fn markWord(mark: string): string = mark == "added" ? t("Added") : mark == "removed" ? t("Removed") : mark == "" ? "" : t("Changed")
+fn numericAt(view: ItemView, at: number): bool = match view.columns.at(at) { case some(c) => c.numeric, case none => false }
+fn partAt(view: ItemView, at: number): string = match view.columns.at(at) { case some(c) => c.part, case none => "" }
+fn cellsAs(view: ItemView, line: ShownLine, part: string): LineCell[] = line.cells.filter((cell, i) => partAt(view, i) == part)
+fn lineInk(line: ShownLine, cell: LineCell): string = cell.hidden != "" or line.mark == "removed" ? "ink.muted" : "ink.primary"
+fn lineDetail(view: ItemView, line: ShownLine): string = "\u2068" + [cellsAs(view, line, "factor").map(cell => cellShown(cell)).join(" × ")].concat(cellsAs(view, line, "").map(cell => cellShown(cell))).filter(part => part != "").join(" · ") + "\u2069"
+fn earlier(cell: LineCell): string = cell.before == "" ? cellShown(cell) : cell.before
+fn lineBefore(view: ItemView, line: ShownLine): string = [cellsAs(view, line, "factor").map(cell => earlier(cell)).join(" × ")].concat(cellsAs(view, line, "sum").map(cell => earlier(cell))).concat(cellsAs(view, line, "").filter(cell => cell.before != "").map(cell => cell.before)).filter(part => part != "").join(" · ")
+fn totalSpan(view: ItemView): string = `1 / ${view.columns.length}`
+fn columnTitle(column: ItemColumn, unit: string): string = column.money and column.left == "" and unit != "" ? column.label + " · " + unit : column.label
+fn columnTracks(columns: ItemColumn[]): string = columns.map(c => c.kind == "int" ? "minmax(0, 0.7fr)" : c.options.length > 0 or c.kind == "text" ? "minmax(0, 1.5fr)" : "minmax(0, 1fr)").concat(["max-content"]).join(" ")
+fn cellField(field: WorkFormField, column: ItemColumn, at: number): WorkFormField = WorkFormField(field, key=`${field.key}-${at}-${column.key}`, label=column.label + ", " + t("Item {row}", row=`${at + 1}`), kind=(column.options.length > 0 and column.kind != "enum" ? "reference" : column.kind), required=column.required, code=(column.code == "" ? "cell" : column.code), options=column.options, detail="", hint="", columns=[], sheet="")
+fn sheetAsk(inputs: WorkFormField[], answers: WorkFormAnswer[], held: WorkFormAnswer[], lang: string): WorkFormValue = WorkFormValue(value="", answers=inputs.filter(f => f.kind == "rows").map(f => [WorkFormAnswer(key=`step-${f.key}`, value=f.sheet), WorkFormAnswer(key="unit", value=unitOf(f, inputs, answers)), WorkFormAnswer(key="rows", value=answerOf(answers, f.key, f.value)), WorkFormAnswer(key="from", value=answerOf(startedFrom([f], answers, held), startKey(f.key), "")), WorkFormAnswer(key="now", value=(f.code == "replaces" ? "" : f.value))]).flat(), locale=lang)
+fn typedOnly(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value).length == 0)
+fn typedFields(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormField[] = inputs.filter(f => typedOnly(inputs, answers).filter(item => item.key == f.key).length > 0)
+fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = typedOnly(inputs, answers).concat(typedFields(inputs, answers).map(f => WorkFormAnswer(key="@kind:" + f.key, value=f.kind))).concat(typedFields(inputs, answers).map(f => WorkFormAnswer(key="@label:" + f.key, value=f.label))).concat(typedFields(inputs, answers).filter(f => f.guarded).slice(0, 1).map(f => WorkFormAnswer(key="@guarded", value=f.key)))
+fn fits(field: WorkFormField, kind: string, value: string): bool = (kind == "" or kind == field.kind) and (value == "" or field.code == "known" or field.options.length == 0 or field.options.filter(o => o.id == value).length > 0)
+fn restored(field: WorkFormField, draft: WorkFormAnswer[]): string = fits(field, answerOf(draft, "@kind:" + field.key, ""), answerOf(draft, field.key, field.value)) ? answerOf(draft, field.key, field.value) : field.value
+fn leftOut(inputs: WorkFormField[], draft: WorkFormAnswer[]): WorkFormAnswer[] = draft.filter(item => item.value != "" and answerOf(draft, "@kind:" + item.key, "") != "" and inputs.filter(f => f.key == item.key and fits(f, answerOf(draft, "@kind:" + item.key, ""), item.value)).length == 0).map(item => WorkFormAnswer(key=answerOf(draft, "@label:" + item.key, item.key), value=item.value.split("\t").join(" · ")))
+fn startKey(key: string): string = "@from-" + key
+fn startedFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], held: WorkFormAnswer[]): WorkFormAnswer[] = inputs.filter(f => f.kind == "rows" and answerOf(answers, f.key, f.value) != f.value).map(f => WorkFormAnswer(key=startKey(f.key), value=answerOf(held, startKey(f.key), f.code == "replaces" ? "" : f.value))).filter(a => a.value != "")
+fn keptAnswers(inputs: WorkFormField[], answers: WorkFormAnswer[], held: WorkFormAnswer[]): WorkFormAnswer[] = touched(inputs, answers).concat(startedFrom(inputs, answers, held))
 fn implied(field: WorkFormField, value: string): bool = field.code == "own" and onlyOption(field, value)
-fn noteText(draft: WorkFormAnswer[], recordId: string): string = answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
+fn noteText(draft: WorkFormAnswer[], recordId: string, traced: string): string = answerOf(draft, "@unsure", "") != "" and traced == "" ? t("Checking whether this was recorded…") : answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was saved. It can’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
-fn heldText(shelf: string, key: string): string = match first(shelf.split("|").filter(e => e.startsWith(key + "="))) { case some(e) => e.slice(key.length + 1), case none => "" }
-fn openAnswers(step: WorkStep, answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(a => !step.inputs.filter(f => f.guarded).map(f => f.key).includes(a.key))
+fn openAnswers(step: WorkStep, answers: WorkFormAnswer[], held: WorkFormAnswer[]): WorkFormAnswer[] = touched(step.inputs.filter(f => !f.guarded), answers.filter(a => !step.inputs.filter(f => f.guarded).map(f => f.key).includes(a.key))).concat(touched(step.inputs, answers).filter(a => a.key == "@guarded")).concat(startedFrom(step.inputs.filter(f => !f.guarded), answers, held))
 fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.slice(0, 3).join(t(", ")) + (labels.length > 3 ? " " + t("and {count} more", count=labels.length - 3) : "")
+fn waitText(record: WorkDetail): string = record.waiting != "" ? waitingText(record.waiting, record.waitingWhy) : record.later != "" ? t("The next step is possible from {date}.", date=record.later) : ""
+fn openingFilter(waiting: number): string = waiting > 0 ? "attention" : "all"
+
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
 fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn importWord(status: string): string = status == "Ready" ? t("Ready") : status == "Recorded" ? t("Recorded") : status == "Unconfirmed" ? t("Unconfirmed") : status == "Unchanged" ? t("Unchanged") : status == "Held" ? t("Held") : status
 fn valueDirection(field: WorkFormField): string = field.value != "" and ["date", "instant", "int", "decimal", "money"].includes(field.kind) ? "ltr" : "auto"
 fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
 fn effectText(effect: string, summary: string): string = effect == "irreversible" ? t("Can’t be undone") : effect == "destructive" ? t("Removes or replaces recorded data") : effect == "money" ? summary == "" ? t("Moves money") : t("Moves money") + " · " + summary : effect == "external" ? t("Sends to an outside system") : effect == "async" ? t("Finishes later. You’ll see Accepted, then the result.") : effect
@@ -303,25 +345,26 @@ fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the pro
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
 fn countText(count: number, lang: string): string = counted(count, lang, t("1 record"), t("2 records"), t("records (few)"), t("records (many)"), t("records"))
-fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting > 0).map(g => `${g.waiting}`).join("")
 fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label == "New record" ? t("New record") : step.label
-fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
-fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : t("Enter")
-fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
-fn problemText(p: FieldProblem): string = p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" ")
-fn settledText(m: string): string = m == "Access recorded. The value is available for this review." ? t("Access recorded. The value is available for this review.") : m == "Sent. You can’t see the result of this one. Someone who can see it can confirm." ? t("Sent. You can’t see the result of this one. Someone who can see it can confirm.") : m == "One of the records you chose can’t be used here. Choose another one." ? t("One of the records you chose can’t be used here. Choose another one.") : m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "A record with this number already exists. Use a different number." ? t("A record with this number already exists. Use a different number.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record, its rules or your access changed. Refresh and review the current details." ? t("The record, its rules or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
-fn importText(m: string): string = m == "Import recorded. Check the updated record details." ? t("Import recorded. Check the updated record details.") : m == "Some rows were recorded and others need review. Check the record before importing the rest." ? t("Some rows were recorded and others need review. Check the record before importing the rest.") : m == "The import wasn’t confirmed. Check the record before importing again." ? t("The import wasn’t confirmed. Check the record before importing again.") : m == "Couldn’t confirm the outcome. Refresh and check the record before retrying." ? t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") : settledText(m)
+fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "none-left" ? t("Every choice is already on this list. Add a new one first.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : field.code == "replaces" ? t("Saving replaces every item here. The items saved now can’t be shown.") : ""
+fn settledText(m: string): string = m == "Couldn’t load the items, so this can’t be confirmed. Try again." ? t("Couldn’t load the items, so this can’t be confirmed. Try again.") : m == "Access recorded. The value is available for this review." ? t("Access recorded. The value is available for this review.") : m == "Sent. You can’t see the result of this one. Someone who can see it can confirm." ? t("Sent. You can’t see the result of this one. Someone who can see it can confirm.") : m == "One of the records you chose can’t be used here. Choose another one." ? t("One of the records you chose can’t be used here. Choose another one.") : m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "This number or name is already in use, or was used before. Enter a new one." ? t("This number or name is already in use, or was used before. Enter a new one.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record, its rules or your access changed. Refresh and review the current details." ? t("The record, its rules or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
+fn importText(m: string): string = m == "This was recorded." ? t("This was recorded.") : m == "Import recorded. Check the updated record details." ? t("Import recorded. Check the updated record details.") : m == "Some rows were recorded and others need review. Check the record before importing the rest." ? t("Some rows were recorded and others need review. Check the record before importing the rest.") : m == "The import wasn’t confirmed. Check the record before importing again." ? t("The import wasn’t confirmed. Check the record before importing again.") : m == "Couldn’t confirm the outcome. Refresh and check the record before retrying." ? t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") : settledText(m)
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
-fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
+fn stepDone(names: StepName[], id: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.done, case none => "" }
+fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? t("Done: {step}", step=now) : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind.startsWith("latest") ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
 fn choiceText(l: LimitText): string = l.field == "" ? "" : l.kind.startsWith("most") ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
+fn limitWay(l: LimitText): string = l.kind.endsWith("-held") ? choiceText(l) : l.own and l.said != "" ? "" : passText(l)
+fn limitFacts(l: LimitText): string = l.named ? "" : l.kind.startsWith("most") and l.own ? t("You asked for {value}; the limit is {bound}.", value=l.value, bound=l.bound) : l.kind.startsWith("most") and l.kind.endsWith("-held") and !l.kind.endsWith("-sum-held") ? t("{name} is {value}; the limit is {bound}.", name=l.name, value=l.value, bound=l.bound) : (l.kind.endsWith("-held") and !l.kind.endsWith("-sum-held") ? t("{name} is {value}.", name=l.name, value=l.value) : t("{name} would be {value}.", name=l.name, value=l.value)) + " " + boundText(l)
+fn limitSaid(l: LimitText): string = [l.said, limitFacts(l), (l.kind.endsWith("-held") and l.field != "" ? choiceText(l).trim() : l.ask != "" ? l.ask : limitWay(l).trim())].filter(part => part != "").join(" ")
+fn limitTold(l: LimitText): bool = l.kind != "" and (l.ask != "" or limitWay(l) != "")
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? (l.kind.endsWith("-sum-held") ? t("{name} would be {value}.", name=l.name, value=l.value) : t("{name} is {value}.", name=l.name, value=l.value)) + " " + boundText(l) + choiceText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
-fn resultText(r: WorkResult): string = r.limit.kind != "" ? (r.limit.kind.endsWith("-held") and r.message != "" ? settledText(r.message) + " " : "") + limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
+fn resultText(r: WorkResult): string = r.limit.kind != "" ? (r.limit.said == "" ? limitText(r.limit) : limitSaid(r.limit)) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("Nothing here yet.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, near="", time="", receipt=""))
@@ -430,12 +473,14 @@ component WorkProblem
   props
     status: string
     message: string
+    told: bool
+    fixes: string
     busy: bool
     again: action
-  derive after = status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : actionNext(status)
+  derive after = told ? "" : status == "withheld" ? t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") : fixes != "" ? t("Change {names}, then check again.", names=fixes) : actionNext(status)
   view
     if status == "expired"
-      WorkSessionEnded(gate=status, kept=false)
+      WorkSessionEnded(gate=status, kept=false, unsaved=false)
     else
       column gap="space.sm" min-width=0 role="alert" testId="work-problem"
         row align-items="center" gap="space.md" min-width=0
@@ -452,22 +497,28 @@ component WorkProblem
 component WorkNotice
   props
     message: string
+    about: string
     receipt: string
     status: string
     dismiss: action
     again: action
   state leaving = false
+  state detailed = false
   derive problem = status != "" and status != "confirmed" and status != "partial" and status != "replayed" and status != "accepted" and status != "sent"
   derive settled = status == "confirmed" or status == "replayed"
   action leave
     leaving = true
   action arrive
     leaving = false
+    detailed = false
+  action toggleDetails
+    detailed = !detailed
+    leaving = false
   action finish
     dismiss()
   task fresh when settled key=(receipt + message)
     change(arrive)
-  task fade when settled and !leaving key=(receipt + message)
+  task fade when settled and !leaving and !detailed key=(receipt + message)
     after(8000, leave)
   task clear when settled and leaving key=(receipt + message)
     after(400, finish)
@@ -477,21 +528,37 @@ component WorkNotice
         if problem
           row gap="space.md" align-items="flex-start" min-width=0
             column flex=1 min-width=0
-              WorkProblem(status=status, message=message, busy=false, again=again)
+              WorkProblem(status=status, message=aboutText(about, message), told=false, fixes="", busy=false, again=again)
             button class=WorkIcon press=dismiss aria-label=t("Dismiss message")
               image glyph("close") font-size="size.iconControl" aria-hidden=true
         else
-          ActionReceipt(status=(status == "partial" or status == "accepted" or status == "sent" ? status : receipt != "" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+          ActionReceipt(status=(status == "partial" or status == "accepted" or status == "sent" ? status : receipt != "" ? "confirmed" : ""), message=aboutText(about, message), who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
     else
       column id="work-result" tabindex=-1 outline="none" position="fixed" bottom="space.xl" inset-inline-end="space.xl" z-index=8 width=360 max-width="calc(100vw - 40px)" min-width=0 border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control" opacity=(leaving ? 0 : 1) transition="opacity 300ms ease" testId="work-result"
         @media (max-width: 819px)
           bottom=100
-        ActionReceipt(status=(status == "partial" or status == "replayed" or status == "accepted" ? status : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+        column gap="space.sm" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color=softColor("emerald") testId="work-notice"
+          row align-items="flex-start" gap="space.md" min-width=0 role="status"
+            image glyph("checkmark") class=IconControl color=tagInk("emerald") flex-shrink=0 aria-hidden=true
+            column gap="space.xs" flex=1 min-width=0
+              text (status == "replayed" ? t("Already recorded") : message) font="type.strong" overflow-wrap="anywhere" testId="work-notice-message"
+              if status == "replayed" and message != ""
+                text message font="type.row" overflow-wrap="anywhere"
+              if about != ""
+                text about font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-notice-about"
+              if receipt != ""
+                button class=ActionTool press=toggleDetails aria-expanded=detailed align-self="flex-start" testId="work-notice-details"
+                  text (detailed ? t("Hide details") : t("Details")) font="type.meta" color="ink.primary"
+                if detailed
+                  ReceiptLine(receipt=receipt, receiptTid="work-receipt", tid="work-notice")
+            button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId="work-notice-dismiss"
+              image glyph("close") class=IconMicro aria-hidden=true
 
 component WorkSessionEnded
   props
     gate: string
     kept: bool
+    unsaved: bool
   action enter
     reload()
   view
@@ -499,33 +566,57 @@ component WorkSessionEnded
       row gap="space.md" align-items="center" min-width=0
         view class=Dot background-color="viz.amber" aria-hidden=true
         text (gate == "changed" ? t("Your sign-in changed") : gate == "updated" ? t("This workspace was updated") : t("Session ended")) font="type.strong" color="ink.primary"
-      text ((gate == "changed" ? t("Reload to continue with the account that is signed in now.") : gate == "updated" ? t("Reload to continue with the current rules and screens.") : t("Sign in again to continue.")) + (kept ? " " + t("What you entered is kept in this tab.") : "")) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+      text ((gate == "changed" ? t("Reload to continue with the account that is signed in now.") : gate == "updated" ? t("Reload to continue with the current rules and screens.") : t("Sign in again to continue.")) + (kept ? " " + t("What you entered is kept in this tab.") : unsaved ? " " + t("Reloading will discard your unsaved edits.") : "")) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       button id="work-sign-in" class=WorkPrimary press=enter testId="work-sign-in"
         text (gate == "changed" or gate == "updated" ? t("Reload workspace") : t("Sign in again"))
 
 component WorkOffline
   props
     pin: string
-    kept: bool
+    place: string
+    typing: bool
     reloadApp: action
+    reread: action
+    shelf: string
+    shelve: action
   resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
-  derive renewing = kept and current(back) and back.gate == "updated"
+  state told = false
+  derive ended = back.gate != "" and back.gate != "offline"
+  action probe
+    told = true
+    refresh back
+    if back.gate == "" and !pending(back)
+      reread()
+  task recover when !ended
+    every(3000, probe)
+  derive kept = wholeText(shelf, place)
+  derive unsaved = typing and !kept
+  derive home = match first(place.split("/")) { case some(id) => id, case none => "" }
+  derive unclear = shelf.split("|").filter(e => e.startsWith(home + "/") and e.includes("%22%40unsure%22")).length > 0
+  derive renewing = !unsaved and current(back) and back.gate == "updated"
   action restart
     reload()
   task renewal when renewing
     after(50, restart)
+  action forget
+    shelve(place, "")
+  task forgetOther when heldText(shelf, place) != "" and current(back) and back.gate == "changed"
+    after(1, forget)
   view
-    if renewing or (!current(back) and !failed(back))
+    if renewing or (!told and !current(back) and !failed(back))
       WorkLoadingRows(label=t("Loading records"), lead="")
     else
       column class=WorkCanvas align-items="flex-start"
-        if back.gate != ""
-          WorkSessionEnded(gate=back.gate, kept=(kept and back.gate != "changed"))
+        if ended
+          WorkSessionEnded(gate=back.gate, kept=(kept and back.gate != "changed"), unsaved=unsaved)
         else
           text t("Records unavailable") role="alert" font="type.stat"
-          text t("These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.") font="type.row" color="ink.muted"
-          button class=WorkButton press=reloadApp
-            text t("Reload workspace")
+          if unclear
+            text t("We couldn’t confirm whether your last change was saved. We’re checking; it can’t be recorded twice.") font="type.row" color="ink.primary" role="status" overflow-wrap="anywhere" testId="work-unclear"
+          else
+            text t("These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.") font="type.row" color="ink.muted"
+            button class=WorkButton press=reloadApp
+              text t("Reload workspace")
 
 component WorkspacePicker
   props
@@ -534,7 +625,8 @@ component WorkspacePicker
     sample: bool
     choose: action
     switchOrganization: action
-  resource options = accounts(pin) as shape Membership[] else empty()
+  resource writing = exactPage() as shape Writing
+  resource options = accounts(pin, writing.lang) as shape Membership[] else empty()
   derive alone = sample and current(options) and options.length == 1
   derive sole = match first(options) { case some(option) => option.id, case none => "" }
   action enter(id: string)
@@ -549,7 +641,7 @@ component WorkspacePicker
     if alone or (sample and !current(options) and !failed(options))
       column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
     else
-      scroll flex=1 min-height=0 background-color="surface.ground"
+      PageGround(tid="workspace-choice")
         column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
           column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
             row align-items="center" gap="space.lg" flex-wrap="wrap"
@@ -578,13 +670,14 @@ component WorkspacePicker
                 button class=WorkButton press=again
                   text t("Check again")
             else
-              EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
+              EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), person=false, icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
 
 component WorkSpace
   props
     views: string
     person: string
     rememberView: action
+    noteTyped: action
     apps: WorkApp[]
     spaces: Choice[]
     groups: PublishedSpace[]
@@ -599,6 +692,7 @@ component WorkSpace
     orgOpen: bool
     openOrganizations: action
     account: string
+    accountId: string
     testing: string
     sample: bool
     page: string
@@ -622,18 +716,28 @@ component WorkSpace
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
-  state counting = false
-  resource tallies = workInbox(pin, writing.lang) when counting and apps.length > 0 as shape InboxGroup[] else empty()
-  action count
-    counting = true
-  action recount
-    if counting
-      refresh tallies
-  action manageTest
-    switchSpace("studio")
-  task tally when !counting key=pin
-    after(600, count)
-  derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
+  state away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  state awayField = ""
+  state awayPage = ""
+  state awayStep = ""
+  state sent = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  derive resume = sent.step != "" ? sent : taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
+  action forgetAway
+    away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
+  task followAway when away.step != "" and sent.step == "" and page != awayPage key=page
+    after(1, forgetAway)
+  action begin(field: string, toPage: string, toStep: string, fromPage: string, record: string, step: string, value: string, answers: WorkFormAnswer[])
+    away = HeldDraft(gate="", saved="", page=fromPage, record=record, step=step, value=value, answers=answers)
+    awayField = field
+    awayPage = toPage
+    awayStep = toStep
+    sent = HeldDraft(gate="", saved="", page=toPage, record="", step=toStep, value="", answers=[])
+    visit(toPage, "")
+  action comeBack(made: string)
+    let form = away
+    sent = HeldDraft(gate="", saved="", page=form.page, record=form.record, step=form.step, value=form.value, answers=(made == "" ? form.answers : form.answers.filter(a => a.key != awayField).concat([WorkFormAnswer(key=awayField, value=made)])))
+    forgetAway()
+    visit(form.page, form.record)
   action pick(id: string)
     visit(id, "")
   state trail: OriginRef[] = []
@@ -655,6 +759,7 @@ component WorkSpace
     visit(source, id)
   action resumed
     taken = true
+    sent = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
   action returnToDraft
     if held.step == "" or !apps.map(a => a.id).includes(held.page)
       resumed()
@@ -684,16 +789,16 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, accountId=accountId, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain)
+                WorkInbox(person=holderOf(pin), noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, explain=explain, begin=begin)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
                     column class=Island flex=1
-                      PageHead(title=(page == "@inbox" ? t("My work") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
+                      PageHead(title=(page == "@inbox" ? t("My work") : group.title), note="", level=2)
                       column class=WorkCanvas align-items="center" justify-content="center"
                         if apps.length == 0
                           image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -717,12 +822,12 @@ component WorkSpace
                   case some(app)
                     if app.view == "plan"
                       column class=Island flex=1
-                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
+                        DecidePage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else if app.view == "budget"
                       column class=Island flex=1
-                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
+                        BudgetPage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, explain=explain, recordsOpened=recordsOpened, begin=begin, awaited=(away.step != "" and page == awayPage ? awayStep : ""), comeBack=comeBack)
 
 shape InboxGroup
   id: string
@@ -739,17 +844,20 @@ shape InboxGroup
   sourceUnavailable: bool
   rows: WorkRow[]
 
+fn resting(g: InboxGroup): bool = g.available and !g.incomplete and !g.sourceUnavailable and g.incoming == 0 and g.waiting == 0
+fn named(names: string[]): string = names.length > 3 ? names.slice(0, 3).join(t(", ")) + " " + t("and {count} more", count=names.length - 3) : names.length < 2 ? names.join("") : t("{names} and {last}", names=names.slice(0, names.length - 1).join(t(", ")), last=names.slice(names.length - 1).join(""))
+
 component WorkInbox
   props
+    person: string
     pin: string
     compact: bool
     visit: action
     shelf: string
     shelve: action
     explain: action
-    testing: string
-    manageTest: action
-    recount: action
+    begin: action
+    noteTyped: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
@@ -765,8 +873,22 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
-  derive idle = current(inboxes) and message == "" and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
-  derive split = !compact and !failed(inboxes) and !idle
+  state heldFor = ""
+  derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))
+  action holdPlace
+    heldFor = person
+  task keepPlace when current(inboxes) key=person
+    change(holdPlace)
+  derive idle = shown and message == "" and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
+  state typedOn = ""
+  derive typing = !compact and currentRow != "" and typedOn == active + ":" + currentRow
+  derive split = !compact and (typing or (!failed(inboxes) and !idle))
+  action typeOn(place: string)
+    typedOn = place
+  action tellTyped
+    noteTyped(typedOn != "" ? "@inbox" : "")
+  task followTyped when true key=typedOn
+    change(tellTyped)
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -779,6 +901,8 @@ component WorkInbox
     subject = ""
     receipt = ""
     outcome = ""
+  action rereadInbox
+    refresh inboxes
   action refreshInbox
     inspecting = ""
     selected = ""
@@ -787,10 +911,6 @@ component WorkInbox
       reload()
     else
       refresh inboxes
-    recount()
-  action reread
-    refresh inboxes
-    recount()
   action retry
     clearNotice()
     refreshInbox()
@@ -816,9 +936,10 @@ component WorkInbox
       inspecting = place
       selected = ref
       refresh inboxes
-      recount()
     else
       refreshInbox()
+  action followRecord
+    refresh inboxes
   action openRecord(id: string, position: number)
     visit(active, id)
   action openPage
@@ -827,37 +948,39 @@ component WorkInbox
     row flex=1 min-width=0 min-height=0 gap="space.md"
       if !compact or reviewing == ""
         column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto")
-          PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+          PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1))
             view flex=1
             HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if !split
             if message != ""
-              WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+              WorkNotice(message=noticeText(message, label, label), about=subject, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if failed(inboxes)
-            WorkOffline(pin=pin, kept=false, reloadApp=refreshInbox)
+            WorkOffline(pin=pin, place=(active + "/" + currentRow), typing=typing, reloadApp=refreshInbox, reread=rereadInbox, shelf=shelf, shelve=shelve)
           else
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
-              if !current(inboxes)
+              if !shown
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
               else
-                if idle and !compact
+                if idle
                   column align-items="center" padding=28 gap="space.lg"
                     row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                       image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                    text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                    text t("Nothing is waiting for you.") font="type.stat" role="status" text-align="center"
                     text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
                 column width="100%" max-width=(idle and !compact ? "72rem" : "none") align-self="center" padding="0 0 16px"
-                  for inbox in inboxes key=inbox.id
+                  for inbox in inboxes.filter(g => !resting(g)) key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
+                  if !idle and inboxes.filter(g => resting(g)).length > 0
+                    text t("Nothing waiting in {names}.", names=named(inboxes.filter(g => resting(g)).map(g => g.title))) font="type.meta" color="ink.muted" padding="space.md space.lg" overflow-wrap="anywhere" testId="inbox-resting"
       if split or (compact and reviewing != "")
         column class=Island flex=1
           if compact
-            PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+            PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1))
               view flex=1
               HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if message != ""
-            WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
-          if current(inboxes)
+            WorkNotice(message=noticeText(message, label, label), about=subject, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+          if current(inboxes) or typing
             match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
               case some(target)
                 scroll flex=1 min-width=0 min-height=0
@@ -867,7 +990,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, ended=reread, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, returning=false, leave=openPage, shelf=shelf, shelve=shelve, explain=explain)
+                      WorkRecord(person=person, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, returning=false, leave=openPage, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain, begin=begin)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -939,11 +1062,11 @@ component AppInbox
         InboxNotice(message=t("Some records are unavailable."), label=t("Refresh"), tid=`inbox-partial-retry-${inbox.id}`, retry=retry)
       else if inbox.waiting == 0
         if inbox.incoming == 0 and !inbox.sourceUnavailable
-          text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
+          text (inbox.all == 0 ? t("No records yet.") : t("Nothing is waiting for you.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
-            WorkListLabel(initials=record.initials, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=record.status, tone=record.tone, reference=record.reference, aside=record.aside)
+            WorkListLabel(initials=record.initials, face=record.face, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=record.status, tone=record.tone, reference=record.reference, aside=record.aside)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=openQueue align-self="flex-start" margin="6px 6px 0"
             text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"
@@ -954,6 +1077,7 @@ component SourceReview
     inbox: InboxGroup
     pin: string
     retry: action
+  resource writing = exactPage() as shape Writing
   mutation incomingPlan as shape FileResult
   mutation incomingResult as shape FileResult
   derive busy = pending(incomingPlan) or pending(incomingResult)
@@ -961,10 +1085,10 @@ component SourceReview
   action reviewSource
     if !busy and inbox.incoming > 0
       incomingResult = none
-      send incomingPlan = inspectImport(inbox.id, pin, "", "", "incoming")
+      send incomingPlan = inspectImport(inbox.id, pin, ImportSource(path="", contents="", kind="incoming"), writing.lang)
   action approveRows
     if !busy and proof != ""
-      send incomingResult = recordImport(inbox.id, pin, "", "", "incoming", proof)
+      send incomingResult = recordImport(inbox.id, pin, ImportSource(path="", contents="", kind="incoming"), proof, writing.lang)
   action finish
     if !busy
       incomingPlan = none
@@ -1045,6 +1169,7 @@ component WorkBoard
     views: string
     person: string
     rememberView: action
+    noteTyped: action
     app: WorkApp
     pin: string
     selected: string
@@ -1057,9 +1182,10 @@ component WorkBoard
     shelve: action
     explain: action
     recordsOpened: number
+    begin: action
+    awaited: string
+    comeBack: action
     testing: string
-    manageTest: action
-    recount: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   derive wide = viewport.width >= 1280
@@ -1067,11 +1193,13 @@ component WorkBoard
   state term = ""
   state start = 0
   state requestedFilter = ""
+  state arrived = ""
   state landed = ""
   state last = ""
   state notice = ""
   state noticeStep = ""
   state noticeWas = ""
+  state noticeDone = false
   state noticeAbout = ""
   state arriving = ""
   state receipt = ""
@@ -1079,6 +1207,8 @@ component WorkBoard
   state mode = ""
   state setup = ""
   state draftOf = ""
+  state draftBasis = ""
+  state draftFor = ""
   state draft: WorkFormAnswer[] = []
   state finding = false
   state sortColumn = ""
@@ -1086,15 +1216,37 @@ component WorkBoard
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
+  state pinnedOn = ""
+  state pinnedTo = ""
+  state pinnedIn = WorkWindow(term="", start=0, filter="", locale="", versions=false)
+  derive pinned = pinnedOn == app.id ? pinnedTo : ""
+  derive at = selected != "" ? selected : pinned
+  derive activeId = mode != "" ? "" : at != "" ? at : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
-  derive ready = current(board) or (seen == app.id and !failed(board))
+  state typedOn = ""
+  derive typingRecord = activeId != "" and typedOn == app.id + ":" + activeId
+  derive typing = mode == "import" or (mode == "create" and draftOf != "") or typingRecord
+  derive around = pinned != "" and pinned == activeId ? pinnedIn : WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+  derive filling = mode == "create" or mode == "import" or typingRecord
+  action typeOn(place: string)
+    typedOn = place
+  derive turning = arrived != app.id and selected == "" and requestedFilter == "" and filter == "attention" and current(board) and board.available and !board.incomplete and board.waiting == 0 and board.all > 0
+  derive holder = holderOf(pin)
+  derive ready = !turning and (current(board) or (seen == holder + "|" + app.id and !failed(board)))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
+  state importChosen = false
+  action noteChosen(value: bool)
+    importChosen = value
+  derive typed = typingRecord or (importChosen and (mode == "import" or autoImport)) or (mode == "create" and draftOf != "")
+  action tellTyped
+    noteTyped(typed ? app.id : "")
+  task followTyped when true key=(app.id + ":" + (typed ? "typed" : ""))
+    change(tellTyped)
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
-  derive shownView = selected == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
+  derive shownView = at == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1113,26 +1265,45 @@ component WorkBoard
     resumed()
   task findForm when current(board) and board.available and resume.step != "" and resume.page == app.id and resume.record == "" and selected == "" key=resume.step
     after(1, resumeForm)
+  action carryForm
+    let own = board.basis + ":" + setup
+    if draftOf != "" and (draftFor != person + "/" + app.id or draftOf != draftBasis + ":" + setup)
+      draftOf = ""
+      draft = []
+    else if mode == "create" and draftOf != "" and draftOf != own
+      draft = draft.filter(a => a.key != "@record" and a.key != "@ready" and a.key != "@rules").concat([WorkFormAnswer(key="@rules", value="changed")])
+      draftOf = own
+    draftBasis = board.basis
+    draftFor = person + "/" + app.id
+  task followBasis when current(board) and board.available key=(person + "/" + app.id + ":" + board.basis)
+    change(carryForm)
   action clearMode
     mode = ""
     setup = ""
     draftOf = ""
+  action quitForm
+    clearMode()
+    if awaited != ""
+      comeBack("")
   action refreshWork
     dismiss()
     clearMode()
     refresh board
-    recount()
   action refreshList(id: string)
-    refreshWork()
+    if filling
+      dismiss()
+      reread()
+    else
+      refreshWork()
   action reread
     refresh board
-    recount()
   action afterImport(outcome: string)
     mode = "import"
     refresh board
-    recount()
   action seeQueue
-    chooseFilter(board.waiting > 0 ? "attention" : "all")
+    list()
+    last = ""
+    showFilter(openingFilter(board.waiting))
   action switchPage
     finding = false
     query = ""
@@ -1140,6 +1311,7 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
+    pinnedTo = ""
     if arriving != app.id
       dismiss()
     arriving = ""
@@ -1152,8 +1324,21 @@ component WorkBoard
   task followPage when true key=app.id
     change(switchPage)
   action markSeen
-    seen = app.id
-  task remember when current(board) key=app.id
+    seen = holder + "|" + app.id
+  action findRecord
+    if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
+      requestedFilter = openingFilter(0)
+    if turning
+      requestedFilter = openingFilter(board.waiting)
+    arrived = app.id
+  task arrive when current(board) key=app.id
+    after(1, findRecord)
+  action showRecord
+    if !compact and selected != ""
+      scrollIntoView("work-item-" + selected, block="nearest", behavior="instant")
+  task revealRecord when current(board) and board.rows.map(r => r.id).includes(selected) key=(app.id + "/" + selected)
+    change(showRecord)
+  task remember when current(board) key=(holder + "|" + app.id)
     change(markSeen)
   action positionRecord
     if compact and selected != ""
@@ -1175,56 +1360,68 @@ component WorkBoard
   action openRecord(id: string)
     last = id
     returning = false
+    pinnedTo = ""
     clearMode()
     dismiss()
     if selected != id
       visit(app.id, id)
   action moveRecord(id: string, position: number)
-    start = position
+    if pinned == ""
+      start = position
     openRecord(id)
   action list
     returning = false
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
+    pinnedTo = ""
     clearMode()
     if selected != ""
       returnToList(app.id)
     if !compact and chosenView == "list-detail"
       mode = "overview"
+  action listAround
+    if !filling
+      list()
+    else if typingRecord
+      if pinned != activeId
+        pinnedIn = WorkWindow(term=term, start=start, filter=filter, locale="", versions=false)
+        pinnedOn = app.id
+        pinnedTo = activeId
   action showFilter(name: string)
     requestedFilter = name
     term = ""
     query = ""
     start = 0
   action chooseFilter(name: string)
-    list()
+    listAround()
     last = ""
     showFilter(name)
   action showLanded
     landed = ""
-    showFilter("all")
+    showFilter(openingFilter(0))
   task keepLanded when landed.length > 0 and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
     after(1, showLanded)
   action pageAt(position: number)
-    list()
+    listAround()
     last = ""
     start = position
   action typeSearch(value: string)
     query = value
   action search
     if query.trim().length <= 200
-      list()
+      listAround()
       last = ""
       term = query.trim()
       start = 0
   action clearSearch
-    list()
+    listAround()
     query = ""
     last = ""
     term = ""
@@ -1247,7 +1444,7 @@ component WorkBoard
     rememberView(app.id, view)
     dismiss()
     if view != "list-detail"
-      list()
+      listAround()
   action sortTable(column: string)
     sortDown = sortColumn == column and !sortDown
     sortColumn = column
@@ -1283,7 +1480,10 @@ component WorkBoard
     mode = "create"
     focus("work-form")
   action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
-    if after == "record" and ref != "" and place != app.id
+    if mode == "create" and awaited == step and ref != ""
+      clearMode()
+      comeBack(ref)
+    else if after == "record" and ref != "" and place != app.id
       arriving = place
       clearMode()
       visit(place, ref)
@@ -1298,13 +1498,13 @@ component WorkBoard
     notice = message
     noticeStep = step
     noticeWas = was
+    noticeDone = status == "confirmed" and message == stepDone(board.stepNames, step)
     noticeAbout = about
     receipt = hash
     outcome = status
     focus("work-result")
     refresh board
-    recount()
-  derive paned = !offline and !vacant and shownView == "list-detail" and (!compact or showPane)
+  derive paned = (!offline or typingRecord) and !vacant and shownView == "list-detail" and (!compact or showPane)
   derive split = paned and !compact
   derive roomy = wide and !split
   derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
@@ -1319,7 +1519,7 @@ component WorkBoard
     row flex=1 min-width=0 min-height=0 gap="space.md"
       column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
         if !compact or !showPane
-          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
+          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1))
             if searching
               WorkSearch(query=query, typed=typeSearch, submit=search, pressed=searchKey, close=closeSearch, open=true)
             else
@@ -1368,21 +1568,21 @@ component WorkBoard
           view class=Rule
         if !paned
           if notice != ""
-            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+            WorkNotice(message=(noticeDone and stepDone(board.stepNames, noticeStep) != "" ? stepDone(board.stepNames, noticeStep) : noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), about=noticeAbout, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
         if offline
-          WorkOffline(pin=pin, kept=(heldText(shelf, app.id + "/") != ""), reloadApp=reloadApp)
+          WorkOffline(pin=pin, place=(app.id + "/" + (typingRecord ? activeId : "")), typing=typing, reloadApp=reloadApp, reread=reread, shelf=shelf, shelve=shelve)
         else
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
               WorkLoadingRows(label=t("Loading records"), lead="")
             else if board.available
-              column min-width=0
+              column min-width=0 height=(shownView == "table" ? "100%" : "auto")
                 if asked and !wide and !split
                   row padding="space.md space.lg" min-width=0
                     OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
@@ -1402,7 +1602,9 @@ component WorkBoard
                     row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
                       image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
                     text emptyText(board.emptyCode, board.empty) font="type.strong" color="ink.primary" text-align="center" max-width=360 overflow-wrap="anywhere" role="status"
-                    if startHere
+                    if testing != "" and board.all == 0
+                      text t("A test copy starts empty, so protected values of the real company stay out. Add a test record to try the steps.") font="type.row" color="ink.muted" text-align="center" max-width=420 overflow-wrap="anywhere" testId="test-empty"
+                    if startHere or (testing != "" and board.all == 0 and board.offers.length > 0)
                       row gap=9 align-items="center" justify-content="center" flex-wrap="wrap"
                         for offer in board.offers key=offer.id
                           button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
@@ -1425,7 +1627,7 @@ component WorkBoard
                 else
                   for item in board.rows key=item.id
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 margin-inline="space.md" margin-top="space.hair" padding-inline="space.lg" title=(item.title + " · " + item.id)
-                      WorkListLabel(initials=item.initials, icon=item.icon, title=item.title, amount=(item.open > 0 ? `${item.open} ${t("open")}` : item.amount), amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
+                      WorkListLabel(initials=item.initials, face=item.face, icon=item.icon, title=item.title, amount=(item.open > 0 ? `${item.open} ${t("open")}` : item.amount), amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
           if ready and board.count > board.size
             view class=Rule
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
@@ -1437,15 +1639,15 @@ component WorkBoard
       if paned
         column class=Island flex=1
           if notice != ""
-            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+            WorkNotice(message=(noticeDone and stepDone(board.stepNames, noticeStep) != "" ? stepDone(board.stepNames, noticeStep) : noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), about=noticeAbout, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, ended=reread, visit=visit, resume=opening, resumed=opened, returning=returning, leave=list, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(person=holder, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, returning=returning, leave=list, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain, begin=begin)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1458,11 +1660,11 @@ component WorkBoard
                       button class=WorkIcon press=clearMode aria-label=(mode == "import" ? t("Close import") : t("Close")) title=t("Close")
                         image glyph("close") class=IconControl aria-hidden=true
                 if board.imports and (mode == "import" or autoImport)
-                  ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
+                  ImportRecords(noteChosen=noteChosen, page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
                 else if mode == "create"
                   match first(board.offers.filter(o => o.id == setup))
                     case some(step)
-                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=clearMode, again=reread, shelf=shelf, shelve=shelve)
+                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=quitForm, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                     case none
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
@@ -1534,7 +1736,7 @@ component WorkOffers
           text (more ? t("Fewer actions") : primary.length == 0 ? t("Choose action") : t("More actions"))
       if more or alternatives.length <= 2
         for step in alternatives key=step.id
-          button class=WorkButton press=pick(step.id) testId=`offer-${step.id}`
+          button class=WorkButton press=pick(step.id) aria-label=stepLabel(step) testId=`offer-${step.id}`
             if step.reveal
               image glyph("lock") class=IconControl aria-hidden=true
             text stepLabel(step) overflow-wrap="anywhere"
@@ -1543,6 +1745,8 @@ component WorkOffers
 component RecordHeading
   props
     icon: string
+    initials: string
+    face: string
     says: string
     title: string
     reference: string
@@ -1553,7 +1757,7 @@ component RecordHeading
     explain: action
   view
     row gap="space.lg" align-items="flex-start" flex="1 1 24rem" min-width=0
-      ObjectMark(initials="", icon=icon, size="header")
+      ObjectMark(initials=initials, face=face, icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap="space.sm"
@@ -1641,6 +1845,7 @@ component WorkStageSummary
 component WorkListLabel
   props
     initials: string
+    face: string
     icon: string
     title: string
     amount: string
@@ -1651,7 +1856,7 @@ component WorkListLabel
     aside: string
   view
     row flex=1 min-width=0 gap=11 align-items="center"
-      ObjectMark(initials=(icon == "" ? initials : ""), icon=(icon == "" ? "document" : icon), size="row")
+      ObjectMark(initials=(icon == "" or icon == "person" or icon == "company" ? initials : ""), face=face, icon=(icon == "" ? "document" : icon), size="row")
       column flex=1 min-width=0 gap=2
         row gap="space.md" align-items="baseline" min-width=0
           text title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -1674,6 +1879,7 @@ component WorkListLabel
 component WorkRecordLabel
   props
     initials: string
+    face: string
     title: string
     reference: string
     tone: string
@@ -1682,7 +1888,7 @@ component WorkRecordLabel
     sample: bool
   view
     row gap=13 align-items="center" flex=1 min-width=212
-      ObjectMark(initials=initials, icon="document", size="header")
+      ObjectMark(initials=initials, face=face, icon="document", size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap=7
@@ -1774,10 +1980,10 @@ component WorkSummary
               else
                 text fact.value font="type.stat" color=(fact.tone == "" ? "ink.primary" : tagInk(fact.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
     WorkProgress(progress=record.progress)
-    if (record.reason != "" and record.reason != record.next) or record.waiting != ""
+    if (record.reason != "" and record.reason != record.next) or waitText(record) != ""
       row gap=11 padding="4px 0" align-items="flex-start"
         view width=3 border-radius="radius.mark" background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
-        text (record.waiting != "" ? record.waiting + " · " + t("Needs a different person.") : record.reason) font="type.row" overflow-wrap="anywhere" flex=1
+        text (waitText(record) != "" ? waitText(record) : record.reason) font="type.row" overflow-wrap="anywhere" flex=1
     WorkBlocks(blocks=blocks)
     if other.length > 0
       column gap="space.lg"
@@ -1815,6 +2021,7 @@ component RecordTurns
 
 component WorkRecord
   props
+    person: string
     page: string
     title: string
     pin: string
@@ -1827,15 +2034,17 @@ component WorkRecord
     openRecord: action
     back: action
     done: action
-    ended: action
+    renewed: action
     visit: action
     resume: HeldDraft
     resumed: action
     returning: bool
     leave: action
+    typeOn: action
     shelf: string
     shelve: action
     explain: action
+    begin: action
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state ran = ""
@@ -1846,6 +2055,14 @@ component WorkRecord
   state followed = ""
   state chosenLang = ""
   state chosenBasis = ""
+  state chosenPin = ""
+  state heldFor = ""
+  derive place = person + "|" + page + "|" + recordId
+  derive held = heldFor == place and info.hideAfter == 0 and !failed(info)
+  action holdPlace
+    heldFor = place
+  task keepPlace when current(info) and info.available key=place
+    change(holdPlace)
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
@@ -1853,16 +2070,20 @@ component WorkRecord
   derive offline = failed(info) or (current(info) and !info.available)
   derive quiet = tab == "overview" and current(info) and info.detail.map(d => d.layers.length > 0).includes(true)
   derive acting = offer != "" and chosenAt == info.stamp and !importing
-  derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 1 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
+  derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 0 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
   derive working = ladder.length > 0 and !importing
-  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
+  derive typing = (importing and followed == page + ":" + recordId) or (offer != "" and draftOf != "")
+  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "" and o.inputs.filter(f => f.kind == "rows").length == 0) : []
   action resumeForm
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
+    typeOn(page + ":" + recordId)
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
+    typeOn(page + ":" + recordId)
     focus("work-form")
     resumed()
   task findForm when current(info) and info.available and followed == page + ":" + recordId and resume.step != "" and resume.page == page and resume.record == recordId key=resume.step
@@ -1874,26 +2095,30 @@ component WorkRecord
       importing = false
       offer = ""
       chosenAt = ""
+      typeOn("")
       scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
-      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
+      draft = own.concat(chosenLang == writing.lang and (chosenPin == pin or own.length > 0) and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
       chosenBasis = info.basis
+      chosenPin = pin
   task keepOffer when current(info) and info.available key=(info.stamp + writing.lang)
     change(followStamp)
   action refreshWork
     offer = ""
+    typeOn("")
     refresh info
     refresh past
   action reread
     refresh info
     refresh past
+    renewed()
   resource names = workNames(pin, info.stamp) when current(info) and info.naming as shape NamesReady else empty()
   action showNames
     refresh info
@@ -1905,7 +2130,7 @@ component WorkRecord
     every(2000, reread)
   action followRunning
     if ran == recordId and !info.running
-      ended()
+      renewed()
     ran = info.running ? recordId : ""
   task tellEnd when current(info) and info.available key=(recordId + (info.running ? ":running" : ""))
     after(1, followRunning)
@@ -1919,12 +2144,15 @@ component WorkRecord
   action keep(of: string, values: WorkFormAnswer[])
     draftOf = of
     draft = values
+    typeOn(of == "" ? "" : page + ":" + recordId)
   action choose(id: string)
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = id
     draftOf = ""
+    typeOn("")
     focus("work-form")
   action reveal(field: string)
     choose(info.detail.map(r => r.reveals).flat().filter(r => r.id == field).map(r => r.value).join(""))
@@ -1932,14 +2160,20 @@ component WorkRecord
     offer = ""
     draftOf = ""
     importing = false
+    typeOn("")
   action quitStep
     cancel()
     if returning
       leave()
   action intake
     importing = true
+    typeOn(page + ":" + recordId)
     importOutcome = ""
     offer = ""
+    typeOn(page + ":" + recordId)
+  action noteChosen(value: bool)
+    if value
+      typeOn(page + ":" + recordId)
   action afterIntake(outcome: string)
     importOutcome = outcome
   action finishIntake
@@ -1979,8 +2213,8 @@ component WorkRecord
             if current(info)
               RecordTurns(prior=info.prior, priorStart=info.priorStart, next=info.next, nextStart=info.nextStart, dir=writing.dir, openRecord=openRecord)
         if offline
-          WorkOffline(pin=pin, kept=(heldText(shelf, page + "/" + recordId) != ""), reloadApp=reloadApp)
-        else if !current(info)
+          WorkOffline(pin=pin, place=(page + "/" + recordId), typing=typing, reloadApp=reloadApp, reread=reread, shelf=shelf, shelve=shelve)
+        else if !current(info) and !held
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
           match first(info.detail)
@@ -1990,12 +2224,12 @@ component WorkRecord
                 text t("Return to queue")
             case some(record)
               row gap="space.lg" align-items="flex-start" min-width=0
-                row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap" flex=1
+                row gap="space.lg" align-items="flex-start" min-width=0 flex-wrap="wrap" flex=1
                   match first(record.layers)
                     case some(l)
-                      RecordHeading(icon=l.icon, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part", "compare"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
+                      RecordHeading(icon=l.icon, initials=l.initials, face=l.face, says=(!working and record.waiting != "" ? waitingText(record.waiting, record.waitingWhy) : (working and (l.turn == "decide" or record.waiting != "" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0))) or (l.turn == "done" and (info.offers.filter(o => !o.reveal).length > 0 or l.onward.length > 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part", "compare"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, explain=explainField(l.leadField))
                     case none
-                      WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
+                      WorkRecordLabel(initials=record.initials, face=record.face, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                   row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                     if !importing and (offer == "" or chosenAt != info.stamp)
                       if record.intake != ""
@@ -2027,29 +2261,27 @@ component WorkRecord
                   text t("Statement") font="type.strong" flex=1
                   button class=WorkLink press=finishIntake
                     text t("Close import")
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
+                ImportRecords(noteChosen=noteChosen, page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
               else if working
                 RecordWork(steps=ladder.map(l => l.steps).flat(), explain=explainField)
                   if acting
                     match first(info.offers.filter(o => o.id == offer))
                       case some(step)
-                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                       case none
-                        row gap=10 align-items="center" flex-wrap="wrap"
-                          text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
-                          button class=WorkButton press=cancel
-                            text t("Close")
-                  else if info.offers.filter(o => !o.reveal).length > 0 or ladder.map(l => l.onward).flat().length > 0
-                    RecordActions(steps=info.offers.filter(o => !o.reveal), onward=ladder.map(l => l.onward).flat(), tryable=false, choose=choose, visit=visit, explore=nextTab("whatif"))
+                        StepGone(page=page, pin=pin, recordId=record.id, sent=(draftOf == info.basis + ":" + offer ? answerOf(draft, "@unsure", "") : ""), step=offer, done=complete, close=cancel)
+                  else
+                    column gap="space.md" min-width=0
+                      if record.waiting != ""
+                        text waitingText(record.waiting, record.waitingWhy) font="type.row" color="ink.primary" overflow-wrap="anywhere" testId="record-barred"
+                      if info.offers.filter(o => !o.reveal).length > 0 or ladder.map(l => l.onward).flat().length > 0
+                        RecordActions(steps=info.offers.filter(o => !o.reveal), onward=ladder.map(l => l.onward).flat(), tryable=false, choose=choose, visit=visit, explore=nextTab("whatif"))
               else if acting
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
                   case none
-                    row gap=10 align-items="center" flex-wrap="wrap"
-                      text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
-                      button class=WorkButton press=cancel
-                        text t("Close")
+                    StepGone(page=page, pin=pin, recordId=record.id, sent=(draftOf == info.basis + ":" + offer ? answerOf(draft, "@unsure", "") : ""), step=offer, done=complete, close=cancel)
               if !quiet
                 PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
               column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : tab == "whatif" and tryable.length > 0 ? t("Try a change") : t("Overview")) gap=22 min-width=0
@@ -2072,7 +2304,7 @@ component WorkRecord
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    text (["protected", "denied"].includes(record.activityState) ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                    text (record.activityState == "protected" ? t("The history of this record is protected.") : record.activityState == "denied" ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
                     case some(l)
@@ -2165,7 +2397,7 @@ component WhatIf
             column flex=1 min-width=0
               @media (max-width: 1039px)
                 flex="none"
-              WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, edit=editField)
+              WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, problem="", edit=editField)
         if also.length > 0 or calculated.length > 0
           column gap="space.sm" min-width=0 testId="what-if-also"
             for change in also key=change.label
@@ -2195,39 +2427,62 @@ component WorkSteps
     again: action
     shelf: string
     shelve: action
+    begin: action
   resource writing = exactPage() as shape Writing
   state chosenAt = ""
   state entry = ""
   state answers: WorkFormAnswer[] = []
   state showFilled = false
+  state dropped: WorkFormAnswer[] = []
   state gate = ""
+  state tried = false
   state seenLang = ""
   state renewing = false
   state doubtful = false
+  state pressed = ""
+  state followedRules = false
   mutation asked as shape HeldDraft then renew
   state opening = ""
   state typed = false
   resource earlier = workReturn(pin, opening, page, recordId, "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
   mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
+  state traced = ""
+  state resending = false
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
   derive checking = pending(prepared) or pending(asked) or renewing
-  derive note = noteText(draft, recordId)
+  derive note = noteText(draft, recordId, traced)
   derive ended = gate != ""
   derive submitting = pending(applied)
   derive busy = checking or submitting
   derive unsent = match applied { case some(r) => !step.reveal and !["confirmed", "replayed", "updating", "partial", "accepted", "stale", "unknown", "expired"].includes(r.status), case none => false }
+  derive held = draftOf == basis + ":" + step.id ? draft : []
+  derive lost = draftOf == basis + ":" + step.id and answerOf(draft, "@unsure", "") != "" ? draft.filter(a => a.key == "@unsure" or (a.key != "" and !a.key.startsWith("@") and answerOf(draft, "@kind:" + a.key, "") == "" and step.inputs.filter(f => f.key == a.key).length == 0)) : []
+  derive attempt = lost.filter(a => a.key == "@unsure")
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
+  derive trace = match prepared { case some(r) => r.trace, case none => "" }
   derive ready = proof != "" and !failed(prepared)
+  derive openTry = answerOf(lost, "@unsure", "")
+  derive unedited = openTry != "" and openTry.slice(36, 37) != "~"
+  derive reworded = attempt.map(a => WorkFormAnswer(key=a.key, value=(unedited ? a.value.slice(0, 36) + "~" + a.value.slice(36) : a.value)))
+  derive tracing = openTry != "" and !busy and !ready and !ended and match applied { case some(r) => false, case none => true }
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
   derive filled = match prepared { case some(r) => r.filled, case none => [] }
   derive stated = filled.filter(item => item.stated)
-  derive quiet = filled.filter(item => !item.stated)
+  derive quiet = filled.filter(item => !item.stated and !item.silent)
+  derive renewed = match applied { case some(r) => r.items, case none => [] }
+  derive freshly = match prepared { case some(r) => r.items, case none => [] }
+  derive items = renewed.length > 0 ? renewed : freshly.length > 0 ? freshly : step.items
+  derive judged = followedRules and !failed(prepared) and (match prepared { case some(r) => !["unchecked", "offline", "failed", "expired", "stale", "unknown"].includes(r.status), case none => false })
   derive replay = match prepared { case some(r) => r.status == "replay", case none => false }
   derive final = finalStep(step.effects)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
   derive confirming = ready and !step.reveal
+  resource tallied = checkStep("", "", "", "", sheetAsk(step.inputs, answers, held, writing.lang), "") as shape WorkResult
+  derive sheets = tallied.sheets
+  derive newer = sheets.filter(s => s.newer.length > 0)
+  derive unread = newer.map(s => s.newer.map(v => v.state).join("")).includes("failed")
   derive missing = missingFields(step, answers)
   derive needs = step.inputs.length > 0 ? missing.map(f => f.label) : step.field != "" and entry.trim() == "" ? [step.field] : []
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
@@ -2237,40 +2492,59 @@ component WorkSteps
     seenLang = writing.lang
     chosenAt = stamp
     entry = (draftOf == basis + ":" + step.id ? answerOf(draft, "", "") : "")
-    answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=(draftOf == basis + ":" + step.id ? answerOf(draft, field.key, field.value) : field.value)))
+    if draftOf == basis + ":" + step.id and leftOut(step.inputs, draft).length > 0
+      dropped = leftOut(step.inputs, draft)
+    answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=(draftOf == basis + ":" + step.id ? restored(field, draft) : field.value)))
     prepared = none
     applied = none
     gate = ""
+    tried = false
     renewing = false
     typed = false
+    followedRules = false
     opening = heldText(shelf, page + "/" + recordId)
   action bringBack
     if !typed and draftOf != basis + ":" + step.id
       entry = earlier.value
-      answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=answerOf(earlier.answers, field.key, field.value)))
-      keep(basis + ":" + step.id, touched(step.inputs, step.inputs.map(field => WorkFormAnswer(key=field.key, value=answerOf(earlier.answers, field.key, field.value)))).concat([WorkFormAnswer(key="", value=earlier.value)]).concat(earlier.answers.filter(a => a.key == "@rules")))
+      dropped = leftOut(step.inputs, earlier.answers)
+      answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=restored(field, earlier.answers)))
+      keep(basis + ":" + step.id, touched(step.inputs, step.inputs.map(field => WorkFormAnswer(key=field.key, value=restored(field, earlier.answers)))).concat([WorkFormAnswer(key="", value=earlier.value)]).concat(earlier.answers.filter(a => ["@rules", "@unsure", "@recheck"].includes(a.key) or a.key.startsWith("@from-"))))
   task findEarlier when opening != "" and current(earlier) and earlier.step == step.id key=(stamp + ":" + step.id + ":" + opening)
     after(1, bringBack)
   action remember(notes: WorkFormAnswer[])
-    keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(notes))
+    keep(basis + ":" + step.id, (step.inputs.length > 0 ? keptAnswers(step.inputs, answers, held) : [WorkFormAnswer(key="", value=entry)]).concat(lost).concat(notes))
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
     entry = value
     typed = true
+    followedRules = false
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)])
+    resending = false
+    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)].concat(reworded))
     if !step.guarded
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers, held).concat(reworded), locale=writing.lang))
   action editField(key: string, value: string)
     let next = answered(answers, step.inputs, key, value)
     answers = next
     typed = true
+    followedRules = false
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, touched(step.inputs, next))
-    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, touched(step.inputs, next)), locale=writing.lang))
+    resending = false
+    keep(basis + ":" + step.id, keptAnswers(step.inputs, next, held).concat(reworded))
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next, held).concat(reworded), locale=writing.lang))
+  action startNew(field: string, toPage: string, toStep: string)
+    if !busy
+      begin(field, toPage, toStep, page, recordId, step.id, entry, keptAnswers(step.inputs, answers, held).concat(attempt))
+  action takeNewer(key: string)
+    match first(step.inputs.filter(f => `step-${f.key}` == key))
+      case some(f)
+        editField(f.key, f.value)
+        focus(`${key}-trigger`)
+      case none
+        focus("work-check")
   action toggleFilled
     showFilled = !showFilled
   action store
@@ -2295,7 +2569,7 @@ component WorkSteps
     every(5000, watch)
   action heed
     let found = match watched { case some(r) => r.gate, case none => "" }
-    if !busy and found != "" and (confirming or doubtful)
+    if !busy and found != "" and found != "offline" and (confirming or doubtful)
       restate(found)
     doubtful = false
   action renew
@@ -2305,7 +2579,7 @@ component WorkSteps
     applied = none
     if found == "updated"
       renewing = true
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, step.inputs.length > 0 ? touched(step.inputs, answers) : []), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers, held).concat(attempt).concat(pressed == "check" and attempt.length == 0 and !step.guarded and typedFields(step.inputs, answers).filter(f => f.guarded).length == 0 ? [WorkFormAnswer(key="@recheck", value="once")] : []), locale=writing.lang))
     else if found == "expired"
       pauseForSignIn()
     else if found == "changed"
@@ -2317,6 +2591,7 @@ component WorkSteps
       focus("work-sign-in")
     else
       remember([WorkFormAnswer(key="@record", value="changed")])
+      shelfDraft()
       again()
       focus("work-check")
   action restart
@@ -2324,24 +2599,36 @@ component WorkSteps
   derive stored = match kept { case some(r) => r.saved != "" and heldText(shelf, page + "/" + recordId) == r.saved, case none => false }
   task renewal when renewing and !pending(kept) and stored key=shelf
     after(50, restart)
+  action shelfDraft
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers, held).concat(attempt), locale=writing.lang))
   action pauseForSignIn
     gate = "expired"
     prepared = none
+    shelfDraft()
     focus("work-sign-in")
   action leave
-    shelve(page + "/" + recordId, "")
+    if openTry == "" or traced == "open"
+      shelve(page + "/" + recordId, "")
     quit()
+  action proceed
+    resending = unedited
+    check()
+  task sendOn when resending and ready and !busy key=proof
+    after(1, confirm)
   action land
+    resending = resending and match prepared { case some(r) => r.proof != "", case none => false }
     if match prepared { case some(r) => r.status == "expired", case none => false }
       pauseForSignIn()
     else if match prepared { case some(r) => r.status == "stale", case none => false }
       send asked = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
     else if match prepared { case some(r) => r.proof != "", case none => false }
+      pressed = ""
       remember([WorkFormAnswer(key="@ready", value="checked")])
       focus("work-form")
       scrollIntoView("work-form", block="nearest")
     else
-      focus("work-check")
+      tried = true
+      focus(match prepared { case some(r) => r.problem.cell == "" ? "work-check" : `step-${r.problem.cell}-trigger`, case none => "work-check" })
       doubt()
   action revise
     if !busy
@@ -2351,23 +2638,45 @@ component WorkSteps
   action check
     if needs.length > 0
       focus(match first(missing) { case some(f) => `step-${f.key}-trigger`, case none => "work-entry" })
+    else if !busy and unread
+      again()
     else if !busy and chosenAt == stamp
       gate = ""
       applied = none
+      pressed = "check"
+      followedRules = false
       remember([])
+      send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(lost), locale=writing.lang), stamp)
+  action checkRules
+    remember([WorkFormAnswer(key="@rules", value="changed")])
+    if needs.length == 0 and !busy and chosenAt == stamp
+      pressed = "rules"
+      followedRules = true
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
+  task recheckRules when draftOf == basis + ":" + step.id and answerOf(draft, "@recheck", "") != "" and chosenAt == stamp and !busy and !ended key=stamp
+    after(1, checkRules)
   action confirm
+    resending = false
     if !busy and ready and chosenAt == stamp
-      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))), locale=writing.lang), proof)
+      pressed = "confirm"
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers, held).concat([WorkFormAnswer(key="@unsure", value=(proof + "|" + trace))]), locale=writing.lang))
+      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))).concat(attempt), locale=writing.lang), proof)
   action disclose
     if !busy and chosenAt == stamp
       send applied = showProtected(page, pin, recordId, step.id, stamp, writing.lang)
   action unsure
+    traced = ""
+    let sent = filled.map(item => WorkFormAnswer(key=item.key, value=item.value)).concat([WorkFormAnswer(key="@unsure", value=(proof + "|" + trace))])
     prepared = none
     applied = none
-    remember([WorkFormAnswer(key="@unsure", value="sent")])
+    keep(basis + ":" + step.id, (step.inputs.length > 0 ? keptAnswers(step.inputs, answers, held) : [WorkFormAnswer(key="", value=entry)]).concat(sent))
     again()
     focus("work-check")
+  action tell(status: string)
+    traced = status
+  action landRecorded(about: string, ref: string, place: string)
+    shelve(page + "/" + recordId, "")
+    done("This was recorded.", "", ref != "" ? "record" : "queue", "replayed", step.id, step.label, about, ref, place)
   action settle
     if chosenAt == stamp
       match applied
@@ -2381,6 +2690,7 @@ component WorkSteps
           else if unsent
             prepared = none
             remember([])
+            shelfDraft()
             focus("work-check")
             doubt()
           else
@@ -2394,8 +2704,23 @@ component WorkSteps
   view
     Framed(title=stepLabel(step), headId="work-form", closable=(recordId == ""), busy=busy, close=leave, tid="work-steps")
       FrameCard()
+        if tracing
+          StepTrace(page=page, pin=pin, recordId=recordId, sent=openTry, recorded=landRecorded, tell=tell)
         if stepConsequence(step) != ""
           text stepConsequence(step) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        for view in items key=view.label
+          ItemLines(view=view, busy=checking, note=t("The items changed since you first opened this record."))
+        for sheet in newer key=sheet.key
+          column gap="space.lg" min-width=0 testId=`${sheet.key}-newer`
+            for view in sheet.newer key=view.label
+              ItemLines(view=view, busy=checking, note=t("This list changed while you were editing it. This is how it reads now."))
+            if confirming
+              text t("Your list replaces this one.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            else if !unread
+              row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+                button class=WorkButton press=takeNewer(sheet.key) disabled=busy testId=`${sheet.key}-take`
+                  text t("Use this list")
+                text t("Or keep your list below: it replaces this one.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if confirming
           column gap="space.lg" min-width=0 role="group" aria-label=stepLabel(step) aria-busy=submitting testId="work"
             if summarized
@@ -2404,7 +2729,7 @@ component WorkSteps
                   for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
                     row gap="space.lg" min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                       text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-                      text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
+                      text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 white-space="pre-line" overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
                 else
                   row gap="space.lg" min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                     text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
@@ -2432,23 +2757,30 @@ component WorkSteps
                     text effectText(effect, step.effectSummary) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
         else if step.inputs.length > 0
           for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
-            row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
-              @media (max-width: 1039px)
-                flex-direction="column" gap=7 align-items="stretch"
-              row align-items="baseline" gap="space.md" width="31%" max-width=195 padding-top=11 min-width=0
+            if arg.kind == "rows"
+              column gap="space.md" min-width=0
+                text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                ItemRows(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), sheets=sheets, tried=tried, busy=busy, edit=editField)
+            else
+              row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
                 @media (max-width: 1039px)
-                  padding-top=0 width="100%" max-width="none"
-                text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-                if missing.map(f => f.key).includes(arg.key)
-                  text t("Still needed") display="none" font="type.meta" color="ink.muted" white-space="nowrap" testId=`step-${arg.key}-needed`
-                    @media (max-width: 1039px)
-                      display="block"
-              column flex=1 min-width=0
-                @media (max-width: 1039px)
-                  flex="none"
-                WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, edit=editField)
-          if step.supplied != ""
-            text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
+                  flex-direction="column" gap=7 align-items="stretch"
+                row align-items="baseline" gap="space.md" width="31%" max-width=195 padding-top=11 min-width=0
+                  @media (max-width: 1039px)
+                    padding-top=0 width="100%" max-width="none"
+                  text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+                  if missing.map(f => f.key).includes(arg.key)
+                    text t("Still needed") display="none" font="type.meta" color="ink.muted" white-space="nowrap" testId=`step-${arg.key}-needed`
+                      @media (max-width: 1039px)
+                        display="block"
+                column flex=1 min-width=0
+                  @media (max-width: 1039px)
+                    flex="none"
+                  WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, problem="", edit=editField)
+                  for start in step.adds.filter(a => a.key == arg.key and answerOf(answers, arg.key, arg.value) == "") key=start.step
+                    button class=WorkLink press=startNew(arg.key, start.page, start.step) disabled=busy align-self="flex-start" testId=`step-${arg.key}-add`
+                      image glyph("plus") class=IconSmall aria-hidden=true
+                      text start.label font="type.meta" overflow-wrap="anywhere"
         else if step.field != ""
           text step.field font="type.strong"
           if step.choices.items.length > 0
@@ -2456,6 +2788,10 @@ component WorkSteps
               ReviewDecision(choices=step.choices, selected=entry, suggested="", busy=busy, choose=edit, contextId=(stamp + ":" + step.id))
           else
             input id="work-entry" class=WorkInput value=entry input=edit aria-label=step.field disabled=busy testId="step-entry"
+        if judged and !busy and !ended
+          row gap="space.md" align-items="center" role="status" testId="work-rules-followed"
+            view class=Dot background-color="viz.amber" aria-hidden=true
+            text t("The rules changed. This is checked against the new ones.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
         if checking
           row gap="space.md" align-items="center" role="status" testId="work-step-status"
             view class=Dot background-color="viz.neutral" aria-hidden=true
@@ -2465,26 +2801,28 @@ component WorkSteps
             view class=Dot background-color="viz.neutral" aria-hidden=true
             text (step.reveal ? t("Opening the protected value…") : step.recovery or replay ? t("Retrieving the original receipt…") : t("Recording…")) font="type.row" color="ink.muted"
         else if ended
-          WorkSessionEnded(gate=gate, kept=(gate == "expired" and heldText(shelf, page + "/" + recordId) != "" and step.inputs.filter(f => f.guarded).length == 0))
+          WorkSessionEnded(gate=gate, kept=(gate == "expired" and wholeText(shelf, page + "/" + recordId)), unsaved=(draftOf != "" and gate != "changed" and !wholeText(shelf, page + "/" + recordId)))
         else if failed(prepared)
-          WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), busy=busy, again=check)
+          WorkProblem(status="unchecked", message=(attempt.length > 0 ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : t("Couldn’t check this change, so nothing was submitted. Try again.")), told=false, fixes="", busy=busy, again=check)
         else if !ready
           match prepared
             case some(r)
-              WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
+              WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
             case none
               if unsent
                 match applied
                   case some(r)
-                    WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
+                    WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
                   case none
                     view height=0
-              else if note != ""
+              else if note != "" and (dropped.length == 0 or answerOf(draft, "@rules", "") == "" or answerOf(draft, "@unsure", "") != "")
                 row gap="space.md" align-items="center" role="status" testId="work-check-again"
                   view class=Dot background-color="viz.amber" aria-hidden=true
                   text note font="type.row" color="ink.primary" overflow-wrap="anywhere"
               else
                 view height=0
+        if dropped.length > 0
+          LeftOut(title=t("This form changed. These answers no longer fit, so they were left out:"), items=dropped, tid="work-left-out")
       FrameFoot()
         if confirming
           ActionStatus(status="confirmed", label=(replay ? t("Already recorded") : step.recovery ? t("Receipt found") : t("Ready to confirm")), tid="work-policy")
@@ -2498,15 +2836,71 @@ component WorkSteps
             button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
               text (submitting ? t("Opening…") : t("Reveal for review"))
           else if !ended
-            button id="work-check" class=WorkPrimary press=check disabled=busy aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
-              text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : t("Check change"))
+            button id="work-check" class=WorkPrimary press=proceed disabled=busy aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
+              text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : unedited ? t("Send again") : t("Check change"))
           button class=WorkButton press=leave disabled=busy testId="work-cancel"
             text t("Cancel")
           if needs.length > 0 and !ended and !busy
             text missingText(needs) id="work-missing" role="status" font="type.meta" color="ink.muted" flex=1 min-width=200 overflow-wrap="anywhere" testId="work-missing"
 
+component StepTrace
+  props
+    page: string
+    pin: string
+    recordId: string
+    sent: string
+    recorded: action
+    tell: action
+  resource writing = exactPage() as shape Writing
+  resource found = checkStep(page, pin, recordId, "@sent", WorkFormValue(value="", answers=[WorkFormAnswer(key="@unsure", value=sent)], locale=writing.lang), "") as shape WorkResult else empty()
+  state waited = false
+  derive unread = failed(found) or (current(found) and found.status == "offline")
+  action look
+    refresh found
+  task lookAgain when unread
+    every(3000, look)
+  action lookOnce
+    waited = true
+    refresh found
+  task lookLater when current(found) and found.status == "open" and !waited
+    after(10000, lookOnce)
+  action answer
+    if found.status == "recorded"
+      recorded(found.about, found.record, found.page)
+    else if found.status == "open" and !waited
+      tell("unknown")
+    else
+      tell(found.status)
+  task report when current(found) and !unread and found.status != "" key=(sent + found.status + (waited ? "again" : ""))
+    after(1, answer)
+  view
+    view height=0
+
+component StepGone
+  props
+    page: string
+    pin: string
+    recordId: string
+    sent: string
+    step: string
+    done: action
+    close: action
+  state heard = ""
+  action landRecorded(about: string, ref: string, place: string)
+    done("This was recorded.", "", "record", "replayed", step, "", about, ref, place)
+  action hear(status: string)
+    heard = status
+  view
+    row gap=10 align-items="center" flex-wrap="wrap"
+      text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
+      button class=WorkButton press=close
+        text t("Close")
+      if sent != ""
+        StepTrace(page=page, pin=pin, recordId=recordId, sent=sent, recorded=landRecorded, tell=hear)
+
 component ImportRecords
   props
+    noteChosen: action
     page: string
     pin: string
     practice: bool
@@ -2527,6 +2921,11 @@ component ImportRecords
   derive waiting = pending(plan) or pending(saved)
   derive approval = match plan { case some(result) => result.proof, case none => "" }
   derive settled = match saved { case some(result) => result.outcome, case none => "" }
+  derive chosen = (pathName != "" or pasted != "") and !["recorded", "unchanged"].includes(settled)
+  action tellChosen
+    noteChosen(chosen)
+  task followChosen when true key=(chosen ? "chosen" : "")
+    change(tellChosen)
   action picked(files: Picked[])
     match files.at(0)
       case some(file)
@@ -2535,7 +2934,7 @@ component ImportRecords
         sourceKind = "file"
         pasted = ""
         saved = none
-        send plan = inspectImport(page, pin, file.path, "", "file")
+        send plan = inspectImport(page, pin, ImportSource(path=file.path, contents="", kind="file"), writing.lang)
       case none
         pathName = ""
         fileName = ""
@@ -2549,7 +2948,7 @@ component ImportRecords
       fileName = ""
       pasted = ""
       saved = none
-      send plan = inspectImport(page, pin, "", "", "records")
+      send plan = inspectImport(page, pin, ImportSource(path="", contents="", kind="records"), writing.lang)
   action useSample
     upload = false
     pasteMode = false
@@ -2558,7 +2957,7 @@ component ImportRecords
     fileName = ""
     pasted = ""
     saved = none
-    send plan = inspectImport(page, pin, "", "", "sample")
+    send plan = inspectImport(page, pin, ImportSource(path="", contents="", kind="sample"), writing.lang)
   action chooseSource(id: string)
     if id == "sample"
       useSample()
@@ -2582,10 +2981,10 @@ component ImportRecords
   action inspectRows
     if !waiting and pasted.trim() != ""
       saved = none
-      send plan = inspectImport(page, pin, "", pasted, "file")
+      send plan = inspectImport(page, pin, ImportSource(path="", contents=pasted, kind="file"), writing.lang)
   action save
     if !waiting and approval != ""
-      send saved = recordImport(page, pin, pathName, pasted, sourceKind, approval)
+      send saved = recordImport(page, pin, ImportSource(path=pathName, contents=pasted, kind=sourceKind), approval, writing.lang)
   action complete
     plan = none
     refreshWork(settled)
@@ -2599,7 +2998,7 @@ component ImportRecords
       else if pasteMode
         inspectRows()
       else if pathName != ""
-        send plan = inspectImport(page, pin, pathName, "", "file")
+        send plan = inspectImport(page, pin, ImportSource(path=pathName, contents="", kind="file"), writing.lang)
       else
         plan = none
   view
@@ -2641,7 +3040,7 @@ component ImportRecords
             ImportResults(result=result, retry=retryPlan)
             if result.ready > 0 and !result.failed
               button class=WorkPrimary press=save testId="record-import" align-self="flex-start"
-                text (t("Import ready rows") + ` · ${result.ready}`)
+                text t("Import ready rows · {count}", count=result.ready)
           case none
             match saved
               case some(result)
@@ -2702,7 +3101,7 @@ component ImportResults
             image glyph("filter") class=IconControl aria-hidden=true
             text (issuesOnly ? t("Show all rows") : t("Needs review") + ` · ${issues.length}`) font="type.meta"
       if rows.length < result.rows.length and result.ready > 0
-        text `The ${result.ready} ready ${result.ready == 1 ? "row is" : "rows are"} hidden. Import will record ${result.ready == 1 ? "it" : "them"}.` color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
+        text (result.ready == 1 ? t("The 1 ready row is hidden. Import will record it.") : t("The {count} ready rows are hidden. Import will record them.", count=result.ready)) color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
       if rows.length > 0
         scroll max-height=(rows.length <= 8 ? "none" : 405) min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
           column gap=0 min-width=0
@@ -2711,7 +3110,7 @@ component ImportResults
                 view class=Dot margin-top=7 background-color=(line.state == "held" or line.state == "unconfirmed" ? "viz.amber" : line.state == "ready" or line.state == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
                 column gap=5 flex=1 min-width=0
                   row gap=10 align-items="center" flex-wrap="wrap"
-                    text line.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+                    text (line.label == "Row " + line.line ? t("Row {line}", line=line.line) : line.label) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
                     if line.label != "Row " + line.line
                       text (t("Row") + ` ${line.line}`) font="type.meta" color="ink.muted"
                   if line.detail != ""
@@ -2724,7 +3123,7 @@ component ImportResults
                         text (copied == line.receipt ? t("Copied") : t("Copy")) font="type.meta" aria-live="polite"
                   else
                     text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                text line.status font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
+                text importWord(line.status) font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
 
 
 component WorkLookup
@@ -2763,6 +3162,153 @@ component WorkDay
           button class=WorkButton press=put(entry.yesterday) disabled=busy testId=`step-${field.key}-yesterday`
             text t("Yesterday")
 
+component ItemRows
+  props
+    field: WorkFormField
+    unit: string
+    entry: DayEntry
+    value: string
+    sheets: ItemSheet[]
+    tried: bool
+    busy: bool
+    edit: action
+  derive tid = `step-${field.key}`
+  derive sheet = match first(sheets.filter(s => s.key == tid)) { case some(found) => found, case none => ItemSheet(key=tid, rows=[], total="", newer=[]) }
+  derive entered = field.columns.filter(c => c.left == "")
+  derive lines = value.split("\n")
+  derive full = lines.length >= field.most
+  action write(at: number, column: number, key: string, text: string)
+    edit(field.key, lines.map((line, i) => i == at ? lineWith(line, entered.map(c => c.key), column, text.split("\t").join(" ").split("\n").join(" ")) : line).join("\n"))
+  action enterRow(at: number)
+    let next = match lines.at(at + 1) { case some(line) => line.trim() == "", case none => false }
+    if next or !full
+      if !next
+        edit(field.key, lines.slice(0, at + 1).concat([""]).concat(lines.slice(at + 1)).join("\n"))
+      match first(entered)
+        case some(c)
+          focus(`${tid}-${at + 1}-${c.key}-trigger`)
+        case none
+          focus(`${tid}-add`)
+  action typed(at: number, plain: bool, k: string, e: KeyboardEvent)
+    if plain and k == "Enter" and !e.isComposing
+      preventDefault()
+      enterRow(at)
+  action add
+    enterRow(lines.length - 1)
+  action remove(at: number)
+    edit(field.key, lines.filter((line, i) => i != at).join("\n"))
+    focus(`${tid}-add`)
+  view
+    column id=`${tid}-trigger` tabindex=-1 outline="none" gap="space.md" min-width=0 role="group" aria-label=field.label testId=`${tid}-rows`
+      if inputHint(field) != ""
+        text inputHint(field) font="type.row" color="ink.amber" overflow-wrap="anywhere" testId=`${tid}-hint`
+      view display="grid" grid-template-columns=columnTracks(field.columns) gap="space.md" min-width=0 align-items="end" aria-hidden=true
+        @media (max-width: 1139px)
+          display="none"
+        for c in field.columns key=c.key
+          text columnTitle(c, unit) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+        view width="segment.desktop"
+      column gap="space.md" min-width=0 role="list"
+        @media (max-width: 1139px)
+          gap="space.lg"
+        for line, at in lines key=`${at}`
+          view display="grid" grid-template-columns=columnTracks(field.columns) gap="space.md" min-width=0 align-items="start" role="listitem" aria-label=t("Item {row}", row=`${at + 1}`) testId=`${tid}-row-${at}`
+            @media (max-width: 1139px)
+              display="flex" flex-direction="column" align-items="stretch" padding="space.lg" border-width="space.hair" border-style="solid" border-color="line.hairline" border-radius="radius.card" background-color="surface.island"
+            for c in field.columns key=c.key
+              column gap="space.xs" min-width=0 key=typed(at, c.options.length == 0 and c.kind != "bool")
+                text columnTitle(c, unit) font="type.meta" color="ink.muted" display="none" aria-hidden=true
+                  @media (max-width: 1139px)
+                    display="block"
+                if c.left != ""
+                  text (workedOf(sheet, at, c.key) == "" ? "—" : workedOf(sheet, at, c.key)) font="type.row" color=(workedOf(sheet, at, c.key) == "" ? "ink.muted" : "ink.primary") font-variant-numeric="tabular-nums" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" testId=`${tid}-${at}-${c.key}`
+                    @media (max-width: 1139px)
+                      padding-top=0 padding-bottom=0
+                  if tried and problemOf(sheet, at, c.key) != ""
+                    text problemOf(sheet, at, c.key) font="type.meta" color="ink.rose" overflow-wrap="anywhere"
+                else
+                  WorkField(field=cellField(field, c, at), unit="", entry=entry, value=cellAt(line, entered.map(e => e.key).indexOf(c.key)), from="", busy=busy, problem=(tried ? problemOf(sheet, at, c.key) : ""), edit=write(at, entered.map(e => e.key).indexOf(c.key)))
+            button press=remove(at) disabled=(busy or (lines.length == 1 and line.trim() == "")) aria-label=t("Remove item {row}", row=`${at + 1}`) title=t("Remove item {row}", row=`${at + 1}`) class=HeadAction gap="space.sm" testId=`${tid}-remove-${at}`
+              @media (max-width: 1139px)
+                min-height="segment.compact" align-self="flex-start" padding="0 space.md"
+              image glyph("close") class=IconControl aria-hidden=true
+              text t("Remove") font="type.meta" display="none"
+                @media (max-width: 1139px)
+                  display="block"
+      row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+        button id=`${tid}-add` press=add disabled=(busy or full) class=PillAction gap="space.sm" testId=`${tid}-add`
+          image glyph("plus") class=IconControl aria-hidden=true
+          text t("Add an item")
+        text (full ? t("That’s the most this list takes: {count}.", count=field.most) : t("Up to {count} items.", count=field.most)) font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-limit`
+        if field.detail != ""
+          row gap="space.md" align-items="baseline" role="status" min-width=0
+            text field.detail font="type.meta" color="ink.muted"
+            text sheet.total font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" testId=`${tid}-total`
+
+component ItemLines
+  props
+    view: ItemView
+    busy: bool
+    note: string
+  view
+    if view.state == "failed"
+      row gap="space.md" align-items="center" min-width=0 testId="work-items-failed"
+        view class=Dot background-color="viz.amber" aria-hidden=true
+        text t("Couldn’t load the items.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
+    else if view.state == "unshared"
+      text t("The items aren’t shared with you.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-items-unshared"
+    else
+      column gap="space.md" min-width=0 opacity=(busy ? 0.6 : 1) role="group" aria-label=view.label testId="work-items"
+        if view.changed
+          row gap="space.md" align-items="center" min-width=0 role="status" testId="work-items-changed"
+            view class=Dot background-color="viz.amber" aria-hidden=true
+            text note font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+        view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="end" aria-hidden=true
+          @media (max-width: 1139px)
+            display="none"
+          for c in view.columns key=c.key
+            text c.label font="type.meta" color="ink.muted" text-align=(c.numeric ? "end" : "start") min-width=0 overflow-wrap="anywhere"
+          if view.changed
+            view height=0
+        column min-width=0 role="list" border-width="space.hair 0 0" border-style="solid" border-color="line.hairline"
+          for line, at in view.lines key=(line.id + line.mark)
+            column min-width=0 padding="space.md 0" border-width="0 0 space.hair" border-style="solid" border-color="line.hairline" role="listitem" aria-label=t("Item {row}", row=`${at + 1}`) testId=`work-item-${at}`
+              view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="start"
+                @media (max-width: 1139px)
+                  display="none"
+                for cell, i in line.cells key=cell.id
+                  column gap="space.xs" min-width=0 text-align=(numericAt(view, i) ? "end" : "start")
+                    text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" testId=`work-item-${at}-${cell.id}`
+                    if cell.before != ""
+                      text t("was {value}", value=cell.before) font="type.meta" color="ink.amber" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+                if view.changed
+                  text markWord(line.mark) font="type.meta" color=(line.mark == "removed" ? "ink.rose" : "ink.amber") min-width=0 overflow-wrap="anywhere" testId=`work-item-${at}-mark`
+              column gap="space.xs" min-width=0 display="none" testId=`work-item-${at}-compact`
+                @media (max-width: 1139px)
+                  display="flex"
+                row gap="space.lg" min-width=0 align-items="baseline"
+                  row gap="space.md" flex=1 min-width=0 align-items="baseline" flex-wrap="wrap"
+                    for cell in cellsAs(view, line, "name") key=cell.id
+                      text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") min-width=0 overflow-wrap="anywhere"
+                    if line.mark != ""
+                      text markWord(line.mark) font="type.meta" color=(line.mark == "removed" ? "ink.rose" : "ink.amber")
+                  for cell in cellsAs(view, line, "sum") key=cell.id
+                    text cellShown(cell) font="type.row" color=lineInk(line, cell) text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" text-align="end" overflow-wrap="anywhere"
+                text lineDetail(view, line) font="type.meta" color="ink.muted" text-decoration=(line.mark == "removed" ? "line-through" : "none") font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+                if line.mark == "changed"
+                  text t("was {value}", value=lineBefore(view, line)) font="type.meta" color="ink.amber" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere"
+        if view.total != ""
+          view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="baseline"
+            @media (max-width: 1139px)
+              display="flex" flex-direction="row" justify-content="space-between"
+            text view.totalLabel font="type.meta" color="ink.muted" text-align="end" grid-column=totalSpan(view)
+            text view.total font="type.strong" color="ink.primary" text-align="end" font-variant-numeric="tabular-nums" testId="work-items-total"
+
+fn wholeDigits(value: string): string = value.split(".").slice(0, 1).join("")
+fn plainNumber(value: string): bool = value != "" and value.split(".").length <= 2 and value.split("").filter(c => !["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "."].includes(c)).length == 0
+fn threeFrom(digits: string, group: number): string = digits.slice(max(0, digits.length - 3 * (group + 1)), max(0, digits.length - 3 * group))
+fn grouped(value: string): string = plainNumber(value) and wholeDigits(value).length > 3 and wholeDigits(value).length <= 18 and !value.startsWith("0") ? [5, 4, 3, 2, 1, 0].map(n => threeFrom(wholeDigits(value), n)).filter(part => part != "").join(",") + value.slice(wholeDigits(value).length) : value
+
 component WorkField
   props
     field: WorkFormField
@@ -2771,33 +3317,39 @@ component WorkField
     value: string
     from: string
     busy: bool
+    problem: string
     edit: action
   resource writing = exactPage() as shape Writing
   derive name = field.label
-  derive hint = onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
+  derive hint = problem != "" ? problem : onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
   derive hintId = hint == "" ? "" : `work-hint-${field.key}`
+  state writingNow = false
   derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
   action put(next: string)
     edit(field.key, next)
   action choose(next: string)
     if !busy
       put(next)
+  action putNumber(next: string)
+    edit(field.key, writingNow ? next : next.split(",").join(""))
+  action startWriting
+    writingNow = true
+  action stopWriting
+    writingNow = false
   view
     column gap=5 min-width=0
-      if field.switched.items.length > 0 and !onlyOption(field, value)
+      if field.switched.length > 0 and !onlyOption(field, value)
         column id=`step-${field.key}-trigger` tabindex=-1 outline="none" min-width=0 align-self="flex-start" max-width="100%"
-          PillSwitch(items=field.switched.items.map(o => field.kind == "bool" ? pillAs(`step-${field.key}-${o.id == "true" ? "yes" : "no"}`, o.id, (o.id == "true" ? t("Yes") : t("No"))) : pill(o.id, o.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
+          PillSwitch(items=field.switched.map(o => field.kind == "bool" ? pillAs(`step-${field.key}-${o.id == "true" ? "yes" : "no"}`, o.id, (o.id == "true" ? t("Yes") : t("No"))) : pill(o.id, o.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"
         WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
       else if field.code == "source"
         text t("Not entered") font="type.row" color="ink.muted" padding-top=11 testId=`step-${field.key}`
-      else if field.kind == "json"
-        textarea id=`step-${field.key}-trigger` class=WorkInput rows=4 value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" spellcheck=false testId=`step-${field.key}`
       else if numeric
         row position="relative" align-items="center" min-width=0 direction="ltr"
-          input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=value input=put aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
+          input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.code == "cell" ? "" : field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=(writingNow ? value : grouped(value)) input=putNumber focusin=startWriting blur=stopWriting aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
           if unit != ""
             text unit position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none" overflow="hidden" white-space="nowrap" text-overflow="ellipsis" aria-hidden=true
       else if field.kind == "currency"
@@ -2805,6 +3357,6 @@ component WorkField
       else if field.kind == "duration"
         input id=`step-${field.key}-trigger` class=WorkInput value=value input=put placeholder="1h 30m" aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") testId=`step-${field.key}`
       else
-        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=name aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy testId=`step-${field.key}`
       if hint != ""
-        text hint id=hintId font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text hint id=hintId font="type.meta" color=(problem == "" ? "ink.muted" : "ink.rose") overflow-wrap="anywhere"

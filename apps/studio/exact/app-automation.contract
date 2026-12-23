@@ -84,8 +84,8 @@ component MappingPipeline
   view
     column gap=16 testId="mapping-pipelines"
       row align-items="center" gap=12
-        text "Mapping pipelines" role="heading" aria-level=2 font="type.section" flex=1
-        text "Local samples" font="type.meta" color="ink.faint"
+        text t("Mapping pipelines") role="heading" aria-level=2 font="type.section" flex=1
+        text t("Local samples") font="type.meta" color="ink.faint"
       column gap=12 padding=16 border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
         for ds in datasets key=ds.id
           row align-items="center" gap=0
@@ -93,25 +93,25 @@ component MappingPipeline
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.file font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start" direction="ltr"
-                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text (ds.count == 1 ? t("1 row") : t("{count} rows", count=ds.count)) font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text "Map fields" font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
-                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text t("Map fields") font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text (ds.fields.length == 1 ? t("1 rule") : t("{count} rules", count=ds.fields.length)) font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.target font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
-                text "Destination" font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text t("Destination") font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
-          text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
+          text t("Field rules for {name}", name=ds.id) font="type.section" flex=1
           if ds.explanation != ""
             button class=PillAction press=compare
-              text (editing ? "View rules" : "Test mapping")
+              text (editing ? t("View rules") : t("Test mapping"))
         if !editing
           HairlineTable()
             for f in ds.fields key=f.id
@@ -137,6 +137,7 @@ component Automation
   props
     expected: string
     datasets: Dataset[]
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape Viewport
   state selected = ""
   state section = "Mappings"
@@ -148,7 +149,7 @@ component Automation
   state submittedId = ""
   state submittedPin = ""
   state openedOnce = false
-  resource catalog = automationCatalog(expected, after) as shape AutomationCatalog[] else empty()
+  resource catalog = automationCatalog(expected, after, writing.lang) as shape AutomationCatalog[] else empty()
   mutation launched as shape RunLaunch
   mutation opened as shape RunRead
   derive flows = match first(catalog) { case some(c) => c.flows, case none => [] }
@@ -162,7 +163,7 @@ component Automation
     if launchVisible and !pending(opened)
       runId = submittedId
       openedOnce = true
-      send opened = readAutomationRun(submittedId, submittedPin)
+      send opened = readAutomationRun(submittedId, submittedPin, writing.lang)
   action choose(id: string)
     if id != activeFlow
       startRunId = ""
@@ -190,7 +191,7 @@ component Automation
       submittedFlow = id
       submittedId = stableRunId
       submittedPin = pin
-      send launched = startAutomationRun(id, stableRunId, pin)
+      send launched = startAutomationRun(id, stableRunId, pin, writing.lang)
   action changeRunId(value: string)
     runId = value
   action changeStartRunId(value: string)
@@ -202,10 +203,10 @@ component Automation
   action loadRun(pin: string)
     if pin == expected and runId != "" and !pending(opened)
       openedOnce = true
-      send opened = readAutomationRun(runId, pin)
+      send opened = readAutomationRun(runId, pin, writing.lang)
   view
     column gap=20 min-width=0 testId="automation"
-      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows and their runs"), ltr=false, level=1, tid="automation-title")
+      PageHeader(title=t("Automations"), subtitle=(expected == "" ? t("Explore source data, rules and destinations") : t("Installed workflows and their runs")), ltr=false, level=1, tid="automation-title")
         if expected == ""
           SampleChip()
         if expected == ""
@@ -248,7 +249,7 @@ component Automation
               else
                 row gap=12 min-height=0 flex=1 flex-wrap="wrap" align-items="stretch"
                   FlowList()
-                    text "Installed flows" font="type.meta" color="ink.faint" padding="2px 8px 6px"
+                    text t("Installed flows") font="type.meta" color="ink.faint" padding="2px 8px 6px"
                     scroll max-height=430
                       for flow in c.flows key=flow.id
                         button aria-pressed=(activeFlow == flow.id) border-width=(activeFlow == flow.id ? 2 : 1) box-sizing="border-box" press=choose(flow.id) testId=`flow-${flow.id}` display="flex" flex-direction="column" align-items="flex-start" gap=3 padding="9px 10px" margin-bottom=2 border-style="solid" border-color=(activeFlow == flow.id ? "viz.violet" : "transparent") border-radius="radius.card" background-color=(activeFlow == flow.id ? "space.studio" : "transparent") color="ink.primary" cursor="pointer"
@@ -266,12 +267,12 @@ component Automation
                             text flow.title role="heading" aria-level=2 font="type.stat"
                             text `${flow.id} · ${flow.version}` font="type.meta" color="ink.muted" direction="ltr"
                           button class=PrimaryAction press=start(flow.id, startRunId, c.pin) disabled=(!flow.canStart or startRunId == "" or pending(launched)) testId="start-flow"
-                            text (pending(launched) ? "Starting…" : flow.canStart ? "Start in main" : "Start unavailable")
-                        input class=TextField disabled=pending(launched) direction="ltr" value=startRunId input=changeStartRunId placeholder="Stable run ID" aria-label="Stable run ID for safe retries" width="100%"
-                        text "Keep this run ID if you retry after an unclear response. The cell returns the existing run for the same ID." font="type.meta" color="ink.muted"
-                        text "Declared flow order and function calls" font="type.section"
+                            text (pending(launched) ? t("Starting…") : flow.canStart ? t("Start in main") : t("Start unavailable"))
+                        input class=TextField disabled=pending(launched) direction="ltr" value=startRunId input=changeStartRunId placeholder=t("Stable run ID") aria-label=t("Stable run ID for safe retries") width="100%"
+                        text t("Keep this run ID if you retry after an unclear response. The cell returns the existing run for the same ID.") font="type.meta" color="ink.muted"
+                        text t("Declared flow order and function calls") font="type.section"
                         if flow.steps.length == 0
-                          text "This flow has no displayable steps." font="type.row" color="ink.muted"
+                          text t("This flow has no displayable steps.") font="type.row" color="ink.muted"
                         else
                           column gap=0
                             for step in flow.steps key=step.id
@@ -284,8 +285,8 @@ component Automation
                                   row gap=8 flex-wrap="wrap"
                                     text step.kind font="type.meta" color="ink.muted"
                                     if step.dependency != ""
-                                      text `Function · ${step.dependency}` font="type.mono" color="ink.indigo" direction="ltr"
-                        text "The cell controls admission, execution and any external effects." font="type.meta" color="ink.muted"
+                                      text t("Function: {name}", name=step.dependency) font="type.mono" color="ink.indigo"
+                        text t("The cell controls admission, execution and any external effects.") font="type.meta" color="ink.muted"
                   if launchVisible
                     column gap=8 min-width=0 width="100%" testId="run-result"
                       text `${submittedFlow} · ${submittedId}` direction="ltr" font="type.mono" overflow-wrap="anywhere"
@@ -301,7 +302,7 @@ component Automation
                             else
                               for run in started.runs key=run.id
                                 ActionReceipt(status="confirmed", message=t("Run started"), who="", at="", version=`Commit ${run.createdCommit}`, receipt="", receiptTid="run-receipt", linkLabel=t("Open run"), open=openSubmitted, dismiss=dismissRun, tid="run-started")
-                                text `${run.flow} · ${run.id} · Commit ${run.createdCommit}` direction="ltr" font="type.mono" testId="run-id"
+                                text t("{flow} · {run} · Commit {commit}", flow=run.flow, run=run.id, commit=run.createdCommit) font="type.mono" testId="run-id"
                                 for step in run.steps key=step.id
                                   row gap=12 align-items="center" class=Line
                                     text step.label font="type.row" flex=1
@@ -309,9 +310,9 @@ component Automation
                           case none
                             view display="none"
                   column gap=10 padding="16px 20px" min-width=0 box-sizing="border-box" width="100%" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
-                    text "Open a run" font="type.section"
+                    text t("Open a run") font="type.section"
                     row gap=8 flex-wrap="wrap"
-                      input class=TextField value=runId input=changeRunId placeholder="Run ID" aria-label="Run ID" flex="1 1 180px" min-width=0 direction="ltr"
+                      input class=TextField value=runId input=changeRunId placeholder=t("Run ID") aria-label=t("Run ID") flex="1 1 180px" min-width=0 direction="ltr"
                       button class=PillAction press=loadRun(c.pin) disabled=(runId == "" or pending(opened)) testId="load-run"
                         text (pending(opened) ? t("Loading…") : t("Open run"))
 
@@ -321,28 +322,28 @@ component Automation
                           if loaded.pin == c.pin and loaded.run.id == runId
                             row gap=12 align-items="center" flex-wrap="wrap"
                               text loaded.run.flow font="type.strong" flex=1
-                              text `${loaded.run.state} · Generation ${loaded.run.generation}` font="type.meta" color="ink.muted"
-                            text `${loaded.run.id} · Commits ${loaded.run.createdCommit}–${loaded.run.updatedCommit}` font="type.mono" color="ink.muted" direction="ltr"
+                              text t("{state} · Generation {count}", state=loaded.run.state, count=loaded.run.generation) font="type.meta" color="ink.muted"
+                            text t("{run} · Commits {first} to {last}", run=loaded.run.id, first=loaded.run.createdCommit, last=loaded.run.updatedCommit) font="type.mono" color="ink.muted"
                             if loaded.run.steps.length == 0
-                              text "The cell returned no step timeline for this run." font="type.row" color="ink.muted"
+                              text t("The cell returned no step timeline for this run.") font="type.row" color="ink.muted"
                             else
                               for step in loaded.run.steps key=step.id
                                 row gap=12 align-items="center" class=Line
                                   column flex=1 gap=3
                                     text step.label font="type.row"
-                                    text `${step.kind} · ${step.status}${step.waiting == "" ? "" : " · Waiting on " + step.waiting}` font="type.meta" color="ink.muted"
+                                    text (step.waiting == "" ? `${step.kind} · ${step.status}` : t("{kind} · {state} · Waiting on {name}", kind=step.kind, state=step.status, name=step.waiting)) font="type.meta" color="ink.muted"
                                   text (step.ended != "" ? step.ended : step.started) font="type.meta" color="ink.muted"
                         case none
-                          text "Run details unavailable." role="status" font="type.meta" color="ink.muted"
+                          text t("Run details unavailable.") role="status" font="type.meta" color="ink.muted"
                     if openedOnce and failed(opened)
                       text t("Run unavailable in this workspace.") role="alert" font="type.meta" color="ink.muted"
               row gap=8 align-items="center" justify-content="flex-end" padding-top=10
                 button class=PillAction press=previousPage disabled=(cursors.length == 0 or pending(catalog)) testId="flows-previous"
-                  text "Previous"
-                text `Page ${cursors.length + 1}` font="type.meta" color="ink.muted"
+                  text t("Previous")
+                text t("Page {count}", count=cursors.length + 1) font="type.meta" color="ink.muted"
                 button class=PillAction press=nextPage(c.next) disabled=(c.next == "" or c.next == after or cursors.includes(c.next) or pending(catalog)) testId="flows-next"
-                  text "Next"
-              text "Fork creation and promotion are unavailable in this cell. A started run belongs to main." font="type.meta" color="ink.faint"
+                  text t("Next")
+              text t("Fork creation and promotion are unavailable in this cell. A started run belongs to main.") font="type.meta" color="ink.faint"
 
 shape Comparison
   valid: bool
@@ -383,11 +384,11 @@ component LocalWhatIf
     column gap=18 padding=22 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel" testId="local-what-if"
       row gap=12 align-items="center" flex-wrap="wrap"
         column flex=1 gap=4
-          text "Local what-if" role="heading" aria-level=2 font="type.stat"
-          text "Explore a pinned sample value and compare a local edit." font="type.meta" color="ink.muted"
-        text "Sample data · No cell fork or write" font="type.meta" color="ink.amber"
+          text t("Local what-if") role="heading" aria-level=2 font="type.stat"
+          text t("Explore a pinned sample value and compare a local edit.") font="type.meta" color="ink.muted"
+        text t("Sample data · No cell fork or write") font="type.meta" color="ink.amber"
       if validDatasets.length == 0
-        text "Numeric sample data unavailable." font="type.row" color="ink.muted"
+        text t("Numeric sample data unavailable.") font="type.row" color="ink.muted"
       else
         scroll max-height=148
           column gap=2
@@ -397,9 +398,9 @@ component LocalWhatIf
                 text dataset.file font="type.meta" color="ink.muted"
         match first(validDatasets.filter(dataset => dataset.id == datasetId))
           case none
-            text "Choose a sample dataset." font="type.row" color="ink.muted"
+            text t("Choose a sample dataset.") font="type.row" color="ink.muted"
           case some(dataset)
-            text "Numeric field" font="type.meta" color="ink.muted"
+            text t("Numeric field") font="type.meta" color="ink.muted"
             scroll max-height=148
               column gap=2
                 for field in dataset.fields.filter(item => item.type == "Number") key=field.id
@@ -409,14 +410,14 @@ component LocalWhatIf
             match first(dataset.fields.filter(item => item.type == "Number" and item.id == fieldId))
               case none
                 column gap=8
-                  text "Choose a numeric mapping to inspect its sample rows." font="type.row" color="ink.muted"
+                  text t("Choose a numeric mapping to inspect its sample rows.") font="type.row" color="ink.muted"
               case some(field)
-                text `Pin an input from ${dataset.file} into ${field.to}.` font="type.meta" color="ink.muted"
+                text t("Pin an input from {source} into {field}.", source=dataset.file, field=field.to) font="type.meta" color="ink.muted"
                 HairlineTable()
                   for record in dataset.records key=record.id
                     match first(record.cells.filter(cell => cell.id == field.from))
                       case none
-                        text `Input unavailable · ${record.id}` font="type.meta" color="ink.muted" direction="ltr"
+                        text t("Input unavailable: {name}", name=record.id) font="type.meta" color="ink.muted"
                       case some(cell)
                         row class=Line align-items="center" gap=10
                           column flex=1 gap=3 min-width=0
@@ -428,23 +429,23 @@ component LocalWhatIf
         row gap=16 flex-wrap="wrap" align-items="stretch"
           column flex=1 min-width=220 gap=10 padding=16 border-radius="radius.well" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
             row gap=8 align-items="center"
-              text "Pinned input" font="type.strong" flex=1
-              text "Baseline" font="type.meta" color="ink.muted"
+              text t("Pinned input") font="type.strong" flex=1
+              text t("Baseline") font="type.meta" color="ink.muted"
             text `${baseDataset} · ${baseRecord}` font="type.meta" color="ink.muted"
             text baseField font="type.mono" color="ink.muted" direction="ltr"
             text baseValue font="type.hero" font-variant-numeric="tabular-nums" testId="what-if-baseline" direction="ltr"
           column flex=1 min-width=220 gap=10 padding=16 border-radius="radius.well" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
             row gap=8 align-items="center"
-              text "Scenario input" font="type.strong" flex=1
-              text "Local edit" font="type.meta" color="ink.violet"
+              text t("Scenario input") font="type.strong" flex=1
+              text t("Local edit") font="type.meta" color="ink.violet"
             text `${baseDataset} · ${baseRecord}` font="type.meta" color="ink.muted"
             text baseField font="type.mono" color="ink.muted" direction="ltr"
-            input class=TextField value=scenarioValue input=edit aria-label="Scenario numeric value" testId="what-if-value" font="type.hero" font-variant-numeric="tabular-nums" height=55
+            input class=TextField value=scenarioValue input=edit aria-label=t("Scenario numeric value") testId="what-if-value" font="type.hero" font-variant-numeric="tabular-nums" height=55
         if current(comparison) and comparison.valid
           row gap=10 align-items="center" flex-wrap="wrap"
-            text "Change from baseline" font="type.meta" color="ink.muted"
+            text t("Change from baseline") font="type.meta" color="ink.muted"
             text comparison.delta font="type.stat" color=(comparison.delta == "0" ? "ink.muted" : "ink.violet") testId="what-if-delta"
         else
-          text "Enter a positive amount or zero, with up to two decimal places." role="status" font="type.meta" color="ink.amber"
+          text t("Enter a positive amount or zero, with up to two decimal places.") role="status" font="type.meta" color="ink.amber"
         button class=PillAction press=discard align-self="flex-start" testId="discard-what-if"
-          text "Discard scenario"
+          text t("Discard scenario")

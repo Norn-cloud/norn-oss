@@ -88,7 +88,7 @@ function readReportColumns(row: ViewRow) {
 export function reportMoney(value: string, currency: string) {
   const scale = reportScale(currency)
   if (!/^-?(0|[1-9]\d*)$/.test(value)) throw Error("Invalid minor units")
-  if (scale === undefined) return formatNumber(value) + " " + currency + " (minor units)"
+  if (scale === undefined) return `${formatNumber(value) + " " + currency} (minor units)`
   const digits = value.replace(/^-/, "").padStart(scale + 1,"0")
   const whole = (scale ? digits.slice(0,-scale) : digits).replace(/\B(?=(\d{3})+(?!\d))/g,",")
   return (value.startsWith("-") ? "−" : "") + whole + (scale ? "." + digits.slice(-scale) : "") + " " + currency
@@ -194,17 +194,17 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
 
 type PresentedRow = Awaited<ReturnType<typeof presentRow>>
 
-export async function viewPage(send: Parameters<typeof installedViews>[0], id: string, pin: string, workspacePin: string) {
+export async function viewPage(send: Parameters<typeof installedViews>[0], id: string, pin: string, workspacePin: string, locale = "en") {
   if (!workspacePin) throw Error("Missing view scope")
   const {user,org} = JSON.parse(workspacePin)
   const identity = JSON.stringify([user,org])
-  return presentViews(await installedViews(send,id,pin,identity,workspacePin),identity)
+  return presentViews(await installedViews(send,id,pin,identity,workspacePin,locale),identity,locale)
 }
 
 const declaredField = ({id,type,label,value,display,missing,technical,markings,purposes,source}: PresentedRow["fields"][number]) =>
   ({id,type,label,value,display,missing,technical,markings,purposes,source})
 
-export async function presentViews(pages: Page[], identity: string) {
+export async function presentViews(pages: Page[], identity: string, locale = "en") {
   const [user, expectedOrg] = parseIdentity(identity)
   return Promise.all(pages.map(async page => {
     const scope = pageScope(page.pin, user, expectedOrg)
@@ -259,7 +259,7 @@ export async function presentViews(pages: Page[], identity: string) {
       ({id:domain,title:domain,views:entries.filter(e => e.domain === domain).map(e => e.entry)}))
     const {id,pin,version,denied,from,snapshot,limit,atLimit} = page
     const heading = title(id,"title" in page ? page.title : objectLabel(id))
-    const surfaces = review || denied ? [] : viewSurfaces(rows,"widgets" in page ? page.widgets : [],atLimit)
+    const surfaces = review || denied ? [] : viewSurfaces(rows,"widgets" in page ? page.widgets : [],atLimit,locale)
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
     return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,type:objectLabel(from),review,

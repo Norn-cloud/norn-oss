@@ -92,16 +92,16 @@ export function importStudioApp(source: string, identity: { id: string; title: s
   try { envelope=decodePortableEnvelope(input) }
   catch { throw Error("The app file envelope is invalid or contains unsupported properties.") }
   if (envelope.format !== "norn-studio-app" || envelope.version !== VERSION) throw Error("This app file version is not supported.")
-  const id=safeName(identity.id,"app address",24)
+  const id=safeName(identity.id,"page address",24)
   const title=safeName(identity.title,"title")
-  const space=safeName(identity.space,"space name",32)
+  const space=safeName(identity.space,"app name",32)
   const objectKey=identity.objectKey === undefined ? undefined : safeName(identity.objectKey,"object key",24)
   if (objectKey !== undefined && !/^[a-z][a-z0-9_]{0,23}$/.test(objectKey)) throw Error("Use a lowercase object key with letters, digits and underscores.")
-  if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || id.endsWith("-") || id.includes("--")) throw Error("Choose a new app address using lowercase letters, digits and hyphens.")
-  if (!Array.isArray(identity.existingIds) || identity.existingIds.some(existing => typeof existing !== "string")) throw Error("Check existing app addresses.")
+  if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || id.endsWith("-") || id.includes("--")) throw Error("Choose a new page address using lowercase letters, digits and hyphens.")
+  if (!Array.isArray(identity.existingIds) || identity.existingIds.some(existing => typeof existing !== "string")) throw Error("Check existing page addresses.")
   if (identity.existingSources !== undefined && (!Array.isArray(identity.existingSources) || identity.existingSources.some(existing => typeof existing !== "string"))) throw Error("Check existing company objects.")
   const template=validatePortable(envelope.app)
-  if (identity.existingIds.includes(id)) throw Error("Choose an app address that is not already in use.")
+  if (identity.existingIds.includes(id)) throw Error("Choose a page address that is not already in use.")
   if (template.kind !== "records" && id !== template.kind) throw Error("This definition belongs to a different installed template.")
   const starter=makeDesign(template.kind,title,space,id,objectKey===undefined?undefined:{label:"Name",review:true,objectKey})
   const objectSource=starter.source

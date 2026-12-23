@@ -1,4 +1,4 @@
-export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "when" | "rule"; field: string; operator: string; value: string }
+export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "apart" | "when" | "rule"; field: string; operator: string; value: string }
 export type AccessGridCell = {
   id: string
   row: string
@@ -10,7 +10,7 @@ export type AccessGridCell = {
   locked: string
 }
 export type AccessGridRow = { id: string; label: string; detail: string; cells: AccessGridCell[] }
-export type AccessGridGroup = { id: string; label: string; fixed: boolean; rows: AccessGridRow[] }
+export type AccessGridGroup = { id: string; label: string; fixed: boolean; source: boolean; rows: AccessGridRow[] }
 export type AccessGridColumn = { id: string; label: string; people: number; here: boolean }
 export type AccessRisk = {
   id: string
@@ -39,6 +39,7 @@ export type PersonRole = { id: string; label: string; direct: boolean; groups: R
 export type PersonAccess = { id: string; name: string; apps: string[]; roles: PersonRole[]; objects: PersonObject[] }
 export type AccessPerson = { id: string; name: string; roles: string[]; groups: string[] }
 export type AccessChange = { id: string; person: string; gains: AccessGain[]; loses: AccessGain[] }
+export type AccessLine = { text: string; values: Record<string, string>; self: boolean; who?: string; role?: string; holders?: string[] }
 export type AccessGain = { action: string; object: string }
 export type AccessChoice = { id: string; label: string; short: string; icon: string; tone: string; owner: string }
 export type AccessChoices = { items: AccessChoice[]; pills: boolean }
@@ -47,6 +48,7 @@ export type AccessPage = {
   views: AccessChoices
   scopes: AccessChoices
   editable: boolean
+  unread: boolean
   columns: AccessGridColumn[]
   groups: AccessGridGroup[]
   risks: AccessRisk[]

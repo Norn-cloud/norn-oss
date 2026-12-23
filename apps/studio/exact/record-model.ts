@@ -1,4 +1,6 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
+import { isArabic, listed } from "./area-text.ts"
+import { calculate, comparableMeasures, compared, compareExact, exactValue, fieldMeasures, measureOf, parseFormula } from "./formula.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
 const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
@@ -17,10 +19,35 @@ export function formatMoney(value: string, currency: string): string {
   return numeric && /^[A-Z]{3}$/.test(currency) ? formatNumber(value) + " " + currency : formatNumber(value)
 }
 
-export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
+const shownItems = 4
+
+
+export const shortList = (items: readonly string[]) => listed(items.length > shownItems ? [...items.slice(0, shownItems), "+" + formatNumber(items.length - shownItems)] : items)
+
+export const namedPart = (key: string, part: unknown, text: string) =>
+  text && (typeof part === "number" || typeof part === "boolean") ? humanize(key) + " " + text : text
+
+export const spread = (value: unknown): unknown => {
+  if (typeof value !== "string" || !/^[[{]/.test(value)) return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+export function plainText(raw: unknown, locale = "en"): string {
+  const value = spread(raw)
+  if (value === undefined || value === null) return ""
+  if (Array.isArray(value)) return shortList(value.map(part => plainText(part, locale)).filter(Boolean))
+  if (typeof value === "object") return Object.entries(value).map(([key, part]) => namedPart(key, part, plainText(part, locale))).filter(Boolean).join(" · ")
+  if (typeof value === "boolean") return formatBoolean(value, locale)
+  if (typeof value === "number") return formatNumber(value)
+  const text = String(value)
+  return /^\d{4}-\d\d-\d\d$/.test(text) ? localDate(text, locale) : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(text) ? localInstant(text, locale) : text
+}
+
+export const formatBoolean = (value: boolean, locale = "en") => isArabic(locale) ? (value ? "نعم" : "لا") : value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
-const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
+const turned = (text: string, locale: string) => readsRight(locale) ? "\u2067" + text + "\u2069" : text
+export const signedText = (text: string, locale: string) => readsRight(locale) ? text.replace(/^[+\u2212](?:\$|[A-Z]{3}\u00a0)?\d[\d,.]*%?/, "\u2066$&\u2069") : text
 
 function localDay(value: string, locale: string): string {
   if (english(locale)) return formatDate(value)
@@ -54,6 +81,8 @@ export function localInstant(value: string, locale = "en") {
   const day = localDay(localDayOf(value), locale)
   return turned(day + " · " + text.slice(text.indexOf(", ") + 2), locale)
 }
+
+export const clockTime = (iso: string, locale = "en") => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 
 export function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
@@ -112,6 +141,9 @@ export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
+
+const blanks = { text: "", int: 0, bool: false, date: null }
+export const storedValue = (field: AppField, value: unknown) => field.nullable && (value === null || (field.kind === "date" && value === "")) ? blanks[field.kind] : value
 
 export function fieldValue(field: AppField, value: unknown): string {
   if (field.kind === "bool") return value === true ? "true" : "false"
@@ -224,7 +256,7 @@ function appField(value: AppField, path: string): AppField {
   const key = name(value.key, `${path}.key`)
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
-  if (value.kind === "date" && value.required !== true) fail(`${path}.required`, "date fields must be required")
+  if (value.kind === "date" && value.required === !!value.nullable) throw Error(`${path}.required: an optional date is saved as no value`)
   return value
 }
 
@@ -252,6 +284,44 @@ export function conditionMatches(value: unknown,field:AppField,condition:Compari
   return condition.operator === "gt" ? value > expected : condition.operator === "ge" ? value >= expected : condition.operator === "lt" ? value < expected : condition.operator === "le" && value <= expected
 }
 
+export const plainComparison = (condition: Pick<Comparison, "field" | "operator" | "other">, fields: readonly AppField[]) => {
+  const field = fields.find(item => item.key === condition.field)
+  return field && !condition.other && supportsComparison(field.kind, condition.operator) ? field : undefined
+}
+
+export const datesIn = (condition: Comparison, fields: readonly AppField[]) => fields.filter(field => field.kind === "date" && field.nullable && compared(condition).includes(field.key))
+
+export function comparisonHolds(values: Readonly<Record<string, unknown>>, fields: readonly AppField[], condition: Comparison, undated = false) {
+  if (datesIn(condition, fields).some(field => storedValue(field, values[field.key]) === null)) return undated
+  const field = plainComparison(condition, fields)
+  if (field) return conditionMatches(storedValue(field, values[field.key]), field, condition)
+  const own = (key: string) => { const field = fields.find(item => item.key === key); return field ? storedValue(field, values[key]) : values[key] }
+  const read = (text: string) => {
+    const tree = parseFormula(text)
+    return typeof tree === "string" ? own(tree) : calculate(tree, own)
+  }
+  const found = read(condition.field), against = condition.other ? read(condition.value) : condition.value
+  if (found === undefined || found === null || against === undefined || against === null) return false
+  const left = fields.find(item => item.key === condition.field)?.kind === "date" ? undefined : exactValue(found), right = left && exactValue(against)
+  const order = left && right ? compareExact(left, right) : String(found) === String(against) ? 0 : String(found) < String(against) ? -1 : 1
+  return { eq: order === 0, ne: order !== 0, gt: order > 0, ge: order >= 0, lt: order < 0, le: order <= 0, present: false }[condition.operator]
+}
+
+function ruleComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
+  if (plainComparison(comparison, [...fields.values()])) return appComparison(comparison, path, fields)
+  if (comparison.operator === "present") throw Error(`${path}.operator: only a text field can be checked for having a value`)
+  const measures = new Map(fieldMeasures([...fields.values()]).map(field => [field.key, field]))
+  const measure = (text: string, at: string) => {
+    try { return measureOf(parseFormula(text), measures) } catch (error) { return fail(at, (error as Error).message) }
+  }
+  const left = measure(comparison.field, `${path}.field`)
+  if ((left.kind === "text" || left.kind === "bool") && comparison.operator !== "eq" && comparison.operator !== "ne") throw Error(`${path}.operator: text and switches can only be the same or different`)
+  if (comparison.other) {
+    const right = measure(comparison.value, `${path}.value`)
+    try { comparableMeasures(left, right) } catch (error) { fail(`${path}.value`, (error as Error).message) }
+  } else if (left.kind === "date" ? !isRecordDate(comparison.value) : !/^-?\d{1,18}$/.test(comparison.value)) throw Error(`${path}.value: ` + (left.kind === "date" ? "use a real date" : "use a whole number of up to 18 digits"))
+}
+
 function ruleValue(rule: AppRule, field: AppField, path: string) {
   const { operator, value } = rule
   if (!supportsComparison(field.kind,operator)) fail(`${path}.operator`,operator === "present"
@@ -277,8 +347,8 @@ function ruleValue(rule: AppRule, field: AppField, path: string) {
     fail(`${path}.value`, "use an integer from -1000000000 through 1000000000")
 }
 
-function comparable(comparison: Pick<Comparison, "field" | "value">, path: string, fields: Map<string, AppField>, needsField = true) {
-  if (needsField && !fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
+function comparable(comparison: Pick<Comparison, "field" | "value">, path: string, fields: Map<string, AppField>) {
+  if (!fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
   if (controls.test(comparison.value) || !recordTextFits(comparison.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
 }
 
@@ -292,16 +362,15 @@ function appRule(value: AppRule, path: string, fields: Map<string, AppField>): A
   if (fixedRefusals.has(key)) fail(`${path}.key`, "this refusal name is reserved by the model runtime")
   label(value.label, `${path}.label`)
   if (value.kind !== undefined && value.kind !== "condition" && (value.field !== "" || value.operator !== "present" || value.value !== "")) fail(path, "independent review rules use an empty primary comparison")
-  comparable(value, path, fields, value.kind === undefined || value.kind === "condition")
-  if (value.kind === undefined || value.kind === "condition") ruleValue(value, fields.get(value.field)!, path)
+  if (value.kind === undefined || value.kind === "condition") ruleComparison(value, path, fields)
   if (value.kind && value.kind !== "condition" && (value.conditions?.length || value.combine !== undefined)) fail(path, "independent review rules cannot have a primary condition or combine mode")
   if (value.conditions !== undefined) {
     if (value.conditions.length > 7) fail(`${path}.conditions`, "add no more than 7 additional conditions")
-    value.conditions.forEach((condition, index) => appComparison(condition, `${path}.conditions[${index}]`, fields))
+    value.conditions.forEach((condition, index) => ruleComparison(condition, `${path}.conditions[${index}]`, fields))
   }
   if (value.when !== undefined) {
     if (value.when.length > 6) fail(`${path}.when`, "add no more than 6 prerequisite conditions")
-    value.when.forEach((condition, index) => appComparison(condition, `${path}.when[${index}]`, fields))
+    value.when.forEach((condition, index) => ruleComparison(condition, `${path}.when[${index}]`, fields))
   }
   return value
 }
@@ -387,8 +456,8 @@ export const apart = (text: string, locale: string) => text && readsRight(locale
 const past: Record<string, string> = { accept: "accepted", add: "added", allocate: "allocated", apply: "applied", approve: "approved", archive: "archived", ask: "asked", assign: "assigned", book: "booked", bring: "brought", cancel: "cancelled",
   change: "changed", check: "checked", close: "closed", complete: "completed", confirm: "confirmed", correct: "corrected", create: "created", decide: "decided", decline: "declined", deliver: "delivered", edit: "edited", finish: "finished",
   issue: "issued", mark: "marked", match: "matched", move: "moved", open: "opened", pay: "paid", place: "placed", post: "posted", propose: "proposed", publish: "published", receive: "received", record: "recorded", refund: "refunded",
-  reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
-  ship: "shipped", sign: "signed", start: "started", submit: "submitted", suspend: "suspended", transfer: "transferred", update: "updated", verify: "verified", void: "voided", withdraw: "withdrawn" }
+  reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", restore: "restored", retire: "retired", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
+  ship: "shipped", sign: "signed", start: "started", submit: "submitted", suspend: "suspended", terminate: "terminated", transfer: "transferred", update: "updated", verify: "verified", void: "voided", withdraw: "withdrawn" }
 export function happened(label: string): string {
   const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
   if (done) return [done[0]!.toUpperCase() + done.slice(1), ...rest].join(" ")

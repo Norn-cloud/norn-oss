@@ -1,3 +1,4 @@
+import type { CompanyPlaces } from "../exact/generated-model.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
@@ -6,6 +7,7 @@ import type { AppDesign } from "../exact/blueprint.ts"
 import { designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
+import { stopsWork } from "../exact/release-review.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
@@ -15,7 +17,7 @@ import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { modelRoles } from "./studio-access.ts"
+import { companyRoleList, modelRoles } from "./studio-access.ts"
 import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -35,7 +37,11 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { emptyData, emptyWorkflow } from "./studio-empty.ts"
+import { ownSource } from "./source-access.ts"
 import { installer } from "./source-modules.ts"
+import { ours, told } from "./studio-told.ts"
+import type { ModelReader } from "./studio-models.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -57,10 +63,15 @@ export type StudioHost = {
   store: StudioStore
   native: NativeRequest
   financePolicy: FinancePolicyReader
+  company?: CompanyPlaces
   current: () => Promise<boolean>
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  seen?: Context["seen"]
+  source?: Context["source"]
+  installed?: Context["installed"]
+  reader?: ModelReader
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -101,16 +112,16 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
 }
 
 function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+  if (f.panel.item === "+step") return f.heading(store.step(editor.id))
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
   const {stamp,stale,saved} = f.panel
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
-    ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
-    ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
-      (h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+    ...history.map(h => entry(String(h.revision),"Release " + h.revision,
+      h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member",h.revision === live.revision ? "Live" : "",h.at)),
   ])
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
@@ -124,17 +135,15 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     })
     return
   }
-  if (id === "details" && review) {
-    f.heading("Check details","Static checks describe the definitions under review. Test with the assigned people to confirm who can act.")
-    f.panel.releaseGroups = [releaseGroup("Findings",review.details),releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")].filter(group=>group.rows.length)
-    return
-  }
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
-    f.heading("Release " + id,previous.titles.join(" · "))
+    f.heading("Release " + id,"")
     f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    const check = store.applied(previous.revision), told = store.released(previous.revision)
+    f.panel.story = told.story
+    f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...told.groups)
     if (previous.revision < live.revision) {
-      f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
+      f.note("Restoring copies the earlier pages to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
         store.restore(editor,stamp,previous.revision)
         return {readOnly:true,item:"@",message:"Restored to a draft. Review access and compatibility before publishing."}
@@ -143,10 +152,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     return
   }
   if (stale) {
-    const {changes,conflicts} = store.compareDraft(editor,stamp)
-    f.heading("A newer release is live","Your private draft is based on an earlier version. Compare your changes with release " + live.revision + ".")
-    f.note(...changes.slice(0,20))
-    if (changes.length > 20) f.note((changes.length-20) + " more changes.")
+    const {conflicts} = store.compareDraft(editor,stamp)
+    f.heading("A newer release is live","Your draft started from an earlier release. Below is what your draft changes.")
+    f.panel.story = store.storyBefore(editor.id)
     if (conflicts.length) {
       f.note("Your edits overlap published changes. Your original draft is still available.",...conflicts.slice(0,20))
     } else {
@@ -157,15 +165,15 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       })
     }
   }
-  else if (!saved) f.heading("Up to date","Make a change to an app to prepare another release.")
+  else if (!saved) f.heading("Up to date","Make a change to a page to prepare another release.")
   else if (review) {
-    f.heading("Review release " + (live.revision+1),"The checked plan is tied to this draft and the current workspace.")
+    f.heading("Review release " + (live.revision+1))
     f.panel.review = review.digest
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
-  } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  } else f.heading("Draft changes","Review the release to see what this does before you publish.")
   const refused = store.refusedInstall()
   if (refused) {
-    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    f.panel.update = told("An updated source is waiting. This workspace keeps running release {release}. {reason}",{release:String(live.revision),reason:ours(refused)})
     if (editor.publish) f.action("install","Try the update again",async () => {
       await install()
       const reason = store.refusedInstall()
@@ -173,21 +181,28 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       return {readOnly:true,restart:true,message:"The updated source is installed."}
     },"quiet")
   }
-  if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
+  const story = saved && !stale ? store.story(editor.id,project,test.impact.binding) : undefined
+  if (story) f.panel.story = story
+  if (story && !story.failed && !review) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
-    const waited = !!store.refusedInstall()
-    if (waited) await install()
-    const installed = waited && !store.refusedInstall()
-    return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
-  })
+  const stops = review ? stopsWork("en",review) : []
+  if (review && editor.publish && !test.person && story && !story.failed) {
+    if (stops.length) f.select("anyway","Publish anyway",[choice("no","Keep the draft"),choice("confirm","Publish anyway")])
+    f.action("publish","Publish release",async v => {
+      if (stops.length && fieldValue(v,"anyway") !== "confirm") throw Error(stops.join(" ") + " Confirm that you want to publish it.")
+      const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,test)
+      const waited = !!store.refusedInstall()
+      if (waited) await install()
+      const installed = waited && !store.refusedInstall()
+      return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
+    })
+  }
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
-      await store.review(editor,stamp,native,test.impact)
-      return {readOnly:true,message:"Review the changes, replay coverage and limits below."}
+      await store.review(editor,stamp,native,test.impact,test)
+      return {readOnly:true,message:""}
     },review ? "quiet" : "primary")
     f.select("discard","Discard draft",[choice("keep","Keep changes"),choice("confirm","Discard all changes")])
     f.action("discard","Discard draft",v => {
@@ -212,17 +227,17 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const stale = draft.base !== active.revision
   const tools: StudioPanel["tools"] = []
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
-  tool("apps","Apps",project.apps.length)
-  if (!selectedObject) tool("transfer","Reuse app")
+  tool("apps","All pages",project.apps.length)
+  if (!selectedObject) tool("transfer","Copy or import")
   tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
   const fromSource = !!sourceId && !app
   if (fromSource) tool("rules","Rules")
   if (app) {
     if (!selectedObject) {
-      tool("page","Page")
-      tool("surfaces","Shared pages",app.surfaces?.length ?? 0)
+      tool("page","Page setup")
+      tool("surfaces","Pages for other roles",app.surfaces?.length ?? 0)
       if (records) {
-        tool("blocks","Page blocks",app.blocks?.length ?? 0)
+        tool("blocks","Instructions and summaries",app.blocks?.length ?? 0)
         tool("views","Saved views",app.views?.length ?? 0)
       }
     }
@@ -240,8 +255,15 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
+  else {
+    tool("access","Access")
+    tool("roles","Roles",project.duties.length)
+    tool("groups","Groups",project.groups?.length ?? 0)
+  }
+  if (!tools.some(item=>item.id==="data")) tool("data","Data")
+  if (!tools.some(item=>item.id==="workflow")) tool("workflow","Workflow")
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
-  if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
+  tool("releases","Releases",active.revision)
   const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : fromSource ? "rules" : "apps"
   const panel: StudioPanel = {
     stamp,saved,stale,tools,section,app:app?.id ?? (fromSource ? selection.app : ""),item:selection.item,
@@ -252,18 +274,23 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
+  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {},...host.company ? {company:host.company} : {},...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
   else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (section === "data" && (!app || selectedObject || !app.pipeline)) emptyData(f)
+  else if (section === "workflow" && (!app || (selectedObject && !records))) emptyWorkflow(f,sourceId)
+  else if (!app && section === "access") access(f,ctx,active.blueprint,sourceId,store.previousAccess(editor.id,stamp))
+  else if (!app && section === "roles") companyRoleList(f,ctx)
+  else if (!app && section === "groups") groups(f,ctx)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
-    if (section === "access") access(f,selected,active.blueprint,store.previousAccess(editor.id,stamp))
+    if (section === "access") access(f,selected,active.blueprint,app.source,store.previousAccess(editor.id,stamp))
     else if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (!records && section === "rules") {
@@ -274,7 +301,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+      if (section!=="workflow" && !panel.sheet && !panel.item.startsWith("company:") && consumers.length!==1) f.note(consumers.length ? "Changes apply to "+consumers.join(", ") : "No pages yet")
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
@@ -287,8 +314,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
-  if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
-    f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
+  if (["apps","releases","rules"].includes(section)) panel.leftOut = (host.leftOut ?? []).map(reason => reason.replace(/^The applet /,"The page file "))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }

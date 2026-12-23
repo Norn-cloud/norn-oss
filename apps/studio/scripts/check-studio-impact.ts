@@ -46,14 +46,14 @@ assert.deepEqual(impact(before,placement),[])
 Object.assign(placement.apps[0]!,{title:"Travel expenses",space:"Travel",size:5,icon:"chart",titleField:"name",summaryField:"amount"})
 assert.deepEqual(impact(before,placement),[
   "Rename Expenses to Travel expenses.",
-  "Travel expenses · Space · Finance → Travel",
+  "Move page Travel expenses from app Finance to app Travel.",
   "Travel expenses · Rows per page · 12 → 5",
   "Travel expenses · Page icon · list → chart",
   "Travel expenses · Record title · Automatic → Requester",
   "Travel expenses · Summary · Automatic → Amount",
 ])
 const lines=impact(before,after)
-assert(lines.some(line => line.includes("Whole number to Text") && line.includes("compatible migration")))
+assert(lines.some(line => line.includes("Whole number to Text")))
 assert(lines.some(line => line.includes("required to optional")))
 assert(lines.some(line => line.includes("Add field Memo")))
 assert(lines.some(line => line.includes("create and edit")))

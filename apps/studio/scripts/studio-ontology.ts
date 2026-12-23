@@ -19,7 +19,7 @@ export function bindNewObject(object:CompanyObject) {
 
 export function companyObject(project:Blueprint,source:string) {
   const found = project.objects.find(item=>item.source===source)
-  if (!found) throw Error("Choose an existing company object for this app.")
+  if (!found) throw Error("Choose an existing company object for this page.")
   return found
 }
 

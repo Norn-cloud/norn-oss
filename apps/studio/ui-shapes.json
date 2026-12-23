@@ -87,7 +87,6 @@
       "ReviewEditor": { "owner": "screens", "until": "2027-01-31" },
       "RuleMessage": { "owner": "workflows", "until": "2027-01-31" },
       "RulePhrase": { "owner": "workflows", "until": "2027-01-31" },
-      "RuleStart": { "owner": "workflows", "until": "2027-01-31" },
       "RuleValueField": { "owner": "workflows", "until": "2027-01-31" },
       "SheetEditor": { "owner": "charts", "until": "2027-01-31" },
       "StudioField": { "owner": "workflows", "until": "2027-01-31" },

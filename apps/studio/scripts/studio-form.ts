@@ -1,9 +1,12 @@
+import type { CompanyPlaces } from "../exact/generated-model.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { StudioActionSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import type { MappingSample, TraceStep, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { PastReport } from "../exact/rule-table.ts"
+import type { SourceObject } from "./source-access.ts"
+import type { AccessObject } from "./studio-access-map.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
 export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; trace?: TraceStep[]; past?: PastReport; readOnly?: boolean; restart?: boolean }
@@ -14,12 +17,12 @@ export function fieldValue(values:Values,key:string):string {
   return value
 }
 export type Submit = (values: Values, digest:string) => Result | Promise<Result>
-export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader }
+export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader; company?: CompanyPlaces; seen?:(user:string,roles:readonly string[])=>string[]; source?: readonly AccessObject[] | null; installed?: readonly SourceObject[]; live?: Blueprint }
 export type Active = Context & { app: AppDesign; objectOnly?: boolean }
 
 export const quantity = (n:number,label:string,plural=label+"s") => n+" "+(n===1 ? label : plural)
 export const choice = (id: string, label = id): Pick => ({ id, label })
-export const entry = (id: string, label: string, detail = "", tag = ""): Entry => ({ id,label,detail,tag })
+export const entry = (id: string, label: string, detail = "", tag = "", at = ""): Entry => ({ id,label,detail,tag,...at ? {at} : {} })
 export const option = ({key,label}: {key:string;label:string}) => choice(key,label)
 export const options = (...ids: string[]) => ids.map(id => choice(id,id[0]!.toUpperCase()+id.slice(1)))
 export const yesNo = [choice("yes","Yes"),choice("no","No")]

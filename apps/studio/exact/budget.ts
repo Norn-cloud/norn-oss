@@ -3,9 +3,9 @@ import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine
 import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { basisOf, halted, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
-import { apart, localInstant } from "./record-model.ts"
+import { apart, localDayOf, localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
@@ -25,7 +25,7 @@ const Book = Schema.Struct({
 type Book = typeof Book.Type
 const AskSchema = Schema.Struct({
   version: Schema.String.check(Schema.isMaxLength(200)), against: Schema.String.check(Schema.isMaxLength(200)), line: Schema.String.check(Schema.isMaxLength(200)),
-  changes: Schema.Array(Schema.Struct({ line: Schema.String, text: Schema.String.check(Schema.isMaxLength(12)) })).check(Schema.isMaxLength(40)),
+  changes: Schema.Array(Schema.Struct({ page: Schema.String.check(Schema.isMaxLength(200)), version: Schema.String.check(Schema.isMaxLength(200)), line: Schema.String, text: Schema.String.check(Schema.isMaxLength(12)) })).check(Schema.isMaxLength(144)),
   words: Schema.Struct({ budget: Schema.String.check(Schema.isMaxLength(80)), result: Schema.String.check(Schema.isMaxLength(80)) }),
   why: Schema.Struct({ open: Schema.Boolean, line: Schema.String.check(Schema.isMaxLength(200)), month: Schema.String.check(Schema.isMaxLength(40)) }),
   locale: localeText,
@@ -42,7 +42,7 @@ export type BudgetView = {
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
   canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
 }
-export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number }
+export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number; attempt: string }
 
 const limits = { months: 36, lines: 24, versions: 6 }
 const readText = (row: CellRow, key: string) => {
@@ -107,7 +107,7 @@ async function bookOf(open: OpenWork, page: string) {
     return Object.fromEntries(Object.entries(value.names).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
   }).catch(() => ({}))
   const pageOf = (object: string) => active.pages.find(item => item.source === object)?.id ?? ""
-  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, pages: { lines: pageOf(plan.lines.object), assumptions: pageOf(plan.assumptions.object) }, can: plan.can, actor: active.actor, today: active.clock?.date ?? new Date().toISOString().slice(0, 10) }
+  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, pages: { lines: pageOf(plan.lines.object), assumptions: pageOf(plan.assumptions.object) }, can: plan.can, actor: active.actor, today: localDayOf(active.clock?.asOf ?? new Date().toISOString()) }
   for (const version of versions) for (const line of linesOf(book)) {
     const own = assumptions.filter(item => item.version === version.name && item.line === line.line)
     if (own.length !== 1) throw new Missing("assumptions")
@@ -129,10 +129,10 @@ function percentOf(text: string): number | undefined {
 const percentText = (change: number) => (change < 0 ? "-" : "") + String(Math.abs(change) / 100)
 const percentShown = (change: number) => (change > 0 ? "+" : change < 0 ? "−" : "") + Math.abs(change) / 100 + "%"
 
-function assumed(book: Book, version: string, asked: Ask["changes"]) {
+function assumed(book: Book, version: Book["versions"][number], asked: Ask["changes"]) {
   return book.lines.map(line => {
-    const own = book.assumptions.find(item => item.version === version && item.line === line.line)!
-    const typed = asked.find(item => item.line === line.line), entered = typed ? percentOf(typed.text) : own.change
+    const own = book.assumptions.find(item => item.version === version.name && item.line === line.line)!
+    const typed = asked.find(item => item.version === version.id && item.line === line.line), entered = typed ? percentOf(typed.text) : own.change
     const bad = entered === undefined || entered < own.low || entered > own.high
     return { ...own, typed: typed?.text, bad, next: bad ? own.change : entered }
   })
@@ -158,7 +158,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   if (!text) return blank()
   const book = readBook(text), lines = linesOf(book), { currency } = book
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
-  const chosen = assumed(book, version.name, version.stage === "draft" && !version.locked ? ask.changes : [])
+  const chosen = assumed(book, version, version.stage === "draft" && !version.locked ? ask.changes : [])
   const forecasts = lines.map((line, at) => forecastLine(line, chosen[at]!.next)), result = resultOf(lines, forecasts)
   const unit = 10n ** BigInt(currencyDigits(currency)), size = (value: bigint) => value < 0n ? -value : value, side = (value: bigint) => value > 0n ? 1 : value < 0n ? -1 : 0
   const cash = (value: bigint) => apart(money((size(value) * 2n + unit) / (unit * 2n) * unit * (value < 0n ? -1n : 1n), currency).replace(/\.0+$/, ""), ask.locale)
@@ -176,7 +176,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "violet", hollow: true, joins: "actual" }, { id: "budget", label: "Budget", tone: "neutral" }], totals: false, ...todayAt(book),
     points: item.months.map(month => ({ id: month.month, label: nameMonth(month.month, false), values: [plain(month.actual), plain(month.forecast), plain(month.budget)] })) })
   const other = book.versions.find(item => item.id === ask.against && item.id !== version.id)
-  const before = other ? assumed(book, other.name, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
+  const before = other ? assumed(book, other, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
   const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
     steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
@@ -237,33 +237,34 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
   const ids = { [plan.pins.version]: version.id }
   if (step === "note") return [{ action: plan.actions.note, ids: { ...ids, [plan.pins.note]: noteId }, input: { [plan.notes.text]: text.trim() } }]
   if (step !== "set") return [{ action: plan.actions[step], ids, input: {} }]
-  return assumed(book, version.name, ask.changes).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
+  return assumed(book, version, ask.changes.filter(item => item.page === plan.id)).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
     input: { [plan.assumptions.change]: item.next, [plan.assumptions.forecast]: decimal(changed(BigInt(item.base), item.next), book.currency) } }))
 }
 
-export async function actBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string): Promise<BudgetResult> {
+export async function actBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string, earlier: string): Promise<BudgetResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["set", "lock", "unlock", "send", "approve", "giveBack", "note"]), step)
-  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => ({ status, receipt: "", code: "", message: "", step, saved: 0, ...more })
+  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => earlier && (status === "stale" || status === "failed") ? answered("unknown", { ...more, attempt: earlier }) : ({ status, receipt: "", code: "", message: "", step, saved: 0, attempt: "", ...more })
+  const attempt = earlier || crypto.randomUUID()
   let started = false, saved = 0, receipt = ""
   try {
     const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
     if (!plan.can.includes(known)) return answered("denied")
     if (known !== "note" && planned(book) !== planned(readBook(facts))) return answered("stale")
-    const noteId = known === "note" ? "note-" + (await digest([ask.version, active.actor, text.trim(), book.notes.length])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
+    const noteId = known === "note" ? "note-" + (await digest([attempt, text.trim()])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
     const tasks = tasksFor(plan, book, ask, known, text, noteId)
     const submit: Send = (path, init) => { started = true; return request(path, init) }
     for (const task of tasks) {
-      const token = await digest([task.action, task.ids, task.input, book.versions, book.assumptions, known === "note" ? book.notes.length : 0])
+      const token = await digest([active.actor, attempt, task])
       const result = await installedAction(submit, task.action, task.ids, task.input, token)
       if (result.kind === "committed") { saved++; receipt = result.receipt; continue }
-      if (result.kind === "unknown" || result.kind === "sent") return answered("unknown", { saved })
+      if (result.kind === "unknown" || result.kind === "sent") return answered("unknown", { saved, attempt })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
-      const refusal = active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)
+      const refusal = (await Promise.all(active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
       return answered("refused", { saved, code: result.code, message: refusal ?? (result.message || result.explanation) })
     }
     return answered("confirmed", { receipt, saved })
   } catch (error) {
-    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { saved })
+    return answered(error instanceof Missing ? "stale" : started ? "unknown" : halted(error), { saved, attempt: started ? attempt : earlier })
   }
 }

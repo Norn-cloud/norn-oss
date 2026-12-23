@@ -3,8 +3,11 @@ import { isDeepStrictEqual } from "node:util"
 import { decodeStrict, type Blueprint } from "../exact/studio-schema.ts"
 import { modelSource } from "./model-source.ts"
 import { addObject, bindNewObject, companyGrants, rolesOf } from "./studio-ontology.ts"
+import type { AppDesign } from "../exact/blueprint.ts"
+import { placeFields, savePlace } from "./studio-places.ts"
 import { blank, checkBlueprint, safeName } from "./studio-project.ts"
 import { choice, fieldValue, type Context, type Form } from "./studio-form.ts"
+import { ours, told } from "./studio-told.ts"
 import { StudioPackManifestSchema, checkPackProject, packIds, projectFile, workModule } from "./work-sources.ts"
 
 export function studioPacks(dir:string) {
@@ -50,11 +53,11 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
   const {first,object,apps}=pack
   f.heading("Set up "+first.title,pack.summary)
   f.note("Company object · "+object.name,
-    "Apps · "+apps.map(app=>app.title+" in "+app.space).join(", "),
+    ...apps.map(app=>"Page · "+app.title+" in "+app.space),
     "Norn pack · "+pack.id)
   if (!editor.assign) return
-  f.field("title","App name",first.title)
-  f.field("space","Space",first.space)
+  placeFields(f,ctx,{...first,kind:object.kind} as AppDesign)
+  f.field("title","Page name",first.title)
   const roles=rolesOf(object)
   const peopleOptions=[choice("","Leave unassigned"),...people.map(p=>choice(p.id,p.name))]
   const grants=companyGrants(project)
@@ -64,8 +67,8 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
   })
   for (const role of roles) {
     if (duties.length)
-      f.select("bind/"+role.key,role.label+" permission",[choice("","Create a role"),...duties])
-    f.select("person/"+role.key,role.label+" · first person for a new role",peopleOptions)
+      f.select("bind/"+role.key,told("{name} permission",{name:ours(role.label)}),[choice("","Create a role"),...duties])
+    f.select("person/"+role.key,told("{name} · first person for a new role",{name:ours(role.label)}),peopleOptions)
   }
   f.note("An existing role gives this permission to everyone who holds it, including group members. Review access before publishing.")
   f.action("create","Add to draft",values=>{
@@ -78,8 +81,8 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
       }
     }
     const app=addPack(project,pack,reuse)
-    app.title=safeName(fieldValue(values,"title"),"app name")
-    app.space=safeName(fieldValue(values,"space"),"space name",32)
+    app.title=safeName(fieldValue(values,"title"),"page name")
+    savePlace(ctx,app,values)
     for (const role of roles) {
       const user=fieldValue(values,"person/"+role.key)
       if (user) project.assignments.push({user,duty:object.bindings[role.key]!})

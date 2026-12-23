@@ -119,8 +119,8 @@ assert.match(termsAsText(any),/or Department equals Finance/)
 const twoGuards = studioIntent("rules","es","Leave Request",terms,ruleFields({when1_field:"amount",when1_operator:"ge",when1_value:"10",when2_field:"approved",when2_operator:"eq",when2_value:"true"}))
 assert.match(termsAsText(twoGuards),/^Solo si Amount es al menos 10 y Approved es igual a verdadero , para/)
 const arabicConditions = studioIntent("rules","ar","طلبات الإجازة",terms,ruleFields({condition1_field:"approved",condition1_operator:"eq",condition1_value:"true",condition2_field:"department",condition2_operator:"eq",condition2_value:"Finance",combine:"any",when1_field:"amount",when1_operator:"ge",when1_value:"10"}))
-assert.match(termsAsText(arabicConditions),/^فقط عندما Amount على الأقل 10 ، عند تعديل السجلات ، شرط الحقول : Amount على الأقل 10 أو Approved يساوي نعم أو Department يساوي Finance/)
-assert.equal(arabicConditions.words.flatMap(word => word.input).find(field => field.key === "operator")?.options.find(option => option.id === "eq")?.label,"يساوي")
+assert.match(termsAsText(arabicConditions),/^فقط عندما Amount على الأقل 10 ، عند تعديل السجلات ، شرط الحقول : Amount على الأقل 10 أو Approved بقيمة نعم أو Department بقيمة Finance/)
+assert.equal(arabicConditions.words.flatMap(word => word.input).find(field => field.key === "operator")?.options.find(option => option.id === "eq")?.label,"بقيمة")
 
 for (const [kind,phrase] of [
   ["different_creator","the record they created"],

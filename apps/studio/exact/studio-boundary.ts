@@ -16,10 +16,11 @@ const Destination = Schema.Literals(["record","queue"])
 export const WorkBindingSchema = Schema.Struct({
   action:Text,scope:Scope,after:Destination,
   ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
-  inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),
+  inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind,optional:Schema.optionalKey(Schema.Literal(true))})),
 })
+export const workTints = ["emerald","amber","violet","sky","indigo","gold"] as const
 const pageFields = {
-  id:Text,title:Text,accent:Schema.Literals(["indigo","amber","emerald","violet"]),
+  id:Text,title:Text,accent:Schema.Literals(workTints),
   source:Text,
 }
 const Widgets=Schema.Array(ViewWidgetSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24))
@@ -45,7 +46,7 @@ export function boundCommandSchema(binding:WorkBinding) {
   return Schema.Struct({
     action:Schema.Literal(binding.action),
     ids:Schema.Struct(Object.fromEntries(binding.ids.map(id=>[id,Target]))),
-    input:binding.inputs.length ? Schema.Struct(Object.fromEntries(binding.inputs.map(({name,kind})=>[name,inputs[kind]]))) : emptyInput,
+    input:binding.inputs.length ? Schema.Struct(Object.fromEntries(binding.inputs.map(({name,kind,optional})=>[name,optional ? Schema.optionalKey(inputs[kind]) : inputs[kind]]))) : emptyInput,
   })
 }
 const {outbound:_outbound,scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields

@@ -1,9 +1,9 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice from "./registry.contract"
-use ActionToast, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer, WorkFormValue from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
-use PageHead from "./page-head.contract"
+use PageGround, PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape PlanAsk
@@ -105,8 +105,12 @@ shape PlanResult
   receipt: string
   code: string
   message: string
+  attempt: string
 
 fn goalName(goal: string): string = goal == "@cost" ? t("Lowest cost") : goal == "@served" ? t("Serves the most") : goal == "@changes" ? t("Fewest changes") : ""
+fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
+fn heldText(shelf: string, key: string): string = match first(shelf.split("|").filter(e => e.startsWith(key + "="))) { case some(e) => e.slice(key.length + 1), case none => "" }
+fn wholeText(shelf: string, key: string): bool = heldText(shelf, key) != "" and !heldText(shelf, key).includes("%22%40guarded%22")
 fn optionName(option: PlanOption): string = option.named.length > 0 ? option.named.map(goal => goalName(goal)).join(" · ") : option.current ? t("Current schedule") : option.fits ? t("Your pick") : t("Nearest plan")
 fn missingText(reason: string): string = reason == "rate" ? t("Add one staff rate first: what a shift costs and how many visits one person serves.") : reason == "history" ? t("There are not enough finished days yet. The plan needs 8 full weeks of visits.") : reason == "days" ? t("Add the next 7 days to the schedule first.") : reason == "dates" ? t("The day numbers in the schedule do not match their dates. Correct them first.") : t("Some records are hidden from you, so a complete plan can’t be made.")
 fn fixText(fix: PlanFix): string = fix.kind == "budget" ? t("Raise the budget to {amount}", amount=fix.shown) : fix.kind == "weeks" ? (fix.shown == "1" ? t("Ask for 1 full week") : t("Ask for {count} full weeks", count=fix.shown)) : fix.kind == "unlock" ? t("Let the kept days change") : (fix.shown == "1" ? t("Allow 1 person more or fewer a day") : t("Allow {count} more or fewer people a day", count=fix.shown))
@@ -159,6 +163,7 @@ component PlanSlider
 
 component PlanCount
   props
+    owner: string
     label: string
     unit: string
     value: number
@@ -169,13 +174,14 @@ component PlanCount
     slide: action
     settle: action
   state draft = ""
-  state drafting = false
+  state draftOf = ""
+  derive drafting = draftOf != "" and draftOf == owner
   action write(text: string)
     draft = text
-    drafting = true
+    draftOf = owner
   action commit
     if drafting
-      drafting = false
+      draftOf = ""
       match first(counts.filter(n => `${n}` == draft and n >= low and n <= high))
         case some(n)
           slide(n)
@@ -199,6 +205,129 @@ component PlanFact
       Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, words=true, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
+component LeftOut
+  props
+    title: string
+    items: WorkFormAnswer[]
+    tid: string
+  view
+    column gap="space.sm" min-width=0 padding="space.lg size.iconControl" border-radius="radius.well" background-color="space.gold" role="alert" testId=tid
+      text title font="type.row" color="ink.amber" overflow-wrap="anywhere"
+      for item in items key=item.key
+        text (item.value == "" ? item.key : item.key + ": " + item.value) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+
+component PlanKeeper
+  props
+    pin: string
+    page: string
+    record: string
+    step: string
+    edits: WorkFormAnswer[]
+    note: string
+    unsaved: bool
+    shelf: string
+    shelve: action
+  mutation kept as shape HeldDraft then store
+  state heldFor = ""
+  derive holding = heldFor == page
+  derive mark = note + "|" + edits.map(a => a.key + "=" + a.value).join("|")
+  action hold
+    heldFor = page
+    send kept = workReturn(pin, "", page, record, step, WorkFormValue(value=note, answers=edits, locale=""))
+  action store
+    if unsaved
+      match kept
+        case some(r)
+          shelve(page + "/" + record, r.saved)
+        case none
+          shelve(page + "/" + record, "")
+  action forget
+    heldFor = ""
+    if heldText(shelf, page + "/" + record) != ""
+      shelve(page + "/" + record, "")
+  task keepEdits when unsaved key=mark
+    after(300, hold)
+  task forgetEdits when holding and !unsaved
+    after(1, forget)
+  view
+    view height=0
+
+component PlanOffline
+  props
+    pin: string
+    page: string
+    record: string
+    step: string
+    edits: WorkFormAnswer[]
+    note: string
+    unsaved: bool
+    lost: bool
+    again: action
+    shelf: string
+    shelve: action
+    tid: string
+  slot
+  mutation kept as shape HeldDraft then store
+  resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  state staying = false
+  state asked = false
+  state stuck = false
+  state put = ""
+  derive settled = current(back) or failed(back)
+  derive updated = current(back) and back.gate == "updated"
+  derive renewing = updated and (!unsaved or (put != "" and heldText(shelf, page + "/" + record) == put))
+  action restart
+    reload()
+  action stay
+    staying = true
+  action hold
+    asked = true
+    send kept = workReturn(pin, "", page, record, step, WorkFormValue(value=note, answers=edits, locale=""))
+  action store
+    match kept
+      case some(r)
+        put = r.saved
+        stuck = r.saved == ""
+        shelve(page + "/" + record, r.saved)
+      case none
+        stuck = true
+  task holdEdits when updated and unsaved and !asked
+    after(1, hold)
+  task renewal when renewing
+    after(50, restart)
+  view
+    if updated and unsaved
+      if stuck
+        column gap="space.md" align-items="flex-start" min-width=0 padding="space.lg size.iconControl" border-radius="radius.well" background-color="surface.well" role="alert" testId="plan-updated"
+          text t("This workspace was updated") font="type.strong"
+          text t("Reloading will discard your unsaved edits.") font="type.row" overflow-wrap="anywhere"
+          row gap="space.md" align-items="center" flex-wrap="wrap"
+            if !staying
+              button class=PrimaryAction press=stay testId="plan-keep"
+                text t("Keep editing")
+            button class=PillAction press=restart testId="plan-reload"
+              text t("Reload workspace")
+    else if lost and (renewing or !settled) and !unsaved
+      Skeleton(still=false, tid="plan-loading")
+        SkeletonBlock(kind="field", width="100%")
+        SkeletonBlock(kind="bar", width="62%")
+        SkeletonBlock(kind="bar", width="44%")
+    else if lost and settled
+      ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid=tid)
+    else if settled and !renewing
+      children
+
+shape PlanHeld
+  page: string
+  goal: string
+  budget: string
+  typed: string
+  weeks: number
+  change: number
+  locked: string[]
+  chosen: string
+  spent: number
+
 component DecidePage
   props
     page: string
@@ -206,24 +335,37 @@ component DecidePage
     pin: string
     compact: bool
     visit: action
-    testing: string
-    manageTest: action
+    noteTyped: action
+    resume: HeldDraft
+    resumed: action
+    shelf: string
+    shelve: action
   resource writing = exactPage() as shape Writing
-  state goal = "@cost"
-  state budget = ""
-  state typed = ""
-  state weeks = 4
-  state change = 3
-  state locked: string[] = []
-  state chosen = ""
+  state sets: PlanHeld[] = []
+  derive own = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+  derive goal = own.goal
+  derive budget = own.budget
+  derive typed = own.typed
+  derive weeks = own.weeks
+  derive change = own.change
+  derive locked = own.locked
+  derive chosen = own.chosen
+  derive spent = own.spent
   state asking = ""
   state from = ""
-  state spent = -1
+  state sentPage = ""
   state sliding = false
   state outcome = ""
   state receipt = ""
   state message = ""
   state code = ""
+  state attempt = ""
+  derive told = sentPage == page ? outcome : ""
+  derive planned = told != "confirmed" and (goal != "@cost" or typed != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != "")
+  action tellTyped
+    noteTyped(planned ? page : "")
+  task followTyped when true key=(page + ":" + (planned ? "typed" : ""))
+    change(tellTyped)
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -231,53 +373,88 @@ component DecidePage
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
   derive ready = plan.state == "ready"
+  derive unsaved = goal != "@cost" or typed != "" or budget != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != ""
+  state dropped: WorkFormAnswer[] = []
+  state wantedId = ""
+  state wantedName = ""
+  state opening = heldText(shelf, page + "/")
+  state restored = false
+  state openedOn = page
+  action reopen
+    openedOn = page
+    opening = heldText(shelf, page + "/")
+    restored = false
+  task followPage when openedOn != page key=page
+    after(1, reopen)
+  resource earlier = workReturn(pin, opening, page, "", "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  derive brought = resume.page == page and resume.step == "@plan" ? resume : earlier
+  derive returning = !restored and brought.page == page and brought.step == "@plan"
+  derive refused = moved or (told != "" and told != "confirmed")
+  derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
+  derive troubled = !gone and (failed(base) or failed(plan) or failed(check) or refused)
   derive fresh = !sliding and !plan.budgetBad and current(base) and current(plan) and current(check) and check.status == "checked" and check.key == plan.key
   derive moved = current(check) and check.status == "moved"
   derive best = match first(plan.options.filter(o => o.chosen)) { case some(o) => o, case none => PlanOption(id="", named=[], cost="", covered=0, worst=0, changes=0, changeCost="", current=true, chosen=false, fits=false, costMore="", costLess="", weeksMore=0, weeksLess=0, missMore=0, missLess=0, overBudget="", underWeeks=0) }
   derive now = match first(plan.options.filter(o => o.current)) { case some(o) => o, case none => best }
   derive today = match first(plan.days) { case some(d) => d, case none => PlanDay(id="", day="", date="", current=0, units=0, most=0, low=0, mid=0, high=0, serves=0, locked=false) }
+  derive edits = [WorkFormAnswer(key="@goal", value=goal), WorkFormAnswer(key="@budget", value=typed), WorkFormAnswer(key="@weeks", value=`${weeks}`), WorkFormAnswer(key="@change", value=`${change}`), WorkFormAnswer(key="@chosen", value=chosen), WorkFormAnswer(key="@name", value=(chosen == "" ? "" : optionName(best)))].concat(locked.map(id => WorkFormAnswer(key="@lock:" + id, value=plan.days.filter(d => d.id == id).map(d => d.day).join(""))))
+  action takeBack
+    let kept = plan.counts.filter(n => `${n}` == answerOf(brought.answers, "@weeks", "") and n >= 1 and n <= plan.weeks)
+    let moves = plan.counts.filter(n => `${n}` == answerOf(brought.answers, "@change", "") and n <= plan.reach)
+    let held = brought.answers.filter(a => a.key.startsWith("@lock:"))
+    hold(PlanHeld(page=page, goal=answerOf(brought.answers, "@goal", "@cost"), typed=answerOf(brought.answers, "@budget", ""), budget=answerOf(brought.answers, "@budget", ""), spent=-1, weeks=(match first(kept) { case some(n) => n, case none => weeks }), change=(match first(moves) { case some(n) => n, case none => change }), locked=plan.days.map(d => d.id).filter(id => held.map(a => a.key).includes("@lock:" + id)), chosen=""))
+    wantedId = answerOf(brought.answers, "@chosen", "")
+    wantedName = answerOf(brought.answers, "@name", "")
+    dropped = (kept.length > 0 ? [] : [WorkFormAnswer(key=t("Past weeks fully served, at least"), value=answerOf(brought.answers, "@weeks", ""))]).concat(moves.length > 0 or answerOf(brought.answers, "@change", "") == "3" ? [] : [WorkFormAnswer(key=t("People added or removed on a day, at most"), value=answerOf(brought.answers, "@change", ""))]).concat(held.filter(a => !plan.days.map(d => "@lock:" + d.id).includes(a.key)).map(a => WorkFormAnswer(key=t("Keep {day} as it is", day=a.value), value="")))
+    resumed()
+    restored = true
+  task takeBackEdits when returning and base.state == "ready" and current(base) and current(plan) and plan.weeks > 0
+    after(1, takeBack)
+  action takeChoice
+    if plan.options.map(o => o.id).includes(wantedId)
+      hold(PlanHeld(own, chosen=wantedId))
+    else
+      dropped = dropped.concat([WorkFormAnswer(key=t("Your pick"), value=wantedName)])
+    wantedId = ""
+  task takeBackChoice when wantedId != "" and !returning and current(plan) and plan.weeks > 0
+    after(1, takeChoice)
+  action hold(next: PlanHeld)
+    sets = sets.filter(s => s.page != next.page).concat([next])
   action clearOutcome
+    dropped = []
     outcome = ""
     receipt = ""
     message = ""
     code = ""
   action aim(id: string)
-    goal = id
-    chosen = ""
+    hold(PlanHeld(own, goal=id, chosen=""))
     clearOutcome()
   action write(value: string)
-    typed = value
+    hold(PlanHeld(own, typed=value))
   action spend
     if typed != budget
-      budget = typed
-      spent = -1
-      chosen = ""
+      hold(PlanHeld(own, budget=typed, spent=-1, chosen=""))
       clearOutcome()
   action slideBudget(value: number)
     sliding = true
-    spent = value
-    typed = value >= plan.budgetHigh ? "" : `${value}`
-    budget = value >= plan.budgetHigh ? "" : `${value}`
-    chosen = ""
+    let text = value >= plan.budgetHigh ? "" : `${value}`
+    hold(PlanHeld(own, spent=value, typed=text, budget=text, chosen=""))
     clearOutcome()
   action slideWeeks(value: number)
     sliding = true
-    weeks = value
-    chosen = ""
+    hold(PlanHeld(own, weeks=value, chosen=""))
     clearOutcome()
   action slideChange(value: number)
     sliding = true
-    change = value
-    chosen = ""
+    hold(PlanHeld(own, change=value, chosen=""))
     clearOutcome()
   action settled
     sliding = false
   action lock(id: string)
-    locked = locked.includes(id) ? locked.filter(l => l != id) : locked.concat([id])
-    chosen = ""
+    hold(PlanHeld(own, locked=(locked.includes(id) ? locked.filter(l => l != id) : locked.concat([id])), chosen=""))
     clearOutcome()
   action choose(id: string)
-    chosen = id
+    hold(PlanHeld(own, chosen=id))
     clearOutcome()
   action ask_about(id: string)
     asking = id
@@ -298,23 +475,23 @@ component DecidePage
     after(1, arrive)
   action relax(fix: PlanFix)
     if fix.kind == "budget"
-      typed = fix.value
-      budget = fix.value
-      spent = -1
+      hold(PlanHeld(own, typed=fix.value, budget=fix.value, spent=-1, chosen=""))
     else if fix.kind == "weeks"
-      weeks = fix.count
+      hold(PlanHeld(own, weeks=fix.count, chosen=""))
     else if fix.kind == "unlock"
-      locked = []
+      hold(PlanHeld(own, locked=[], chosen=""))
     else
-      change = fix.count
-    chosen = ""
+      hold(PlanHeld(own, change=fix.count, chosen=""))
   action again
     clearOutcome()
-    chosen = ""
+    hold(PlanHeld(own, chosen=""))
     refresh base
   action apply
     if ready and fresh and !busy
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof)
+      let same = sentPage == page ? attempt : ""
+      clearOutcome()
+      sentPage = page
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, same)
   action settle
     match applied
       case some(r)
@@ -322,18 +499,32 @@ component DecidePage
         receipt = r.receipt
         message = r.message
         code = r.code
+        attempt = r.attempt
         if r.status == "confirmed"
-          chosen = ""
+          sets = sets.map(s => s.page == sentPage ? PlanHeld(s, chosen="") : s)
           refresh base
+        else
+          scrollIntoView("plan-problem", block="nearest")
       case none
         outcome = "unknown"
+        scrollIntoView("plan-problem", block="nearest")
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
-      PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1, testing=testing, manageTest=manageTest)
-      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="decide"
+      PlanKeeper(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
+      PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1)
+      PageGround(tid="decide")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
+          column id="plan-problem" gap="space.lg" min-width=0 display=(troubled or dropped.length > 0 ? "flex" : "none")
+            if told == "unknown"
+              ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-done")
+            else if troubled
+              PlanOffline(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, shelf=shelf, shelve=shelve, tid="decide-failed")
+                if refused
+                  ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-done")
+            if dropped.length > 0
+              LeftOut(title=t("This plan changed. These choices no longer fit, so they were left out:"), items=dropped, tid="decide-left-out")
           if base.state == "ready" and !fresh and !moved and ready and !plan.budgetBad
             text (failed(check) ? t("This plan couldn’t be checked") : t("Checking…")) font="type.meta" color="ink.muted" role="status" testId="decide-updating"
           if base.state == "missing"
@@ -342,8 +533,9 @@ component DecidePage
               text missingText(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="decide-missing"
               button class=PillAction press=again
                 text t("Check again")
-          else if failed(base) or failed(plan)
-            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
+          else if gone
+            PlanOffline(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=false, lost=true, again=again, shelf=shelf, shelve=shelve, tid="decide-failed")
+              view height=0
           else if base.state == "" or plan.state == "" or plan.weeks == 0
             Skeleton(still=false, tid="decide-loading")
               SkeletonBlock(kind="field", width="100%")
@@ -366,13 +558,13 @@ component DecidePage
                   PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, still=false, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
                   if plan.budgetBad
                     text t("Enter an amount of 0 or more, like 5,000.") font="type.meta" color="ink.primary" role="alert"
-                  PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, low=1, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
+                  PlanCount(owner=page, label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, low=1, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
                   if weeks * 2 == plan.weeks
                     text t("Starts at half of the last {weeks} weeks. It is only a starting point: set what you need.", weeks=plan.weeks) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-weeks-why"
                 view class=Rule
                 column gap="space.md" min-width=0
                   text t("What may change?") font="type.section" role="heading" aria-level=2
-                  PlanCount(label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), low=0, high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
+                  PlanCount(owner=page, label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), low=0, high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
                 if plan.error != ""
                   view class=Rule
                   column gap="space.xs" min-width=0
@@ -500,7 +692,7 @@ component DecidePage
                             td padding="space.xs space.md" text-align="end" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                               button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width="segment.desktop" background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
                                 image glyph("lock") class=IconMicro aria-hidden=true
-      if outcome != "" or moved
-        ActionToast(status=(outcome == "" ? "stale" : outcome), message=(outcome == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : outcome == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, receipt=receipt, busy=busy, closable=(outcome != ""), again=again, dismiss=clearOutcome, tid="decide-done")
+      if told == "confirmed"
+        ActionToast(message=t("Staff for the first day is set. The rest of the week is planned again from here."), receipt=receipt, dismiss=clearOutcome, tid="decide-done")
       if asking != "" and base.state == "ready"
         ExplainPanel(about=plan.why, captions=[], nested=false, pick=ignore, up=widen, visit=visit, shut=shut, tid="decide-why")

@@ -1,10 +1,12 @@
-import { formatInstant } from "./record-model.ts"
+import { localInstant } from "./record-model.ts"
 import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
+import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { ChangeText, FoundLimit } from "./rule-limits.ts"
+import type { ItemView } from "./item-rows.ts"
+import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -13,21 +15,23 @@ export function businessDay(timezone:string, now:Date):string {
   return ["year","month","day"].map(type => fields.find(item => item.type === type)!.value).join("-")
 }
 
-const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+const arabicMonths = "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split(" ")
+const rightToLeft = (text: string, language: string) => isArabic(language) ? "\u2067" + text + "\u2069" : text
+const monthName = (index: number, language: string) => (isArabic(language) ? arabicMonths : months)[index]
 
-export function timestamp(iso: string) {
+export function timestamp(iso: string, language = "en") {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
-  if (new Date(instant).getTimezoneOffset() !== 0) return formatInstant(new Date(instant).toISOString())
+  if (new Date(instant).getTimezoneOffset() !== 0) return localInstant(new Date(instant).toISOString(), language)
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
-  return utc.getUTCDate() + " " + months[utc.getUTCMonth()] + " " + utc.getUTCFullYear() + ", " +
-    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC"
+  return rightToLeft(utc.getUTCDate() + " " + monthName(utc.getUTCMonth(), language) + " " + utc.getUTCFullYear() + (isArabic(language) ? "، " : ", ") +
+    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC", language)
 }
 
-export function dayLabel(iso: string) {
+export function dayLabel(iso: string, language = "en") {
   const day = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso)
   if (!day || !Number.isFinite(Date.parse(iso))) return iso
-  return Number(day[3]) + " " + months[Number(day[2]) - 1] + " " + day[1]
+  return rightToLeft(Number(day[3]) + " " + monthName(Number(day[2]) - 1, language) + " " + day[1], language)
 }
 
 export function recordInitials(title:string) {
@@ -110,8 +114,10 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json" | "money"
+  "currency" | "quantity" | "reference" | "json" | "money" | "rows"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
+export type WorkColumn = { key: string; label: string; kind: WorkFieldKind; required: boolean; code: string; type: string; money: boolean; left: string; right: string; options: WorkFieldOption[] }
 
 export type WorkFormField = {
   key: string
@@ -125,16 +131,22 @@ export type WorkFormField = {
   hint?: string
   code?: string
   detail?: string
-  options?: WorkFieldOption[]
   guarded?: boolean
+  options?: WorkFieldOption[]
+  columns?: WorkColumn[]
+  summed?: string
+  most?: number
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
-export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change" | "return"; value: string; detail: string }
 
-export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
+export type FieldStart = { key: string; page: string; step: string; label: string }
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean; silent: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
+
+export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
 
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding
@@ -148,19 +160,25 @@ export type Offer = {
   optional?: boolean
   primary?: boolean
   recovery?: boolean
+  once?: boolean
+  fresh?: string
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
-  supplied?: string[]
+  numbered?: boolean
+  adds?: FieldStart[]
   guarded?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
+  recall?: (commits: Commits) => Promise<Record<string, string | undefined>>
+  items?: { type: string; view: (commits: Commits, rows?: readonly CellRow[]) => Promise<ItemView> }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
-  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
+  supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
-  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
+  fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
@@ -173,6 +191,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
+export type StepStamp = { at: string; time: number; signed: string; holds: string[]; by: string; label: string; state: string; to: string }
 export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
@@ -182,12 +201,15 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone
   owner: string
   reason: string
   waiting?: string
+  waitingWhy?: string
+  later?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -204,15 +226,17 @@ export type WorkItem = {
   apart?: string
   icon?: string
   initials?: string
+  face?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
   amountField?: string
   stateField?: string
   steps?: RecordSteps
+  stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
-  layers?: () => Promise<DetailLayers>
+  layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
   running?: boolean
   history: WorkEvent[]
   offers: Offer[]
@@ -258,11 +282,10 @@ export type WorkAdapter = {
   roles: readonly string[]
   actions: readonly string[]
   reads?: readonly string[]
-  stepNames?: readonly { id: string; label: string }[]
+  stepNames?: readonly { id: string; label: string; done?: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
-  refusalMessage?: (code: string) => string | undefined
-  refusalWritten?: (code: string) => boolean
+  refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
   refusalStatus?: (code: string) => RefusalStatus | undefined
   detailed?: boolean
   load: (context: WorkContext) => Promise<WorkList>

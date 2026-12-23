@@ -1,6 +1,6 @@
-use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField, Writing from "./controls.contract"
+use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, personTone, TextField, Writing from "./controls.contract"
 use WorkLink from "./registry.contract"
-use vizColor, TableRow from "./registry.contract"
+use vizColor, softColor, tagInk, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
@@ -54,6 +54,7 @@ shape DetailFact
   value: string
   icon: string
   initials: string
+  face: string
   kind: string
   tone: string
   ltr: bool
@@ -106,6 +107,8 @@ shape DetailSecret
 
 shape DetailLayers
   icon: string
+  initials: string
+  face: string
   kind: string
   turn: string
   step: string
@@ -133,6 +136,7 @@ shape DetailLayers
 shape WorkRow
   id: string
   initials: string
+  face: string
   title: string
   reference: string
   amount: string
@@ -211,7 +215,9 @@ fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kin
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
-fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
+fn waitingText(step: string, why: string): string = why != "" ? why : t("Someone else must {step}.", step=step)
+
+fn moveReason(code: string): string = code == "separation" ? t("Someone else must take this step.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
 fn claimWord(mode: string): string = mode == "pinned" ? t("Pinned") : mode == "single-use" ? t("Single use") : t("Consumed")
@@ -297,14 +303,12 @@ component RecordFields
   derive shown = groups.filter(g => g.code != "unset")
   view
     if groups.length > 0
-      column gap=22 min-width=0 testId="record-fields"
+      column gap="space.xl" min-width=0 testId="record-fields"
         for group in shown key=group.id
           column gap="space.sm" min-width=0 testId=`record-group-${group.id}`
             if groupHeading(group) != ""
               text groupHeading(group) font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
-            dl display="grid" grid-template-columns="minmax(0, 1fr)" column-gap=32 margin=0 min-width=0
-              @media (min-width: 820px)
-                grid-template-columns="repeat(2, minmax(0, 1fr))"
+            dl display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 300px), 1fr))" column-gap=32 margin=0 min-width=0
               for item in group.values key=item.id
                 row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
@@ -347,7 +351,7 @@ component StepRow
               text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
           if step.by != "" or step.at != ""
             row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
-              if step.by != "" and (step.state != "current" or step.at == "")
+              if step.by != ""
                 text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if step.at != ""
                 text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -393,6 +397,8 @@ component RecordSteps
         row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0
           for step in now key=step.id
             text step.label font="type.strong" overflow-wrap="anywhere"
+            if step.by != ""
+              text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if step.at != ""
               text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           view flex=1
@@ -405,7 +411,7 @@ component RecordSteps
               StepRow(step=step, last=(index == steps.length - 1), explain=explain)
                 view height=0
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + "." : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else.") : turn == "later" ? t("The next step is possible from {date}.", date=step) : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component CompareBars
   props
@@ -483,15 +489,18 @@ component FrameFoot
     row align-items="center" flex-wrap="wrap" gap="space.md" min-width=0 padding="space.sm space.lg"
       children
 
+fn named(icon: string): bool = icon == "person" or icon == "company"
+
 component ObjectMark
   props
     initials: string
+    face: string
     icon: string
     size: string
   view
-    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color="surface.well" aria-hidden=true
+    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" and icon != "company" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color=(initials != "" and named(icon) ? softColor(personTone(face)) : "surface.well") aria-hidden=true
       if initials != ""
-        text initials font=(size == "header" ? "type.strong" : "type.label") color="ink.muted"
+        text initials font=(size == "header" ? "type.strong" : "type.label") color=(named(icon) ? tagInk(personTone(face)) : "ink.muted")
       else
         image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
 
@@ -517,7 +526,7 @@ component RecordFact
     dir: string
   view
     row gap="space.lg" align-items="flex-start" min-width=0 testId=`fact-${fact.id}`
-      ObjectMark(initials=fact.initials, icon=fact.icon, size="row")
+      ObjectMark(initials=fact.initials, face=fact.face, icon=fact.icon, size="row")
       column flex=1 min-width=0
         text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if fact.kind == "protected"
@@ -796,8 +805,8 @@ component RecordTable
     open: action
   derive ordered = sortColumn == "" ? rows : sortDescending ? sortBy(rows, line => rankOf(line, sortColumn, true), "desc") : sortBy(rows, line => rankOf(line, sortColumn, false))
   view
-    column min-width=0 max-width="100%" testId="record-table"
-      view min-width=0 max-width="100%" max-height="72vh" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+    column flex="0 1 auto" min-width=0 min-height="36vh" max-width="100%" testId="record-table"
+      view flex="0 1 auto" min-width=0 min-height=0 max-width="100%" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
         table width="100%" border-spacing=0 font="type.row" color="ink.primary"
           thead
             tr

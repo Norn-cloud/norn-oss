@@ -1,7 +1,7 @@
 import type { Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { companyGrants } from "./studio-ontology.ts"
 import { objectActions, objectGrants, objectPolicy } from "./studio-permissions.ts"
-import { mergeSourceRules, sourceRuleChanges } from "./source-rules.ts"
+import { mergeSourceRules, sourceRuleChanges, type SourceObject } from "./source-rules.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 
 export type RebaseResult = { project: Blueprint; conflicts: string[]; changes: string[] }
@@ -207,7 +207,7 @@ function permissions(project:Blueprint,readPolicy?:FinancePolicyReader) {
   return result
 }
 
-export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPolicy?:FinancePolicyReader):RebaseResult {
+export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPolicy?:FinancePolicyReader,installed:readonly SourceObject[]=[]):RebaseResult {
   const ctx:Context={conflicts:[],changes:[]}
   const objects=mergeKeyed(base.objects,live.objects,draft.objects,item=>item.source,"objects",ctx)
   const duties=mergeKeyed(base.duties,live.duties,draft.duties,item=>item.id,"duties",ctx)
@@ -218,7 +218,7 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPo
   const rules=mergeSourceRules(base.sourceRules ?? [],live.sourceRules ?? [],draft.sourceRules ?? [])
   ctx.conflicts.push(...rules.conflicts)
   const project:Blueprint={...rules.rules.length ? {sourceRules:clone(rules.rules)} : {},...live.modules ? {modules:clone(live.modules)} : {},domains,objects,duties,apps,assignments,groups}
-  ctx.changes.push(...sourceRuleChanges(base.sourceRules ?? [],rules.rules))
+  ctx.changes.push(...sourceRuleChanges(base.sourceRules ?? [],rules.rules,installed))
   changed(ctx,"domains",base.domains ?? [],domains)
   const validDuties=new Set(duties.map(item=>item.id))
   const checkGrant=(duty:string,path:string)=>{

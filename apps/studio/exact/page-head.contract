@@ -58,6 +58,15 @@ component HeadMenu
       column id=`${tid}-list` popover="auto" toggle=changed position-area=(loose ? "none" : title == "" ? "block-end span-inline-start" : "block-end span-inline-end") top=(loose ? spotTop : "auto") left=(loose ? spotLeft : "auto") right="auto" bottom="auto" width="max-content" min-width="expression.menu" max-width="min(320px, calc(100vw - 16px))" max-height="min(440px, 70vh)" overflow="auto" margin="space.xs" margin-inline=0 padding="space.xs" gap="space.hair" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" color="ink.primary" box-shadow="shadow.overlay"
         children
 
+component PageGround
+  props
+    tid: string
+  slot
+  view
+    column flex=1 min-height=0 min-width=0 overflow="hidden" background-color="surface.ground"
+      scroll flex=1 min-height=0 min-width=0 testId=tid
+        children
+
 component HeadOption
   props
     menu: string
@@ -87,8 +96,6 @@ component PageHead
     title: string
     note: string
     level: number
-    testing: string
-    manageTest: action
   inject
     compact: bool
     pins: Applet[]
@@ -114,8 +121,4 @@ component PageHead
             text title font="type.strong" overflow-wrap="break-word"
         if note != "" and !titled
           text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" role="status" min-width=0 max-width="100%" overflow-wrap="anywhere" testId="page-note"
-      if testing != ""
-        button class=HeadAction press=manageTest testId="manage-test" title=(t("Testing as") + " " + testing + " · " + t("Separate data")) aria-label=(t("Testing as") + " " + testing + ". " + t("Manage test")) flex-shrink=1 min-width=0 gap="space.sm" padding="0 8px"
-          view class=Dot background-color="viz.gold" aria-hidden=true
-          text (compact ? t("Test") : t("Testing as") + " " + testing) font="type.meta" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
       children

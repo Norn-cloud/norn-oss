@@ -69,7 +69,7 @@ test("Studio uses the same extension points with its built-in content", () => {
   expect(app).toContain('FrameRail()\n                RailFind()\n')
   expect(app).not.toContain('role="tablist"')
   expect(app).toMatch(/keepRecord=rememberRecord\)\n\s+ObjectRecords\(\)/)
-  expect(app).toMatch(/Preferences\(.*memberships=\[\], enter=chooseOrganization, canSignOut=\(orgCanSwitch and !identity\.sample\), signOut=signOutFromSettings\)/)
+  expect(app).toMatch(/Preferences\(.*memberships=\[\], enter=chooseOrganization, canSignOut=\(orgCanSwitch and \(!identity\.sample or identity\.signOutPath != ""\)\), signOut=signOutFromSettings\)/)
   for (const file of ["work.contract", "designer.contract"])
     expect([file, /WorkspaceFrame\(.*railParts=\[\], brand="", panels=""\)$/m.test(read(file))]).toEqual([file, true])
   const ontology = read("app-ontology.contract")
@@ -84,8 +84,7 @@ test("the account dialog does not reach into the Work app", () => {
   expect(read("work.contract")).not.toMatch(/^(?:component EntryOption|shape WorkApp|style WorkLink)$/m)
   const preferences = block(account, "component", "Preferences")
   expect(preferences).toContain("if memberships.length > 0\n")
-  expect(preferences).toContain("if canSignOut and leaving\n")
-  expect(preferences).toContain("else if canSignOut\n")
+  expect(preferences).toContain("if canSignOut\n          SignOutChoice(")
 })
 
 test.skipIf(!process.env.EXACT_CHECKOUT)("the second root stages beside Studio and compiles without a diagnostic", () => {

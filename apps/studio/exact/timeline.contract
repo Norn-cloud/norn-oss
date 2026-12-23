@@ -1,4 +1,4 @@
-use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
+use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir, personTone from "./controls.contract"
 use softColor, tagInk from "./registry.contract"
 
 shape TimelineRow
@@ -15,6 +15,7 @@ shape TimelineRow
   title: string
   detail: string
   initials: string
+  face: string
   icon: string
   tone: string
   refused: bool
@@ -71,6 +72,8 @@ fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(
 fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
+fn nodeTone(row: TimelineRow): string = row.face != "" and row.tone == "neutral" ? personTone(row.face) : row.tone
+
 component TimelineNode
   props
     row: TimelineRow
@@ -79,9 +82,9 @@ component TimelineNode
   view
     column align-self="stretch" align-items="center" width="segment.desktop" flex-shrink=0 aria-hidden=true
       view width="space.hair" height="space.lg" flex-shrink=0 background-color=(row.up and row.level == 1 ? "line.border" : "transparent")
-      row width="segment.desktop" height="segment.desktop" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=(chosen ? "rail.focus" : compared ? "ink.muted" : "transparent") background-color=(compared and !chosen ? "transparent" : softColor(row.tone))
+      row width="segment.desktop" height="segment.desktop" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=(chosen ? "rail.focus" : compared ? "ink.muted" : "transparent") background-color=(compared and !chosen ? "transparent" : softColor(nodeTone(row)))
         if row.initials != ""
-          text row.initials font="type.label" color=tagInk(row.tone)
+          text row.initials font="type.label" color=tagInk(nodeTone(row))
         else
           image glyph(row.icon) class=IconControl color=tagInk(row.tone)
       view width="space.hair" flex=1 background-color=(row.down and row.level == 1 ? "line.border" : "transparent")

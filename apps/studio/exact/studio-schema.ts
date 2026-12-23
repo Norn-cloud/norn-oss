@@ -44,7 +44,7 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool,nullable:Schema.optionalKey(Schema.Literal(true))})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
@@ -58,7 +58,7 @@ export const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
-  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
+  key:Key,label:Label,arabic:Schema.optional(Label),on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
 export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
@@ -71,7 +71,7 @@ const LegacyModelSchema=Schema.Struct({...RecordModelSchema.fields,steps:Schema.
 export function recordCreateCommandSchema(object:Pick<CompanyObject,"model"|"history">) {
   const scalar = {int:RecordInt,bool:Bool,date:RecordDate,text:RecordText}
   const fieldTypes:Record<string,Schema.ConstraintDecoder<unknown>>={reference:RecordText}
-  for (const field of object.model.fields) fieldTypes[field.key]=scalar[field.kind]
+  for (const field of object.model.fields) fieldTypes[field.key]=field.kind==="date" && field.nullable ? Schema.optionalKey(RecordDate) : scalar[field.kind]
   const ids=object.history ? Schema.Struct({record:Text,event:Text}) : Schema.Struct({record:Text})
   return Schema.Struct({ids,input:Schema.Struct(fieldTypes),idempotencyKey:Text.check(Schema.isMinLength(1))})
 }
@@ -91,11 +91,11 @@ export type DecisionCase = Mutable<typeof DecisionCaseSchema.Type>
 export const RecordFeedSchema = Schema.Struct({app:Text,view:Text,columns:Schema.Array(Schema.Struct({column:Text,field:Text})),inbox:Schema.optional(Bool)})
 export type RecordFeed = Mutable<typeof RecordFeedSchema.Type>
 
-export const SharedPageSchema = Schema.Struct({id:Text,title:Text,space:Text,accent:Accent,icon:Text,size:Schema.Number,role:Text,view:Text,titleField:Text,summaryField:Text,blocks:Schema.Array(Text)})
+export const SharedPageSchema = Schema.Struct({id:Text,title:Text,space:Text,accent:Accent,icon:Text,size:Schema.Number,role:Text,view:Text,titleField:Text,summaryField:Text,blocks:Schema.Array(Text),place:Schema.optional(Text),app:Schema.optional(Text),mark:Schema.optional(Schema.Literals(appMarks))})
 export type SharedPage = Mutable<typeof SharedPageSchema.Type>
 
 const projectionFields = {
-  id:Text,title:Text,space:Text,accent:Accent,size:Schema.Number,
+  id:Text,title:Text,space:Text,place:Schema.optional(Text),app:Schema.optional(Text),accent:Accent,size:Schema.Number,
   titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
   icon:Schema.optional(Text),mark:Schema.optional(Schema.Literals(appMarks)),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
@@ -219,7 +219,7 @@ export const SourceConditionSchema = Schema.Struct({field:Text,operator:Schema.L
 const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),conditions:Schema.Array(SourceConditionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(14)),either:Schema.optional(Bool),off:Schema.optional(Bool)}
 export const SourceTestSchema = Schema.Struct(sourceTest)
 export type SourceTest = Mutable<typeof SourceTestSchema.Type>
-export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,...sourceTest,
+export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,arabic:Schema.optional(Label),...sourceTest,
   source:Schema.optional(SourceTestSchema),next:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
 export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
 

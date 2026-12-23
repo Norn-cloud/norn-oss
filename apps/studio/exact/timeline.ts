@@ -1,7 +1,8 @@
 import { chartData } from "./chart.ts"
+import { listed } from "./area-text.ts"
 import { localDate } from "./record-model.ts"
 
-export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
+export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean; face?: string }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
   grouped?: boolean; quiet?: boolean; top?: number
@@ -9,7 +10,7 @@ export type TimelineOptions = {
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
   id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string; moment: string
-  title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
+  title: string; detail: string; initials: string; face: string; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
 }
 export type TimelineData = { grouped: boolean; height: number; from: number; to: number; count: number; rows: TimelineRow[] }
 
@@ -67,7 +68,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   for (const item of items) if (days.at(-1)?.[0]!.day === item.day) days.at(-1)!.push(item); else days.push([item])
   days.forEach((list, d) => {
     const day = list[0]!.day, away = dayNumber(today) - dayNumber(day), near: Line["near"] = away === 0 ? "today" : away === 1 ? "yesterday" : ""
-    const label = name(day), blank = { level: 1, near, day: label, time: "", moment: "", title: "", detail: "", initials: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false, plain: false }
+    const label = name(day), blank = { level: 1, near, day: label, time: "", moment: "", title: "", detail: "", initials: "", face: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false, plain: false }
     const newer = days[d - 1]?.[0]!.day, empty = newer ? dayNumber(newer) - dayNumber(day) - 1 : 0
     if (grouped && options.quiet !== false && empty > 0) lines.push({ ...blank, id: "quiet:" + day, kind: "quiet", count: empty, unit: "days" })
     if (grouped) lines.push({ ...blank, id: "day:" + day, kind: "day", count: list.length })
@@ -82,13 +83,13 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       if (busy && first.at !== null && hour !== first.hour) lines.push({ ...blank, id: `hour:${day}:${first.hour}`, kind: "hour", time: two(first.hour) + ":00", count: hours.get(first.hour)! })
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, initials, icon, tone, refused } = event
-        return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, plain: event.plain === true,
+        return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, face: event.face ?? "", plain: event.plain === true,
           time: at === null ? "" : clock(at), moment: at === null ? "" : clock(at) + ":" + two(new Date(at).getSeconds()) }
       }
       if (run.length === 1) lines.push(line(first, 1))
       else {
-        const id = "fold:" + last.event.id, shown = open.has(id), alone = run.every(item => item.event.initials === first.event.initials)
-        lines.push({ ...line(first, 1), ...alone ? {} : { initials: "", tone: "neutral" }, id, kind: "fold", title: options.foldTitle(run.map(item => item.event)), detail: "", count: run.length, open: shown })
+        const id = "fold:" + last.event.id, shown = open.has(id), alone = run.every(item => item.event.initials === first.event.initials && item.event.face === first.event.face)
+        lines.push({ ...line(first, 1), ...alone ? {} : { initials: "", face: "", tone: "neutral" }, id, kind: "fold", title: options.foldTitle(run.map(item => item.event)), detail: "", count: run.length, open: shown })
         if (shown) for (const item of run) lines.push(line(item, 2))
       }
       hour = first.hour
@@ -135,7 +136,7 @@ function edge(at: number, unit: StripUnit, step: number) {
 
 export function stripData(input: { events: readonly { at: number; refused: boolean }[]; from: number; to: number; locale: string }): StripData {
   if (!Number.isFinite(input.from) || !Number.isFinite(input.to) || input.from >= input.to) throw RangeError("A strip needs an ordered period")
-  const unit = unitFor(input.to - input.from), label = (from: number) => localDate(localDay(from), input.locale) + (unit === "hour" ? `, ${two(new Date(from).getHours())}:00` : "")
+  const unit = unitFor(input.to - input.from), label = (from: number) => listed([localDate(localDay(from), input.locale), ...unit === "hour" ? [two(new Date(from).getHours()) + ":00"] : []])
   const bars: StripBar[] = []
   for (let from = edge(input.from, unit, 0); from < input.to;) {
     const to = edge(from, unit, 1)

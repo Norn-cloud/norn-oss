@@ -61,7 +61,7 @@ for (const signal of ["SIGKILL", "SIGTERM", "SIGINT"] as const)
     process.kill(held.owner, signal)
     await held.process.exited
     expect(await gone(held)).toBe(true)
-    expect(existsSync("/proc/" + held.supervisor)).toBe(false)
+    expect(await until(() => !existsSync("/proc/" + held.supervisor))).toBe(true)
   }, 60000)
 
 test.skipIf(!linux)("no server is left when a test run times out", async () => {

@@ -1,3 +1,5 @@
+import { isArabic, months } from "./area-text.ts"
+import { pageLocale, spokenAnswer, takesLocale } from "./page-text.ts"
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
@@ -6,8 +8,8 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
+import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -69,7 +71,7 @@ type Snapshot = Awaited<ReturnType<typeof purchasingRead>>
 
 const dateLabel = (iso: string) => {
   const [year, month, day] = iso.split("-")
-  return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
+  return Number(day) + " " + months[Number(month) - 1] + " " + year
 }
 
 function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;purchases?:boolean} = {catalog:false,saved:false},
@@ -280,16 +282,55 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
+let refusals = 0
+const heeded: Send = async (path, init) => {
+  const response = await fetch(studioOrigin + sampleRoot + path, init)
+  if (await turnedAway(response)) refusals++
+  return response
+}
+const tab = createWorkspaceTab(heeded, studioOrigin,
   path => studioPath(operationsOrigin, path))
 
+const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+
+const accountOf = (profile: { pin: string; workspacePin: string }) => profile.pin + profile.workspacePin
+let entered = { account: "", access: "" }, due = false, checks = 0, reads = 0
+
 export async function session(persisted = "", locale = "en") {
-  const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
-  if (preview) return empty
+  if (preview) return signedOff
+  return locale ? enter(persisted, locale) : check(persisted)
+}
+
+async function check(persisted: string) {
+  const turn = ++checks, profile = await readSession(persisted, "")
+  if (turn === checks) due = accountOf(profile) === entered.account && profile.access !== entered.access
+  return profile
+}
+
+async function enter(persisted: string, locale: string) {
+  const turn = ++reads, renewing = due
+  for (;;) {
+    try {
+      const profile = await readSession(persisted, locale)
+      if (turn === reads) {
+        due = false
+        if (!profile.unread) entered = { account: accountOf(profile), access: profile.access }
+      }
+      return profile
+    } catch (error) {
+      if (!renewing || turn !== reads) throw error
+      await new Promise(done => setTimeout(done, 5_000))
+      if (turn !== reads) throw error
+    }
+  }
+}
+
+async function readSession(persisted: string, locale: string) {
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
+      const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale, entered.account)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
@@ -297,16 +338,24 @@ export async function session(persisted = "", locale = "en") {
   }
   const recovery = tab.recovery()!
   const signedOut = recovery.reason === "UNAUTHORIZED"
-  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+  return { ...signedOff, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
-export function accounts(pin: string) {
-  return tab.accounts(pin)
+export function accounts(pin: string, locale: string) {
+  return tab.accounts(pin, locale)
 }
 
-export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
-  return tab.directory(pin)
+export async function organizationDirectory(pin: string, locale: string): Promise<OrganizationDirectory> {
+  const found = await tab.directory(pin, locale)
+  return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
+}
+
+async function staffPages() {
+  const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return false
+  const told: unknown = await response.json()
+  return !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1
 }
 
 export function selectOrganization(pin: string, key: string) {
@@ -328,20 +377,34 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+function importSource(value: unknown) {
+  const source = value as { path?: unknown; contents?: unknown; kind?: unknown } | null
+  if (!source || typeof source.path !== "string" || typeof source.contents !== "string" || typeof source.kind !== "string")
+    throw Error("Invalid import source")
+  return { path: source.path, contents: source.contents, kind: source.kind }
+}
+
+async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, source: unknown, approval: string, language: string) {
+  let { path, contents, kind } = importSource(source)
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
-  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
+  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming",language)
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
   const sample = kind === "sample"
   if (path) {
     if (contents || sample) throw Error("Pick one CSV file")
     contents = await pickedText(storage,path,262144,"CSV")
   }
-  return importData(workSend,adapters,page,pin,contents,sample,approval)
+  return importData(workSend,adapters,page,pin,contents,sample,approval,language)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  const locale = pageLocale(name,args)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage, locale)
+  return isArabic(locale) ? spokenAnswer(name,locale,found) : found
+}
+
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage, locale: string) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
@@ -377,10 +440,10 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
-        starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
+        starters: panel.starters.map(entry => studioEntry(entry)), members: panel.members.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
@@ -393,28 +456,32 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
-  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "checkStep" && args[0] === "") return countItems(args[4])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
-  if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
-  if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
-  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
+  if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
+  if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0],args[1] === true)
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
+    if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }
+    if (typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith("?")) return session(args[0], "")
     return session(...args as [string?, string?])
   }
-  if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return accounts(args[0])
-  if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return organizationDirectory(args[0])
+  if (!preview && name === "accounts" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return accounts(args[0], args[1])
+  if (!preview && name === "organizationDirectory" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return organizationDirectory(args[0], args[1])
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return switchAccount(args[0], args[1])
+    return operationsOrigin === sampleOrigin && args[1].startsWith("/") ? signOutAt((path, init) => fetch(studioOrigin + path, init), args[1])
+      : switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
@@ -505,7 +572,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return viewPage(send, args[0], args[1], args[2])
+    return viewPage(send, args[0], args[1], args[2], locale)
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])
