@@ -405,7 +405,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     }
     const named = object.links.find(other => other.name + "_code" === field.key), home = named && typed(named.target)
     const there = home && typeof raw === "string" && raw ? held(home.type).find(item => item.id === raw || home.key.length === 1 && item.values[home.key[0]!] === raw) : undefined
-    if (home && there && pageOf(model, home.type)) return { ...base, text: titleOf(home, there), kind: "record", linkType: pageOf(model, home.type), linkId: there.id, icon: iconOf(model, home) }
+    if (home && there && pageOf(model, home.type)) return { ...base, text: titleOf(home, there, locale), kind: "record", linkType: pageOf(model, home.type), linkId: there.id, icon: iconOf(model, home) }
     const text = placeText(object, model.actions, field, raw, row.values, locale)
     if (!text || coded(text)) return null
     const kind = inner(field.type).kind
