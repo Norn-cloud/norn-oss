@@ -48,7 +48,7 @@ impl Writers {
             };
             let writes: Vec<ActionWrite> = declared
                 .decode()
-                .map_err(|error| CellError::DefinitionReceiptInvalid(error.to_string()))?;
+                .map_err(CellError::DefinitionReceiptInvalid)?;
             for write in writes {
                 let reach = Reach {
                     written: true,
@@ -94,8 +94,8 @@ pub(crate) fn check<E: SqlEngine>(
         };
         let names = || {
             std::iter::once(name)
-                .chain(kept.lineage.iter().map(|parent| parent.as_str()))
-                .chain(kept.interfaces.iter().map(|interface| interface.as_str()))
+                .chain(kept.lineage.iter().map(norn_ir::ObjectTypeName::as_str))
+                .chain(kept.interfaces.iter().map(norn_ir::InterfaceName::as_str))
         };
         if before.reach(names()).loses(after.reach(names())) {
             losing.insert(name.to_owned());
