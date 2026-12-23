@@ -387,6 +387,19 @@ export async function currentSession(send: Send, adapters: readonly WorkAdapter[
   }
 }
 
+const releaseAt = 4
+const besidesRelease = (pin: string) => JSON.stringify((JSON.parse(pin) as unknown[]).filter((_, at) => at !== releaseAt))
+
+export async function sessionNow(send: Send, adapters: readonly WorkAdapter[], pin: string): Promise<"same" | "publishing" | "renewed" | "other"> {
+  try {
+    const response = await send("/api/me", readOptions)
+    if (response.status === 409) return "publishing"
+    if (!response.ok) return "other"
+    const now = workSession(await response.json(), adapters).pin
+    return now === pin ? "same" : besidesRelease(now) === besidesRelease(pin) ? "renewed" : "other"
+  } catch { return "other" }
+}
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     return await withGenerated(send,await currentSession(send,adapters,expected),view)

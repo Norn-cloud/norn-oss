@@ -16,7 +16,7 @@ import { itemSheets, sinceShown, type ItemSheet, type ItemView } from "./item-ro
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { doneText } from "./work-done.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentSession, currentWork, cutOff, hideProtected, movedWait, openWork, recentSession, RecordsMoved, revealField, StaleSelection, readRows, readText, withGenerated, type ReadGroup, type ReadShare, type Send } from "./work-session.ts"
+import { currentSession, currentWork, cutOff, hideProtected, movedWait, openWork, recentSession, RecordsMoved, revealField, sessionNow, StaleSelection, readRows, readText, withGenerated, type ReadGroup, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -365,10 +365,14 @@ let lastInbox: { key: string; groups: Awaited<ReturnType<typeof loadInbox>>; tri
 
 export async function shownInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale: string) {
   const key = JSON.stringify([pin, locale]), waited = lastInbox?.key === key ? lastInbox : undefined
-  const groups = await loadInbox(send, adapters, pin, locale, waited ? patienceAfter(waited.tries) : movedWait, true).catch(error => {
+  let groups: Awaited<ReturnType<typeof loadInbox>>
+  try { groups = await loadInbox(send, adapters, pin, locale, waited ? patienceAfter(waited.tries) : movedWait, true) }
+  catch (error) {
+    const now = waited && await sessionNow(send, adapters, pin)
+    if (waited && (now === "publishing" || now === "renewed")) return waited.groups.map(group => ({ ...group, behind: now === "publishing" }))
     lastInbox = undefined
     throw error
-  })
+  }
   if (!groups.some(group => group.behind)) {
     lastInbox = { key, groups, tries: 0 }
     return groups
@@ -426,7 +430,8 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
     for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
     return queue
   } catch (error) {
-    const kept = lastRead.get(key)
+    const kept = lastRead.get(key), now = kept && await sessionNow(send, adapters, pin)
+    if (kept && (now === "publishing" || now === "renewed")) return { ...kept.queue, behind: now === "publishing" }
     if (!kept || !(error instanceof RecordsMoved) || !await currentWork(send, adapters, pin, { locale, page }).catch(() => undefined)) {
       lastRead.delete(key)
       return unavailableQueue()
