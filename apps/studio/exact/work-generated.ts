@@ -10,6 +10,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
   type RecordDates, businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import { doneText } from "./work-done.ts"
+import { personWord } from "./work-words.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
@@ -27,14 +28,27 @@ const personName = (value: string, values: Readonly<Record<string, unknown>> = {
   return typeof known === "string" ? known : value.replace(/^user:/, "")
 }
 
-function named(object: GeneratedObject | undefined, rows: readonly CellRow[], names: ReadonlyMap<string, string> | undefined): CellRow[] {
+const codedPeople = /(^|_)(person|employee|worker|owner|assignee|approver|reviewer|requester|manager|reports_to)_code$/
+
+function namedCode(object: GeneratedObject, field: GeneratedField, code: unknown, names: ReadonlyMap<string, string> | undefined, locale?: string) {
+  if (typeof code !== "string" || !code) return []
+  const account = "user:" + code, own = field.key === object.title || object.key.includes(field.key)
+  const text = names?.get(account) ?? (!own && /^[a-z]+(?:_[a-z]+)*$/.test(code) ? personWord(account, names, locale) : "")
+  return text ? [["shown." + field.key, { of: code, text }] as const] : []
+}
+
+function named(object: GeneratedObject | undefined, rows: readonly CellRow[], names: ReadonlyMap<string, string> | undefined, locale?: string): CellRow[] {
   const people = object?.fields.filter(field => field.person) ?? []
-  if (!names?.size || !people.length) return [...rows]
-  const shared = new Set([...names.values()].filter((name, at, all) => name !== pendingName && all.indexOf(name) !== at))
-  return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(people.flatMap(field => {
-    const id = row.values[field.key], name = typeof id === "string" ? names.get(id) : undefined
-    return name ? [["person." + id, shared.has(name) ? name + " · " + personName(String(id)) : name]] : []
-  })) } }))
+  const codes = object?.fields.filter(field => !field.person && inner(field.type).kind === "text" && codedPeople.test(field.key)) ?? []
+  if (!object || !people.length && !codes.length) return [...rows]
+  const shared = new Set([...names?.values() ?? []].filter((name, at, all) => name !== pendingName && all.indexOf(name) !== at))
+  return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(codes.flatMap(field => namedCode(object, field, row.values[field.key], names, locale))),
+    ...Object.fromEntries(people.flatMap(field => {
+      const id = row.values[field.key]
+      if (typeof id !== "string" || !id) return []
+      const name = personWord(id, names, locale)
+      return [["person." + id, shared.has(name) && names?.has(id) ? name + " · " + personName(id) : name]]
+    })) } }))
 }
 
 const arabicOf = (object: GeneratedObject) => object.fields.flatMap(field => {
@@ -417,7 +431,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
   const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
   const fetched = await Promise.all(wanted.map(async type => [type, await context.read(type).catch((): CellRow[] => [])] as const))
-  const extra = new Map(fetched.map(([type, found]) => [type, translated(typed(type), named(typed(type), found, context.names), context.locale)]))
+  const extra = new Map(fetched.map(([type, found]) => [type, translated(typed(type), named(typed(type), found, context.names, context.locale), context.locale)]))
   const held = (type: string) => type === object.type ? own : extra.get(type) ?? rows(type)
   const measure = measureOf(object), far = measure ? joinedRow(row, measure, held(measure.kind === "pair" ? measure.other : "")) : undefined
   const fieldOf = (type: string, property: string) => (type ? typed(type) : object)?.fields.find(field => field.key === property)
@@ -1292,8 +1306,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const [plain, ...rest] = await Promise.all([context.read(object.type), ...types.map(type =>
         referenced.includes(type) && type.startsWith(object.domain + ".") ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
       const typed = (type: string) => model.objects.find(entry => entry.type === type)
-      const read = translated(object, named(object, plain, context.names), context.locale)
-      const others = rest.map((rows, index) => translated(typed(types[index]!), named(typed(types[index]!), rows, context.names), context.locale))
+      const read = translated(object, named(object, plain, context.names, context.locale), context.locale)
+      const others = rest.map((rows, index) => translated(typed(types[index]!), named(typed(types[index]!), rows, context.names, context.locale), context.locale))
       const known = new Map<string, readonly CellRow[]>(types.map((type, index) => [type, others[index]!]))
       known.set(object.type, read)
       const priced = object.fields.flatMap(field => field.money?.via ? [{ ...field.money.via, currency: field.money.currency }] : [])
@@ -1388,7 +1402,7 @@ function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): Tabl
 }
 
 const apartIn = (object: GeneratedObject, items: readonly WorkItem[], extra: WorkList, context: WorkContext) =>
-  toldApart(object, items, translated(object, named(object, extra.records ?? [], context.names), context.locale), new Map(), () => undefined, todayOf(context), context.locale)
+  toldApart(object, items, translated(object, named(object, extra.records ?? [], context.names, context.locale), context.locale), new Map(), () => undefined, todayOf(context), context.locale)
 
 export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): { page: WorkPage; adapter: WorkAdapter } {
   const object = model.objects.find(item => item.type === page.source)

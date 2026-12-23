@@ -13,6 +13,8 @@ export const pageWords: Readonly<Record<string, Readonly<Record<string, string>>
 
 const wordsFor = (locale: string) => Object.entries(pageWords).find(([tag]) => sameLanguage(tag, locale))?.[1]
 export const pageWord = (locale: string, text: string) => wordsFor(locale)?.[text] ?? text
+export const personWord = (id: string, names: ReadonlyMap<string, string> | undefined, locale = "en") =>
+  names?.get(id) ?? (id.startsWith("user:") ? pageWord(locale, "Unknown") : id)
 
 export function speaker(locale: string, own: MemberModel, shown: MemberModel): Say {
   if (sameLanguage(locale, "en")) return text => text
