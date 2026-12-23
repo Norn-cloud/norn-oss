@@ -231,7 +231,60 @@ async function measure({ child, base, headers, trace }) {
       ...(traced ? { splitMs: split(trace, seen) } : {}),
     }
   }
-  const result = { samePage: [], ownRecord: [], pagePerPerson: [], largeType: [] }
+  const nonstop = async (writers, seconds) => {
+    const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, { headers, protocols: ["norn.live.v2"] })
+    socket.binaryType = "nodebuffer"
+    const arrivals = []
+    let frameBytes = 0
+    let shown = ""
+    const opened = new Promise((ok, fail) => {
+      socket.onclose = ({ code, reason }) => fail(new Error("Nonstop socket closed with " + code + " " + reason))
+      socket.onmessage = ({ data }) => {
+        if (data === '{"type":"confirm"}') return socket.send('{"type":"confirmed"}')
+        const text = typeof data === "string" ? data : inflateRawSync(data).toString()
+        if (text.includes('"type":"snapshot"')) return ok()
+        if (!text.includes('"type":"change"')) return
+        arrivals.push(now())
+        frameBytes = Math.max(frameBytes, Buffer.byteLength(data))
+        shown += text
+      }
+    })
+    socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", id: "s", path: page }))
+    await opened
+    const began = now()
+    let saved = 0
+    const last = await Promise.all(
+      Array.from({ length: writers }, async (_, bin) => {
+        let wanted = 0
+        while (now() - began < seconds * 1000) {
+          wanted = ++quantity
+          await act("count", key(bin), wanted)
+          saved++
+        }
+        return wanted
+      }),
+    )
+    const ended = now()
+    while (!last.every((value) => shown.includes('"quantity"],"value":' + value) || shown.includes('"quantity":' + value))) {
+      assert.ok(now() - ended < 30000, "the last saves never arrived")
+      await Bun.sleep(1)
+    }
+    const moments = [began, ...arrivals]
+    const waits = moments.slice(1).map((moment, index) => moment - moments[index])
+    socket.onclose = null
+    socket.close()
+    return {
+      records,
+      subscriptions: 1,
+      writers,
+      savesPerSecond: round((saved * 1000) / (ended - began)),
+      updates: arrivals.length,
+      frameBytes,
+      longestWaitMs: round(Math.max(...waits)),
+      lastSaveShownMs: round(arrivals.at(-1) - ended),
+    }
+  }
+  const result = { samePage: [], ownRecord: [], pagePerPerson: [], largeType: [], nonstopSaves: [] }
   const report = (name, level) => {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
@@ -244,6 +297,7 @@ async function measure({ child, base, headers, trace }) {
   for (const count of traced || crowded ? [] : largeTypes) {
     await grow(count)
     for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, () => headers, 100))
+    for (const writers of [1, 4]) report("nonstopSaves", await nonstop(writers, 20))
   }
   if (traced) {
     for (let index = 0; index < writes; index++) {
