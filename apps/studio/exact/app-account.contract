@@ -11,6 +11,7 @@ shape SamplePerson
   opens: bool
 
 shape Profile
+  access: string
   workspacePin: string
   browserTools: bool
   operations: bool

@@ -135,7 +135,7 @@ const reasons = {
 type Reason = keyof typeof reasons
 const isReason = (s: unknown): s is Reason => typeof s === "string" && Object.hasOwn(reasons, s)
 
-export function createWorkspaceTab(transport: Send, origin: string, route: (path: string) => string = path => path) {
+export function createWorkspaceTab(transport: Send, origin: string, route: (path: string) => string = path => path, forget: () => void = () => {}) {
   let selected: Selection | undefined
   let fence: { actor: string; reason: Reason } | undefined
   let revision = 0
@@ -143,6 +143,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
 
   function invalidate(actor: string, reason: Reason) {
     revision++
+    forget()
     selected = undefined
     fence = { actor, reason }
     return Error(reasons[reason])
@@ -157,6 +158,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     const body: unknown = await response.clone().json().catch(() => null)
     check(version)
     if (record(body) && isReason(body.code)) throw invalidate(actor, body.code)
+    if (response.status === 409 && record(body) && (body.status === "stale" || body.status === "busy")) return
     if (account || response.status === 401)
       throw invalidate(actor, response.status === 401 ? "UNAUTHORIZED" : "WORKSPACE_CHANGED")
   }
@@ -284,6 +286,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
         } else await changeSession(capture(), pin, "")
       } finally {
         revision++
+        forget()
         selected = fence = undefined
       }
       return { confirmed: true, direct, notice: "", selection: "" }
@@ -301,6 +304,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
       const candidate: Selection = { actor, context, selectionKey: entry.key, id: entry.id,
         environmentId: entry.environment, accessMode: entry.accessMode, sessionRevision: "" }
       const version = ++revision
+      forget()
       switching = true
       try {
         const response = await scoped("/api/me", read, candidate, version)
@@ -333,6 +337,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
       return
     }
     const version = ++revision
+    forget()
     switching = true
     try {
       const response = await transport("/api/workspaces?contexts=1", { ...read, method: "GET" })

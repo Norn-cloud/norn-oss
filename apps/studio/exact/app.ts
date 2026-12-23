@@ -9,11 +9,11 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput, unavailableQueue } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workNames, workReturn } from "./work-session.ts"
+import { hideProtected, RecordsMoved, workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -31,10 +31,14 @@ import { AutomationStartError, automationCatalog, readAutomationRun, startAutoma
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
+import { createClientStore, openChannel, type Ask } from "./client-store.ts"
+import { joins, keptRead } from "./kept-reads.ts"
+import { guardReturn } from "./page-return.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
-import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
+import { accountProfile, workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
+import { behaviorText } from "./behavior-locale.ts"
 import { chartData } from "./chart.ts"
 import { gridData, gridRanks, type GridSource } from "./grid.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
@@ -159,7 +163,7 @@ function colorDataset<T extends {target:string}>(dataset:T) {
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, held:false, away:false, tone:objectTone(page.id,objectColors), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -282,8 +286,51 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
-  path => studioPath(operationsOrigin, path))
+const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
+const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
+  path => studioPath(operationsOrigin, path), () => store.drop())
+let seated = "", language = "en"
+const seatOf = (pin: string) => pin ? JSON.stringify(JSON.parse(pin).slice(0, 2)) : ""
+guardReturn(async restored => {
+  const before = store.account
+  if (restored) store.drop()
+  else if (!seated) return true
+  try {
+    const answer = await store.reader(tab.capture(), true)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
+    if ([401, 403].includes(answer.status)) return false
+    if (restored && answer.ok) return before !== "" && store.account === before
+    return seatOf((await accountProfile(async () => answer)).pin) === seated
+  } catch (error) {
+    if (tab.recovery()) return false
+    throw error
+  }
+}, text => behaviorText(text, language))
+type Kept = Record<string, unknown> & { held?: boolean }
+
+function shown<T>(value: T, held: boolean, away: boolean, behind: number): T {
+  const marks = (item: Kept) => ({ ...item, held, away, ...("behind" in item ? { behind } : {}) })
+  return (Array.isArray(value) ? value.map(marks) : marks(value as Kept)) as T
+}
+
+const unsettled = (error: unknown) => error instanceof RecordsMoved
+
+const unread = (name: string) => (error: unknown) => {
+  if (name === "workQueue" && unsettled(error)) return shown(unavailableQueue(), false, false, 0)
+  throw error
+}
+
+function lasting(value: unknown) {
+  const items = (Array.isArray(value) ? value : [value]) as Kept[]
+  return items.length > 0 && items.every(item => item.available !== false && item.denied !== true && item.naming !== true && !item.hideAfter)
+}
+
+function shownVersions(value: unknown) {
+  const found: Record<string, number> = {}
+  for (const item of (Array.isArray(value) ? value : [value]) as Kept[])
+    for (const row of [item.rows, item.detail].flat() as (Kept | undefined)[])
+      if (row && typeof row.id === "string" && typeof row.version === "number") found[JSON.stringify([item.id ?? "", row.id])] = row.version
+  return found
+}
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -292,7 +339,13 @@ export async function session(persisted = "", locale = "en") {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
-      if (!tab.recovery()) return profile
+      if (!tab.recovery()) {
+        if (locale) {
+          seated = profile.signedOut ? "" : seatOf(profile.pin)
+          language = locale
+        }
+        return profile
+      }
     }
   } catch (error) {
     if (!tab.recovery()) throw error
@@ -350,17 +403,31 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
   return importData(workSend,adapters,page,pin,contents,sample,approval,language)
 }
 
-export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage): ReturnType<typeof respond> {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  const kept = keptRead(name)
+  if (!kept || (preview && name === "objects")) return told(name, args, storage)
+  const asked = kept.purpose ? args.slice(0, -1) : args, purpose = kept.purpose ? args.at(-1) : "show", owner = asked[kept.owner]
+  if (purpose !== "show" && purpose !== "ahead" && purpose !== "live") throw Error("Unknown read purpose")
+  const load = async () => told(name, asked, storage)
+  if (purpose === "live") return load().then(value => shown(value, false, false, 0)).catch(unread(name))
+  const ask: Ask<Awaited<ReturnType<typeof respond>>> = { key: [name, ...asked], owner: typeof owner === "string" ? owner : "", load,
+    mark: shown, unsettled, keeps: lasting, versions: shownVersions }
+  if (purpose === "ahead") return store.ahead(ask)
+  const found = store.show(ask)
+  return found instanceof Promise ? found.catch(unread(name)) : found
+}
+
+function told(name: string, args: readonly unknown[], storage: Storage): ReturnType<typeof respond> {
   const locale = pageLocale(name,args)
-  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage, locale)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, storage, locale)
   return isArabic(locale) ? spokenAnswer(name,locale,found) : found
 }
 
-function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage, locale: string) {
+function respond(name: string, args: readonly unknown[], storage: Storage, locale: string) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
-  const send = tab.capture()
+  const send = store.reader(tab.capture(), !joins(name))
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {

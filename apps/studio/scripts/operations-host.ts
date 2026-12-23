@@ -1,5 +1,5 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
-import { createPublicKey, generateKeyPairSync } from "node:crypto"
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal, Unpublished } from "./studio-form-errors.ts"
@@ -362,6 +362,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const currentRoles = JSON.stringify(userRoles)
       const currentRevision = managed?.revision ?? options.revision()
       const currentPin = session?.pin
+      const accountTag = session && workspace && activeUser ? createHash("sha256").update(JSON.stringify([
+        session.user.id, managed?.testing ? managed.person.id : "", workspace.id, workspace.environmentId, userRoles, currentRevision, session.pin,
+        workspace.practice, versionedReveal])).digest("hex") : ""
+      const confirmed: HeadersInit = accountTag ? { "x-norn-account": accountTag } : {}
       const sameAccount = async () => {
         if (!activeUser || !workspace) return false
         const latest = await readSession(request, readPin).catch(() => null)
@@ -376,7 +380,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         try {
           const result = await runtime.handle(session,url,bodyBytes,sameAccount)
           if (!await sameAccount()) return json({status:"stale"},409)
-          return json(result)
+          const now = runtime.context(session)
+          return json(result, 200, now?.revision === currentRevision && JSON.stringify(now.roles) === currentRoles ? confirmed : {})
         } catch (error) {
           const message = error instanceof Error ? error.message : "The change could not be completed."
           return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : ""},422)
@@ -439,6 +444,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
+          ...(accountTag ? { accountTag } : {}),
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
@@ -464,7 +470,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (path === "/api/work/labels") {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
-          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets),200,confirmed)
         }
         if (path === "/api/work/people") {
           if (managed && !managed.modules.length) return denied(404)
@@ -472,7 +478,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
             const members=new Map((managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))).map(user => [userSubject(user.id).principal as string,user.name]))
-            return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
+            return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))},200,confirmed)
           }
           const action=url.searchParams.get("action") ?? ""
           const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
@@ -486,10 +492,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             people[key]=confirmed.map(person => ({id:userSubject(person.id).principal,name:person.name}))
           }
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
-          return json({format:"norn-member-people/1",revision:currentRevision,action,people})
+          return json({format:"norn-member-people/1",revision:currentRevision,action,people},200,confirmed)
         }
         const model=member(installed)
-        return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
+        return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model,200,confirmed)
       }
 
       if (gateway) {
@@ -605,6 +611,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const resultHeaders = new Headers(response.headers)
           resultHeaders.set("cache-control", "no-store")
           resultHeaders.delete("set-cookie")
+          resultHeaders.set("x-norn-account", accountTag)
           return new Response(response.body, { status: response.status, headers: resultHeaders })
         } finally { done?.(); release?.() }
       }

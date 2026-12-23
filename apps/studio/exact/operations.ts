@@ -15,7 +15,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", access: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -85,6 +85,8 @@ function scope(data: unknown) {
   return fields.every(s => typeof s === "string" && s.trim()) ? JSON.stringify(fields) : ""
 }
 
+const accountMark = (data: unknown) => record(data) && typeof data.accountTag === "string" ? data.accountTag : ""
+
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
@@ -143,10 +145,11 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
-  const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
+  const access = accountMark(data)
+  const entry = { ...profile, ...ordinary, owner, access, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
   if (profile.signedOut || !locale) return entry
-  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
+  if (record(data) && data.operations === true) return { ...await workEntry(send,profile,data,sample,accountUrl,locale), access }
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
@@ -158,5 +161,5 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
-  return { ...apps, ...profile, operations:false, workspacePin, browserTools }
+  return { ...apps, ...profile, access, operations:false, workspacePin, browserTools }
 }

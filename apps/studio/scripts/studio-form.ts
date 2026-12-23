@@ -1,5 +1,6 @@
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { StudioActionSchema } from "../exact/studio-boundary.ts"
+import { looks } from "../exact/client-store.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import type { MappingSample, TraceStep, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
@@ -99,7 +100,9 @@ export function form(panel: StudioPanel) {
         throw Error("Check the value of " + key + ".")
       output[key] = multiline ? value : value.trim()
     }
-    return await handler(output,digest)
+    const result = await handler(output,digest)
+    if (looks.has(command) && !result.readOnly) throw Error("Reload this editor and review the available actions.")
+    return result
   }
   return { panel, field, select, chips, heading, list, note, action, reorder, submit }
 }
