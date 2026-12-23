@@ -321,8 +321,6 @@ component DecidePage
     pin: string
     compact: bool
     visit: action
-    testing: string
-    manageTest: action
     resume: HeldDraft
     resumed: action
     shelf: string
@@ -495,7 +493,7 @@ component DecidePage
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PlanKeeper(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
-      PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1, testing=testing, manageTest=manageTest)
+      PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1)
       PageGround(tid="decide")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)

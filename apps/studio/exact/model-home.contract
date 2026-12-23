@@ -197,7 +197,7 @@ component ModelLibrary
       if listing
         column class=Island width=(compact ? "100%" : slim ? "size.listSlim" : "size.list") flex-shrink=0 box-shadow=(compact ? "none" : "shadow.island")
           if !compact
-            PageHead(title=t("Models"), note="", level=1, testing="", manageTest=create)
+            PageHead(title=t("Models"), note="", level=1)
               view flex=1
               ModelCreate(busy=busy, create=create)
           column flex=1 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "space.md") box-sizing="border-box" overflow=(compact ? "visible" : "auto")

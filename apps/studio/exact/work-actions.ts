@@ -582,7 +582,8 @@ async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: str
     const work = await openWork(send, adapters, page, pin, { detail: id, locale, settled: true })
     if (!work.page.bindings.some(binding => binding.action === sent.action)) return traced("unknown")
     if (!sent.fresh || !sent.ids[sent.fresh]) return traced("unknown")
-    const result = await preflightAction(work.request, sent.action, { ...sent.ids, [sent.fresh]: "check-" + crypto.randomUUID() }, sent.input, sent.token)
+    const ask: Send = (path, init) => path.endsWith("/preflight") ? work.request(path, init) : Promise.reject(Error("A look-up only checks"))
+    const result = await preflightAction(ask, sent.action, { ...sent.ids, [sent.fresh]: "check-" + crypto.randomUUID() }, sent.input, sent.token)
     if (result.kind === "unknown") return traced("offline")
     if (result.kind === "ready" || !clashed(result.code)) {
       await work.check()
