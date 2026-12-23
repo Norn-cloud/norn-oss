@@ -294,14 +294,14 @@ guardReturn(async restored => {
   else if (!seated) return true
   try {
     const answer = await store.reader(tab.capture(), true)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-    if ([401, 403, 409].includes(answer.status)) return false
+    if ([401, 403].includes(answer.status)) return false
     if (restored && answer.ok) return before !== "" && store.account === before
     return seatOf((await accountProfile(async () => answer)).pin) === seated
   } catch (error) {
     if (tab.recovery()) return false
     throw error
   }
-}, () => behaviorText("Checking your account…", language))
+}, text => behaviorText(text, language))
 type Kept = Record<string, unknown> & { held?: boolean }
 
 function shown<T>(value: T, held: boolean, away: boolean): T {
