@@ -3,6 +3,7 @@ use Designer, TestBar from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
+use UnsentWords from "./chat.contract"
 use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, RailFind, PreviewScreen, Applet, Choice, PublishedSpace, SpaceArtifacts, SpaceChats, SwitchResult from "./registry.contract"
 use PageHead from "./page-head.contract"
 use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
@@ -313,6 +314,18 @@ component App
   state chatsSeen = "" persist
   action seeChat(id: string, number: number)
     chatsSeen = [`${identity.owner}/${id}=${number}`].concat(chatsSeen.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${id}=`))).slice(0, 200).join("|")
+  state unsentWords = ""
+  state unsentChat = ""
+  state unsentOwner = ""
+  action keepWords(chat: string, value: string)
+    unsentWords = value
+    unsentChat = chat
+    unsentOwner = identity.owner
+  action dropWords
+    unsentWords = ""
+    unsentChat = ""
+  task forgetWords when unsentWords != "" and current(identity) and !failed(identity) and (identity.signedOut or identity.owner != unsentOwner)
+    after(1, dropWords)
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -908,6 +921,7 @@ component App
                   OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
       else if identity.inactive
         ShellState(title=t("You have no active access to this company."), detail=t("An owner can restore it."), urgent=true, tid="access-inactive")
+          UnsentWords(words=(identity.owner == unsentOwner ? unsentWords : ""))
           if orgCanSwitch
             button class=PrimaryAction press=openOrganizations align-self="center" testId="access-switch-organization"
               text t("Switch organization")
@@ -964,7 +978,7 @@ component App
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           if identity.testing != ""
             TestBar(pin=identity.appPin, person=identity.testing, page=testPage, leave=leaveTest, manage=manageTest)
-          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, chatSpaces=identity.chatSpaces, chat=chatOpen, visitChat=visitChat, seenChats=chatsSeen, seeChat=seeChat, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, chatSpaces=identity.chatSpaces, chat=chatOpen, visitChat=visitChat, unsent=(identity.owner == unsentOwner ? unsentWords : ""), unsentChat=unsentChat, keepWords=keepWords, seenChats=chatsSeen, seeChat=seeChat, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), accountId=accountPerson(identity.pin), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
