@@ -70,7 +70,7 @@ test("signing out or losing access in one tab clears every other tab", () => {
   expect(body("switchAccount")).toContain('leaving = target == ""')
   expect(body("loseAccess")).toContain("announce(presence.signedOut)")
   expect(body("hearNotice")).toContain("refresh identity")
-  expect(app).toContain("task watchAccount when awake and guarded\n    every(15000, askAccount)")
+  expect(app).toContain("task watchAccount when awake and guarded\n    every(5000, askAccount)")
   expect(app).toContain("task wake when awake and slept")
 })
 
