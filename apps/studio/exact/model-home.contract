@@ -72,7 +72,7 @@ component ModelHeading
       text label font="type.strong"
       text formatNumber(count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
 
-component ModelTypeCard
+component ModelTypeSection
   props
     item: ModelType
     open: bool
@@ -89,7 +89,7 @@ component ModelTypeCard
   action showEvery
     every = !every
   view
-    column flex-shrink=0 min-width=0 overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.hairline" testId=`model-type-${item.id}`
+    column flex-shrink=0 min-width=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=`model-type-${item.id}`
       if item.locked
         row align-items="center" gap="space.lg" padding="space.xl" min-width=0
           image glyph("lock") class=IconAction color="ink.muted" aria-hidden=true
@@ -232,8 +232,9 @@ component ModelLibrary
                     text t("Review")
               if home.types.length == 0
                 text t("No record types yet") font="type.row" color="ink.muted" role="status"
-              for item in home.types key=item.id
-                ModelTypeCard(item=item, open=(item.id == shown), lang=writing.lang, busy=busy, pages=pages, toggle=toggle, go=go, records=records)
+              column min-width=0 flex-shrink=0
+                for item in home.types key=item.id
+                  ModelTypeSection(item=item, open=(item.id == shown), lang=writing.lang, busy=busy, pages=pages, toggle=toggle, go=go, records=records)
             case none
               if home.problem == ""
                 column gap="space.md" align-items="flex-start" testId="model-empty"
