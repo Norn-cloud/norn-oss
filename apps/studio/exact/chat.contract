@@ -173,7 +173,7 @@ component MessageLine
           text t("Message deleted") font="type.row" color="ink.muted"
         else if editing
           column gap="space.md" min-width=0
-            GridField(cell=writingCell("note", t("Edit message"), words, labelDirection(words), busy), label=t("Edit message"), place=`chat-edit-words-${message.number}`, commit=finish, cancel=leave, live=write, tid="chat-edit-words")
+            GridField(cell=writingCell("note"), label=t("Edit message"), place=`chat-edit-words-${message.number}`, commit=finish, cancel=leave, live=write, words=words, dir=labelDirection(words), busy=busy, tid="chat-edit-words")
             row gap="space.md" flex-wrap="wrap"
               button class=PrimaryAction press=keep disabled=(busy or words.trim() == "") testId="chat-edit-save"
                 text t("Save")
@@ -365,7 +365,7 @@ component ChatPage
     else
       if renaming
         row gap="space.md" align-items="center" flex-wrap="wrap" padding="space.lg space.xl" min-width=0
-          GridField(cell=writingCell("title", t("Chat title"), title, labelDirection(title), busy), label=t("Chat title"), place="chat-title", commit=finishRename, cancel=leaveRename, live=retitle, tid="chat-title")
+          GridField(cell=writingCell("title"), label=t("Chat title"), place="chat-title", commit=finishRename, cancel=leaveRename, live=retitle, words=title, dir=labelDirection(title), busy=busy, tid="chat-title")
           button class=PrimaryAction press=rename disabled=(busy or title.trim() == "") testId="chat-title-save"
             text t("Save")
           button class=PillAction press=stopRename
@@ -414,7 +414,10 @@ component ChatPage
                 else
                   text t("Loading…") font="type.meta" color="ink.muted"
                 HeadButton(icon="close", label=t("Remove attachment"), on=false, busy=busy, press=detach, tid="chat-detach")
-            GridField(cell=writingCell((compact ? "message-touch" : "message"), t("Write a message"), words, (words.trim() == "" ? writing.dir : labelDirection(words)), pending(posted)), label=t("Write a message"), place="chat-words", commit=finishPost, cancel=ignore, live=write, tid="chat-words")
+            if compact
+              GridField(cell=writingCell("message-touch"), label=t("Write a message"), place="chat-words", commit=finishPost, cancel=ignore, live=write, words=words, dir=(words.trim() == "" ? writing.dir : labelDirection(words)), busy=pending(posted), tid="chat-words")
+            else
+              GridField(cell=writingCell("message"), label=t("Write a message"), place="chat-words", commit=finishPost, cancel=ignore, live=write, words=words, dir=(words.trim() == "" ? writing.dir : labelDirection(words)), busy=pending(posted), tid="chat-words")
             row gap="space.sm" align-items="center" min-width=0
               HeadMenu(icon="link", title="", note="", label=t("Attach"), on=(page != ""), tid="chat-attach")
                 if last.record != ""
@@ -443,7 +446,6 @@ component NewChat
   state title = ""
   state touched = false
   mutation started as shape WorkResult then finish
-  derive settled = about.record == "" or current(attached) or failed(attached)
   derive named = touched or about.record == "" or !current(attached) ? title : attached.cards.map(c => c.title).join("")
   action write(value: string)
     title = value
@@ -464,7 +466,7 @@ component NewChat
         touched = true
   action begin
     focus("chat-new-title")
-  task ready when settled key=about.record
+  task ready when true key=about.record
     after(1, begin)
   view
     PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
@@ -482,10 +484,7 @@ component NewChat
             text t("Loading…") font="type.meta" color="ink.muted"
       column gap="space.sm" min-width=0
         text t("What is it about?") font="type.strong"
-        if settled
-          GridField(cell=writingCell("title", t("Chat title"), named, labelDirection(named), pending(started)), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, tid="chat-new-title")
-        else
-          text t("Loading…") font="type.meta" color="ink.muted"
+        GridField(cell=writingCell("title"), label=t("Chat title"), place="chat-new-title", commit=finishTitle, cancel=ignore, live=write, words=named, dir=labelDirection(named), busy=pending(started), tid="chat-new-title")
       ChatProblem(message=(failed(started) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match started { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" }))
       button class=PrimaryAction press=start disabled=(pending(started) or named.trim() == "") align-self="flex-start" testId="chat-start"
         text t("Start chat")
