@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use http::StatusCode;
 use norn_cell::due_retry;
@@ -52,6 +53,8 @@ pub enum TimerNotice {
     Delayed,
     Refused,
 }
+
+type Retained = Result<Arc<RetainedActions>, Refusal>;
 
 enum Firing {
     Delivered,
@@ -175,7 +178,19 @@ pub fn run_due<E: SqlEngine>(
     budget: usize,
 ) -> Result<DueWork, Refusal> {
     let _epoch = host.definition_read()?;
-    let mut cell = host.cell()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let (mut cell, retained) = {
+        let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+        let cell = host.cell()?;
+        let retained = super::v2::native::installed(&mut mount, &cell, None);
+        (cell, retained)
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (mut cell, retained) = {
+        let cell = host.cell()?;
+        let retained = load_retained_actions(&cell).map(Arc::new);
+        (cell, retained)
+    };
     cell.advance_to(now);
     let effective = cell.now();
     let mut work = DueWork::default();
@@ -186,7 +201,13 @@ pub fn run_due<E: SqlEngine>(
         .map_err(Refusal::host)?;
     let (take, more) = norn_kernel::timer_schedule::dispatch_window(due_rows.len(), budget);
     for pending in due_rows.into_iter().take(take) {
-        fire(host, &mut cell, &pending, (now, effective), &mut work)?;
+        fire(
+            host,
+            &mut cell,
+            (&pending, &retained),
+            (now, effective),
+            &mut work,
+        )?;
     }
     if take > 0 && !more {
         cell.owner().prune_timer_retries().map_err(Refusal::host)?;
@@ -205,7 +226,7 @@ pub fn run_due<E: SqlEngine>(
 fn fire<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
-    pending: &norn_cell::PendingTimer,
+    (pending, retained): (&norn_cell::PendingTimer, &Retained),
     (now, effective): (LogicalTime, LogicalTime),
     work: &mut DueWork,
 ) -> Result<(), Refusal> {
@@ -221,7 +242,7 @@ fn fire<E: SqlEngine>(
     };
     let head = head(cell)?;
     let refusal = match decode_due_timer(pending)
-        .and_then(|due| deliver(host, cell, &due, (effective, head)))
+        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head)))
     {
         Ok(Firing::Delivered) => {
             work.timers = work.timers.saturating_add(1);
@@ -275,16 +296,23 @@ fn head<E: SqlEngine>(cell: &ActionCell<E>) -> Result<u64, Refusal> {
 fn deliver<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
-    due: &DueTimer<RuntimeObject>,
+    (due, retained): (&DueTimer<RuntimeObject>, &Retained),
     (now, head): (LogicalTime, u64),
 ) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
     }
     let delivery = Delivery::read(cell, due)?;
+    let retained = retained.as_ref().map_err(Clone::clone)?;
     let mut outcome = None;
     host.authorizer.with_timer_principal(&mut || {
-        outcome = Some(dispatch(host, cell, &delivery, due, (now, head)));
+        outcome = Some(dispatch(
+            host,
+            cell,
+            (&delivery, retained),
+            due,
+            (now, head),
+        ));
         Ok(())
     })?;
     outcome.ok_or_else(|| Refusal::host("the timer principal is unavailable"))?
@@ -501,14 +529,13 @@ pub(super) fn load_retained_actions<E: SqlEngine>(
 fn dispatch<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
-    delivery: &Delivery<'_>,
+    (delivery, retained): (&Delivery<'_>, &RetainedActions),
     due: &DueTimer<RuntimeObject>,
     (now, head): (LogicalTime, u64),
 ) -> Result<Firing, Refusal> {
-    let retained = load_retained_actions(cell)?;
     retained.check_authority(host)?;
     let orphaned = |cell: &mut ActionCell<E>| {
-        consume_orphaned_timer(cell, &retained, delivery, due).map(|()| Firing::Delivered)
+        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)
     };
     let Some((_, source_action)) = retained.actions.get(delivery.source) else {
         return orphaned(cell);
@@ -520,7 +547,7 @@ fn dispatch<E: SqlEngine>(
         return orphaned(cell);
     };
     if review_mapped(action) {
-        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target")
+        return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
             .map(|()| Firing::Delivered);
     }
     let Some(contract) = v2_contract(action) else {
@@ -543,7 +570,7 @@ fn dispatch<E: SqlEngine>(
             host,
             cell,
             (delivery, due),
-            &retained,
+            retained,
             (action, &contract, &kernel_call),
         )
     };
@@ -551,14 +578,14 @@ fn dispatch<E: SqlEngine>(
         return Ok(Firing::Delivered);
     };
     if bound_record_is_gone(cell, action, &contract, delivery)? {
-        return consume_terminal_timer(cell, &retained, delivery, due, "timer.instance_missing")
+        return consume_terminal_timer(cell, retained, delivery, due, "timer.instance_missing")
             .map(|()| Firing::Delivered);
     }
     let first = match unfired {
         Unfired::Unavailable(refusal) => return Err(*refusal),
         Unfired::NotPermitted => hold_timer(
             cell,
-            &retained,
+            retained,
             due,
             &TimerHold {
                 action: delivery.action,
