@@ -315,7 +315,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     port,
     idleTimeout: 60,
     maxRequestBodySize: 1_048_576,
-    async fetch(request) {
+    async fetch(request): Promise<Response> {
       const url = new URL(request.url)
       const requestHost = request.headers.get("host")
       const browserOrigin = studio?.origin ?? (origins ? origins.find(origin => new URL(origin).host === requestHost) : issuer)
