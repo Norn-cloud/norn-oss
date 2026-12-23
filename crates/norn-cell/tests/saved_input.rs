@@ -220,7 +220,7 @@ fn commit_on(store: &mut HostStore, case: &Case, (id, turn): (&str, &str), time:
     let writes = vec![
         put_row(
             ACTION_CALL_TYPE,
-            &format!("shop.add/{turn}"),
+            format!("shop.add/{turn}"),
             call_on(case, id, turn).to_values(),
         ),
         put_row(ITEM, id, row(item)),
