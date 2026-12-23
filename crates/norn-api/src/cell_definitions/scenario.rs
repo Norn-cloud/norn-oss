@@ -86,7 +86,7 @@ impl<'a> ScenarioBatch<'a> {
         let body = encode_apply_body(self.artifacts, active.version);
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body).and_then(|(request, tenant)| {
-            let admitted = admit_submission(&active, &tenant)?;
+            let admitted = admit_submission(host, &active, &tenant)?;
             Ok((request.expected_version, tenant, admitted))
         });
         let (version, tenant, admitted) = match result {
@@ -96,7 +96,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, admitted, &tenant, true, None)?;
+        let checked = prepare_change(host, active, &admitted, &tenant, true, None)?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,
