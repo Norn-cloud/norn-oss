@@ -47,7 +47,11 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
-A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` after a create should look for that code.
+
+The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
+
+A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules, and so does the log of a hosted cell that accepts a shared token.
 
 A server that accepts both signed tokens and a `--token-file` token refuses a header id without its kind. Send the id a signed token gives, `user:<id>` or `service:<id>`, so that one person has one id.
 
