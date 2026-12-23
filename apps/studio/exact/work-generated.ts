@@ -776,7 +776,7 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
     const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && !field?.money && text !== row.id && !coded(text)) return text
+    if (text && !field?.money && (!field || inner(field.type).kind !== "bool") && text !== row.id && !coded(text)) return text
   }
   return ""
 }
