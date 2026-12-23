@@ -128,12 +128,16 @@ function stateOf(object: GeneratedObject, row: CellRow) {
 const hintTones: Record<string, Tone> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo", neutral: "neutral" }
 const endingTones: Record<string, Tone> = { completed: "emerald", compensated: "amber", resting: "neutral", cancelled: "rose", breached_visible: "rose" }
 
+const setAside = (object: GeneratedObject, state: string) => !!object.path && !onMainPath(object.path, state) &&
+  object.path.moves.some(move => move.from === state && roundOf(object.path, move.to) === "resting")
+
 function toneOf(model: MemberModel, object: GeneratedObject, state: string): Tone {
   const told = object.type.endsWith(".StepEvent") ? model.objects.find(item => object.links.some(link => link.name === "record" && link.target === item.type)) : undefined
   if (told) return toneOf(model, told, state)
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
   const known = hintTones[hint ?? ""] ?? endingTones[object.lifecycle?.endings[state] ?? ""]
   if (known) return known
+  if (setAside(object, state)) return "neutral"
   if (object.lifecycle?.terminal.includes(state)) return object.lifecycle.terminal.length > 1 && object.path && !onMainPath(object.path, state) ? "rose" : "emerald"
   if (!state) return "neutral"
   const onward = object.path?.moves.filter(move => move.from === state && !move.back) ?? []
@@ -804,6 +808,7 @@ function advances(object: GeneratedObject, action: GeneratedAction, state: strin
   const standing = object.standing.includes(state)
   const aimed = action.saved.flatMap(item => item.binding === own && item.property === statusKey(object) && typeof item.value === "string" ? [item.value] : [])
   if (!targets.length && path && aimed.length && roundOf(path, state) && aimed.every(to => !onMainPath(path, to))) return false
+  if (setAside(object, state)) return false
   if (!targets.length || !path) return !standing && targets.every(to => outcomes[to] !== "cancelled")
   if (!goalTold(outcomes) && standing && endsOnly(action)) return false
   return targets.some(to => outcomes[to] !== "cancelled" && (approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))
