@@ -4,8 +4,8 @@ import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { ChangeText, FoundLimit } from "./rule-limits.ts"
+import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -149,21 +149,22 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
-  blocked?: boolean
   primary?: boolean
   recovery?: boolean
+  once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  guarded?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
-  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
+  supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
-  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
@@ -176,6 +177,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
+export type StepStamp = { at: string; time: number; signed: string; holds: string[]; by: string; label: string; state: string; to: string }
 export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
@@ -202,20 +204,36 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  open?: number
+  when?: RecordDates
+  apart?: string
   icon?: string
+  initials?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
   amountField?: string
   stateField?: string
   steps?: RecordSteps
+  stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
-  layers?: () => Promise<DetailLayers>
+  layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
   face?: { icon: string; lead: string; leadLabel: string; leadField: string }
   history: WorkEvent[]
   offers: Offer[]
 }
+
+const emptyWords = { attention: "Nothing needs your attention here.", first: "Nothing here yet.", none: "No records yet. They appear here when someone adds them." } as const
+
+export function emptyList(held: boolean, addable: boolean) {
+  const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"
+  return { emptyCode, empty: emptyWords[emptyCode] }
+}
+
+export type DateChange = { step: string; startKey: string; endKey: string; available: boolean; reason: string }
+export type RecordDates = { start: string; end: string; change: DateChange | null }
+export type DayWindow = { from: string; to: string }
 
 export type WorkList = {
   records?: CellRow[]
@@ -251,6 +269,7 @@ export type WorkAdapter = {
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string, language?: string) => string | undefined | Promise<string | undefined>
   refusalStatus?: (code: string) => RefusalStatus | undefined
+  detailed?: boolean
   load: (context: WorkContext) => Promise<WorkList>
   bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

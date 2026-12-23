@@ -8,7 +8,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
 import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput, unavailableQueue } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -347,8 +347,16 @@ export function accounts(pin: string) {
   return tab.accounts(pin)
 }
 
-export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
-  return tab.directory(pin)
+export async function organizationDirectory(pin: string): Promise<OrganizationDirectory & { staff: boolean }> {
+  const found = await tab.directory(pin)
+  return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
+}
+
+async function staffPages() {
+  const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return false
+  const told: unknown = await response.json()
+  return !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1
 }
 
 export function selectOrganization(pin: string, key: string) {
@@ -450,7 +458,7 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
-        starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
+        starters: panel.starters.map(entry => studioEntry(entry)), members: panel.members.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
@@ -463,8 +471,8 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
-  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -485,7 +493,8 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return switchAccount(args[0], args[1])
+    return operationsOrigin === sampleOrigin && args[1].startsWith("/") ? signOutAt((path, init) => fetch(studioOrigin + path, init), args[1]).finally(() => store.drop(true))
+      : switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",

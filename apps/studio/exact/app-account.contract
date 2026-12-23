@@ -24,6 +24,7 @@ shape Profile
   workPin: string
   sample: bool
   accountUrl: string
+  signOutPath: string
   people: SamplePerson[]
   environment: string
   practice: bool
@@ -67,6 +68,27 @@ style SettingChoice
   @media (max-width: 819px)
     min-height=44
 
+component SignOutChoice
+  props
+    tid: string
+    signOut: action
+  state leaving = false
+  action askSignOut
+    leaving = !leaving
+  view
+    if leaving
+      column gap=10 testId=`${tid}-confirm`
+        text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
+        row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
+          button class=PillAction press=askSignOut autofocus
+            text t("Cancel")
+          button class=PrimaryAction press=signOut testId=`${tid}-now`
+            text t("Sign out")
+    else
+      button class=SettingChoice press=askSignOut testId=tid flex="none" justify-content="flex-start"
+        image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true
+        text t("Sign out")
+
 component Preferences
   props
     profile: Profile
@@ -80,19 +102,18 @@ component Preferences
     orgName: string
     canSwitch: bool
     switchOrganization: action
+    canChangePerson: bool
+    changePerson: action
     memberships: MembershipOption[]
     enter: action
     canSignOut: bool
     signOut: action
   resource writing = exactPage() as shape Writing
   resource language = exactPage() as shape Language
-  state leaving = false
   action useLanguage(tag: string)
     setLocale(tag)
-  action askSignOut
-    leaving = !leaving
   view
-    scroll max-height="80vh"
+    scroll max-height="88vh"
       column padding=24 gap=22
         row align-items="center" gap=12
           text t("Settings") role="heading" aria-level=2 font="type.stat" flex=1
@@ -104,6 +125,10 @@ component Preferences
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if canChangePerson
+          button class=SettingChoice press=changePerson testId="preferences-change-person" flex="none" justify-content="flex-start"
+            image glyph("people") class=IconControl color="ink.muted" aria-hidden=true
+            text t("Change person")
         if canSwitch
           button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
@@ -138,18 +163,8 @@ component Preferences
             image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
           PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
-        if canSignOut and leaving
-          column gap=10 testId="preferences-sign-out-confirm"
-            text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
-            row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-              button class=PillAction press=askSignOut autofocus
-                text t("Cancel")
-              button class=PrimaryAction press=signOut testId="preferences-sign-out-now"
-                text t("Sign out")
-        else if canSignOut
-          button class=SettingChoice press=askSignOut testId="preferences-sign-out" flex="none" justify-content="flex-start"
-            image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true
-            text t("Sign out")
+        if canSignOut
+          SignOutChoice(tid="preferences-sign-out", signOut=signOut)
 
 component OrganizationSwitcher
   props
@@ -201,6 +216,8 @@ component AccountEntry
     people: SamplePerson[]
     url: string
     direct: bool
+    canSignOut: bool
+    signOut: action
   mutation started as shape SessionResult
   action choose(id: string)
     if sample and !pending(started)
@@ -238,6 +255,8 @@ component AccountEntry
               EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
               if failed(started)
                 text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
+              if canSignOut
+                SignOutChoice(tid="people-sign-out", signOut=signOut)
             else
               text t("Continue with your Norn account") font="type.stat" role="heading" aria-level=1
               text t("Open Norn to sign in, then come back here to resume your work.") font="type.row" color="ink.muted"

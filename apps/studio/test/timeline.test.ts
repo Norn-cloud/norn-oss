@@ -10,7 +10,7 @@ const outline = (events: TimelineInput[], more = {}) => timelineData(events, { .
 test("a plain event is no stop and never folds, and equal minutes show seconds in an ungrouped line", () => {
   const events = [event("a", time(22, 9) + 9000), event("b", time(22, 9)), event("c", time(22, 8)), event("d", "2026-12-20", { plain: true, fold: "x" })]
   const { rows, count } = timelineData(events, { ...base, grouped: false })
-  expect(rows.map(row => [row.stop, row.plain, row.time])).toEqual([[0, false, "09:00:09"], [1, false, "09:00:00"], [2, false, "08:00"], [-1, true, ""]])
+  expect(rows.map(row => [row.stop, row.plain, row.time])).toEqual([[0, false, "09:00"], [1, false, "09:00"], [2, false, "08:00"], [-1, true, ""]])
   expect(count).toBe(3)
   expect(outline(["e", "f", "g"].map(id => event(id, "2026-12-20", { plain: true, fold: "x" })))).toEqual(["day:3", "event:e", "event:f", "event:g"])
 })

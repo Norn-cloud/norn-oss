@@ -37,7 +37,7 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
       continue
     }
     const answer = await installedAction(send,command.action,command.ids,command.input,"studio-import-" + row.line)
-    if (answer.kind === "unknown") throw Error("The test import did not return a decision. Run it again.")
+    if (answer.kind === "unknown" || answer.kind === "sent") throw Error("The test import did not return a decision. Run it again.")
     if (answer.kind === "refused") {
       held++
       const rule = await records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)

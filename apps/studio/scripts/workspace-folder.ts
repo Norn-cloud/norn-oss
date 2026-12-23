@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Schema } from "effect"
 import ts from "typescript"
-import { appletSpec } from "../exact/generated-model.ts"
+import { fittedApplet, UnknownEntry } from "../exact/generated-model.ts"
 import type { OperationsHostOptions } from "./operations-host.ts"
 import { runOperationsHost, warnIcons } from "./operations-host.ts"
 
@@ -59,7 +59,10 @@ export function readWorkspace(path: string): WorkspaceFolder {
   for (const file of folders.map(folder => join(folder, "applet.json")).filter(file => existsSync(file))) {
     try {
       const raw: unknown = JSON.parse(readFileSync(file, "utf8"))
-      appletSpec(raw)
+      for (const problem of fittedApplet(raw).problems) {
+        if (!(problem instanceof UnknownEntry)) throw problem
+        console.warn(file + ": " + problem.message + ". It is left out.")
+      }
       warnIcons(file, raw)
     }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
@@ -67,7 +70,7 @@ export function readWorkspace(path: string): WorkspaceFolder {
   return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {} }
 }
 
-type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
+type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "signOut" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
 export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,

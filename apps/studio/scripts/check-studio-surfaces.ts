@@ -1,4 +1,5 @@
 import { projectOf, dutyOf, projectionOf } from "./studio-ontology.ts"
+import { markedApps } from "../exact/app-marks.ts"
 import assert from "node:assert/strict"
 import { tileOf, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
@@ -76,8 +77,8 @@ const panel=panelFor(app),formForApp=form(panel)
 surfaces(formForApp,{app,project,people,editor,dir:"",} as Parameters<typeof surfaces>[1])
 assert.equal(panel.fields.filter(field=>field.key.startsWith("block")).length,2,"only existing blocks receive ordering controls")
 assert.deepEqual(panel.fields.find(field=>field.key==="titleField")?.options.map(option=>option.id),["","name","days"],"a shared page can title records with any model field")
-assert(panel.notes.some(note=>note.includes("Current audience · 2 assigned people")),"audience count includes group and direct assignments")
-assert(panel.notes.some(note=>note.includes("company_leave_requests.Record")),"the shared page names its canonical source object")
+assert(panel.notes.some(note=>note==="2 people can see this page now."),"audience count includes group and direct assignments")
+assert(panel.notes.every(note=>!note.includes(".Record")) && panel.notes.some(note=>note.startsWith("Its records come from the page ")),"a shared page names the page its records come from, never the internal record type")
 const values=panel.fields.map(field=>({
   title:"My queue",id:"",space:"Team",accent:"indigo",icon:"list",size:"10",role:"reviewer",view:"awaiting_review",
   titleField:"name",summaryField:"days",block1:"days_total",block2:"how_to",
@@ -100,6 +101,11 @@ const company={spaces:[{id:"operations",label:"Operations"},{id:"finance",label:
   apps:[{id:"supply",label:"Supply",icon:"supply" as const,space:"operations"},{id:"group.treasury",label:"Treasury",icon:"treasury" as const,space:"finance"}]}
 const starts=[{},{place:"finance"},{app:"group.treasury",place:"finance"},{app:"gone",place:"gone"}]
 let placed=0
+for (const names of [["Plantings","Helpers","Lunch"],["Orders","Purchasing","Buying","Lunch orders"],Array.from({length:18},(_,index)=>"App "+index)]) {
+  const drawn=markedApps(names.map(label=>({id:label.toLowerCase(),label,icon:"" as const,space:"work"})))
+  assert.equal(new Set(drawn.map(item=>item.icon)).size,names.length,"apps in one space differ while an icon is free")
+  assert.deepEqual(markedApps(drawn),drawn,"an app keeps the icon it has")
+}
 for (const start of starts) for (const space of company.spaces) {
   for (const target of [{app:"+new",name:"Rosters"},{app:"+new",name:""},{app:"+new",name:"Team"},...company.apps.filter(item=>item.space===space.id).map(item=>({app:item.id,name:""}))]) {
     const project=projectOf([{...appDesign(),space:"Team",...start}]),mate=project.apps[0]!,next={...projectionOf(appDesign()),id:"next",title:"Next page",space:"App"}

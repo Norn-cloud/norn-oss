@@ -82,6 +82,8 @@ export function localInstant(value: string, locale = "en") {
   return turned(day + " · " + text.slice(text.indexOf(", ") + 2), locale)
 }
 
+export const clockTime = (iso: string, locale = "en") => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
+
 export function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   const month = match ? months[Number(match[2]) - 1] : undefined
@@ -123,6 +125,13 @@ export function singular(title: string): string {
 
 export function recordTypeLabel(app: Pick<AppDesign, "title"> & { name?: unknown }): string {
   return typeof app.name === "string" && app.name.trim() ? app.name.trim() : singular(app.title) || "Record"
+}
+
+export function newRecordLabel(app: Pick<AppDesign, "title"> & { name?: unknown }, locale = "en"): string {
+  const title = app.title.trim(), named = typeof app.name === "string" ? app.name.trim() : ""
+  const many = named || title, one = /(?:news|series|species)$/i.test(many) ? many : singular(many)
+  if (!/^en\b/i.test(locale) || !/^[a-z]/i.test(one) || (one === many && (!named || named === title))) return "New record"
+  return "New " + (/^[A-Z][a-z]/.test(one) ? one[0]!.toLowerCase() + one.slice(1) : one)
 }
 
 export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
@@ -432,4 +441,26 @@ export function checkModel(app: AppDesign | CompanyObject): void {
       fail(`model.rules.${rule.key}.on`, "choose all, create, edit or a workflow step in this model")
     if (rule.kind && rule.kind !== "condition" && (rule.on === "create" || rule.on === "all")) fail(`model.rules.${rule.key}.on`, "independent review applies only to edits or named workflow steps")
   }
+}
+
+export const readsRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
+export const apart = (text: string, locale: string) => text && readsRight(locale) ? "\u2066" + text + "\u2069" : text
+
+const past: Record<string, string> = { accept: "accepted", add: "added", allocate: "allocated", approve: "approved", archive: "archived", ask: "asked", assign: "assigned", book: "booked", bring: "brought", cancel: "cancelled",
+  change: "changed", check: "checked", close: "closed", complete: "completed", confirm: "confirmed", correct: "corrected", create: "created", decide: "decided", decline: "declined", deliver: "delivered", edit: "edited", finish: "finished",
+  issue: "issued", mark: "marked", match: "matched", move: "moved", open: "opened", pay: "paid", place: "placed", post: "posted", propose: "proposed", publish: "published", receive: "received", record: "recorded", refund: "refunded",
+  reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", restore: "restored", retire: "retired", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
+  ship: "shipped", sign: "signed", start: "started", submit: "submitted", suspend: "suspended", terminate: "terminated", transfer: "transferred", update: "updated", verify: "verified", void: "voided", withdraw: "withdrawn" }
+export function happened(label: string): string {
+  const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
+  if (done) return [done[0]!.toUpperCase() + done.slice(1), ...rest].join(" ")
+  if (first !== "New" || !rest.length) return label
+  const name = rest.join(" ")
+  return name[0]!.toUpperCase() + name.slice(1) + " created"
+}
+export function took(label: string, by: string): string {
+  const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
+  if (first === "New" && rest.length) return by + " created the " + rest.join(" ").toLowerCase()
+  const named = ["back", "in", "on"].includes(rest[0] ?? "") && ["a", "an", "the"].includes(rest[1] ?? "")
+  return done ? [by, done, ...!named && ["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
 }

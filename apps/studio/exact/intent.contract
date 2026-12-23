@@ -30,7 +30,7 @@ fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale 
 
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.card" cursor="pointer"
+  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.pill" cursor="pointer"
   font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
@@ -83,7 +83,7 @@ component StudioOptions
   view
     column gap=6 min-width=0 direction=(locale == "" ? "inherit" : locale == "ar" ? "rtl" : "ltr")
       if symbols or palette or marks
-        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
+        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks and o.id == "+fitting" ? "" : marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
         PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
       else

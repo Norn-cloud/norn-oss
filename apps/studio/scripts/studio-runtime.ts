@@ -21,10 +21,11 @@ import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
+import type { SourceView } from "./source-access.ts"
 import { sourceObject } from "./studio-source-rules.ts"
-import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
+import { outcomeText, panelText, typedValues, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
-import { sentAs, openStudioStore, type PageProblems } from "./studio-store.ts"
+import { sentAs, openStudioStore, type OpenPages, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
@@ -36,6 +37,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   pageProblems:PageProblems
+  openPages:OpenPages
   reports?:ReportCatalog
   sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
@@ -67,11 +69,11 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw Error("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,openPages}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages)
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
@@ -334,7 +336,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
-  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces) {
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces, names?: (roles:readonly string[]) => string[], installed?: () => SourceView) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
@@ -362,9 +364,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
         stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
     }
+    let read: SourceView | undefined
+    const source = () => read ??= installed?.()
     const speak = isArabic(param("locale")), words = () => {
       const {project}=store.draft(editor.id)
-      return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
+      return panelWords(project,dir,store.sources(project),sourceObject(param("app")),source()?.roles)
     }
     const attempt = async <T>(work: () => T | Promise<T>) => {
       try { return await work() }
@@ -374,13 +378,15 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company})},
+    if (!names && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
+    const shown = body ? undefined : source() ?? null
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company}),...(shown !== undefined && {source:shown && shown.access,...(shown && {installed:shown.objects})}),...(names && {seen:(user:string,roles:readonly string[]) => names([...roles,...seedRoles[user] ?? []])})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
-      const outcome = await view.submit(stamp,input)
+      const outcome = await view.submit(stamp,speak && Array.isArray(input.values) ? {...input,values:typedValues(view.panel,input.values.map(String),words())} : input)
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)

@@ -270,7 +270,7 @@ component OrderRows
       row align-items="center" gap="space.md" flex-wrap="wrap"
         text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
         input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%" testId="order-search"
-      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=(term != "" ? t("No matching orders") : blank), act=act, tid="order")
+      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, flush=false, emptyLabel=(term != "" ? t("No matching orders") : blank), act=act, tid="order")
       if destination != "" and found.length > limit
         button class=PillAction press=all
           text (destination == "@route.orders" ? t("View all orders") : destination == "@route.flagged" ? t("View flagged orders") : t("View outstanding orders"))

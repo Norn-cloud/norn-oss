@@ -55,7 +55,7 @@ component Catalog
         column padding=16 gap=16
           for c in charts.items key=c.kind
             Chart(chart=c, title=c.kind, captions=[], across="", upward="", inspect=inspect, tid=`chart-${c.kind}`)
-          Grid(grid=rows, label="Orders", height=480, selectable=true, emptyLabel="No orders", act=act, tid="orders")
+          Grid(grid=rows, label="Orders", height=480, selectable=true, flush=false, emptyLabel="No orders", act=act, tid="orders")
             Bulk()
           LimitBar(data=figures.limit, label="Used", limitLabel="Limit", tid="limit")
           PartsBar(data=figures.parts, label="Value", restLabel="Unpaid", tid="parts")
