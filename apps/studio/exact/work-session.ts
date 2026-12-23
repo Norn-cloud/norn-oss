@@ -204,8 +204,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const mine = owned(shown), desked = withDesks(mine, desks), say = speaker(view.locale, model, shown)
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
-    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say)) }
-    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
+    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say, view.locale)) }
+    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say, view.locale)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
@@ -380,7 +380,7 @@ async function workGate(send: Send, expected: string) {
   } catch { return "changed" }
 }
 
-const draftLife = 10 * 60 * 1000
+const draftLife = 12 * 60 * 60 * 1000
 const draftLimit = 12000
 const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
 

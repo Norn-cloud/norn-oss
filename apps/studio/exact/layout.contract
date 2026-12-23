@@ -76,6 +76,7 @@ shape LayoutPreview
   rows: LayoutRow[]
   quickAdds: LayoutQuickAdd[]
   ghost: string
+  words: LayoutDatum[]
 
 shape LayoutScreen
   title: string

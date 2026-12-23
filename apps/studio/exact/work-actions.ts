@@ -23,7 +23,7 @@ const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", h
 
 type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
-const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "", ask: "", own: false, named: false }
 
 export function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", trace: "", limit: noLimit, changes: [], calculated: [], ...review }
@@ -63,8 +63,10 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
   const answer = await refused(result, adapter, locale)
   const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
   if (!found) return answer
-  const { written, ...limit } = found
-  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
+  const { written, ...limit } = found, whole = written ? answer.message.trim() : ""
+  const [, said = whole, ask = ""] = /^(.*?[.!?؟])\s+(\S.*)$/s.exec(whole) ?? []
+  const named = [limit.bound, limit.bound.replace(/\.0+(?!\d)/, "")].some(bound => said.includes(bound))
+  return { ...answer, limit: { ...limit, said, ask, named } }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")

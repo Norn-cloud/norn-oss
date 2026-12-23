@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
-import { isArabic } from "./area-text.ts"
+import { isArabic, listed } from "./area-text.ts"
 import { calculate, comparableMeasures, compareExact, exactValue, fieldMeasures, measureOf, parseFormula } from "./formula.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
@@ -21,7 +21,6 @@ export function formatMoney(value: string, currency: string): string {
 
 const shownItems = 4
 
-export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
 
 export const shortList = (items: readonly string[]) => listed(items.length > shownItems ? [...items.slice(0, shownItems), "+" + formatNumber(items.length - shownItems)] : items)
 
@@ -47,7 +46,8 @@ export function plainText(raw: unknown, locale = "en"): string {
 export const formatBoolean = (value: boolean, locale = "en") => isArabic(locale) ? (value ? "نعم" : "لا") : value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
-const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
+const turned = (text: string, locale: string) => readsRight(locale) ? "\u2067" + text + "\u2069" : text
+export const signedText = (text: string, locale: string) => readsRight(locale) ? text.replace(/^[+\u2212](?:\$|[A-Z]{3}\u00a0)?\d[\d,.]*%?/, "\u2066$&\u2069") : text
 
 function localDay(value: string, locale: string): string {
   if (english(locale)) return formatDate(value)

@@ -22,6 +22,9 @@ shape LimitText
   field: string
   pass: string
   said: string
+  ask: string
+  own: bool
+  named: bool
 
 shape ChangeText
   key: string

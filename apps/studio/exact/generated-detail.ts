@@ -3,7 +3,7 @@ import { roundOf, walked, type Measure, type Trace } from "./generated-measures.
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { apart, clockTime, formatNumber, happened, localDate, localDayOf, took } from "./record-model.ts"
+import { apart, clockTime, formatNumber, happened, localDate, localDayOf, took, signedText } from "./record-model.ts"
 import type { HistoryRow } from "./record-surface.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, named: 6, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
@@ -29,7 +29,7 @@ const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kin
 const plainNumber: Show = value => formatNumber(value)
 
 export function figure(value: unknown, kind: string, currency: string, locale: string): Figure {
-  if (!currency) return { value: typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : null, show: plainNumber }
+  if (!currency) return { value: typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : null, show: amount => signedText(plainNumber(amount), locale) }
   const minor = kind === "int" ? value === null || value === undefined || value === "" ? undefined : Number(value) : Number(minorUnits(value, currency) ?? NaN)
   return { value: minor !== undefined && Number.isSafeInteger(minor) ? minor : null, show: amount => apart(money(Math.round(amount), currency), locale) }
 }
