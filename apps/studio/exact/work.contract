@@ -270,7 +270,7 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
-fn holderOf(pin: string): string = match first(pin.split(",[")) { case some(head) => head, case none => "" }
+fn holderOf(pin: string): string = match first(pin.split("],")) { case some(head) => head, case none => "" }
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
