@@ -58,6 +58,15 @@ component HeadMenu
       column id=`${tid}-list` popover="auto" toggle=changed position-area=(loose ? "none" : title == "" ? "block-end span-inline-start" : "block-end span-inline-end") top=(loose ? spotTop : "auto") left=(loose ? spotLeft : "auto") right="auto" bottom="auto" width="max-content" min-width="expression.menu" max-width="min(320px, calc(100vw - 16px))" max-height="min(440px, 70vh)" overflow="auto" margin="space.xs" margin-inline=0 padding="space.xs" gap="space.hair" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" color="ink.primary" box-shadow="shadow.overlay"
         children
 
+component PageGround
+  props
+    tid: string
+  slot
+  view
+    column flex=1 min-height=0 min-width=0 overflow="hidden" background-color="surface.ground"
+      scroll flex=1 min-height=0 min-width=0 testId=tid
+        children
+
 component HeadOption
   props
     menu: string
