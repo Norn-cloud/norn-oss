@@ -67,7 +67,6 @@ const clean = Effect.gen(function* () {
   yield* runCapture(["sudo", "-n", "systemctl", "daemon-reload"])
 }).pipe(Effect.ignore)
 
-/** Compares a layout with a real service. It installs a system service, so it only runs on a throwaway CI machine. */
 export function runServiceCheck(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     if (getEnv("GITHUB_ACTIONS") !== "true") {
