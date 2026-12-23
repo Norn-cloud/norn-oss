@@ -1,4 +1,4 @@
-import { projectModel, type AppletSpec } from "../exact/generated-model.ts"
+import { fieldLabel, projectModel, type AppletSpec } from "../exact/generated-model.ts"
 import { pickText } from "../exact/generated-labels.ts"
 import { logged } from "../exact/work-generated.ts"
 import type { AccessCondition } from "../exact/access-matrix.ts"
@@ -40,7 +40,7 @@ function sourceAccess({objects,actions,domains,access,words}: ReturnType<typeof 
     const home = own.find(binding=>action.writes.includes(binding.name)) ?? own.find(binding=>binding.mode!=="pin") ?? own[0]
     const fields = types.get(home?.objectType ?? "")?.fields ?? []
     const apart = new Set([...action.separation,...action.apart.map(place=>place.property)])
-    const conditions = [...apart].map((field): AccessCondition=>({kind:"apart",field:say(fields.find(item=>item.key===field)?.label ?? field.replaceAll("_"," "),"property:"+home?.objectType+"."+field),operator:"",value:""}))
+    const conditions = [...apart].map((field): AccessCondition=>({kind:"apart",field:say(fields.find(item=>item.key===field)?.label ?? fieldLabel(field),"property:"+home?.objectType+"."+field),operator:"",value:""}))
     const place = home ? groups.get(home.objectType)! : area(action.domain)
     place.actions.push({id:action.id,key:action.id,label:say(action.label,"action:"+action.id),detail:"",read:false,endpoint:"",holders:held(action.roles,conditions)})
   }
