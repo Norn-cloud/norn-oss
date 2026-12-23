@@ -33,8 +33,24 @@ export function mountedWork(send: Send): Send {
   }
 }
 
+type Locks = { request: (name: string, options: { signal: AbortSignal }, held: () => Promise<void>) => Promise<unknown> }
+
+function signInTurn(): Promise<() => void> {
+  const locks = (globalThis as { navigator?: { locks?: Locks } }).navigator?.locks
+  if (!locks) return Promise.resolve(() => {})
+  return new Promise(ready => {
+    locks.request("norn-sample-sign-in", { signal: AbortSignal.timeout(10_000) }, () => new Promise<void>(leave => ready(() => leave())))
+      .catch(() => ready(() => {}))
+  })
+}
+
 export async function trySample(send: Send, id: unknown, opening = false) {
   if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
+  const leave = await signInTurn()
+  try { return await enterSample(send, id, opening) } finally { leave() }
+}
+
+async function enterSample(send: Send, id: string, opening: boolean) {
   const response = await send("/api/demo/actors/" + id + (opening ? "?opening=1" : ""), {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: "{}",
