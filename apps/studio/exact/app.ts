@@ -9,7 +9,7 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { shownInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -409,7 +409,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
-  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "workInbox" && typeof args[0] === "string") return shownInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
     return workOrigin(workSend,adapters,args[0],args[1],args[2])

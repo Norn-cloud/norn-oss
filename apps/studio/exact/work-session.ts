@@ -205,7 +205,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
 }
 
 export class RecordsMoved extends Error {}
-const movedWait = 5_000, longestPause = 200
+export const movedWait = 5_000
+const longestPause = 200
 
 export async function readText(response: Response, unavailable: Error) {
   if (response.ok) return response.text()
@@ -214,7 +215,11 @@ export async function readText(response: Response, unavailable: Error) {
 }
 
 export async function readRows(...args: Parameters<typeof readOnce>) {
-  const until = Date.now() + movedWait
+  return patientRows(movedWait, ...args)
+}
+
+async function patientRows(patience: number, ...args: Parameters<typeof readOnce>) {
+  const until = Date.now() + patience
   for (let pause = 50;; pause = Math.min(pause * 2, longestPause)) {
     try { return await readOnce(...args) }
     catch (error) { if (!(error instanceof RecordsMoved) || Date.now() >= until) throw error }
@@ -415,7 +420,7 @@ export async function workNames(pin: string, _shown: string) {
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
+  {snapshot,detail = "",locale = "en",settled = false,shared,patience = movedWait}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare; patience?: number} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
   let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
   const check = () => {
@@ -502,7 +507,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".") && !adapter.reads?.includes(type)) throw Error("Wrong application")
-      const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      const pages = shared?.get(type) ?? patientRows(patience, read, active.org + "/" + active.env, type)
       shared?.set(type,pages)
       reading++
       const data = await pages.finally(() => { reading-- })

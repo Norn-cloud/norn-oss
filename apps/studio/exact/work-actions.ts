@@ -13,11 +13,11 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, movedWait, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean, patience?: number]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -208,11 +208,12 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   return digest([work.active.pin, work.page, current])
 }
 
-export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en") {
+export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en", patience = movedWait) {
   const snapshot = await currentWork(send,adapters,pin,{locale})
+  const moved = new Set<string>()
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
-  const noSource = {plan:"",incoming:0,sourceTitle:"",sourceUnavailable:false}
+  const noSource = {plan:"",incoming:0,sourceTitle:"",sourceUnavailable:false,behind:false}
   const placed = new Set(snapshot.pages.filter(page => !snapshot.generated.has(page.id)).map(page => page.source))
   const working = new Map(snapshot.generatedApps.filter(app => app.tasks).map(app => [app.id, app.space]))
   const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id) || snapshot.approvals.has(page.id) || (working.has(page.id) && !placed.has(page.source))).flatMap(page => {
@@ -229,8 +230,12 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const open = (id: string) => {
     const read = async (turn?: Promise<void>) => {
       await turn
-      const work = await openWork(send,adapters,id,pin,{...view,...snapshot.generated.has(id) ? {shared} : {}})
-      return {work,list:await work.adapter.load(work.context)}
+      const work = await openWork(send,adapters,id,pin,{...view,patience,...snapshot.generated.has(id) ? {shared} : {}})
+      try { return {work,list:await work.adapter.load(work.context)} }
+      catch (error) {
+        if (error instanceof RecordsMoved) moved.add(id)
+        throw error
+      }
     }
     if (!snapshot.generated.has(id)) return read()
     const lane = turn++ % turns.length, result = read(turns[lane])
@@ -250,7 +255,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
           {...noSource,id,title:work.page.title,accent,space:work.active.say(space),available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
       }
       const own = leading[index] ? await leading[index] : await open(id)
-      if (!own) return failed
+      if (!own) return {entry:{...failed.entry,behind:moved.has(id)}}
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
@@ -260,7 +265,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
         entry:{...noSource,plan:snapshot.approvals.get(id) ?? "",id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
-    } catch { return failed }
+    } catch { return {entry:{...failed.entry,behind:moved.has(id)}} }
   }))
   const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
   for (const item of loaded) {
@@ -287,6 +292,30 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   return entries.sort((a,b) => Number(b.waiting + b.incoming > 0) - Number(a.waiting + a.incoming > 0))
 }
 
+const signAfter = 1_000
+const patienceAfter = (tries: number) => tries === 0 ? signAfter : tries === 1 ? movedWait - signAfter : movedWait
+
+let lastInbox: { key: string; groups: Awaited<ReturnType<typeof loadInbox>>; tries: number } | undefined
+
+export async function shownInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale: string) {
+  const key = JSON.stringify([pin, locale]), waited = lastInbox?.key === key ? lastInbox : undefined
+  const groups = await loadInbox(send, adapters, pin, locale, waited ? patienceAfter(waited.tries) : movedWait).catch(error => {
+    lastInbox = undefined
+    throw error
+  })
+  if (!groups.some(group => group.behind)) {
+    lastInbox = { key, groups, tries: 0 }
+    return groups
+  }
+  const kept = lastInbox?.key === key ? lastInbox : undefined
+  if (!kept || groups.some(group => !group.available && !group.behind)) {
+    lastInbox = undefined
+    return groups
+  }
+  kept.tries++
+  return kept.groups.map(group => ({ ...group, behind: true }))
+}
+
 export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
   const { term, start, filter, locale, versions } = raw as Record<string, unknown>
@@ -311,30 +340,36 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
   !move.available || opened.has(move.id) ? move : { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
 
 export function unavailableQueue() {
-  return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { available: false, behind: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
-const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
+const lastRead = new Map<string, { queue: Awaited<ReturnType<typeof loadQueue>>; tries: number }>()
 
 export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const key = JSON.stringify(args)
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
+  const key = JSON.stringify(args), waited = lastRead.get(key)
   try {
-    const queue = await loadQueue(send, adapters, ...args)
+    const queue = await loadQueue(send, adapters, page, pin, id, term, offset, filter, locale, versions, waited ? patienceAfter(waited.tries) : movedWait)
     lastRead.delete(key)
-    if (!queue.hideAfter) lastRead.set(key, queue)
+    if (!queue.hideAfter) lastRead.set(key, { queue, tries: 0 })
     for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
     return queue
   } catch (error) {
-    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
-    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+    const kept = lastRead.get(key)
+    if (!kept || !(error instanceof RecordsMoved) || !await currentWork(send, adapters, pin, { locale, page }).catch(() => undefined)) {
+      lastRead.delete(key)
+      return unavailableQueue()
+    }
+    kept.tries++
+    return { ...kept.queue, behind: true, incomplete: kept.queue.incomplete || kept.tries > 1 }
   }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false, patience] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
-  const work = await openWork(send, adapters, page, pin, {detail:id,locale})
+  const work = await openWork(send, adapters, page, pin, {detail:id,locale,...patience === undefined ? {} : {patience}})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
@@ -402,7 +437,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
+  return { ...result, available: true, behind: false, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
