@@ -17,10 +17,10 @@ export type SourceObject = {
 type Condition = SourceRule["conditions"][number]
 type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
-type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; list: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement; record: ts.ObjectLiteralExpression; locals: ReadonlySet<string>; worked: ReadonlySet<string>; fixed: { key: string; label: string }[] }
+type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; list: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement; record: ts.ObjectLiteralExpression; locals: ReadonlySet<string>; worked: ReadonlySet<string>; besides: string[]; fixed: { key: string; label: string }[] }
 type Closed = { id: string; object: string; fixed: { key: string; label: string }[] }
 type Refusal = { name: string; code: string; label: string; status: string; message: ts.Expression | undefined }
-type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; helpers: Map<string, ts.FunctionDeclaration>; brought: Set<string>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; closed: Closed[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
+type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; helpers: Map<string, ts.FunctionDeclaration>; brought: Set<string>; touched: Set<string>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; closed: Closed[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
 type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
 const comparing = { gt: "gt", ge: "ge", lt: "lt", le: "le", eq: "eq", ne: "ne" } as const
@@ -80,7 +80,7 @@ function read(module: SourceModule): Reading | undefined {
   })
   if (domains.length !== 1) return undefined
   const { name: domain, namespace } = domains[0]!
-  const reading: Reading = { module, file, namespace, domain, constants, helpers, brought, refusals: new Map(), objects: new Map(), actions: [], closed: [], words: new Map(), arabic: new Map(), said: [], lexicon: undefined }
+  const reading: Reading = { module, file, namespace, domain, constants, helpers, brought, touched: new Set(), refusals: new Map(), objects: new Map(), actions: [], closed: [], words: new Map(), arabic: new Map(), said: [], lexicon: undefined }
   for (const [name, node] of constants) {
     const call = called(node, "Norn"), alone = call?.name === "lexicon" && call.args.length === 1, spec = call?.args[alone ? 0 : 1]
     if (!call || !spec || !ts.isObjectLiteralExpression(spec) || (!alone && path(call.args[0]!)?.join(".") !== domain)) continue
@@ -112,10 +112,11 @@ function read(module: SourceModule): Reading | undefined {
   }
   for (const [name, node] of constants) {
     const call = called(node, "Norn"), spec = call?.args[1]
-    if (call?.name !== "action" || !spec || !ts.isObjectLiteralExpression(spec)) continue
-    const action = readAction(reading, name, spec, statements.get(name)!)
+    if (call ? call.name !== "action" : !ts.isCallExpression(node)) continue
+    const literal = call && spec && ts.isObjectLiteralExpression(spec) ? spec : undefined, action = literal && readAction(reading, name, literal, statements.get(name)!)
     if (action) reading.actions.push(action)
-    else reading.closed.push(...closedAction(reading, spec))
+    else if (literal) reading.closed.push(...closedAction(reading, literal))
+    for (const type of action?.besides ?? [...mentioned(reading, node)].flatMap(item => reading.objects.get(item)?.name ?? [])) reading.touched.add(type)
   }
   return reading
 }
@@ -148,7 +149,7 @@ function readAction(reading: Reading, name: string, spec: ts.ObjectLiteralExpres
     return code && array ? [{ node: item as ts.CallExpression, condition: (item as ts.CallExpression).arguments[0]!, code, list: array }] : []
   })
   const fixed = (array?.elements ?? []).filter(element => !places.some(place => place.node === bare(element))).map(element => fixedCheck(reading, bare(element)))
-  return { name, id, spec, record, locals, worked, fixed, ctx: parameter.text, bindings, inputs, own: own[0], refusal: refusal && ts.isArrayLiteralExpression(refusal) ? refusal : undefined, list: array, places, names, statement }
+  return { name, id, spec, record, locals, worked, fixed, besides: [...written].filter(key => key !== own[0]).flatMap(key => bindings.get(key)?.object ?? []), ctx: parameter.text, bindings, inputs, own: own[0], refusal: refusal && ts.isArrayLiteralExpression(refusal) ? refusal : undefined, list: array, places, names, statement }
 }
 
 function bindingsOf(reading: Reading, spec: ts.ObjectLiteralExpression) {
@@ -391,13 +392,14 @@ function objectRules(reading: Reading, type: string) {
       source: { on: [action.id], conditions: test.conditions, ...(test.either && test.conditions.length > 1 ? { either: true } : {}) } } })
   }
   for (const action of [...actions, ...reading.closed.filter(item => item.object === type)]) for (const check of action.fixed) lock(action, check)
-  return { id, type, actions, found, locked: [...locked.values()], unruled: [...actions.filter(action => !takesRule(action)), ...reading.closed.filter(item => item.object === type)].map(action => actionLabel(reading, action.id)), fields: named(actions, known, used) }
+  return { id, type, actions, found, locked: [...locked.values()], unruled: [...actions.filter(action => !takesRule(action)), ...reading.closed.filter(item => item.object === type)].map(action => actionLabel(reading, action.id)), fields: named(actions, known, used, reading.touched.has(type)) }
 }
 
 const takesRule = (action: Action) => action.places.length > 0 || !!action.list && !!action.refusal
 
-function named(actions: Action[], known: Map<string, Measure>, used: Set<string>) {
+function named(actions: Action[], known: Map<string, Measure>, used: Set<string>, touched: boolean) {
   const fields = new Map([...known].filter(([key]) => used.has(key))), worked = new Map<string, Set<string>>()
+  if (touched) return [...fields.values()]
   const writes = actions.map(action => new Set(entries(action.record).map(([property]) => property)))
   for (const action of actions) for (const [property, node] of entries(action.record)) {
     const tree = termOf(action, node)
