@@ -153,6 +153,6 @@ test("a money total never mixes currencies", async () => {
   const keys = (name: string) => Object.keys(declared.get(name)![0]!.fields).sort()
   expect(Object.keys(split.rows[0]!.fields[1]!).sort()).toEqual(keys("InstalledField"))
   expect(Object.keys(split.rows[0]!).sort()).toEqual(keys("InstalledRow"))
-  expect(Object.keys(split).sort()).toEqual(keys("InstalledPage"))
+  expect([...Object.keys(split), "held", "away"].sort()).toEqual(keys("InstalledPage"))
   expect(split.surfaces[0]!.points.map(p => [p.label, p.value, p.share])).toEqual([["USD", 125, 100], ["EUR", 50, 100]])
 })

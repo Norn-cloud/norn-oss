@@ -124,6 +124,8 @@ shape InstalledRow
   evidence: ReviewSource[]
 
 shape InstalledPage
+  held: bool
+  away: bool
   id: string
   pin: string
   version: string
@@ -523,7 +525,7 @@ component ViewRows
         view width=1 background-color="line.hairline"
       if adding
         column flex=1 min-width=0 gap=14
-          ReviewEditor(pin=page.pin, identity=identity, rowKey="", value=draftText, editDraft=editDraft, mode=mode, heading=t("Add report"), cancel=stopReview, saved=complete)
+          ReviewEditor(fresh=!page.held, pin=page.pin, identity=identity, rowKey="", value=draftText, editDraft=editDraft, mode=mode, heading=t("Add report"), cancel=stopReview, saved=complete)
       if showItem
         column flex=1 min-width=0 gap="space.xl"
           if !narrow and picked != "" and (focused.length == 0 or !listed)
@@ -579,7 +581,7 @@ component ViewRows
               if item.metrics.length > 0
                 ViewMetricStrip(metrics=item.metrics, loading=false, tid="row-metrics")
               if mode != "" and page.writable
-                ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
+                ReviewEditor(fresh=!page.held, pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap="space.xl" min-width=0
                 PillSwitch(items=[pillAs("show-overview", "overview", t("Overview")), pillAs("show-source", "source", (page.review ? t("Evidence") : t("Sources"))), pillAs("show-details", "details", t("Details"))], selected=panel, label=item.heading, tabs=true, panel=`report-panel-${item.key}`, fill=false, rail=false, busy=false, hintId="", pick=seePanel, tid="row-sections")
                 column role="tabpanel" id=`report-panel-${item.key}` aria-label=(panel == "overview" ? t("Overview") : panel == "source" ? (page.review ? t("Evidence") : t("Sources")) : t("Details")) gap="space.xl" min-width=0
@@ -807,6 +809,7 @@ component ReportReview
 
 component ReviewEditor
   props
+    fresh: bool
     pin: string
     identity: string
     rowKey: string
@@ -850,7 +853,7 @@ component ReviewEditor
       submittedProof = ""
       editDraft(text)
   action check
-    if !busy and context == stamp
+    if fresh and !busy and context == stamp
       result = none
       send prepared = checkReport(pin, identity, rowKey, mode, value, writing.lang)
   action picked(files: Picked[])
@@ -863,9 +866,10 @@ component ReviewEditor
         fileName = file.name
         editDraft(file.path)
         result = none
-        send prepared = checkReport(pin, identity, rowKey, mode, file.path, writing.lang)
+        if fresh
+          send prepared = checkReport(pin, identity, rowKey, mode, file.path, writing.lang)
   action confirm
-    if !busy and context == stamp and ready
+    if fresh and !busy and context == stamp and ready
       submittedProof = proof
       send result = saveReport(pin, identity, rowKey, mode, value, proof, writing.lang)
       prepared = none
@@ -955,10 +959,10 @@ component ReviewEditor
           case none
             view display="none"
         if ready
-          button class=PrimaryAction press=confirm disabled=busy testId="review-save"
+          button class=PrimaryAction press=confirm disabled=(busy or !fresh) testId="review-save"
             text (repeat ? t("Recover receipt") : adding ? t("Save for review") : ask ? t("Send request") : t("Record confirmation"))
         else if !changedRequest and !checkUnavailable and (!adding or (value != "" and !badFile)) and match result { case some(r) => r.status != "unavailable", case none => true }
-          button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
+          button class=PrimaryAction press=check disabled=(busy or !fresh or (ask and value.trim() == "")) testId="review-check"
             text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))
 
 fn viewText(raw: string): string = raw == "Not split by currency" ? t("Not split by currency") : raw

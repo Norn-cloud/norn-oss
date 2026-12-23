@@ -38,6 +38,8 @@ shape SavedTile
   status: string
 
 shape SavedPage
+  held: bool
+  away: bool
   id: string
   pin: string
   title: string

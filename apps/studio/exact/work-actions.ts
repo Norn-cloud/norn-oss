@@ -153,13 +153,14 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const initials = recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
-  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+  return { id, version: row.version, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
 }
 
 function summary(row: WorkItem, work: Workspace, metric?: string) {
   const shown = headline(row, work, false, metric)
-  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", icon: row.icon ?? "", lane: row.lane ?? "" }
+  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", icon: row.icon ?? "", lane: row.lane ?? "",
+    mark: row.face?.icon ?? "", lead: row.face?.lead ?? "", leadLabel: row.face?.leadLabel ?? "", leadField: row.face?.leadField ?? "" }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
