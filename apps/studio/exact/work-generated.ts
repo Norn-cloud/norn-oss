@@ -273,14 +273,16 @@ function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lo
   })
 }
 
-function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string, actions: GeneratedAction[], offers: Offer[]): RecordLifecycle | undefined {
+const refusedMove = (why: string | null) => why === null ? "stage" : why || "separation"
+
+function lifecycleOf(model: MemberModel, object: GeneratedObject, row: CellRow, state: string, actions: GeneratedAction[], offers: Offer[], context: WorkContext): RecordLifecycle | undefined {
   const cycle = object.lifecycle
   const offered = actions.filter(action => offers.some(offer => offer.action === action.id))
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
     return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), fromId: state, to: stateWord(object, t.to), toId: t.to,
-      available: open, reason: open ? "" : action ? "separation" : "role" }
+      available: open, reason: open ? "" : action ? refusedMove(barred(action, object, row, context)) : "role" }
   })
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
     due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
@@ -416,7 +418,7 @@ function onwardOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
       return !!far && points.some(point => point.action === action.id && point.object === type && point.scope === "record")
         && action.needs.some(need => need.binding === far.name && need.property === statusKey(target) && !need.not)
         && fits(action, { [far.name]: item.values, ...near ? { [near.name]: row.values } : {} })
-        && !separated(action, item, context) && !action.apart.some(place => place.binding === far.name && samePerson(item.values[place.property], context.actor))
+        && barred(action, target, item, context) === null
     }).map(action => ({ id: action.id, label: action.label, page, record: item.id }))
   }).slice(0, detailLimits.primary)
 }
@@ -808,13 +810,23 @@ function opening(action: GeneratedAction, binding: string, values: Readonly<Reco
   }, "")
 }
 
+function demand(label: string, kind: string, locale: string) {
+  const [verb = "", ...rest] = label.split(" "), own = kind.toLowerCase(), thing = rest.join(" ").toLowerCase()
+  if (!/^en(-|$)/i.test(locale)) return label
+  const asked = /^[A-Z][a-z]/.test(verb) ? verb.toLowerCase() : verb
+  return asked + " " + (!thing || own === thing || own.startsWith(thing + " ") || own.endsWith(" " + thing) ? "this " + own : rest.join(" "))
+}
+
 const samePerson = (value: unknown, actor: string) => value === actor || value === actor.replace(/^user:/, "")
 
 const owned = (action: GeneratedAction, binding: string, values: Readonly<Record<string, unknown>>, actor: string) =>
   action.mine.every(place => place.binding !== binding || values[place.property] === undefined || samePerson(values[place.property], actor))
 
-function separated(action: GeneratedAction, row: CellRow, context: WorkContext) {
-  return action.separation.some(property => samePerson(row.values[property], context.actor))
+function barred(action: GeneratedAction, object: GeneratedObject, row: CellRow, context: WorkContext): string | null {
+  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type), mine = (property: string) => samePerson(row.values[property], context.actor)
+  const places = action.apart.filter(place => place.binding === own?.name && mine(place.property))
+  if (!places.length && !action.separation.some(mine)) return null
+  return places.flatMap(place => action.refusals.find(refusal => place.code && refusal.code === place.code)?.message || [])[0] ?? ""
 }
 
 function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, locale?: string) {
@@ -861,16 +873,15 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const object = worded(given, row)
   const state = stateOf(object, row)
   const offers: Offer[] = []
-  const waiting: { label: string; why: string }[] = [], later: string[] = []
+  const waiting: { action: GeneratedAction; why: string }[] = [], later: string[] = []
   for (const action of actions) {
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
     if (own && !(fits(action, { [own.name]: row.values }) && owned(action, own.name, row.values, context.actor))) continue
-    const self = action.apart.filter(place => place.binding === own?.name && samePerson(row.values[place.property], context.actor))
-    const why = self.flatMap(place => action.refusals.find(refusal => place.code && refusal.code === place.code)?.message || [])[0] ?? ""
-    if (separated(action, row, context)) {
-      waiting.push({ label: action.label, why })
+    const why = barred(action, object, row, context)
+    if (why !== null) {
+      waiting.push({ action, why })
       continue
     }
     const first = own ? opening(action, own.name, row.values, context) : ""
@@ -878,13 +889,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
       if (advances(object, action, state)) later.push(first)
       continue
     }
-    const offer = actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context })
-    if (!offer.optional && self.length) {
-      waiting.push({ label: action.label, why })
-      offer.optional = true
-      offer.blocked = true
-    }
-    offers.push(offer)
+    offers.push(actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context }))
   }
   const open = offers.filter(offer => !offer.optional)
   const forward = open.filter(offer => advances(object, actions.find(action => action.id === offer.action)!, state))
@@ -899,8 +904,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     if (to && ahead.length === 1) ahead[0]!.primary = true
     else if (forward.length === 1) forward[0]!.primary = true
   }
-  const outcomes = outcomesOf(object)
-  const closes = (offer: Offer) => actions.find(action => action.id === offer.action)!.saved.some(saved => saved.property === statusKey(object) && outcomes[String(saved.value)] === "cancelled")
+  const told = waiting.find(item => advances(object, item.action, state)) ?? (tasks.length || object.path && roundOf(object.path, state) === "resting" ? undefined : waiting[0])
   const attention = forward.length > 0
   const amountField = money_(object)
   const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values, context.locale) : ""
@@ -916,16 +920,16 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const rowsOf = (type: string) => type === object.type ? shared.own : shared.rows.get(type) ?? []
   for (const { spot, held, field, open } of secretsOf(model, object, row, rowsOf)) if (open && spot.type !== object.type)
     reveals.push({ label: "Reveal " + field.label.toLowerCase(), subject: field.label, objectType: spot.type, id: held.id, version: held.version, property: spot.property })
-  const lifecycle = lifecycleOf(model, object, state, actions, offers)
+  const lifecycle = lifecycleOf(model, object, row, state, actions, offers, context)
   const steps = stepped(model, object, row, context.locale)
   const headed = new Set([...retold(object), ...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(model, object, state), owner: "",
-    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...waiting.length && tasks.every(closes) ? { waiting: waiting[0]!.label, waitingWhy: waiting[0]!.why } : {}, ...!tasks.length && later.length ? { later: localDate(later.sort()[0]!, context.locale) } : {},
+    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...told ? { waiting: demand(told.action.label, object.label, context.locale ?? "en"), waitingWhy: told.why } : {}, ...!tasks.length && later.length ? { later: localDate(later.sort()[0]!, context.locale) } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
-    groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
+    groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle: { ...lifecycle, transitions: lifecycle.transitions.filter(move => !told || move.id !== offerId(told.action)) } } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row) || iconOf(model, object),
     layers: (history = []) => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf, history),
     activity: object.type, stamps: stamped(model, object, row, context.locale), ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,

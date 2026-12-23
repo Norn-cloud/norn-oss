@@ -143,7 +143,6 @@ shape WorkStep
   effectSummary: string
   outcomes: WorkOutcome[]
   subject: string
-  blocked: bool
   supplied: string
   adds: FieldStart[]
 
@@ -298,7 +297,7 @@ fn onlyOption(field: WorkFormField, value: string): bool = field.required and fi
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
 fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.slice(0, 3).join(t(", ")) + (labels.length > 3 ? " " + t("and {count} more", count=labels.length - 3) : "")
-fn waitText(record: WorkDetail): string = record.later != "" ? t("The next step is possible from {date}.", date=record.later) : record.waiting != "" ? waitingText(record.waiting, record.waitingWhy) : ""
+fn waitText(record: WorkDetail): string = record.waiting != "" ? waitingText(record.waiting, record.waitingWhy) : record.later != "" ? t("The next step is possible from {date}.", date=record.later) : ""
 fn openingFilter(waiting: number): string = waiting > 0 ? "attention" : "all"
 
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
@@ -1537,7 +1536,7 @@ component WorkOffers
           text (more ? t("Fewer actions") : primary.length == 0 ? t("Choose action") : t("More actions"))
       if more or alternatives.length <= 2
         for step in alternatives key=step.id
-          button class=WorkButton press=pick(step.id) disabled=step.blocked title=(step.blocked ? t("Needs a different person.") : "") aria-label=(step.blocked ? stepLabel(step) + ". " + t("Needs a different person.") : stepLabel(step)) testId=`offer-${step.id}`
+          button class=WorkButton press=pick(step.id) aria-label=stepLabel(step) testId=`offer-${step.id}`
             if step.reveal
               image glyph("lock") class=IconControl aria-hidden=true
             text stepLabel(step) overflow-wrap="anywhere"
@@ -1580,8 +1579,8 @@ component RecordActions
     visit: action
   state open = false
   derive ahead = steps.map(s => s.primary).includes(true) ? [] : onward
-  derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary and !s.blocked)).concat(steps.filter(s => !s.primary and s.blocked))
-  derive shown = ready.slice(0, 2 - ahead.length).filter(s => s.primary or !s.blocked)
+  derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary))
+  derive shown = ready.slice(0, 2 - ahead.length)
   derive rest = ready.slice(shown.length)
   action changed(e: ToggleEvent)
     open = e.newState == "open"
@@ -1605,11 +1604,8 @@ component RecordActions
           image glyph("more") class=IconControl aria-hidden=true
         column id="record-more" popover="auto" toggle=changed role="menu" aria-label=t("More actions") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs" margin-inline=0 padding="space.xs" min-width="rule.message" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
           for step in rest key=step.id
-            button class=WorkLink role="menuitem" width="100%" color=(step.blocked ? "ink.muted" : "ink.primary") press=pick(step.id) disabled=step.blocked testId=`offer-${step.id}`
-              column min-width=0
-                text step.label overflow-wrap="anywhere"
-                if step.blocked
-                  text t("Needs a different person.") font="type.meta" color="ink.muted"
+            button class=WorkLink role="menuitem" width="100%" color="ink.primary" press=pick(step.id) testId=`offer-${step.id}`
+              text step.label overflow-wrap="anywhere"
 
 component WorkStageSummary
   props

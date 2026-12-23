@@ -32,6 +32,13 @@ function anyOf(id: unknown, program: Program): (Place & { any: string[] }) | nul
   return op.fun === "ne" && field && typeof value === "string" ? { binding: field.binding, property: field.property, any: [value] } : null
 }
 
+function personal(program: Program, id: unknown): boolean {
+  const op = program.ops.get(id as number)
+  if (op?.kind !== "bin") return false
+  if (op.fun === "or") return personal(program, op.lhs) && personal(program, op.rhs)
+  return op.fun === "eq" && [op.lhs, op.rhs].some(side => program.slot(side)?.kind === "actor")
+}
+
 const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
 
 export function inputEvidence(artifacts: readonly Record<string, unknown>[]): InputEvidence {
@@ -72,7 +79,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
         const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
-        if (op.fun === "eq" && actor) found.apart.push(step === program.result ? { ...actor, code: text(condition.refusal) } : actor)
+        if (op.fun === "eq" && actor) found.apart.push(personal(program, program.result) ? { ...actor, code: text(condition.refusal) } : actor)
         if (op.fun === "ne" && actor) found.mine.push({ ...actor, refusal: text(condition.refusal) })
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))
