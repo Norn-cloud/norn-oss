@@ -240,6 +240,7 @@ export type WorkList = {
   records?: CellRow[]
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
+  quiet?: (Fact & { id: string })[]
   empty: string
   emptyCode?: "attention" | "first" | "none"
   importHint?: string
@@ -248,6 +249,8 @@ export type WorkList = {
   lanes?: RecordState[]
   offers: Offer[]
 }
+
+export const metricOf = (list: WorkList, id: string) => list.metrics.find(metric => metric.id === id) ?? list.quiet?.find(metric => metric.id === id)
 
 export type ImportRow = { recordCheck?: "denied" | "conflict" | "duplicate" | "existing" | "rule"; sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; receipt?: string; command?: Command }
 export type ImportState = "ready" | "recorded" | "held" | "unconfirmed" | "unchanged"

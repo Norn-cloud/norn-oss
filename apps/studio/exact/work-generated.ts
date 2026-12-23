@@ -1118,9 +1118,11 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || Number(ongoing.has(b.id)) - Number(ongoing.has(a.id)) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
-      const seen = new Set(rows.map(row => stateOf(object, row)).filter(Boolean)), states = object.lifecycle?.states ?? [...new Set([...declaredStates(object).filter(state => seen.has(state)), ...seen])]
-      const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
+      const seen = new Set(rows.map(row => stateOf(object, row)).filter(Boolean)), all = object.lifecycle?.states ?? [...new Set([...declaredStates(object), ...seen])], states = object.lifecycle ? all : all.filter(state => seen.has(state))
+      const counted = all.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
+      const metrics = states.length < 2 ? [] : counted.filter(metric => states.some(state => metric.id === "state:" + state))
+      const quiet = object.fields.some(field => field.key === statusKey(object) && field.marking) ? [] : counted.filter(metric => !metrics.includes(metric))
       const offers = listActions.filter(action => !typedRows(action)).map(action => actionOffer(model, object, action, undefined, { ...shared, lookup, people: people[action.id] ?? {}, context }))
       const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
       const shown = new Map(items.map(entry => [entry.id, entry]))
@@ -1131,7 +1133,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, statusKey(object), context.locale) }
-      return { rows: toldApart(object, items, rows, known, typed, todayOf(context), context.locale), records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
+      return { rows: toldApart(object, items, rows, known, typed, todayOf(context), context.locale), records: plain, metrics, quiet, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)) }

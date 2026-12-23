@@ -1,13 +1,13 @@
 import { requirePresentation } from "./cardinality.ts"
-import { ArtifactListSchema, ArtifactResultSchema, inOrder, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "./artifact-model.ts"
+import { ArtifactListSchema, ArtifactResultSchema, inOrder, titleIn, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal, type ArtifactTitle } from "./artifact-model.ts"
 import { localDate, localDayOf } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currentWork, openWork, type Send } from "./work-session.ts"
-import { money, type WorkAdapter, type WorkItem } from "./work-items.ts"
+import { metricOf, money, type WorkAdapter, type WorkItem } from "./work-items.ts"
 
 type Session = { session: string; revision: string }
 type Source = { page: string; filter: string; term: string }
-export type ArtifactAsk = Source & { op: string; id: string; version: number; title: string; space: string; pinned: boolean; layout: string; sort: string; down: boolean; tiles: readonly (Source & { title: string; figure: string })[] }
+export type ArtifactAsk = Source & { op: string; id: string; version: number; title: ArtifactTitle; space: string; pinned: boolean; layout: string; sort: string; down: boolean; tiles: readonly (Source & { title: ArtifactTitle; figure: string })[] }
 const path = "/api/work/artifacts"
 const options = ({ session, revision }: Session): RequestInit => ({ cache: "no-store", credentials: "same-origin", redirect: "error", headers: { "x-norn-session": session, "x-norn-revision": revision } })
 const icons = { view: "list", chart: "chart", dashboard: "dashboards" } as const
@@ -16,9 +16,9 @@ const none: Source & { layout: string; sort: string; down: boolean } = { page: "
 function shown(item: Artifact, titles: ReadonlyMap<string, string>, priced: ReadonlySet<string>, locale: string) {
   const { content, id, version, space, title, partial, reach, pinned, maker, mine, at } = item
   const single = content.kind === "dashboard" ? none : { ...none, ...content }
-  return { id, version, space, title, partial, reach, pinned, maker, mine, priced: content.kind === "view" && priced.has(content.page), kind: content.kind, icon: icons[content.kind], source: "symbol:" + icons[content.kind], day: localDate(localDayOf(at), locale),
+  return { id, version, space, title: titleIn(title, locale), partial, reach, pinned, maker, mine, priced: content.kind === "view" && priced.has(content.page), kind: content.kind, icon: icons[content.kind], source: "symbol:" + icons[content.kind], day: localDate(localDayOf(at), locale),
     page: single.page, filter: single.filter, term: single.term, layout: single.layout, sort: single.sort, down: single.down, from: titles.get(single.page) ?? "",
-    tiles: content.kind === "dashboard" ? content.tiles.map((tile, at) => ({ id: String(at), title: tile.title, figure: tile.figure, page: tile.page, filter: tile.filter, term: tile.term, from: titles.get(tile.page) ?? "" })) : [] }
+    tiles: content.kind === "dashboard" ? content.tiles.map((tile, at) => ({ id: String(at), title: titleIn(tile.title, locale), figure: tile.figure, page: tile.page, filter: tile.filter, term: tile.term, from: titles.get(tile.page) ?? "" })) : [] }
 }
 
 async function loadArtifacts(send: Send, adapters: readonly WorkAdapter[], pin: string, locale: string) {
@@ -76,7 +76,7 @@ function totalOf(rows: readonly WorkItem[]) {
 async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: string, { id, page, filter, term, figure }: Source & { id: string; figure: string }, locale: string) {
   const work = await openWork(send, adapters, page, pin, { locale })
   const list = await work.adapter.load(work.context), query = term.trim().toLowerCase()
-  const metric = list.metrics.find(item => item.id === filter), known = !!metric || filter === "attention" || filter === "all"
+  const metric = metricOf(list, filter), known = !!metric || filter === "attention" || filter === "all"
   await work.check()
   if (work.incomplete || !known) return { id, state: known ? "partial" : "gone", count: "", points: [] }
   const rows = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&

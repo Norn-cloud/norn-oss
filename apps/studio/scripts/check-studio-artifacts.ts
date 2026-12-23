@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { rm } from "node:fs/promises"
-import { ArtifactListSchema, type ArtifactContent } from "../exact/artifact-model.ts"
+import { ArtifactListSchema, titleIn, type ArtifactContent, type ArtifactTitle } from "../exact/artifact-model.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { login, studioFixture } from "./check-studio-authoring.ts"
 
@@ -8,12 +8,12 @@ type Client=Awaited<ReturnType<typeof login>>
 const path="/api/work/artifacts"
 const list=(page:string,filter:string,term=""):ArtifactContent=>({kind:"view",page,filter,term,layout:"table",sort:"",down:false})
 const headers=async (client:Client)=>({...client.pin,"x-norn-revision":(await client.me()).revision,"content-type":"application/json"})
-const post=async (client:Client,title:string,content:ArtifactContent)=>
+const post=async (client:Client,title:ArtifactTitle,content:ArtifactContent)=>
   client.send(path,{method:"POST",headers:await headers(client),body:JSON.stringify({op:"save",space:"operations",title,content})})
 async function items(client:Client) {
   const response=await client.send(path,{headers:await headers(client)})
   assert.equal(response.status,200)
-  return decodeStrict(ArtifactListSchema,await response.json()).items.map(item=>[item.title,item.maker,item.mine,item.partial,item.reach]).sort()
+  return decodeStrict(ArtifactListSchema,await response.json()).items.map(item=>[titleIn(item.title,"ar"),item.maker,item.mine,item.partial,item.reach]).sort()
 }
 
 export async function checkStudioArtifacts() {
@@ -30,13 +30,13 @@ export async function checkStudioArtifacts() {
     const saved=[
       [alex,"Tester list",list("expenses","all")],
       [alex,"Tester search",list("expenses","all","tester words")],
-      [sam,"Shared list",list("expenses","all")],
+      [sam,{en:"Shared in English",ar:"Shared list"},list("expenses","all")],
       [sam,"Private search",list("expenses","all","private words")],
       [sam,"Board",{kind:"dashboard",tiles:[
         {title:"Private tile",figure:"count",page:"expenses",filter:"all",term:"private words"},
         {title:"Open tile",figure:"count",page:"expenses",filter:"all",term:""}]}],
     ] as const
-    for (const [client,title,content] of saved) assert.equal((await post(client,title,content)).status,200,title)
+    for (const [client,title,content] of saved) assert.equal((await post(client,title,content)).status,200,titleIn(title,"en"))
     const own=[["Board","SAM",true,false,"part"],["Private search","SAM",true,false,"none"],["Shared list","SAM",true,false,"all"],["Tester list","ALEX",false,false,""]]
     const tester=[["Board","SAM",false,false,""],["Shared list","SAM",false,false,""],["Tester list","ALEX",true,false,"all"],["Tester search","ALEX",true,false,"none"]]
     const reader=[["Board","SAM",false,false,""],["Shared list","SAM",false,false,""],["Tester list","ALEX",false,false,""]]
