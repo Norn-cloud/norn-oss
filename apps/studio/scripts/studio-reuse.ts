@@ -47,7 +47,7 @@ export function duplicateProjection(app:AppDesign,id:string,title:string,space:s
 export function reuse(f: Form,{project,editor,people,dir,company}: Context,app:AppDesign|undefined,
   {checkAddresses,matchingRecords}:Pick<StudioStore,"checkAddresses"|"matchingRecords">) {
   const personal = "Records, people, grants, shared pages and test inputs stay in the original workspace."
-  const mode = f.list("Reuse page","Duplicate a page over the same company object or import a design as a separate object.","Designs",[
+  const mode = f.list("Copy or import","Duplicate a page over the same company object or import a design as a separate object.","Designs",[
     ...(app ? [entry("copy","Duplicate page",app.title,"Shared object")] : []),
     entry("import","Import design","Open a Studio page file"),
     ...(app ? [entry("export","Export design",app.title)] : []),

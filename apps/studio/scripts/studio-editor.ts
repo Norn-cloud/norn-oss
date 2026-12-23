@@ -219,17 +219,17 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const stale = draft.base !== active.revision
   const tools: StudioPanel["tools"] = []
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
-  tool("apps","Pages",project.apps.length)
-  if (!selectedObject) tool("transfer","Reuse page")
+  tool("apps","All pages",project.apps.length)
+  if (!selectedObject) tool("transfer","Copy or import")
   tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
   const fromSource = !!sourceId && !app
   if (fromSource) tool("rules","Rules")
   if (app) {
     if (!selectedObject) {
-      tool("page","Page")
-      tool("surfaces","Shared pages",app.surfaces?.length ?? 0)
+      tool("page","Page setup")
+      tool("surfaces","Pages for other roles",app.surfaces?.length ?? 0)
       if (records) {
-        tool("blocks","Page blocks",app.blocks?.length ?? 0)
+        tool("blocks","Instructions and summaries",app.blocks?.length ?? 0)
         tool("views","Saved views",app.views?.length ?? 0)
       }
     }

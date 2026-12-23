@@ -25,7 +25,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     entry("+object","New company object","Define records before adding a page"),
   ]
   const installed=installedObjects(project)
-  const key = f.list("Pages","Use a company object on as many pages as you need. Fields, rules and roles apply everywhere.","Start with",[
+  const key = f.list("All pages","Use a company object on as many pages as you need. Fields, rules and roles apply everywhere.","Start with",[
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add a page","Company object")),
     ...installed.map(object=>entry(sourceApp(object.name),objectTitle(object),plainName(rootOf(object.name)),"From source")),
     ...project.apps.map(app=>entry(app.id,app.title,placeName(ctx,app),"Page")),
@@ -140,7 +140,7 @@ function saveIcon(app:AppDesign,v:Values) {
 export function page(f: Form, ctx: Active) {
   const {app,dir}=ctx
   const actions = pageActions(dir,app)
-  const id = f.list("Page","Configure the record queue and where people land after each action.","Layout and actions",[
+  const id = f.list("Page setup","Configure the record queue and where people land after each action.","Layout and actions",[
     entry("@","Record queue",app.size + (app.size === 1 ? " row · " : " rows · ") + placeName(ctx,app)),
     ...actions.map(a => entry(a.action,app.model.steps.find(step => app.source + "." + step.key === a.action)?.label ??
       names(a.action.split(".")[1]!),a.scope + " → " + a.after)),
