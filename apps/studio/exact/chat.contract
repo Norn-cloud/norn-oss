@@ -4,7 +4,7 @@ use Choice, PersonFace, RailView, Well, vizColor, labelDirection from "./registr
 use WorkFormAnswer, WorkFormValue from "./action.contract"
 use WorkResult from "./work-answer.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
-use Skeleton, SkeletonLine from "./shell.contract"
+use Skeleton, SkeletonLine, UnsentWords from "./shell.contract"
 
 shape ChatSpace
   space: string
@@ -221,15 +221,6 @@ component ReadersLine
     if shown
       text readersOf(spaceTitle) role="status" font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere" flex-shrink=0 padding="space.sm space.lg" testId="chat-readers"
 
-component UnsentWords
-  props
-    words: string
-  view
-    if words.trim() != ""
-      column gap="space.sm" width="100%" max-width="32rem" min-width=0 testId="chat-unsent"
-        text t("You wrote this, but it wasn’t sent. Copy it if you need it.") font="type.row" color="ink.muted"
-        text words font="type.row" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(words)
-
 component ChatPage
   props
     pin: string
@@ -242,6 +233,7 @@ component ChatPage
     visit: action
     seen: action
     changed: action
+    kept: string
     keep: action
   resource writing = exactPage() as shape Writing
   resource presence = exactPage() as shape Presence
@@ -274,8 +266,8 @@ component ChatPage
   action arrive
     if shownFor != chatId
       shownFor = chatId
-      words = ""
-      keep("")
+      words = kept
+      keep(chatId, kept)
       page = ""
       record = ""
       renaming = false
@@ -295,7 +287,7 @@ component ChatPage
     focus("chat-words")
   action write(value: string)
     words = value
-    keep(value)
+    keep(chatId, value)
   action attach(id: string)
     page = id == "@record" ? last.page : id
     record = id == "@record" ? last.record : ""
@@ -315,7 +307,7 @@ component ChatPage
       case some(r)
         if r.status == "done"
           words = ""
-          keep("")
+          keep(chatId, "")
           page = ""
           record = ""
           writeOn = true
