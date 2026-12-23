@@ -81,7 +81,7 @@ export function appFields(fields: readonly AppField[], values: Readonly<Record<s
       const value = shown(field, values[field.key], locale)
       return { id: field.key, label: field.label, kind: valueKind(field.kind), value, state: value ? "value" : "empty" }
     }),
-    ...staged ? [{ id: "stage", label: "", kind: "stage", value: stageLabel(String(values.stage ?? "")), state: "value" as const }] : [],
+    ...staged ? [{ id: "stage", label: "", kind: "stage", value: pageWord(locale, stageLabel(String(values.stage ?? ""))), state: "value" as const }] : [],
   ]
 }
 
@@ -97,11 +97,16 @@ export function generatedFields(item: Pick<WorkItem, "facts" | "groups">): Curre
 export function appSteps(events: readonly CellRow[], reference: string, revision: number, version: number,
   names: ReadonlyMap<string, string>, words: Pick<RecordSteps, "stages" | "labels" | "recorded"> = {}, locale = "en"): VersionStep[] {
   const stage = (key: string) => words.stages?.[key] ?? pageWord(locale, stageLabel(key))
+  const told = (key: string, label: string) => {
+    if (["create", "edit"].includes(key)) return pageWord(locale, happened(label))
+    const own = pageWord(locale, label)
+    return own === label ? happened(label) : own
+  }
   return events.slice(0, stepLimit).flatMap(({ values }) => {
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
         typeof values.step_label !== "string" || typeof values.from_stage !== "string" || typeof values.to_stage !== "string" ||
         typeof values.occurred_at !== "string") return []
-    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: pageWord(["create", "edit"].includes(String(values.step_key)) ? locale : "en", happened(values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label)),
+    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: told(String(values.step_key), values.step_label !== "Created" && words.labels?.[String(values.step_key)] || values.step_label),
       by: personWord(values.actor_id, names, locale), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
       stage: stage(values.to_stage), recorded: words.recorded?.(values) ?? {} }]
   })
