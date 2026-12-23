@@ -131,14 +131,16 @@ impl std::error::Error for CellGone {}
 pub struct CellThread {
     slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
+    unverified_callers: bool,
 }
 
 impl CellThread {
-    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
+    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>, unverified_callers: bool) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
         checkpoint_key: Option<norn_cell::CheckpointKey>,
+        unverified_callers: bool,
     ) -> std::io::Result<Self> {
         Ok(Self {
             slot: Arc::new(Mutex::new(Slot {
@@ -148,6 +150,7 @@ impl CellThread {
                 checkpoint_key,
             })),
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
+            unverified_callers,
         })
     }
 
@@ -166,6 +169,7 @@ impl CellThread {
             .await
             .map_err(|_closed| CellGone::Stopped)?;
         let owner = Arc::downgrade(&self.slot);
+        let unverified_callers = self.unverified_callers;
         tokio::task::spawn_blocking(move || {
             let opening = slot.runtime.is_none();
             let result =
@@ -179,7 +183,7 @@ impl CellThread {
                         "ignored an installed rule on a built-in type; remove it from the policy and install the policy again: {rule}"
                     )
                 });
-                for line in ignored.chain(runtime.access_refusals(false)) {
+                for line in ignored.chain(runtime.access_refusals(unverified_callers)) {
                     if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
                         tracing::warn!("{line}");
                     }
