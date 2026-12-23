@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { addedUp, markLines, newerList, shownLines, sinceShown } from "../exact/item-rows.ts"
 import type { WorkColumn } from "../exact/work-items.ts"
+import { freshLines } from "../exact/generated-model.ts"
 
 let state = 41
 const roll = (below: number) => (state = (state * 48271) % 2147483647) % below
@@ -52,4 +53,16 @@ for (let round = 0; round < 3000; round++) {
   short += Number(held.partial)
 }
 assert.ok(short > 200)
+let spared = 0
+for (let round = 0; round < 5000; round++) {
+  const bindings = Array.from({ length: 1 + roll(4) }, (_, at) => ({ name: "r" + at, mode: (["pin", "consume", "produce"] as const)[roll(3)]!, objectType: "abc"[roll(3)]! }))
+  const sources = Array.from({ length: roll(4) }, () => ({ type: "cde"[roll(3)]!, binding: "r" + roll(5) })), fresh = freshLines(bindings, sources)
+  for (const type of "abcde") {
+    const existing = bindings.some(binding => binding.mode !== "produce" && (binding.objectType === type || sources.some(source => source.type === type && source.binding === binding.name)))
+    if (existing) assert.ok(!fresh.has(type), "a step on an existing record keeps the warning about its lines")
+    if (fresh.has(type)) assert.ok(sources.some(source => source.type === type && bindings.some(binding => binding.name === source.binding && binding.mode === "produce")), "only lines of a record the step adds go without the warning")
+  }
+  spared += fresh.size
+}
+assert.ok(spared > 0, "a new record's own lines are not called replaced")
 console.log("items: 5000 pairs of lists, " + marks + " marks, every one says what changed")

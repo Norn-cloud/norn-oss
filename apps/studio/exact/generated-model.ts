@@ -337,12 +337,18 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
     terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries((dict(canonical) && Array.isArray(canonical.endings) ? canonical.endings : []).flatMap(item => dict(item) && text(item.state) ? [[text(item.state), text(item.outcome)]] : [])), transitions, labels: {} }
 }
 
-function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
+export function freshLines(bindings: readonly Pick<GeneratedBinding, "name" | "mode" | "objectType">[], sources: readonly Pick<RowSource, "type" | "binding">[]): ReadonlySet<string> {
+  const added = new Set(bindings.filter(binding => binding.mode === "produce").map(binding => binding.name))
+  const kept = new Set([...bindings.filter(binding => binding.mode !== "produce").map(binding => binding.objectType), ...sources.filter(source => !added.has(source.binding)).map(source => source.type)])
+  return new Set(sources.map(source => source.type).filter(type => !kept.has(type)))
+}
+
+function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>, fresh: ReadonlySet<string>) {
   const effects = new Set<WorkEffect>()
   const declared = dict(payload.uiEffects) ? payload.uiEffects : dict(action.uiEffects) ? action.uiEffects : {}
   const listed = (value: unknown) => Array.isArray(value) ? value : []
   if (listed(action.commands).length || listed(payload.commands).length) { effects.add("external"); effects.add("async") }
-  if (declared.destructive === true || [...listed(payload.writes), ...listed(action.writes)].some(write => dict(write) && write.change === "deleted"))
+  if (declared.destructive === true || [...listed(payload.writes), ...listed(action.writes)].some(write => dict(write) && write.change === "deleted" && !fresh.has(text(write.entityKind))))
     effects.add("destructive")
   if (declared.irreversible === true) effects.add("irreversible")
   const money = strings(declared.money)
@@ -578,7 +584,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       needs, limits, reads: known?.reads ?? [], ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       opens: (known?.opens ?? []).filter(place => shownPlace(objects, bindings, place)), timezone: text(action.timezone) || "UTC",
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
-      ...effectsOf(payload, action), timers: timersOf(action),
+      ...effectsOf(payload, action, freshLines(bindings, [...evidence.actions.get(id)?.rows.values() ?? []])), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   for (const action of actions) action.bindings.sort((a, b) => Number(vouches(action, a.name)) - Number(vouches(action, b.name)))
@@ -874,12 +880,13 @@ export function companyPlaces(artifacts: readonly unknown[], spec: AppletSpec[],
   return { spaces: spaces.map(({ id, label }) => ({ id, label })), apps: apps.filter(app => namespaces.includes(app.domain)).map(({ id, label, icon, space }) => ({ id, label, icon, space })) }
 }
 
-export function ownedModel(model: MemberModel, namespaces?: readonly string[]): MemberModel {
+export function ownedModel(model: MemberModel, namespaces?: readonly string[], described?: readonly string[]): MemberModel {
   if (!namespaces) return model
   const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
+  const open = (object: GeneratedObject) => !described || !owned(object.type) || described.includes(object.type.split(".")[0]!) ? object : { ...object, fields: object.fields.filter(field => !field.marking || field.revealable) }
   const actions = model.actions.filter(action => owned(action.id))
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
-  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
+  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)).map(open),
     decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
 }
 
@@ -956,9 +963,9 @@ const worded = (words: ReadonlyMap<string, Readonly<Record<string, string>>>, so
   sources.flatMap(source => pickText(words.get(source), locale) || []).at(-1)
 
 export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
-  spec?: AppletSpec[], namespaces?: readonly string[], places: readonly string[] = []): MemberLabels {
+  spec?: AppletSpec[], namespaces?: readonly string[], places: readonly string[] = [], described?: readonly string[]): MemberLabels {
   const { words } = projectModel(artifacts, spec)
-  const labels = Object.fromEntries(labelKeys(ownedModel(memberModel(artifacts, roles, revision, spec, places), namespaces), area).flatMap(({ key, sources }) => {
+  const labels = Object.fromEntries(labelKeys(ownedModel(memberModel(artifacts, roles, revision, spec, places), namespaces, described), area).flatMap(({ key, sources }) => {
     const found = worded(words, sources, locale)
     return found ? [[key, found]] : []
   }))

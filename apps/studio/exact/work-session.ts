@@ -7,7 +7,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { businessDay, pendingName, type CellRow, type TypedKey, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
@@ -241,13 +241,13 @@ export async function readRows(...args: Parameters<typeof readOnce>) {
   }
 }
 
-async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+async function readOnce(get: (path: string) => Promise<string>, scope: string, type: string, wanted?: string | TypedKey["where"], requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
   unreadable?.splice(0)
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
+  const where = wanted === undefined ? "" : (typeof wanted === "string" ? "&sort=revision:desc" : "") + "&filter=" +
+    encodeURIComponent(JSON.stringify({all:(typeof wanted === "string" ? [{property:"record_ref",value:wanted}] : wanted).map(part => ({...part,op:"eq"}))}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")
@@ -305,7 +305,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
       return { rows, incomplete: incomplete || approximate, approximate }
     }
-    if (timeline !== undefined) return {rows,incomplete:true,approximate}
+    if (wanted !== undefined) return {rows,incomplete:true,approximate}
     after = text(data.next)
     if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
     cursors.add(after)
@@ -504,7 +504,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     }
     const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
     if (!asked.length) return settleNames()
-    if (reading && !settled) return
+    if (reading && !settled) return settleNames()
     if (!confirmed) {
       confirmed = confirm()
       confirmed.catch(() => {})
