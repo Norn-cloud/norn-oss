@@ -364,6 +364,7 @@ fn limitTold(l: LimitText): bool = l.kind != "" and (l.ask != "" or limitWay(l) 
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + choiceText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? (r.limit.said == "" ? limitText(r.limit) : limitSaid(r.limit)) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
+fn boxText(r: WorkResult): string = r.problem.rule == "used" ? "" : resultText(r)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("Nothing here yet.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, near="", time="", receipt=""))
@@ -2800,12 +2801,12 @@ component WorkSteps
         else if !ready
           match prepared
             case some(r)
-              WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
+              WorkProblem(status=problemStatus(r), message=boxText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
             case none
               if unsent
                 match applied
                   case some(r)
-                    WorkProblem(status=problemStatus(r), message=resultText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
+                    WorkProblem(status=problemStatus(r), message=boxText(r), told=limitTold(r.limit), fixes=r.fixes, busy=busy, again=check)
                   case none
                     view height=0
               else if note != "" and (dropped.length == 0 or answerOf(draft, "@rules", "") == "" or answerOf(draft, "@unsure", "") != "")
