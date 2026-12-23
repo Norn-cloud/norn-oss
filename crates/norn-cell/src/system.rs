@@ -597,9 +597,11 @@ pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
     for stmt in SYSTEM_DDL
         .iter()
         .chain(&crate::due_retry::DDL)
+        .chain(&crate::timer_hold::DDL)
         .chain(&crate::function_receipt::DDL)
     {
         conn.execute_batch(stmt)?;
     }
+    crate::timer_hold::match_tracked_timers(conn)?;
     check_marking_slot_schema(conn)
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -7,7 +8,9 @@ use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
+use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,8 @@ use crate::thread::{CellThread, global_ingress_budget};
 pub const CELL_ACTOR: &str = "cell";
 #[doc = "`pub const CELL_HEADER: &str`"]
 pub const CELL_HEADER: &str = "x-norn-cell";
+
+const TURNS_PER_WAKE: usize = 64;
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
@@ -93,6 +98,7 @@ impl Action for WakeNow {
 pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Alarm,
+    failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
 }
@@ -118,12 +124,15 @@ impl Actor for CellActor {
         Ok(Self {
             cell,
             alarm: Alarm::default(),
+            failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
         })
     }
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        self.failed_wakes
+            .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
         self.alarm.resync(&ctx).await
     }
 
@@ -158,15 +167,40 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let now_u64 = now_ms();
-        let now = i64::try_from(now_u64).unwrap_or(i64::MAX);
+        let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
-        self.alarm
-            .fire(&ctx, now, move |_delivery| async move {
-                this.deliver_due_timers(&wake_ctx, now_u64).await
+        let fired = self
+            .alarm
+            .fire(
+                &ctx,
+                i64::try_from(now).unwrap_or(i64::MAX),
+                move |delivery| async move {
+                    let failed = u32::try_from(delivery.retry_count).unwrap_or(0);
+                    this.failed_wakes.store(failed, Ordering::Release);
+                    this.deliver_due_timers(&wake_ctx, now).await
+                },
+            )
+            .await;
+        let failed = match self.alarm.failed_wakes(&ctx).await {
+            Ok(failed) => failed,
+            Err(_unread) => self
+                .failed_wakes
+                .load(Ordering::Acquire)
+                .saturating_add(u32::from(fired.is_err())),
+        };
+        self.failed_wakes.store(failed, Ordering::Release);
+        let armed = fired.is_ok() || self.alarm.is_set().await;
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().resume(failed);
+                    runtime.timers().alarm_set(armed);
+                }
             })
-            .await
+            .await;
+        fired
     }
 }
 
@@ -189,38 +223,71 @@ impl CellActor {
         Ok(scope_from_actor_key(ctx.key()))
     }
 
-    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now_u64: u64) -> Result<()> {
+    async fn wake_time(&self, ctx: &Ctx<Self>) -> Result<u64> {
+        let now = now_ms();
+        let expected = self.alarm.get(ctx).await?;
+        if expected
+            .and_then(|at| u64::try_from(at).ok())
+            .is_some_and(|at| jumped_ahead(now, at, CLOCK_JUMP_MS))
+        {
+            tokio::time::sleep(Duration::from_millis(ASK_AGAIN_MS)).await;
+            return Ok(agreed_time(now, now_ms()));
+        }
+        Ok(now)
+    }
+
+    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now: u64) -> Result<Option<i64>> {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
-            return Ok(());
+            anyhow::bail!("timer delivery failed: the cell has no stored scope");
         };
+        let mut next = None;
+        for _turn in 0..TURNS_PER_WAKE {
+            next = self.run_timer_turn(scope.clone(), now).await?;
+            if next.is_none_or(|at| at > now) {
+                break;
+            }
+        }
+        Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
+    }
+
+    async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {
         let live = self.live.clone();
-        let next_due = self
-            .cell
+        let failed = self.failed_wakes.load(Ordering::Acquire);
+        self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
-                let runtime =
-                    runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
-                let work = waking(live.as_deref(), runtime, None, CellRuntime::run_due_timers);
-                Ok(work.map_err(|refusal| refusal.message)?.next)
+                let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
+                runtime.timers().resume(failed);
+                let turn = waking(live.as_deref(), runtime, None, |runtime| {
+                    runtime.run_timer_turn(now)
+                });
+                let _failures = runtime.timers().report(turn.is_ok());
+                Ok(turn.map_err(|refusal| refusal.code)?.next)
             })
             .await
             .map_err(|gone| anyhow::anyhow!("timer delivery failed: {gone}"))?
-            .map_err(|msg| anyhow::anyhow!("timer delivery refused: {msg}"))?;
-        if let Some(next_at) = next_due {
-            let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-            self.alarm.set(ctx, at).await?;
-        }
-        Ok(())
+            .map_err(|code| anyhow::anyhow!("timer delivery failed: {code}"))
     }
 
     async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) {
         let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
-        if let Err(err) = self.alarm.keep_scope(ctx, &scope_json).await {
+        let kept = self.alarm.keep_scope(ctx, &scope_json).await;
+        if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
         let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-        if let Err(err) = self.alarm.set_earliest(ctx, at).await {
+        let armed = self.alarm.set_earliest(ctx, at).await;
+        if let Err(err) = &armed {
             tracing::warn!(error = %err, at, "failed arming durable timer alarm");
         }
+        let worked = kept.is_ok() && armed.is_ok();
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().alarm_set(worked);
+                }
+            })
+            .await;
     }
 
     async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
@@ -282,21 +349,19 @@ impl CellActor {
             || norn_api::route_table::effect(&http_req.method, &http_req.path)
                 == Some(norn_api::route_table::RouteEffect::Commits);
         let live = self.live.clone().filter(|_| may_commit);
+        let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let (response, next_due) = match self
             .cell
             .call(move |slot| {
-                let runtime = match runtime_on_slot(slot, scope, now) {
-                    Ok(runtime) => runtime,
-                    Err(refusal) => return (HttpResponse::refusal(&refusal), None),
-                };
-                let writer = actor.as_ref().map(|actor| actor.user_id.as_str());
-                let response = waking(live.as_deref(), runtime, writer, |runtime| {
-                    runtime.dispatch(&http_req, actor.as_ref())
-                });
-                let next_due = is_mutating
-                    .then(|| runtime.next_due_timer().ok().flatten())
-                    .flatten();
-                (response, next_due)
+                dispatch_on_slot(
+                    slot,
+                    (scope, failed_wakes),
+                    &http_req,
+                    actor.as_ref(),
+                    now,
+                    is_mutating,
+                    live.as_deref(),
+                )
             })
             .await
         {
@@ -360,6 +425,42 @@ fn waking<T>(
     let done = work(runtime);
     live.wake_since(&before, runtime, writer);
     done
+}
+
+fn dispatch_on_slot(
+    slot: &mut crate::thread::Slot,
+    (scope, failed_wakes): (CellScope, u32),
+    http_req: &HttpRequest,
+    actor: Option<&norn_api::LocalActor>,
+    now: u64,
+    is_mutating: bool,
+    live: Option<&Live>,
+) -> (HttpResponse, Option<u64>) {
+    let opening = slot.runtime.is_none();
+    let runtime = match runtime_on_slot(slot, scope, now) {
+        Ok(runtime) => runtime,
+        Err(refusal) => return (HttpResponse::refusal(&refusal), None),
+    };
+    if opening {
+        runtime.timers().resume(failed_wakes);
+        let _looked = runtime.next_timer_wake();
+    }
+    let writer = actor.map(|actor| actor.user_id.as_str());
+    let resp = waking(live, runtime, writer, |runtime| {
+        runtime.dispatch(http_req, actor)
+    });
+    let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
+        let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
+            Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
+        });
+        if next.is_none() {
+            runtime.timers().alarm_set(true);
+        }
+        next
+    } else {
+        None
+    };
+    (resp, next_due)
 }
 
 fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {

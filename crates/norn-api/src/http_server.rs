@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -13,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use norn_cell::engine::SqlEngine;
 use norn_kernel::authz::ActorKind;
-use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
@@ -749,98 +746,10 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
     }
 }
 
-pub struct ServerState<E: SqlEngine> {
-    pub runtime: Arc<CellRuntime<E>>,
-    pub resolver: Arc<PrincipalResolver>,
-    pub ready: AtomicBool,
-    pub shutdown: Arc<tokio::sync::Notify>,
-    pub live_clock: bool,
-    timer_wake: Arc<(Mutex<()>, Condvar)>,
-}
-
-impl<E: SqlEngine> ServerState<E> {
-    #[must_use]
-    pub fn new(
-        runtime: Arc<CellRuntime<E>>,
-        resolver: Arc<PrincipalResolver>,
-        live_clock: bool,
-    ) -> Self {
-        Self {
-            runtime,
-            resolver,
-            ready: AtomicBool::new(true),
-            shutdown: Arc::new(tokio::sync::Notify::new()),
-            live_clock,
-            timer_wake: Arc::new((Mutex::new(()), Condvar::new())),
-        }
-    }
-
-    pub fn begin_shutdown(&self) {
-        self.ready.store(false, Ordering::Release);
-        self.shutdown.notify_waiters();
-        self.timer_wake.1.notify_all();
-    }
-
-    #[must_use]
-    pub fn handle(&self, req: &HttpRequest) -> HttpResponse {
-        if self.live_clock
-            && let Some(now_ms) = wall_clock_ms()
-        {
-            let _advanced = self.runtime.advance_clock_to(now_ms);
-        }
-        if req.path == "/healthz" {
-            return self.runtime.dispatch(req, None);
-        }
-        if req.path == "/readyz" {
-            if !self.ready.load(Ordering::Acquire) {
-                return HttpResponse::json(
-                    503,
-                    json!({ "ready": false, "reason": "shutting_down" }).to_string(),
-                );
-            }
-            return self.runtime.dispatch(req, None);
-        }
-        if req.path.starts_with("/v1/guest/") {
-            return self.resolver.dispatch_guest(&self.runtime, req);
-        }
-        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
-        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
-            Ok(actor) => actor,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        if self
-            .runtime
-            .next_due_timer()
-            .ok()
-            .flatten()
-            .is_some_and(|due| due <= self.runtime.clock_ms())
-        {
-            let _work = self.runtime.run_due_timers();
-        }
-        let response = self.runtime.dispatch(req, actor.as_ref());
-        if req.method != "GET" && req.method != "HEAD" {
-            self.timer_wake.1.notify_all();
-        }
-        response
-    }
-}
-
-pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Router {
-    wire_router(state)
-}
-
 pub(crate) trait WireHost: Send + Sync + 'static {
     const STRICT_TEXT_HEADERS: bool;
     const MAX_BODY_BYTES: usize = usize::MAX;
     fn respond(&self, request: &HttpRequest) -> HttpResponse;
-}
-
-impl<E: SqlEngine + Send + 'static> WireHost for ServerState<E> {
-    const STRICT_TEXT_HEADERS: bool = false;
-
-    fn respond(&self, request: &HttpRequest) -> HttpResponse {
-        self.handle(request)
-    }
 }
 
 pub(crate) fn wire_router<H: WireHost>(state: Arc<H>) -> Router {
@@ -927,75 +836,6 @@ fn into_axum_response(resp: HttpResponse) -> Response {
         }
     }
     (status, header_map, resp.body).into_response()
-}
-
-pub fn serve_blocking<E: SqlEngine + Send + 'static>(
-    addr: SocketAddr,
-    state: Arc<ServerState<E>>,
-) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("failed to build tokio runtime: {err}"))?;
-    rt.block_on(serve_async(addr, state))
-}
-
-pub async fn serve_async<E: SqlEngine + Send + 'static>(
-    addr: SocketAddr,
-    state: Arc<ServerState<E>>,
-) -> Result<(), String> {
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|err| format!("failed to bind {addr}: {err}"))?;
-    let wake_task = state.live_clock.then(|| {
-        let wake_state = Arc::clone(&state);
-        tokio::task::spawn_blocking(move || run_timer_wake_loop(&wake_state))
-    });
-    let app = router(Arc::clone(&state));
-    let shutdown = Arc::clone(&state.shutdown);
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.notified().await;
-        })
-        .await
-        .map_err(|err| format!("HTTP server error: {err}"));
-    state.begin_shutdown();
-    if let Some(handle) = wake_task {
-        let _joined = handle.await;
-    }
-    served
-}
-
-fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
-    const IDLE_POLL: Duration = Duration::from_secs(1);
-    while state.ready.load(Ordering::Acquire) {
-        if let Some(now_ms) = wall_clock_ms() {
-            let _advanced = state.runtime.advance_clock_to(now_ms);
-        }
-        let now_ms = state.runtime.clock_ms();
-        let next = match state.runtime.next_due_timer() {
-            Ok(Some(due)) if due <= now_ms => state
-                .runtime
-                .run_due_timers()
-                .ok()
-                .and_then(|work| work.next),
-            Ok(next) => next,
-            Err(_) => None,
-        };
-        let wait = next.map_or(IDLE_POLL, |due| {
-            Duration::from_millis(due.saturating_sub(state.runtime.clock_ms())).min(IDLE_POLL)
-        });
-        if wait.is_zero() {
-            continue;
-        }
-        let Ok(guard) = state.timer_wake.0.lock() else {
-            break;
-        };
-        if !state.ready.load(Ordering::Acquire) {
-            break;
-        }
-        let _waited = state.timer_wake.1.wait_timeout(guard, wait);
-    }
 }
 
 #[allow(

@@ -26,6 +26,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
     pack_seal: Option<PackSeal>,
+    pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
     waiting: std::sync::atomic::AtomicUsize,
@@ -36,6 +37,7 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     scenario: bool,
+    pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
@@ -161,6 +163,7 @@ impl<E: SqlEngine> DevHost<E> {
             scope,
             authorizer,
             pack_seal: None,
+            accepted_sets: crate::kernel_set::AcceptedSets::default(),
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
             waiting: std::sync::atomic::AtomicUsize::new(0),
@@ -171,6 +174,7 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
             scenario,
+            timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
         })
@@ -545,7 +549,7 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
-    fn let_waiting_requests_in(&self) {
+    pub(crate) fn let_waiting_requests_in(&self) {
         let started = std::time::Instant::now();
         while self.waiting.load(std::sync::atomic::Ordering::Acquire) > 0
             && started.elapsed() < YIELD_BOUND
@@ -777,6 +781,7 @@ impl<E: SqlEngine> DevHost<E> {
         check(cell.owner())?;
         let mut input = input;
         self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
+        self.timers.admit(&input.canonical_set)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
         let installed = if let Some(snapshot) = snapshot {
             cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
@@ -787,6 +792,10 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
         self.model_changed(&cell);
+        self.accepted_sets.forget_other_than(
+            &installed.canonical_set,
+            installed.admission_receipt.as_deref(),
+        );
         Ok(installed)
     }
 
