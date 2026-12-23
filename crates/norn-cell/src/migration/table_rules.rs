@@ -420,8 +420,13 @@ impl<E: SqlEngine> Follower<'_, E> {
         let Some(held) = self.stored.tables.get(table.table) else {
             return Ok(());
         };
-        let differs = *held != stored_form(table.create);
-        if differs {
+        let added = table
+            .columns
+            .iter()
+            .filter_map(|column| column.column.as_deref())
+            .any(|column| !known.contains(column));
+        let follows = *held == stored_form(table.create) && !added;
+        if !follows {
             let filled = table_has_rows(self.engine, table.table)?;
             if table.derived || !filled {
                 self.drop_table(table.table, table.derived, filled)?;
@@ -439,12 +444,7 @@ impl<E: SqlEngine> Follower<'_, E> {
                 None => true,
             })
         })?;
-        let added = table
-            .columns
-            .iter()
-            .filter_map(|column| column.column.as_deref())
-            .any(|column| !known.contains(column));
-        if differs || added {
+        if !follows {
             self.follow_columns(table, known)?;
         }
         Ok(())
@@ -480,13 +480,6 @@ pub(crate) fn follow_definitions<E: SqlEngine>(
     }
     let unknown = BTreeSet::new();
     for table in &declared {
-        if table.derived
-            && !known.contains_key(table.table)
-            && follower.stored.tables.remove(table.table).is_some()
-        {
-            let filled = table_has_rows(engine, table.table)?;
-            follower.drop_table(table.table, table.derived, filled)?;
-        }
         follower.follow(table, known.get(table.table).unwrap_or(&unknown))?;
     }
     Ok(())

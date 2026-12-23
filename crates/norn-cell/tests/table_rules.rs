@@ -461,15 +461,25 @@ fn statements(path: &Path) -> Outcome<BTreeMap<String, Vec<String>>> {
     Ok(tables)
 }
 
+type Rows = Vec<Vec<SqlValue>>;
+
+fn stored_rows(path: &Path, table: &str) -> Outcome<Rows> {
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    Ok(engine.query(&format!("SELECT * FROM \"{table}\""), &[])?)
+}
+
 fn leave_tables_of(
     path: &Path,
-    earlier: &BTreeMap<String, Vec<String>>,
+    earlier: &BTreeMap<String, (Vec<String>, Rows)>,
 ) -> Outcome<BTreeSet<String>> {
     let now = statements(path)?;
     let engine = NativeEngine::open(path, StoreOptions::default())?;
     let mut left = BTreeSet::new();
-    for (table, held) in earlier {
+    for (table, (held, rows)) in earlier {
         if let Some(indexes) = now.get(table) {
+            if indexes.first() == held.first() {
+                continue;
+            }
             engine.execute_batch(&format!("DROP TABLE \"{table}\""))?;
             for sql in held.iter().take(1).chain(indexes.iter().skip(1)) {
                 engine.execute_batch(sql)?;
@@ -477,6 +487,10 @@ fn leave_tables_of(
         } else {
             for sql in held {
                 engine.execute_batch(sql)?;
+            }
+            for row in rows {
+                let marks = vec!["?"; row.len()].join(", ");
+                engine.execute(&format!("INSERT INTO \"{table}\" VALUES ({marks})"), row)?;
             }
             left.insert(table.clone());
         }
@@ -498,10 +512,10 @@ impl Yard {
         self
     }
 
-    fn without_some(&self, tc: &TestCase) -> Self {
+    fn without_some(&self, tc: &TestCase, filled: bool) -> Self {
         let mut less = self.clone();
         for field in &mut less.fields {
-            if field.is_some_and(|field| !field.required) && flag(tc) {
+            if !filled && field.is_some_and(|field| !field.required) && flag(tc) {
                 *field = None;
             }
         }
@@ -533,37 +547,51 @@ fn records(store: &HostStore) -> Outcome<Vec<BTreeMap<String, RuntimeValue>>> {
 
 #[test]
 fn tables_left_from_earlier_definitions_never_stand_for_what_a_publish_adds() {
-    assert_hegel(128, |tc| {
+    assert_hegel(256, |tc| {
         let run = || -> Outcome<()> {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("yard.db");
             let full = yard(&tc).with_plain_keys(&tc);
-            let less = full.without_some(&tc);
             let mut life = Life::begin(&path, full.clone())?;
-            let earlier = statements(&path)?;
+            for _ in 0..draw(&tc, 0_usize..3) {
+                life.save(&tc)?;
+            }
+            let less = full.without_some(&tc, !life.live.is_empty());
+            let mut earlier = BTreeMap::new();
+            for (table, held) in statements(&path)? {
+                let rows = stored_rows(&path, &table)?;
+                earlier.insert(table, (held, rows));
+            }
             life.publish(less.clone())?;
             assert_eq!(life.yard, less);
-            let Life { store, version, .. } = life;
+            let Life {
+                store,
+                version,
+                at,
+                live,
+                ..
+            } = life;
             drop(store);
             let left = leave_tables_of(&path, &earlier)?;
             let mut life = Life {
                 store: HostStore::open(&path, less.definitions(2)?.0, StoreOptions::default())?,
                 yard: less.clone(),
-                at: 2,
+                at,
                 version,
-                live: BTreeSet::new(),
+                live,
             };
             for _ in 0..draw(&tc, 0_usize..5) {
                 life.save(&tc)?;
             }
             let before = records(&life.store)?;
-            let fits = full.fits(&before);
+            let fits = full.fits(&before) || less == full;
+            let (model, input) = full.definitions(life.at.saturating_add(1))?;
+            let checked =
+                life.store
+                    .check_definitions_in_scope(&model, &input, Some(version), SCOPE);
+            assert_eq!(checked.is_ok(), fits, "{less:?} to {full:?}: {checked:?}");
             life.publish(full.clone())?;
-            assert_eq!(
-                life.yard == full,
-                fits || less == full,
-                "{less:?} to {full:?}"
-            );
+            assert_eq!(life.yard == full, fits, "{less:?} to {full:?}");
             if life.yard != full {
                 return Ok(());
             }
@@ -584,12 +612,9 @@ fn tables_left_from_earlier_definitions_never_stand_for_what_a_publish_adds() {
                 }
             }
             drop(life);
-            let engine = NativeEngine::open(&path, StoreOptions::default())?;
             for table in &left {
-                let held = engine.query(&format!("SELECT 1 FROM \"{table}\""), &[])?;
-                assert_eq!(held.len(), before.len(), "{table}");
+                assert_eq!(stored_rows(&path, table)?.len(), before.len(), "{table}");
             }
-            drop(engine);
             assert_follows(&path, &full, true)
         };
         let ended = run();
