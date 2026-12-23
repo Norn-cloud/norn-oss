@@ -154,7 +154,7 @@ component CounterDiscount
   view
     column gap="space.md" padding="space.lg" border-radius="radius.well" background-color="surface.well" min-width=0 testId="counter-discount-panel"
       row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
-        PillSwitch(items=["5", "10", "15", "20", "25"].map(n => pillAs(`counter-percent-${n}`, n, `${n}%`)), selected=ask.percent, label=t("Discount in percent"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=percent, tid="counter-percents")
+        PillSwitch(items=["5", "10", "15", "20"].map(n => pillAs(`counter-percent-${n}`, n, `${n}%`)), selected=ask.percent, label=t("Discount in percent"), tabs=false, panel="", fill=false, rail=false, busy=false, touch=true, hintId="", pick=percent, tid="counter-percents")
         input class=TextField value=ask.percent input=percent inputmode="numeric" direction="ltr" width="4.5rem" min-height="segment.compact" maxlength=3 aria-label=t("Discount in percent") placeholder="%" testId="counter-percent"
       if over
         text counterRule("over_discount_limit", view.limit) font="type.row" overflow-wrap="anywhere" role="alert" testId="counter-over"

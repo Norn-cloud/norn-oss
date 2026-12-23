@@ -522,7 +522,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const fields: WorkFormField[] = []
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
-  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }, scope.context.actor))
+  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => !(own && binding.objectType === object.type && option.id === row!.id) && fits(action, { ...settled, [binding.name]: option.values }, scope.context.actor))
   if (row) for (let round = 0; round < bound.length; round++) for (const binding of bound) {
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
@@ -883,7 +883,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         const target = model.objects.find(item => item.type === type)!
         return [type, known.get(type)!.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, context.locale ?? "en") }))]
       }))
-      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row, context.locale) })))
+      const titles = rows.map(row => titleOf(object, row, context.locale))
+      lookup.set(object.type, rows.slice(0, optionLimit).map((row, at) => ({ id: row.id, values: row.values, label: titles.some((title, other) => other !== at && title === titles[at]) ? pickLabel(object, row, context.locale ?? "en") : titles[at]! })))
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
