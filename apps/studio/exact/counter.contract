@@ -83,7 +83,8 @@ component CounterReceipt
     column class=Panel gap="space.lg" min-width=0 role="status" testId="counter-receipt"
       column gap="space.xs" min-width=0
         text t("Paid") font="type.hero" role="heading" aria-level=2
-        text [view.sale.ref, view.sale.when, view.store].filter(x => x != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text view.sale.ref font="type.meta" color="ink.muted" direction="ltr" text-align="start" overflow-wrap="anywhere"
+        text [view.sale.when, view.store].filter(x => x != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       for line in view.lines key=line.id
         row justify-content="space-between" gap="space.md" min-width=0
           text `${line.quantity} × ${line.name}` font="type.row" min-width=0 overflow-wrap="anywhere"
@@ -423,6 +424,16 @@ component CounterPage
   action saveRest
     due = false
     save()
+  action turnPage
+    if doubt == "" and shown != ""
+      shown = ""
+      seeking = ""
+      stage = ""
+      received = ""
+      method = "card"
+      basket = false
+  task followPage when true key=page
+    change(turnPage)
   task watch when watching and attention.visibilityState != "hidden" and !pending(acted) and !pending(saved)
     every(2000, check)
   task rest when due and !pending(saved)

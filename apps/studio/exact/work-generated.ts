@@ -114,7 +114,7 @@ function pickLabel(object: GeneratedObject, row: CellRow, locale: string) {
   if (!unnamed(object, row.id)) return title + " · " + row.id
   let priced = false
   const told = object.columns.filter(key => key !== object.title && key !== statusKey(object)).flatMap(key => {
-    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
+    const field = object.fields.find(item => item.key === key), text = cellText(field, spoken(object, key, row, locale), row.values, locale)
     if (!text || coded(text) || title.split(" · ").includes(text) || (field?.money && priced)) return []
     priced ||= !!field?.money
     return [text]
@@ -495,8 +495,13 @@ const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "
 
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
-  const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
-  const labelOf = (binding: GeneratedBinding) => model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
+  const own = row ? ownBinding(declared, object.type, row, lookup, scope.context.actor) : undefined
+  const makes = declared.bindings.filter(binding => binding.mode === "produce").map(binding => model.objects.find(item => item.type === binding.objectType))
+  const labelOf = (binding: GeneratedBinding) => {
+    const target = model.objects.find(item => item.type === binding.objectType)
+    if (declared.bindings.filter(item => item.mode !== "produce" && item.objectType === binding.objectType).length < 2) return target?.label ?? humanize(binding.name)
+    return makes.flatMap(item => item?.links ?? []).find(link => link.name === binding.name && link.target === binding.objectType)?.label ?? humanize(binding.name)
+  }
   const automatic = (input: GeneratedInput) => !!input.supply && input.supply !== "source" &&
     !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property]))
   const action: GeneratedAction = { ...declared, input: declared.input.map(input => {
@@ -732,6 +737,11 @@ function tally(field: GeneratedField, text: string, locale?: string) {
   return { label: "", text: text + " " + (one ? field.label.slice(0, -1) : field.label).toLowerCase() }
 }
 
+function ownBinding(action: GeneratedAction, type: string, row: CellRow, lookup: Lookup, actor: string) {
+  const all = action.bindings.filter(binding => binding.mode !== "produce" && binding.objectType === type)
+  return all.find(({ name }) => fits(action, { [name]: row.values }, actor) && !strange(action, { [name]: row.values }, name, lookup, actor)) ?? all[0]
+}
+
 function strange(action: GeneratedAction, held: Readonly<Record<string, CellRow["values"]>>, own: string | undefined, lookup: Lookup, actor: string) {
   return action.needs.some(({ you, binding }) => {
     const known = you && binding !== own ? lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "") : undefined
@@ -773,7 +783,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   for (const action of actions) {
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
-    const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
+    const own = ownBinding(action, object.type, row, lookup, context.actor)
     if (own && !fits(action, { [own.name]: row.values }, context.actor)) continue
     if (strange(action, own ? { [own.name]: row.values } : {}, own?.name, lookup, context.actor)) continue
     if (separated(action, row, context)) {
