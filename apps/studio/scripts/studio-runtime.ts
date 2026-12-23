@@ -81,12 +81,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   let closing = false
 
   function native(cell: string, session: StudioSession | null): NativeRequest {
-    return async (op,artifacts,version,review) => {
+    return async (op,artifacts,version,review,halted) => {
       if (op === "apply" && (!Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(publishWaitSeconds * 1000),
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.any([AbortSignal.timeout(publishWaitSeconds * 1000),...(halted ? [halted] : [])]),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
@@ -382,7 +382,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
-      const outcome = await view.submit(stamp,input)
+      const outcome = await view.submit(stamp,input), next = store.draft(editor.id)
+      if (!next.saved || test.person || closing) store.halt(editor.id)
+      else if (next.stamp!==stamp) store.ahead(editor,next.stamp,admitted,test.impact,test,current)
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)
@@ -399,6 +401,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   }
   async function close() {
     closing = true
+    store.halt()
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }

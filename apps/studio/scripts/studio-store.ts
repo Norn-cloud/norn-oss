@@ -27,7 +27,7 @@ import { Unpublished } from "./studio-form-errors.ts"
 import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
 import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 import { told } from "./studio-told.ts"
@@ -40,7 +40,8 @@ export type Review = { digest: string; groups: ReleaseGroup[]; plan: Definitions
 
 type Applied = { digest:string; snapshot:string; at:string; groups:ReleaseGroup[] }
 type Sent = { request:string; applied?:Applied }
-type Preview = Review & { pages:PageChange[]; unsure:AccessGap[]; recordsAt:number; answers?:string; differs?:ReleaseDifference[]; binding:string; impactContext:string; artifacts:string; inputs:string; compiled:Compilation }
+type Ready = Pick<Review,"plan" | "effects"> & { recordsAt:number; impactContext:string; artifacts:string; inputs:string; compiled:Compilation }
+type Preview = Review & Ready & { pages:PageChange[]; unsure:AccessGap[]; answers?:string; differs?:ReleaseDifference[]; binding:string }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -51,7 +52,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
 }
 
 const modelGroups = {removed:"Removed declarations",changed:"Model changes"}
-const attempts = 3, writeWait = 2000, releaseWait = 30_000
+const attempts = 3, writeWait = 2000, releaseWait = 30_000, earlyPause = 1500, earlyLife = 300_000
 export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
 
 function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
@@ -443,17 +444,48 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const steps = new Map<string,string>()
   const step = (actor:string) => steps.get(actor) ?? ""
-  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Preview, readers?:StoryReaders) {
+  let early: {actor:string;stamp:string;binding:string;at:number;begun:boolean;stop:AbortController;ready:Promise<Ready | undefined>} | undefined
+  function halt(actor=early?.actor) {
+    if (early?.actor!==actor) return
+    early?.stop.abort()
+    early = undefined
+  }
+  function ahead(editor:Editor,stamp:string,native:NativeRequest,session:ImpactSession,readers:StoryReaders,current:() => Promise<boolean>) {
+    const last = early?.ready
+    halt()
+    const stop = new AbortController(), {signal} = stop
+    const mine = {actor:editor.id,stamp,binding:session.binding,at:Date.now(),begun:false,stop,ready:Promise.resolve<Ready | undefined>(undefined)}
+    mine.ready = (async () => {
+      await Bun.sleep(earlyPause)
+      await last
+      if (signal.aborted || steps.size || !await current()) return
+      mine.begun = true
+      const {effects,...found} = await prepare(editor,stamp,native,session,undefined,readers,signal)
+      const checked = await effects
+      return checked.some(effect => effect.problem) ? undefined : {...found,effects:checked}
+    })().catch(() => undefined)
+    early = mine
+  }
+  async function prepared(editor:Editor,stamp:string,binding:string) {
+    const found = early
+    if (!found?.begun || found.actor!==editor.id || found.stamp!==stamp || found.binding!==binding || Date.now()-found.at>earlyLife) { halt(); return }
+    steps.set(editor.id,"Checking the draft and access")
+    const ready = await found.ready
+    if (early===found) early = undefined
+    return found.stop.signal.aborted ? undefined : ready
+  }
+  async function prepare(editor:Editor,stamp:string,native:NativeRequest,session:ImpactSession,prior?:Ready,readers?:StoryReaders,signal?:AbortSignal) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
-    comparisons.delete(editor.id)
-    steps.set(editor.id,"Checking the draft and access")
+    const note = (text:string) => { if (!signal) steps.set(editor.id,text) }
+    if (!signal) comparisons.delete(editor.id)
+    note("Checking the draft and access")
     const from = await recordsSettled()
     const installed = scoped(target,(await catalog()).artifacts)
     const inputs = hash([project,people,sources(project),installed.map(item=>item.artifactId)])
-    const compiled = prior?.inputs===inputs ? prior.compiled : compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
+    const compiled = prior?.inputs===inputs ? prior.compiled : await compileBeside(signal,dir,target,project,people,sources(project),signal ? () => {} : matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))
     for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
       const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
@@ -463,6 +495,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     }
     if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
     await checkPages(project,JSON.parse(compiled.artifacts))
+    signal?.throwIfAborted()
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
@@ -490,12 +523,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers,pageOf) : Promise.resolve<CheckedEffect[]>([])
     effects.catch(()=>undefined)
-    steps.set(editor.id,"Checking what the engine will change")
-    const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
+    note("Checking what the engine will change")
+    const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal)
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
     assertCurrent(editor,stamp)
+    return {project,nextReports,pages,unsure,plan,effects,impactContext,recordsAt:from,artifacts:compiled.artifacts,inputs,compiled}
+  }
+  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Ready, readers?:StoryReaders) {
+    const {project,nextReports,pages,unsure,plan,effects,impactContext,recordsAt:from,inputs,compiled} = await prepare(editor,stamp,native,session,prior,readers)
     const evidence=await session.capture({live,project,compiled,plan,stamp})
     const affected=domainImpact(live.blueprint,project).affected
     const records:string[]=[]
@@ -549,8 +586,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession,readers?:StoryReaders) {
     previews.delete(editor.id)
+    let ready = await prepared(editor,stamp,session.binding)
     for (let left=attempts;;) try {
-      const {reviewed} = await inspect(editor,stamp,native,session,undefined,readers)
+      const start = ready
+      ready = undefined
+      const {reviewed} = await inspect(editor,stamp,native,session,start,readers)
       assertCurrent(editor,stamp)
       previews.set(editor.id,reviewed)
       return reviewed
@@ -595,6 +635,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     throw new Unpublished("moving")
   }
   async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex,sent:Sent={request:""}) {
+    halt()
     busy = true
     try {
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
@@ -649,7 +690,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, storyBefore, quiet, recordCase, draftGroups, released, step, story,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, storyBefore, quiet, halt, ahead, recordCase, draftGroups, released, step, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,applied,
