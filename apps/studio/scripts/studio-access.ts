@@ -76,6 +76,8 @@ function companyRole(f: Form, ctx: Active, id: string) {
   else f.note("This role is in use. Remove its assignments and object bindings before deleting it.")
 }
 
+const boundTo = (project: Active["project"], id: string) => "Company role · "+(project.duties.find(duty=>duty.id===id)?.label ?? "None chosen")
+
 export function modelRoles(f: Form, ctx: Active) {
   const {app,editor,project,people} = ctx
   if (app.kind !== "records") {
@@ -83,7 +85,7 @@ export function modelRoles(f: Form, ctx: Active) {
     const readPolicy=ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
     const key=f.list("Roles","Bind each native permission to a company role. The native action checks remain in force.","Company authority",[
       ...companyRoles(ctx),
-      ...roles.map(role=>entry("role:"+role.key,role.label,financeRoleActions(app,role.key,readPolicy).map(humanize).join(" · "),"Company capability")),
+      ...roles.map(role=>entry("role:"+role.key,role.label,boundTo(project,dutyOf(app,role.key))+" · "+financeRoleActions(app,role.key,readPolicy).map(humanize).join(" · "),"Company capability")),
       ...(editor.assign?[entry("+company","+ Add company role")]:[]),
     ])
     if (key.startsWith("company:")) return companyRole(f,ctx,key.slice("company:".length))
@@ -122,7 +124,7 @@ export function modelRoles(f: Form, ctx: Active) {
     ...steps.filter(step => step.role === role.key).map(step => `${step.label}${step.independent ? " · requires a different actor" : ""}`)]
   const key = f.list("Roles","Company roles are assigned once. Bind a role to this object’s actions to grant the same authority here.","Company authority",[
     ...companyRoles(ctx),
-    ...roles.map(role => entry("role:"+role.key,role.label,actions(role).join(" · "),"Object capability")),
+    ...roles.map(role => entry("role:"+role.key,role.label,[boundTo(project,modelRole(app,role.key)),...actions(role)].join(" · "),"Object capability")),
     ...(editor.assign ? [entry("+","+ Add object capability"),entry("+company","+ Add company role")] : []),
   ])
   if (key.startsWith("company:")) return companyRole(f,ctx,key.slice("company:".length))
