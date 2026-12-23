@@ -20,9 +20,9 @@ import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
-import type { AccessObject } from "./studio-access-map.ts"
+import type { SourceView } from "./source-access.ts"
 import { sourceObject } from "./studio-source-rules.ts"
-import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
+import { outcomeText, panelText, typedValues, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
 import { sentAs, openStudioStore, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
@@ -335,7 +335,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
-  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, installed: () => Promise<{seen:(roles:readonly string[]) => string[];source:AccessObject[]} | null>) {
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, installed: () => Promise<{seen:(roles:readonly string[]) => string[];source:SourceView} | null>) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
@@ -363,9 +363,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
         stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
     }
+    const known = await installed()
+    const source = () => known?.source
     const speak = isArabic(param("locale")), words = () => {
       const {project}=store.draft(editor.id)
-      return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
+      return panelWords(project,dir,store.sources(project),sourceObject(param("app")),source()?.roles)
     }
     const attempt = async <T>(work: () => T | Promise<T>) => {
       try { return await work() }
@@ -375,15 +377,14 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     const leftOut = body ? [] : await store.leftOut()
-    const known = !body && ["access","roles"].includes(param("section")) ? await installed() : undefined
-    if (known === null && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...known === undefined ? {} : {source:known && known.source},...known ? {seen:(user:string,roles:readonly string[]) => known.seen([...roles,...seedRoles[user] ?? []])} : {}},
+    if (!known && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...body ? {} : {source:known && known.source.access,...known ? {installed:known.source.objects} : {}},...known ? {seen:(user:string,roles:readonly string[]) => known.seen([...roles,...seedRoles[user] ?? []])} : {}},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
-      const outcome = await view.submit(stamp,input)
+      const outcome = await view.submit(stamp,speak && Array.isArray(input.values) ? {...input,values:typedValues(view.panel,input.values.map(String),words())} : input)
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)

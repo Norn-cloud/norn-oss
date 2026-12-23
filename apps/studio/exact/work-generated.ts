@@ -1079,7 +1079,7 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
 
 export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
 
-function logged(model: MemberModel, type: string) {
+export function logged(model: MemberModel, type: string) {
   const object = model.objects.find(item => item.type === type)!
   if (object.group) return false
   const steps = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))

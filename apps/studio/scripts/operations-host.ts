@@ -8,7 +8,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { shownApps } from "../exact/work-generated.ts"
-import { sourceAccess } from "./source-access.ts"
+import { sourceView } from "./source-access.ts"
 import { appletFiles, fittedApplets, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
@@ -378,7 +378,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         try {
           const result = await runtime.handle(session,url,bodyBytes,sameAccount,async () => {
             const installed = await installedModel(assigned!,session,currentRevision,managed.origin)
-            return installed && {source:sourceAccess(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en"),
+            return installed && {source:sourceView(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en"),
               seen:roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules))}
           })
           if (!await sameAccount()) return json({status:"stale"},409)
