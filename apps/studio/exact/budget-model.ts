@@ -43,7 +43,7 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
   if (revision !== undefined && (!counted || counted.marking || counted.type.kind !== "int")) throw broken("versions.revision as int")
   for (const [part, key] of [["lines", spec.lines.label_ar], ["versions", spec.versions.name_ar]] as const) {
     const field = objects.get(spec[part].object)?.fields.find(item => item.key === key)
-    if (key !== undefined && (!field || field.marking || field.type.kind !== "text")) throw broken(part + " in Arabic as text")
+    if (key !== undefined && (!field || field.marking || (field.type.kind === "option" ? field.type.inner : field.type).kind !== "text")) throw broken(part + " in Arabic as text")
   }
   let assumption = "", version = "", note = ""
   for (const step of steps) {
