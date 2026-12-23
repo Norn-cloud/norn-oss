@@ -176,6 +176,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
+export type StepStamp = { at: string; time: number; signed: string; holds: string; by: string; label: string; state: string; to: string }
 export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
@@ -191,7 +192,6 @@ export type WorkItem = {
   owner: string
   reason: string
   waiting?: string
-  stamps?: { by: string; at: string }[]
   later?: string
   waitingWhy?: string
   attention: boolean
@@ -212,6 +212,7 @@ export type WorkItem = {
   amountField?: string
   stateField?: string
   steps?: RecordSteps
+  stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
