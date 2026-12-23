@@ -7,10 +7,7 @@ use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{
-    ActionRoot, JsonValue, LinkId, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
-    SliceReadPolicy,
-};
+use norn_ir::{ActionRoot, LinkId, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey};
 use serde::Deserialize;
 
 use crate::cell_host::{
@@ -37,7 +34,7 @@ use super::super::v2_labels::{
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
 };
-use super::values::{decode, runtime};
+use super::values::runtime;
 use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, typed, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
@@ -53,7 +50,7 @@ pub(super) struct Gate<'a> {
     call: &'a ActionCall<'a>,
     authorizer: &'a dyn ActionAuthorizer,
     primary: Option<&'a str>,
-    reader: ActionRoot,
+    reader: &'a ActionRoot,
 }
 
 impl<'a> Gate<'a> {
@@ -61,15 +58,12 @@ impl<'a> Gate<'a> {
         call: &'a ActionCall<'a>,
         authorizer: &'a dyn ActionAuthorizer,
         decl: &'a ActionDecl,
+        reader: &'a ActionRoot,
     ) -> Self {
         let primary = BindingMode::PRIMARY_ORDER
             .into_iter()
             .find_map(|mode| decl.contract.bindings.iter().find(|b| b.mode == mode))
             .map(|binding| binding.name.as_str());
-        let reader = ActionRoot {
-            slice_read_policy: SliceReadPolicy::ExplicitGrant,
-            ..call.action.clone()
-        };
         Self {
             call,
             authorizer,
@@ -186,7 +180,7 @@ impl<'a> Gate<'a> {
             };
         }
         let verdict = self.authorizer.authorize_read(&ActionReadAuthzRequest {
-            action: &self.reader,
+            action: self.reader,
             scope: &call.scope,
             actor: &call.actor,
             input: &call.input,
@@ -1058,7 +1052,7 @@ pub(super) fn state(values: Option<&JsonObject>, property: &str) -> Option<Strin
 }
 
 #[derive(Deserialize)]
-struct LinkExt {
+pub(super) struct LinkExt {
     action: LinkDecls,
 }
 
@@ -1089,12 +1083,7 @@ impl LinkDecl {
     }
 }
 
-pub(super) fn shape<X>(
-    raw: &JsonValue,
-    bound: &[Bound],
-    policy: &V2Policy,
-) -> Result<law_flow::Bindings, Refused<X>> {
-    let decls: LinkExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+pub(super) fn shape(decls: &LinkExt, bound: &[Bound], policy: &V2Policy) -> law_flow::Bindings {
     let groups: Vec<String> = bound
         .iter()
         .map(|row| format!("{}/{}", row.key.object_type.as_str(), row.key.key))
@@ -1128,7 +1117,7 @@ pub(super) fn shape<X>(
         }
         out
     };
-    Ok(law_flow::Bindings::new(&bindings, &writes, &links_of))
+    law_flow::Bindings::new(&bindings, &writes, &links_of)
 }
 
 #[cfg(test)]

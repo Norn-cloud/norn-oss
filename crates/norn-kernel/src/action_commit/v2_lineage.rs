@@ -117,12 +117,7 @@ pub(super) fn proof<E, C, I>(
             key: write.key.clone(),
             expected: write.expected,
         });
-    let laws_digest = ActionReferenceReads::governing_laws_digest(
-        catalog
-            .law_artifacts
-            .iter()
-            .chain(catalog.setting_artifacts.iter()),
-    )?;
+    let laws_digest = catalog.governing_laws_digest()?.into_owned();
     let lineage = ActionWriteLineage { counter, values };
     Some(ActionReferenceReads {
         reads: commit.reads.clone(),
