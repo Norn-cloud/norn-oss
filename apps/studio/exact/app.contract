@@ -200,6 +200,7 @@ component App
   state since = 0
   state lastAt = 0
   state seenRestores = 0
+  state returns = 0
   state slow = false
   state stuck = false
   derive accessChange = identity.access + ">" + presence.access
@@ -224,7 +225,7 @@ component App
   task watchAccount when awake and guarded
     every(5000, askAccount)
   state heardRefusals = 0
-  resource pulse = profile("", `@${beat}`) when guarded as shape Profile else empty()
+  resource pulse = profile("", `@${beat}/${returns}`) when guarded as shape Profile else empty()
   derive pulsing = guarded and current(pulse) and !pending(pulse)
   action nextBeat
     beat = beat + 1
@@ -260,6 +261,7 @@ component App
       goAway()
     else if guarded and !away
       beat = beat + 1
+      returns = returns + 1
       askAccount()
     seenRestores = window.restores
   task wake when awake and slept

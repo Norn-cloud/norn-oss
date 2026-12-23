@@ -111,7 +111,7 @@ async function run(seed: number, steps: number) {
   const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
   const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
   const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean; first?: number | undefined }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
-  let vouched = -Infinity, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
+  let vouched = -Infinity, back = -Infinity, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
     wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
   const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
@@ -268,6 +268,7 @@ async function run(seed: number, steps: number) {
         inspect(owner, record, from, shown)
         if (shown.held && !shown.away && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
         if (shown.held && !shown.away) {
+          if (vouched < back) say("a kept answer was shown after a return, before the account answered")
           if (pick(2)) {
             moving = 1
             target = "/data/" + record
@@ -310,6 +311,7 @@ async function run(seed: number, steps: number) {
     else if (event === 52) all.push(other("/data/" + record, { method: "POST" }).catch(() => {}))
     else if (event === 57 || event === 53) all.push(other("/data/" + record, {}).catch(() => {}))
     else if (event === 99) store.drop()
+    else if (event === 54) { back = clock; store.returned() }
     else if (event < 60) all.push(store.reader(send, true)("/api/me", { headers: { "x-norn-session-projection": "1" } }).catch(() => {}))
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
