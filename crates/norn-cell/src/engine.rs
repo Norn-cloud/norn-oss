@@ -1014,4 +1014,6 @@ mod fault;
 #[cfg(all(feature = "fault-injection", feature = "native"))]
 pub use fault::{CallbackEngine, CallbackStorage, CallbackStorageEmulator, Thrown};
 #[cfg(feature = "fault-injection")]
-pub use fault::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch};
+pub use fault::{
+    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, PAUSED, PAUSED_BEFORE_COMMIT, await_kill,
+};
