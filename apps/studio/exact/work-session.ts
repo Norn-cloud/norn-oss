@@ -368,7 +368,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
 async function workGate(send: Send, expected: string) {
   const response = await send("/api/me", readOptions).catch(() => undefined)
   if (response?.status === 401) return "expired"
-  if (!response?.ok) return ""
+  if (!response?.ok) return "offline"
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
     if (!record(me)) return "changed"

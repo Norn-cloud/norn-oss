@@ -4,7 +4,7 @@ use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
 use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, RailFind, PreviewScreen, Applet, Choice, PublishedSpace, SpaceArtifacts, SpaceChats, SwitchResult from "./registry.contract"
-use PageGround, PageHead from "./page-head.contract"
+use PageHead from "./page-head.contract"
 use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
 use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
 use ActionRefusal from "./action.contract"
@@ -820,10 +820,11 @@ component App
         if identity.sample
           WorkspacePicker(pin=identity.pin, account=identity.name, sample=true, choose=pickAccount, switchOrganization=openOrganizations)
         else
-          PageGround(tid="organization-recovery")
-            column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-              column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
-                OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
+          column flex=1 min-height=0 min-width=0 background-color="surface.ground"
+            scroll flex=1 min-height=0 min-width=0 testId="organization-recovery"
+              column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+                column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
+                  OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
       else if !usingApps and nav.tab == "studio" and !studioActive and !studioSettling
         ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
           if canInspect

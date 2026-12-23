@@ -456,9 +456,19 @@ component WorkOffline
     place: string
     typing: bool
     reloadApp: action
+    reread: action
     shelf: string
     shelve: action
   resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  state told = false
+  derive ended = back.gate != "" and back.gate != "offline"
+  action probe
+    told = true
+    refresh back
+    if back.gate == "" and !pending(back)
+      reread()
+  task recover when !ended
+    every(3000, probe)
   derive kept = wholeText(shelf, place)
   derive unsaved = typing and !kept
   derive renewing = !unsaved and current(back) and back.gate == "updated"
@@ -471,11 +481,11 @@ component WorkOffline
   task forgetOther when heldText(shelf, place) != "" and current(back) and back.gate == "changed"
     after(1, forget)
   view
-    if renewing or (!current(back) and !failed(back))
+    if renewing or (!told and !current(back) and !failed(back))
       WorkLoadingRows(label=t("Loading records"), lead="")
     else
       column class=WorkCanvas align-items="flex-start"
-        if back.gate != ""
+        if ended
           WorkSessionEnded(gate=back.gate, kept=(kept and back.gate != "changed"), unsaved=unsaved)
         else
           text t("Records unavailable") role="alert" font="type.stat"
@@ -490,7 +500,8 @@ component WorkspacePicker
     sample: bool
     choose: action
     switchOrganization: action
-  resource options = accounts(pin) as shape Membership[] else empty()
+  resource writing = exactPage() as shape Writing
+  resource options = accounts(pin, writing.lang) as shape Membership[] else empty()
   derive alone = sample and current(options) and options.length == 1
   derive sole = match first(options) { case some(option) => option.id, case none => "" }
   action enter(id: string)
@@ -797,6 +808,8 @@ component WorkInbox
     subject = ""
     receipt = ""
     outcome = ""
+  action rereadInbox
+    refresh inboxes
   action refreshInbox
     inspecting = ""
     selected = ""
@@ -847,7 +860,7 @@ component WorkInbox
             if message != ""
               WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if failed(inboxes)
-            WorkOffline(pin=pin, place=(active + "/" + currentRow), typing=typing, reloadApp=refreshInbox, shelf=shelf, shelve=shelve)
+            WorkOffline(pin=pin, place=(active + "/" + currentRow), typing=typing, reloadApp=refreshInbox, reread=rereadInbox, shelf=shelf, shelve=shelve)
           else
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
               if !current(inboxes)
@@ -1433,7 +1446,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
         if offline
-          WorkOffline(pin=pin, place=(app.id + "/" + (typingRecord ? activeId : "")), typing=typing, reloadApp=reloadApp, shelf=shelf, shelve=shelve)
+          WorkOffline(pin=pin, place=(app.id + "/" + (typingRecord ? activeId : "")), typing=typing, reloadApp=reloadApp, reread=reread, shelf=shelf, shelve=shelve)
         else
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -2037,7 +2050,7 @@ component WorkRecord
             if current(info)
               RecordTurns(prior=info.prior, priorStart=info.priorStart, next=info.next, nextStart=info.nextStart, dir=writing.dir, openRecord=openRecord)
         if offline
-          WorkOffline(pin=pin, place=(page + "/" + recordId), typing=typing, reloadApp=reloadApp, shelf=shelf, shelve=shelve)
+          WorkOffline(pin=pin, place=(page + "/" + recordId), typing=typing, reloadApp=reloadApp, reread=reread, shelf=shelf, shelve=shelve)
         else if !current(info)
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
