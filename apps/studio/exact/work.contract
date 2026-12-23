@@ -677,18 +677,20 @@ component WorkSpace
   state basePage = ""
   derive aside = page.startsWith("@artifact")
   derive firstSpace = match first(groups) { case some(group) => group.id, case none => "" }
-  derive heldPage = !aside ? page : basePage != "" ? basePage : "@inbox"
+  derive baseSpace = match first(apps.filter(a => a.id == basePage)) { case some(app) => app.space, case none => "" }
+  derive lastSpace = match first(apps.filter(a => a.id == lastPage)) { case some(app) => app.space, case none => "" }
+  derive leftPage = lastPage != "" and lastSpace == baseSpace ? lastPage : basePage
+  derive heldPage = !aside ? page : leftPage != "" ? leftPage : "@inbox"
   derive heldSpace = match first(apps.filter(a => a.id == heldPage)) { case some(app) => app.space, case none => firstSpace }
   derive shown = stored.items.filter(i => "@artifact:" + i.id == page)
   derive itemSpace = match first(shown) { case some(item) => item.space, case none => "" }
   derive itemPages = shown.map(i => [i.page].concat(i.tiles.map(p => p.page))).flat()
   derive spaceId = itemSpace != "" and groups.map(g => g.id).includes(itemSpace) ? itemSpace : heldSpace
-  derive place = !aside ? page : basePage != "" and spaceId == heldSpace ? basePage : match first(apps.filter(a => a.space == spaceId and itemPages.includes(a.id))) { case some(app) => app.id, case none => "" }
+  derive place = !aside ? page : leftPage != "" and spaceId == heldSpace ? leftPage : match first(apps.filter(a => a.space == spaceId and itemPages.includes(a.id))) { case some(app) => app.id, case none => "" }
   derive homes = spaces.filter(s => s.id != "studio")
   action keepBase
     basePage = page
-  derive baseSpace = match first(apps.filter(a => a.id == basePage)) { case some(app) => app.space, case none => "" }
-  task holdBase when !aside and (chat == "" or baseSpace != heldSpace) key=page
+  task holdBase when !aside key=page
     change(keepBase)
   action refreshShelf
     refresh stored
