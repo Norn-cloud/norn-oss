@@ -1098,7 +1098,7 @@ function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAda
 const icons = ["purchasing", "package", "document", "people", "chart", "calendar", "collections", "review", "timer", "book", "requests", "mapper", "mail", "list", "activity", "history"]
 const markedIcons = new WeakMap<MemberModel, Map<string, string>>()
 
-function iconOf(model: MemberModel, object: GeneratedObject) {
+export function iconOf(model: MemberModel, object: GeneratedObject) {
   const known = markedIcons.get(model) ?? distinctIcons(model, shownTypes(model))
   markedIcons.set(model, known)
   return known.get(object.type) || object.icon || object.sign || "document"
