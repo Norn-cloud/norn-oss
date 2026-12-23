@@ -857,7 +857,9 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
   }))
 }
 
-export class UnknownEntry extends Error {}
+export class UnknownEntry extends Error {
+  constructor(entry: string) { super("The applet has an entry this version doesn’t know: " + entry) }
+}
 
 const readApplet = (raw: unknown): AppletSpec => Schema.decodeUnknownSync(AppletSpecSchema)(raw)
 
@@ -930,7 +932,7 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
 }
 
 export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { spec: AppletSpec; problems: Error[] } {
-  const read = readApplet(raw), given = knownIcons(read), problems: Error[] = unknownEntries(raw, read).map(entry => new UnknownEntry("The applet has an entry this version doesn’t know: " + entry)), plans = new Set<string>()
+  const read = readApplet(raw), given = knownIcons(read), problems: Error[] = unknownEntries(raw, read).map(entry => new UnknownEntry(entry)), plans = new Set<string>()
   const refuse = (problem: Error) => { problems.push(problem) }
   const once = ({ id }: { id: string }) => !plans.has(id) && !!plans.add(id) || void refuse(Error("The applet names a plan twice"))
   const spec: Draft<AppletSpec> = { ...given, ...given.decisions ? { decisions: given.decisions.filter(once) } : {}, ...given.budgets ? { budgets: given.budgets.filter(once) } : {} }
