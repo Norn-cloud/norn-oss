@@ -58,7 +58,7 @@ export type SchedulePlan = {
   crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; nowBroken: number; timedOut: boolean; nightMore: number; overMore: number; weekend: string
   canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean; canOpen: boolean; besideOpen: string
 }
-export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule }
+export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule; attempt: string }
 export type Answered = Partial<ScheduleResult> & { status: string }
 
 const weekMinutes = 10080
@@ -344,6 +344,8 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
   }
 }
 
+export const spoken = async (open: OpenWork, code: string, locale: string) => (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(code, locale)))).find(Boolean) ?? ""
+
 const engineRule = (code: string, week: string) => {
   const prefix = week.replace(/\.([A-Z])/, (_, letter: string) => "." + letter.toLowerCase()) + "."
   return code.startsWith(prefix) ? code.slice(prefix.length) : code.slice(code.lastIndexOf(".") + 1)
@@ -373,35 +375,57 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
     if (/snapshot_moved|\.stale|\.changed$/.test(checked.code)) return answered("stale", { code: checked.code })
     const rule = engineRule(checked.code, plan.week), broken = breaks(p, judged).filter(item => item.rule === rule)
     const mine = broken.find(item => item.place === placeAt) ?? broken.find(item => item.person === person) ?? broken[0]
-    return answered("refused", { code: checked.code, rule: mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
+    const message = await spoken(open, checked.code, ask.locale)
+    return answered("refused", { code: checked.code, message, rule: message ? noRule() : mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
   } catch { return answered("failed") }
 }
 
-async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: "send" | "publish" | "giveBack"): Promise<Answered> {
+const Lost = Schema.Struct({ token: Schema.String, action: Schema.String, ids: Schema.Record(Schema.String, Schema.String), input: Schema.Record(Schema.String, Schema.Unknown), at: Schema.String, stage: Schema.String })
+export const lostKey = (ask: Omit<typeof Lost.Type, "token">) => digest([ask.action, ask.ids, ask.input, ask.at, ask.stage])
+export const readLost = (text: string) => text === "" ? null : decodeStrict(Lost, JSON.parse(text))
+
+export async function findLost(send: Send, adapters: readonly WorkAdapter[], pin: string, ask: { locale: string }, attempt: string): Promise<Answered> {
+  try {
+    const lost = readLost(attempt)
+    if (!lost) return { status: "" }
+    const open = await openWork(send, adapters, pin, ask.locale), input = lost.input as Parameters<typeof installedAction>[3]
+    const known = await preflightAction(open.request, lost.action, lost.ids, input, lost.token)
+    if (known.kind === "unknown") return { status: "unknown", attempt }
+    if (known.kind !== "ready" || !known.replay) return { status: "", attempt }
+    const result = await installedAction(open.request, lost.action, lost.ids, input, lost.token)
+    return result.kind === "committed" ? { status: "replayed", receipt: result.receipt } : { status: "unknown", attempt }
+  } catch { return { status: "unknown", attempt } }
+}
+
+async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: "send" | "publish" | "giveBack", earlier: string): Promise<Answered> {
   const reason = ask.reason.trim()
   const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, ...more })
-  let started = false
+  let started = false, attempt = earlier
   try {
-    const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
-    if (!book.can.includes(known)) return answered("denied")
-    if (!sameFacts(book, facts)) return answered("stale")
-    const week = pick(book, ask.week), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
+    const open = await openWork(send, adapters, pin, ask.locale), { plan, book: live } = await bookOf(open, page)
+    if (!live.can.includes(known)) return answered("denied")
+    const book = readBook(facts), week = pick(book, ask.week), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
     const task: { ids: Record<string, string>; input: Parameters<typeof installedAction>[3] } = known === "send" ? { ids, input } : known === "publish" ? { ids, input: { revision: week.revision } } : { ids: { week: week.id }, input: { reason } }
+    const about = { action: plan.actions[known], ...task, at: week.at, stage: week.stage }, lost = readLost(earlier), same = lost && await lostKey(lost) === await lostKey(about)
+    if (!same && !sameFacts(live, facts)) return answered("stale")
+    const token = same ? lost.token : await digest([open.active.actor, crypto.randomUUID(), about])
+    attempt = JSON.stringify({ ...about, token })
     const submit: Send = (path, init) => { started = true; return open.request(path, init) }
-    const result = await installedAction(submit, plan.actions[known], task.ids, task.input, await digest([plan.actions[known], task.ids, task.input, week.at, week.stage]))
-    if (result.kind === "committed") return answered("confirmed", { receipt: result.receipt })
-    if (result.kind === "unknown") return answered("unknown")
+    const result = await installedAction(submit, about.action, task.ids, task.input, token)
+    if (result.kind === "committed") return answered(result.replayed ? "replayed" : "confirmed", { receipt: result.receipt })
+    if (result.kind === "unknown") return answered("unknown", { attempt })
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    return answered("refused", { code: result.code, message: (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean) ?? "", rule: broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
+    const message = await spoken(open, result.code, ask.locale)
+    return answered("refused", { code: result.code, message, rule: message ? noRule() : broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
-    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed")
+    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { attempt: started ? attempt : earlier })
   }
 }
 
-export async function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string): Promise<ScheduleResult> {
+export async function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string, attempt: string): Promise<ScheduleResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["solve", "pay", "move", "send", "publish", "giveBack"]), step)
-  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : actSchedule(send, adapters, page, pin, facts, ask, known))
-  return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), ...answered }
+  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : target === "again" ? findLost(send, adapters, pin, ask, attempt) : actSchedule(send, adapters, page, pin, facts, ask, known, attempt))
+  return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), attempt: "", ...answered }
 }

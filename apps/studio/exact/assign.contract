@@ -3,7 +3,7 @@ use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use ScheduleWords, ScheduleAsk, PlanningAsk, ScheduleOption, ScheduleRule, ScheduleFix, SchedulePlan, PlanningView, PlanningResult from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
-use PageHead from "./page-head.contract"
+use PageGround, PageHead from "./page-head.contract"
 use Chart from "./chart.contract"
 use PlanCount, PlanBase from "./decide.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
@@ -21,6 +21,7 @@ fn aimName(aim: string): string = aim == "cost" ? t("Cost") : aim == "overtime" 
 fn statusName(status: string): string = status == "Optimal" ? t("Optimal") : status == "Infeasible" ? t("Infeasible") : status == "Time limit" ? t("Time limit") : status
 fn familyName(rule: string): string = rule == "cover" ? t("Every place filled") : rule == "not_away" ? t("Leave") : rule == "not_unavailable" ? t("Unavailable times") : rule == "enough_rest" ? t("Rest between shifts") : rule == "rest_between_weeks" ? t("Rest next to the other weeks") : rule == "weekly_hours" ? t("Weekly hours") : rule == "night_limit" ? t("Night limit") : t("Overtime, fairness and wishes, measured")
 fn ruleText(r: ScheduleRule): string = r.rule == "not_away" or r.rule == "not_unavailable" ? t("{name} is not available on {day}.", name=r.name, day=r.day) : r.rule == "right_skill" ? t("{name} is not trained for {skill}.", name=r.name, skill=r.skill) : r.rule == "enough_rest" and r.busy ? t("{name} already works at that time on {day}.", name=r.name, day=r.day) : r.rule == "enough_rest" ? t("{name} would have {hours} hours of rest between {otherDay} {otherShift} and {day} {shift}. The rule is {limit}.", name=r.name, hours=r.hours, otherDay=r.otherDay, otherShift=r.otherShift, day=r.day, shift=r.shift, limit=r.limit) : r.rule == "weekly_hours" ? t("{name} would work {hours} hours this week. The limit is {limit}.", name=r.name, hours=r.hours, limit=r.limit) : r.rule == "night_limit" ? t("{name} would work {hours} nights. The limit is {limit}.", name=r.name, hours=r.hours, limit=r.limit) : r.rule == "rest_between_weeks" ? t("{name} would have too little rest next to the week before or after.", name=r.name) : r.rule == "one_person_per_place" ? t("Two people are on the same place.") : r.rule == "every_place_counted" ? t("Every place needs a person, or a reason to stay open.") : r.rule == "gaps_need_a_reason" ? t("Say why places stay open.") : r.rule == "safe_transport" ? t("A late shift has no transport home.") : r.rule == "too_soon" ? t("Someone would have too little rest next to the week before or after.") : t("A rule does not allow this.")
+fn refusedText(r: PlanningResult): string = r.rule.rule == "" and r.message != "" ? r.message : ruleText(r.rule)
 fn clashText(r: ScheduleRule): string = r.rule == "cover" ? t("{day}, {shift}, {skill}: {count} needed", day=r.day, shift=r.shift, skill=r.skill, count=r.count) : r.rule == "not_away" or r.rule == "not_unavailable" ? t("{name}: not available", name=r.name) : r.rule == "weekly_hours" ? t("{name}: at most {limit} hours a week", name=r.name, limit=r.limit) : r.rule == "night_limit" ? t("{name}: at most {limit} nights", name=r.name, limit=r.limit) : r.rule == "enough_rest" ? t("{name}: at least {limit} hours between shifts", name=r.name, limit=r.limit) : t("{name}: rest next to the other weeks", name=r.name)
 fn fixTitle(f: ScheduleFix): string = f.kind == "changes" ? (f.amount == 1 ? t("Change 1 shift") : t("Change {count} shifts", count=f.amount)) : f.kind == "open" ? (f.amount == 1 ? t("Leave 1 place open") : t("Leave {count} places open", count=f.amount)) : f.kind == "hours" ? (f.amount == 1 ? t("Allow 1 hour over the weekly limit") : t("Allow {count} hours over the weekly limit", count=f.amount)) : f.kind == "nights" ? (f.amount == 1 ? t("Allow 1 more night") : t("Allow {count} more nights", count=f.amount)) : f.kind == "ask" ? (f.amount == 1 ? t("Ask 1 person to work when not available") : t("Fill {count} shifts with people who are not available", count=f.amount)) : f.amount == 1 ? t("Allow 1 shorter rest") : t("Allow {count} shorter rests", count=f.amount)
 fn fixWhere(f: ScheduleFix): string = f.where.slice(0, 12).map(r => f.kind == "open" ? `${r.day} ${r.shift}, ${r.skill}` : `${r.name}, ${r.day} ${r.shift}`).concat(f.where.length > 12 ? [t("{count} more", count=f.where.length - 12)] : []).join(" · ")
@@ -172,12 +173,12 @@ component SchedulePage
   state checking = ""
   state stopped = ""
   state said = ""
-  state stop = ""
+  state live = false
   state outcome = ""
   state step = ""
+  state attempt = ""
   state receipt = ""
   state message = ""
-  state code = ""
   derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"), purpose=t("Cost a week of shifts"))
   derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, from=from, days=days, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
@@ -195,7 +196,6 @@ component SchedulePage
     outcome = ""
     receipt = ""
     message = ""
-    code = ""
     trouble = ""
   action openSetup(id: string)
     clearOutcome()
@@ -209,14 +209,15 @@ component SchedulePage
     setup = ""
     from = ""
     step = r.step
-    outcome = r.status
+    outcome = "confirmed"
+    message = r.status == "replayed" ? [t("Already recorded"), stepDone(r.step)].join(" · ") : stepDone(r.step)
     receipt = r.receipt
     refresh base
   action hush
     checking = ""
     stopped = ""
     said = ""
-    stop = ""
+    live = false
   action forget
     cells = ""
     past = []
@@ -256,13 +257,16 @@ component SchedulePage
   action write(value: string)
     reason = value
   action again
-    forget()
-    chosen = ""
-    answer = ""
-    refresh base
+    if outcome == "unknown" and attempt != ""
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), step, "again", attempt)
+    else
+      forget()
+      chosen = ""
+      answer = ""
+      refresh base
   action make
     if steady and plan.canMake
-      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "solve", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "solve", "", "")
       made = settings
       forget()
   action retry
@@ -273,7 +277,7 @@ component SchedulePage
   action openCost
     if steady
       clearOutcome()
-      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "pay", "")
+      send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "pay", "", "")
   action settleSolve
     match solved
       case some(r)
@@ -300,7 +304,7 @@ component SchedulePage
           days = event.days
     if event.kind == "move" and steady
       checking = event.id
-      send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "move", `${event.id} ${event.row} ${event.start}`)
+      send moved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), "move", `${event.id} ${event.row} ${event.start}`, "")
   action settleMove
     checking = ""
     match moved
@@ -312,24 +316,27 @@ component SchedulePage
           said = ""
         else
           stopped = r.block
-          stop = r.code
-          said = r.status == "refused" ? ruleText(r.rule) : r.status == "elsewhere" ? t("This shift stays on {day}. Move it to another person.", day=r.rule.day) : r.status == "stale" ? t("The people, leave or week changed. Load the new facts and try again.") : r.status == "denied" ? t("You are not allowed to change this week.") : t("The move couldn’t be checked, so it was not made.")
+          live = r.status == "refused"
+          said = r.status == "refused" ? refusedText(r) : r.status == "elsewhere" ? t("This shift stays on {day}. Move it to another person.", day=r.rule.day) : r.status == "stale" ? t("The people, leave or week changed. Load the new facts and try again.") : r.status == "denied" ? t("You are not allowed to change this week.") : t("The move couldn’t be checked, so it was not made.")
       case none
         stopped = ""
         said = ""
         outcome = "failed"
   action perform(id: string)
     if steady
+      let same = step == id ? attempt : ""
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), id, "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask], roster=[]), id, "", same)
   action settleAct
     match acted
       case some(r)
-        outcome = r.status
+        outcome = r.status == "replayed" ? "confirmed" : r.status
+        attempt = r.attempt
         receipt = r.receipt
-        code = r.code
-        message = r.status == "refused" ? (r.rule.rule == "" and r.message != "" ? r.message : ruleText(r.rule)) : ""
-        if r.status == "confirmed"
+        message = r.status == "refused" ? refusedText(r) : r.status == "replayed" ? [t("Already recorded"), stepDone(r.step)].join(" · ") : r.status == "confirmed" ? stepDone(r.step) : ""
+        if r.status == ""
+          refresh base
+        if r.status == "confirmed" or r.status == "replayed"
           week = plan.week
           chosen = ""
           cells = ""
@@ -342,7 +349,7 @@ component SchedulePage
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
-      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="schedule"
+      PageGround(tid="schedule")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="110rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
@@ -464,9 +471,7 @@ component SchedulePage
                   text ruleText(r) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             column min-width=0 min-height=0 flex-shrink=0 max-height=(compact ? "none" : "max(26rem, calc(100dvh - 8rem))") testId="schedule-frame"
               Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
-            if stop != ""
-              row gap="space.sm" flex-wrap="wrap" min-width=0
-                text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                text stop font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="schedule-stop-code"
+            if live
+              text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? stepDone(step) : outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")
+        ActionToast(status=outcome, message=(outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")

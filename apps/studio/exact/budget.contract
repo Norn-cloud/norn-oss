@@ -5,7 +5,7 @@ use BudgetChange, BudgetWords, BudgetWhy, BudgetAsk, PlanningAsk, BudgetRow, Bud
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart from "./chart.contract"
 use PlanBase, PlanSlider from "./decide.contract"
-use PageHead from "./page-head.contract"
+use PageGround, PageHead from "./page-head.contract"
 use ExplainPanel, Figure from "./explain.contract"
 
 fn budgetMissing(reason: string): string = reason == "lines" ? t("Add the budget for each month first.") : reason == "versions" ? t("Add between 1 and 6 plans to choose from.") : reason == "currency" ? t("The budget uses more than one currency. A plan needs one.") : reason == "months" ? t("Every line needs the same months, closed in order.") : reason == "assumptions" ? t("Each plan needs one assumption for each budget line.") : reason == "moved" ? t("The budget changed after the assumptions were made. Update the assumptions first.") : t("Some records are hidden from you, so a complete plan can’t be shown.")
@@ -81,7 +81,7 @@ component BudgetPage
   state saved = 0
   state receipt = ""
   state message = ""
-  state code = ""
+  state attempt = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
@@ -95,7 +95,6 @@ component BudgetPage
     outcome = ""
     receipt = ""
     message = ""
-    code = ""
   action show(id: string)
     version = id
     against = against == id ? "" : against
@@ -118,16 +117,17 @@ component BudgetPage
     refresh base
   action perform(id: string)
     if steady
+      let same = step == id ? attempt : ""
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "", same)
   action settle
     match acted
       case some(r)
         outcome = r.status
         receipt = r.receipt
         message = r.message
-        code = r.code
         saved = r.saved
+        attempt = r.attempt
         if r.status == "confirmed" or r.saved > 0
           if r.step == "set" and r.status == "confirmed"
             changes = []
@@ -176,7 +176,7 @@ component BudgetPage
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
-      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="budget"
+      PageGround(tid="budget")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
@@ -307,6 +307,6 @@ component BudgetPage
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
       if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
+        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

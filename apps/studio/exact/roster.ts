@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { arabic, clock, dateAfter, noRule, readStart, startNow, weekDays, type Answered, type ScheduleResult, type Start, type Week } from "./assign.ts"
+import { arabic, clock, dateAfter, findLost, lostKey, noRule, readLost, readStart, spoken, startNow, weekDays, type Answered, type ScheduleResult, type Start, type Week } from "./assign.ts"
 import type { SetupStep } from "./assign-model.ts"
 import { localeText, Missing, openWork } from "./decide.ts"
 import { installedAction } from "./installed.ts"
@@ -63,8 +63,8 @@ export function previewRoster(text: string, raw: unknown): RosterView {
   }
 }
 
-async function openWeek(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask): Promise<Answered> {
-  let started = false
+async function openWeek(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, earlier: string): Promise<Answered> {
+  let started = false, attempt = earlier
   try {
     const seen = readStart(facts), open = await openWork(send, adapters, pin, ask.locale), { plan, start } = await startNow(open, page), action = plan.actions.openWeek
     if (!action || !start.can.includes("openWeek")) return { status: "denied" }
@@ -77,22 +77,27 @@ async function openWeek(send: Send, adapters: readonly WorkAdapter[], page: stri
     const places = source?.places ?? [], ids = { site: start.site.id, week: "week-" + chosen.monday }
     const input = { code: chosen.monday, number: chosen.number, monday: chosen.monday, places, starts: places.map(place => place.starts), ends: places.map(place => place.ends), rides: source?.rides ?? [] }
     const submit: Send = (path, init) => { started = true; return open.request(path, init) }
-    const result = await installedAction(submit, action, ids, input, await digest([action, ids, input]))
-    if (result.kind === "committed") return { status: "confirmed", receipt: result.receipt, answer: ids.week }
-    if (result.kind === "unknown") return { status: "unknown", code: result.code }
+    const about = { action, ids, input, at: "", stage: "" }, lost = readLost(earlier)
+    const token = lost && await lostKey(lost) === await lostKey(about) ? lost.token : await digest([open.active.actor, crypto.randomUUID(), about])
+    attempt = JSON.stringify({ ...about, token })
+    const result = await installedAction(submit, action, ids, input, token)
+    if (result.kind === "committed") return { status: result.replayed ? "replayed" : "confirmed", receipt: result.receipt, answer: ids.week }
+    if (result.kind === "unknown") return { status: "unknown", code: result.code, attempt }
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return { status: "denied", code: result.code }
     if (taken((await startNow(open, page)).start.weeks)) return { status: "refused", block: "week", message: "taken", code: result.code }
     if (/\.not_monday$/.test(result.code)) return { status: "refused", block: "week", message: "calendar", code: result.code }
     if (/snapshot_moved|\.stale$/.test(result.code)) return { status: "stale", code: result.code }
-    return { status: "refused", code: result.code, message: (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean) ?? "" }
+    return { status: "refused", code: result.code, message: await spoken(open, result.code, ask.locale) }
   } catch (error) {
-    return { status: error instanceof Missing ? "stale" : started ? "unknown" : "failed" }
+    return { status: error instanceof Missing ? "stale" : started ? "unknown" : "failed", attempt: started ? attempt : earlier }
   }
 }
 
 const steps = { openWeek } satisfies Record<SetupStep, typeof openWeek>
 
-export async function actRoster(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string): Promise<ScheduleResult> {
+export async function actRoster(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string, attempt: string): Promise<ScheduleResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["openWeek"]), step)
-  return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), ...await steps[known](send, adapters, page, pin, facts, ask) }
+  const lost = text === "again" ? readLost(attempt) : null
+  const answered = lost ? { answer: lost.ids.week ?? "", ...await findLost(send, adapters, pin, ask, attempt) } : await steps[known](send, adapters, page, pin, facts, ask, attempt)
+  return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), attempt: "", ...answered }
 }

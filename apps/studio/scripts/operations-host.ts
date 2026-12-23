@@ -2,7 +2,7 @@ import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type MemberClaims, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
-import { FormRefusal } from "./studio-form-errors.ts"
+import { FormRefusal, Unpublished } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
@@ -382,7 +382,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(result)
         } catch (error) {
           const message = error instanceof Error ? error.message : "The change could not be completed."
-          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : ""},422)
+          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : "",outcome:error instanceof Unpublished ? error.outcome : ""},422)
         }
       }
       const cashiers = async () => {
@@ -585,7 +585,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (release === null) return json({status:"busy"},409)
         let done: (() => void) | undefined
         try {
-          if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite()
+          if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite(!endpoint.endsWith("/preflight"))
           if (registration) {
             const eligible = await cashiers()
             if (!eligible) return denied(503)
@@ -655,6 +655,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const files = appletFiles(Object.values(workspace.sourcePaths))
         const runtime = await studioRuntime({
           pageProblems:(artifacts,people) => pageProblems(files,artifacts,people),
+          applets:artifacts => applets(workspace,artifacts),
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),

@@ -42,7 +42,7 @@ component OpenWeekPanel
   state outcome = ""
   state block = ""
   state message = ""
-  state code = ""
+  state attempt = ""
   derive ask = RosterAsk(week=week, source=source, locale=writing.lang)
   resource answered = previewPlanning(facts, PlanningAsk(budget=[], schedule=[], roster=[ask])) as shape PlanningView else empty()
   derive form = answered.roster
@@ -57,7 +57,6 @@ component OpenWeekPanel
     outcome = ""
     block = ""
     message = ""
-    code = ""
   action pickWeek(id: string)
     week = id
     clear()
@@ -69,20 +68,23 @@ component OpenWeekPanel
   action confirm
     if ready and !busy
       clear()
-      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "")
+      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "", attempt)
   action again
-    clear()
-    renew()
+    if outcome == "unknown" and attempt != ""
+      send opened = actPlanning(page, pin, facts, PlanningAsk(budget=[], schedule=[], roster=[RosterAsk(week=form.week, source=form.source, locale=writing.lang)]), "openWeek", "again", attempt)
+    else
+      clear()
+      renew()
   action settle
     match opened
       case some(r)
-        if r.status == "confirmed"
+        if r.status == "confirmed" or r.status == "replayed"
           done(r)
         else
           outcome = r.status
           block = r.block
           message = r.message
-          code = r.code
+          attempt = r.attempt
       case none
         outcome = "unknown"
   view
@@ -114,7 +116,7 @@ component OpenWeekPanel
         else
           text t("The week opens without places. Add them on the schedule.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="roster-empty"
       if outcome != "" and block == ""
-        ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The site or the week you copy from changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="roster-refused")
+        ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The site or the week you copy from changed while you had this open. Nothing was saved. Load it again to go on.") : message), code="", busy=busy, again=again, tid="roster-refused")
       row gap="space.md" align-items="center" flex-wrap="wrap"
         if ready and form.weeks.length > 0
           button class=PrimaryAction press=confirm disabled=busy testId="roster-confirm"

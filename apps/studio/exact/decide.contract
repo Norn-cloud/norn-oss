@@ -3,7 +3,7 @@ use OptionControl, Options, Choice from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
-use PageHead from "./page-head.contract"
+use PageGround, PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape PlanAsk
@@ -105,6 +105,7 @@ shape PlanResult
   receipt: string
   code: string
   message: string
+  attempt: string
 
 fn goalName(goal: string): string = goal == "@cost" ? t("Lowest cost") : goal == "@served" ? t("Serves the most") : goal == "@changes" ? t("Fewest changes") : ""
 fn optionName(option: PlanOption): string = option.named.length > 0 ? option.named.map(goal => goalName(goal)).join(" · ") : option.current ? t("Current schedule") : option.fits ? t("Your pick") : t("Nearest plan")
@@ -223,7 +224,7 @@ component DecidePage
   state outcome = ""
   state receipt = ""
   state message = ""
-  state code = ""
+  state attempt = ""
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -240,7 +241,6 @@ component DecidePage
     outcome = ""
     receipt = ""
     message = ""
-    code = ""
   action aim(id: string)
     goal = id
     chosen = ""
@@ -314,14 +314,14 @@ component DecidePage
     refresh base
   action apply
     if ready and fresh and !busy
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof)
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, attempt)
   action settle
     match applied
       case some(r)
         outcome = r.status
         receipt = r.receipt
         message = r.message
-        code = r.code
+        attempt = r.attempt
         if r.status == "confirmed"
           chosen = ""
           refresh base
@@ -330,7 +330,7 @@ component DecidePage
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1, testing=testing, manageTest=manageTest)
-      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="decide"
+      PageGround(tid="decide")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
@@ -501,6 +501,6 @@ component DecidePage
                               button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width="segment.desktop" background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
                                 image glyph("lock") class=IconMicro aria-hidden=true
       if outcome != "" or moved
-        ActionToast(status=(outcome == "" ? "stale" : outcome), message=(outcome == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : outcome == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, receipt=receipt, busy=busy, closable=(outcome != ""), again=again, dismiss=clearOutcome, tid="decide-done")
+        ActionToast(status=(outcome == "" ? "stale" : outcome), message=(outcome == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : outcome == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code="", receipt=receipt, busy=busy, closable=(outcome != ""), again=again, dismiss=clearOutcome, tid="decide-done")
       if asking != "" and base.state == "ready"
         ExplainPanel(about=plan.why, captions=[], nested=false, pick=ignore, up=widen, visit=visit, shut=shut, tid="decide-why")
