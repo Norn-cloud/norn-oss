@@ -741,9 +741,9 @@ component WorkSpace
                               text t("Switch organization")
                   case some(app)
                     if app.view == "plan"
-                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
+                      DecidePage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
                     else if app.view == "budget"
-                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
+                      BudgetPage(noteTyped=noteTyped, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
                       WorkBoard(views=views, person=person, rememberView=rememberView, noteTyped=noteTyped, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain, recordsOpened=recordsOpened)
 
@@ -1080,14 +1080,17 @@ component WorkBoard
   derive filling = mode == "create" or mode == "import" or typingRecord
   action typeOn(place: string)
     typedOn = place
-  derive typed = typingRecord or mode == "import" or (mode == "create" and draftOf != "")
+  derive offline = failed(board) or (current(board) and !board.available)
+  derive ready = current(board) or (seen == app.id and !failed(board))
+  derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
+  state importChosen = false
+  action noteChosen(value: bool)
+    importChosen = value
+  derive typed = typingRecord or (importChosen and (mode == "import" or autoImport)) or (mode == "create" and draftOf != "")
   action tellTyped
     noteTyped(typed ? app.id : "")
   task followTyped when true key=(app.id + ":" + (typed ? "typed" : ""))
     change(tellTyped)
-  derive offline = failed(board) or (current(board) and !board.available)
-  derive ready = current(board) or (seen == app.id and !failed(board))
-  derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
@@ -1477,7 +1480,7 @@ component WorkBoard
                       button class=WorkIcon press=clearMode aria-label=(mode == "import" ? t("Close import") : t("Close")) title=t("Close")
                         image glyph("close") class=IconControl aria-hidden=true
                 if board.imports and (mode == "import" or autoImport)
-                  ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
+                  ImportRecords(noteChosen=noteChosen, page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
                 else if mode == "create"
                   match first(board.offers.filter(o => o.id == setup))
                     case some(step)
@@ -1937,9 +1940,12 @@ component WorkRecord
     typeOn("")
   action intake
     importing = true
-    typeOn(page + ":" + recordId)
     importOutcome = ""
     offer = ""
+    typeOn(page + ":" + recordId)
+  action noteChosen(value: bool)
+    if value
+      typeOn(page + ":" + recordId)
   action afterIntake(outcome: string)
     importOutcome = outcome
   action finishIntake
@@ -2029,7 +2035,7 @@ component WorkRecord
                   text t("Statement") font="type.strong" flex=1
                   button class=WorkLink press=finishIntake
                     text t("Close import")
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
+                ImportRecords(noteChosen=noteChosen, page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
@@ -2478,6 +2484,7 @@ component WorkSteps
 
 component ImportRecords
   props
+    noteChosen: action
     page: string
     pin: string
     practice: bool
@@ -2498,6 +2505,11 @@ component ImportRecords
   derive waiting = pending(plan) or pending(saved)
   derive approval = match plan { case some(result) => result.proof, case none => "" }
   derive settled = match saved { case some(result) => result.outcome, case none => "" }
+  derive chosen = (pathName != "" or pasted != "") and !["recorded", "unchanged"].includes(settled)
+  action tellChosen
+    noteChosen(chosen)
+  task followChosen when true key=(chosen ? "chosen" : "")
+    change(tellChosen)
   action picked(files: Picked[])
     match files.at(0)
       case some(file)

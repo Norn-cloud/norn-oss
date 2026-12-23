@@ -858,7 +858,7 @@ component App
                 text t("Try again")
               button class=PillAction press=restartSession testId="account-checking-reload"
                 text t("Reload")
-              if hasUnsaved or (usingApps and typedPage != "" and typedPage == installedPage)
+              if !identity.inactive and (hasUnsaved or (usingApps and typedPage != "" and typedPage == installedPage and (installedPage == "@inbox" or installedPageAllowed)))
                 text t("Reloading will discard your unsaved edits.") font="type.row" color="ink.amber" overflow-wrap="anywhere" testId="account-checking-unsaved"
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
