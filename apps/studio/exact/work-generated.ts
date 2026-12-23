@@ -291,7 +291,7 @@ function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lo
 
 function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string, actions: GeneratedAction[], offers: Offer[]): RecordLifecycle | undefined {
   const cycle = object.lifecycle
-  const offered = actions.filter(action => offers.some(offer => offer.action === action.id && !offer.blocked))
+  const offered = actions.filter(action => offers.some(offer => offer.action === action.id))
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
