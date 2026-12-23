@@ -45,16 +45,42 @@ pub struct Unreadable {
 #[derive(Debug, Default)]
 pub struct ObjectForm {
     pub name: Option<String>,
-    pub parents: BTreeSet<String>,
-    pub markings: BTreeSet<MarkingId>,
+    pub parents: Members<String>,
+    pub markings: Members<MarkingId>,
     pub properties: BTreeMap<String, FieldForm>,
     pub unreadable: Vec<Unreadable>,
 }
 
 #[derive(Debug, Default)]
 pub struct FieldForm {
-    pub shared: BTreeSet<String>,
-    pub markings: BTreeSet<MarkingId>,
+    pub shared: Members<String>,
+    pub markings: Members<MarkingId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Members<T> {
+    pub stated: BTreeSet<T>,
+    pub guessed: BTreeSet<T>,
+}
+
+impl<T> Default for Members<T> {
+    fn default() -> Self {
+        Self {
+            stated: BTreeSet::new(),
+            guessed: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: Ord> Members<T> {
+    pub fn add(&mut self, more: Self) {
+        self.stated.extend(more.stated);
+        self.guessed.extend(more.guessed);
+    }
+}
+
+fn unreadable_marking() -> MarkingId {
+    MarkingId(UNREADABLE_MARKING.to_owned())
 }
 
 fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
@@ -68,13 +94,19 @@ fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
+fn place_of(property: &str) -> String {
+    format!(
+        "/properties/{}",
+        property.replace('~', "~0").replace('/', "~1")
+    )
+}
+
 impl ObjectForm {
     fn of(object: &Value) -> Self {
         let mut form = Self::default();
         if !object.is_object() {
             form.unread("", "needs an object");
-            form.markings
-                .insert(MarkingId(UNREADABLE_MARKING.to_owned()));
+            form.markings.guessed.insert(unreadable_marking());
             return form;
         }
         match object.get("name") {
@@ -83,13 +115,13 @@ impl ObjectForm {
         }
         form.parents = form.names(object, "", "extends", false);
         let interfaces = form.names(object, "", "implements", true);
-        form.parents.extend(interfaces);
+        form.parents.add(interfaces);
         form.markings = form.marks(object, "");
         match object.get("properties") {
             None => {}
             Some(Value::Object(fields)) => {
                 for (id, field) in fields {
-                    let place = format!("/properties/{}", id.replace('~', "~0").replace('/', "~1"));
+                    let place = place_of(id);
                     let read = FieldForm {
                         shared: form.names(field, &place, "named", false),
                         markings: form.marks(field, &place),
@@ -99,8 +131,7 @@ impl ObjectForm {
             }
             Some(_) => {
                 form.unread("/properties", "needs an object of properties");
-                form.markings
-                    .insert(MarkingId(UNREADABLE_MARKING.to_owned()));
+                form.markings.guessed.insert(unreadable_marking());
             }
         }
         form
@@ -113,9 +144,10 @@ impl ObjectForm {
         });
     }
 
-    fn names(&mut self, holder: &Value, place: &str, member: &str, list: bool) -> BTreeSet<String> {
+    fn names(&mut self, holder: &Value, place: &str, member: &str, list: bool) -> Members<String> {
+        let mut members = Members::default();
         let Some(value) = holder.get(member) else {
-            return BTreeSet::new();
+            return members;
         };
         let readable = match value {
             Value::Null | Value::String(_) => !list,
@@ -132,20 +164,40 @@ impl ObjectForm {
         }
         let mut found = BTreeSet::new();
         texts(value, &mut found);
-        found.into_iter().map(str::to_owned).collect()
+        let place = if readable {
+            &mut members.stated
+        } else {
+            &mut members.guessed
+        };
+        place.extend(found.into_iter().map(str::to_owned));
+        members
     }
 
-    fn marks(&mut self, holder: &Value, place: &str) -> BTreeSet<MarkingId> {
+    fn marks(&mut self, holder: &Value, place: &str) -> Members<MarkingId> {
         let known = self.unreadable.len();
-        let mut found: BTreeSet<MarkingId> = self
-            .names(holder, place, "markings", true)
-            .into_iter()
-            .map(MarkingId)
-            .collect();
+        let found = self.names(holder, place, "markings", true);
+        let mut marks = Members {
+            stated: found.stated.into_iter().map(MarkingId).collect(),
+            guessed: found.guessed.into_iter().map(MarkingId).collect(),
+        };
         if self.unreadable.len() != known {
-            found.insert(MarkingId(UNREADABLE_MARKING.to_owned()));
+            marks.guessed.insert(unreadable_marking());
         }
-        found
+        marks
+    }
+
+    #[must_use]
+    pub fn stated_markings(&self) -> Vec<(String, &MarkingId)> {
+        let fields = self.properties.iter().flat_map(|(id, field)| {
+            let place = format!("{}/markings", place_of(id));
+            let named = field.markings.stated.iter();
+            named.map(move |marking| (place.clone(), marking))
+        });
+        let whole = self.markings.stated.iter();
+        whole
+            .map(|marking| ("/markings".to_owned(), marking))
+            .chain(fields)
+            .collect()
     }
 }
 

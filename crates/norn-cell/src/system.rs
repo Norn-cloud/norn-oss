@@ -123,7 +123,7 @@ pub(crate) struct MarkingTarget<'a> {
 }
 
 impl<'a> MarkingTarget<'a> {
-    const fn slot(&self, subject: i64, property: &'a str) -> MarkingSlot<'a> {
+    pub(crate) const fn slot(&self, subject: i64, property: &'a str) -> MarkingSlot<'a> {
         MarkingSlot {
             world: self.world,
             object_type: self.object_type,

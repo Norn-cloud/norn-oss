@@ -6,6 +6,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use hegel::generators as gs;
 use norn_api::live::{CHANGES_PROTOCOL, LiveReads, LiveSession, Outgoing};
@@ -13,7 +14,7 @@ use norn_api::policy::LocalActor;
 use norn_api::route_table::{ROUTE_TABLE, template_matches};
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, StoreOptions};
+use norn_cell::{CommitBatch, HostStore, StoreOptions};
 use norn_ir::ArtifactEnvelope;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ const OWNERS: [(&str, &[&str]); 5] = [
     ("treasury.Other", &[]),
 ];
 
-type Failure = Box<dyn std::error::Error>;
+pub(crate) type Failure = Box<dyn std::error::Error>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Form {
@@ -199,7 +200,7 @@ fn admitted(documents: &[Value]) -> Result<bool, Failure> {
     Ok(norn_api::kernel_set::admit_kernel_set(&artifacts).is_ok())
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.bytes().fold(String::new(), |mut out, byte| {
         if byte.is_ascii_alphanumeric() || b"-_.~:".contains(&byte) {
             out.push(char::from(byte));
@@ -213,7 +214,7 @@ fn escaped(text: &str) -> String {
     })
 }
 
-type Question = (&'static str, String, String, Value);
+pub(crate) type Question = (&'static str, String, String, Value);
 
 fn questions(secret: i64) -> Vec<Question> {
     let list = "/v1/objects/treasury.Vault";
@@ -302,7 +303,7 @@ fn calls(amount: i64) -> Vec<Question> {
         .collect()
 }
 
-fn settled(value: Value) -> Value {
+pub(crate) fn settled(value: Value) -> Value {
     match value {
         Value::String(text) => {
             let opaque = |part: &str, length: usize| {
@@ -327,7 +328,7 @@ fn settled(value: Value) -> Value {
     }
 }
 
-fn holds(value: &Value, wanted: i64) -> bool {
+pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
     match value {
         Value::Number(number) => number.as_i64() == Some(wanted),
         Value::String(text) => text.split(' ').any(|part| part == wanted.to_string()),
@@ -348,7 +349,7 @@ const OUTSIDE_THIS_RUNTIME: [&str; 6] = [
     "/v2/search/",
 ];
 
-fn on_every_route(asked: &[Question]) -> Vec<Question> {
+fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
     let goal = json!({
         "population": "label", "period": "balance", "count": "balance", "through": 1000,
         "horizon": 1, "historyBlocks": 1, "maxMae": 1000, "minCoverageBps": 1,
@@ -362,6 +363,18 @@ fn on_every_route(asked: &[Question]) -> Vec<Question> {
             "arguments": {"viewId": "treasury.all", "goal": goal}
         }
     });
+    let ids = json!({"ledger": "l1", "vault": "v1"});
+    let mut aimed = goal.clone();
+    aimed["target"] = json!({"actionId": "treasury.disburse", "ids": ids, "input": "amount"});
+    let selection = json!({
+        "viewId": "treasury.all", "certificateId": "none", "goal": aimed, "index": 0,
+        "call": {"ids": ids, "input": {"amount": 1}, "idempotencyKey": "capacity"}
+    });
+    let evidence = json!({
+        "definitionsVersion": 1, "evidence": {"objectType": VAULT, "key": "v1", "version": 1}
+    });
+    let mut accepted = evidence.clone();
+    accepted["acceptance"] = json!("none");
     let bodies = BTreeMap::from([
         (
             "/v1/views/{viewId}/lookup",
@@ -369,6 +382,25 @@ fn on_every_route(asked: &[Question]) -> Vec<Question> {
         ),
         ("/v1/views/{viewId}/decision", goal),
         ("/v1/mcp", plan),
+        ("/v2/actions/{actionId}/apply-capacity", selection),
+        ("/v2/actions/{actionId}/review", evidence),
+        ("/v2/actions/{actionId}/accept-review", accepted),
+        (
+            "/v1/cell:provision",
+            json!({"baseSha256": "0".repeat(64), "artifacts": [known]}),
+        ),
+        (
+            "/v1/cell/definitions:plan",
+            json!({"artifacts": [known], "expectedVersion": 1}),
+        ),
+        (
+            "/v1/cell/definitions:apply",
+            json!({"artifacts": [known], "expectedVersion": 1}),
+        ),
+        (
+            "/v1/issues/report",
+            json!({"category": "tool_garbage", "receiptId": "none"}),
+        ),
         (
             "/v1/objects/{type}/{id}:reveal",
             json!({"property": "balance", "purpose": "audit", "idempotencyKey": "again"}),
@@ -414,44 +446,51 @@ fn unanswered(answers: &Answers, asked: &[Question]) -> Vec<String> {
         .map(|(method, path, ..)| format!("{method} {path}"))
         .filter(|route| {
             let question = format!("auditor {route} ");
-            answers.iter().any(|((known, _), (_, told))| {
-                known.starts_with(&question) && told["code"] == json!("route not found")
+            answers.iter().any(|((known, _), (status, told))| {
+                known.starts_with(&question)
+                    && (*status == 400 || told["code"] == json!("route not found"))
             })
         })
         .collect()
 }
 
-type Answers = BTreeMap<(String, usize), (u16, Value)>;
+pub(crate) type Answers = BTreeMap<(String, usize), (u16, Value)>;
 
-fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<Answers, Failure> {
-    let directory = tempfile::tempdir()?;
-    let engine = || {
-        NativeEngine::open(
-            &directory.path().join("vault.sqlite"),
-            StoreOptions::default(),
-        )
-    };
-    let open = |documents: &[Box<RawValue>]| -> Result<CellRuntime<NativeEngine>, Failure> {
-        let packs = LocalCellPacks {
+pub(crate) fn opened(
+    stored: &Path,
+    documents: &[Value],
+) -> Result<CellRuntime<NativeEngine>, Failure> {
+    let app_artifacts: Vec<Box<RawValue>> = serde_json::from_value(json!(documents))?;
+    CellRuntime::open_engine(
+        NativeEngine::open(stored, StoreOptions::default())?,
+        demo_scope(),
+        DEFAULT_LOCAL_CLOCK_MS,
+        &LocalCellPacks {
             base_artifacts: &[],
-            app_artifacts: documents,
-        };
-        CellRuntime::open_engine(
-            engine()?,
-            demo_scope(),
-            DEFAULT_LOCAL_CLOCK_MS,
-            &packs,
-            None,
-        )
-        .map_err(|error| format!("{error:?}").into())
-    };
-    drop(open(&serde_json::from_value::<Vec<Box<RawValue>>>(
-        json!(documents),
-    )?)?);
-    let store = engine()?;
+            app_artifacts: &app_artifacts,
+        },
+        None,
+    )
+    .map_err(|error| format!("{error:?}").into())
+}
+
+pub(crate) fn filled(
+    stored: &Path,
+    documents: &[Value],
+    batch: &CommitBatch,
+) -> Result<(), Failure> {
+    drop(opened(stored, documents)?);
+    let store = NativeEngine::open(stored, StoreOptions::default())?;
     let active = HostStore::read_active_definitions(&store)?.ok_or("no definitions")?;
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
+    drop(commit_owned(HostStore::from_engine(store, model)?, batch)?);
+    Ok(())
+}
+
+fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<Answers, Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
     let rows = vec![
         put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
         put_row(
@@ -466,15 +505,17 @@ fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<A
         ),
     ];
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
-    drop(commit_owned(
-        HostStore::from_engine(store, model)?,
-        &writes(demo_scope().key(), time, rows),
-    )?);
+    filled(&stored, documents, &writes(demo_scope().key(), time, rows))?;
     let mut answers = Answers::new();
     let steps = [questions(secret), calls(amount), questions(secret)];
-    let others = on_every_route(&steps.concat());
+    let others = on_every_route(&steps.concat(), &documents[0]);
     let steps = [steps.concat(), others.clone(), questions(paid)];
-    ask(&open(&[])?, "here", &steps.concat(), &mut answers)?;
+    ask(
+        &opened(&stored, &[])?,
+        "here",
+        &steps.concat(),
+        &mut answers,
+    )?;
     let missing: BTreeSet<_> = unanswered(&answers, &others)
         .into_iter()
         .filter(|route| {
@@ -486,24 +527,18 @@ fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<A
     assert_eq!(missing, BTreeSet::new(), "a route has no answer");
     let restored = directory.path().join("restored.sqlite");
     drop(HostStore::restore_proven_prefix_sync(
-        &directory.path().join("vault.sqlite"),
+        &stored,
         &restored,
         &directory.path().join("export"),
         None,
         StoreOptions::default(),
     )?);
-    let runtime = CellRuntime::open_engine(
-        NativeEngine::open(&restored, StoreOptions::default())?,
-        demo_scope(),
-        DEFAULT_LOCAL_CLOCK_MS,
-        &LocalCellPacks {
-            base_artifacts: &[],
-            app_artifacts: &[],
-        },
-        None,
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    ask(&runtime, "restored", &questions(paid), &mut answers)?;
+    ask(
+        &opened(&restored, &[])?,
+        "restored",
+        &questions(paid),
+        &mut answers,
+    )?;
     Ok(answers)
 }
 

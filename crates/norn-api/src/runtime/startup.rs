@@ -4,7 +4,7 @@ use norn_checker::v2_ext::codes::MARKED_PARTS;
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
-use crate::cell_definitions::{admit_installed, already_installed};
+use crate::cell_definitions::{admit_installed, already_installed, codes};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
 const STILL_STARTS: &str =
@@ -30,11 +30,19 @@ fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
 }
 
 fn told(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
-    marked_parts(
+    let changed = [codes::MARKING_ON_SAVED_RECORDS, codes::MARKING_DROPPED];
+    let mut lines = marked_parts(
         diagnostics
             .iter()
             .map(|finding| (finding.code.as_str(), finding.message.as_str())),
-    )
+    );
+    lines.extend(
+        diagnostics
+            .iter()
+            .filter(|finding| changed.contains(&finding.code.as_str()))
+            .map(|finding| finding.message.clone()),
+    );
+    lines
 }
 
 impl<E: SqlEngine> CellRuntime<E> {
@@ -109,7 +117,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::v2_ext::codes::{DECISION_MARKED, DEFINITION_UNREADABLE};
+    use norn_checker::v2_ext::codes::{DECISION_MARKED, DEFINITION_UNREADABLE, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -499,7 +507,7 @@ mod tests {
         ))
     }
 
-    fn installed_by_an_older_engine(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
+    fn stored_as_installed(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
         let runtime = said(opened(directory, &[])?)?;
         let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
         let mut input = stored_as_admitted(pack)?;
@@ -677,7 +685,7 @@ mod tests {
         }
         drop(runtime);
         let stored = depot("1.0.1", marked)?;
-        installed_by_an_older_engine(&directory, &stored)?;
+        stored_as_installed(&directory, &stored)?;
         let count = marked.iter().filter(|marked| **marked).count();
         let mut with_another = stored.clone();
         with_another.push(artifact(
@@ -730,6 +738,7 @@ mod tests {
         ObjectType,
         ObjectForm,
         Unnamed,
+        Undeclared,
         Interface(Value),
     }
 
@@ -754,6 +763,9 @@ mod tests {
         if matches!(stated, Stated::Unnamed) {
             without(object, "name")?;
         }
+        if matches!(stated, Stated::Undeclared) {
+            object["properties"]["company_id"]["markings"] = json!(["depot.elsewhere"]);
+        }
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
             without(found(&mut pack, id, "/payload/objectType")?, "implements")?;
@@ -775,9 +787,14 @@ mod tests {
     }
 
     fn starts_and_hides(stated: &Stated, amount: i64) -> Test {
+        let refused_part = if matches!(stated, Stated::Undeclared) {
+            MARKING_UNKNOWN
+        } else {
+            DEFINITION_UNREADABLE
+        };
         let unreadable = match stated {
             Stated::ObjectType | Stated::ObjectForm => false,
-            Stated::Unnamed => true,
+            Stated::Unnamed | Stated::Undeclared => true,
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
         };
         let names_the_type = |refusal: &super::Refusal| {
@@ -785,7 +802,7 @@ mod tests {
                 .diagnostics
                 .iter()
                 .filter(|finding| finding.severity == "error")
-                .all(|finding| finding.code == DEFINITION_UNREADABLE)
+                .all(|finding| finding.code == refused_part)
         };
         let first = opened(&tempfile::tempdir()?, &stating("1.0.1", stated)?)?;
         assert_eq!(first.is_err(), unreadable);
@@ -796,7 +813,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         drop(said(opened(&directory, &depot("1.0.0", OPEN)?)?)?);
         let stored = stating("1.0.1", stated)?;
-        installed_by_an_older_engine(&directory, &stored)?;
+        stored_as_installed(&directory, &stored)?;
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
             let runtime = said(opened(&directory, startup)?)?;
             let told = runtime.marked_parts();
@@ -835,17 +852,33 @@ mod tests {
             found(&mut dropped, "depot.Crate.entity", &amount)?,
             "markings",
         )?;
-        let refused = opened(&directory, &dropped)?
-            .err()
-            .ok_or("the marking was dropped")?;
-        assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
-        let corrected = said(opened(&directory, &depot("1.0.3", OPEN)?)?)?;
-        assert_eq!(corrected.marked_parts(), [""; 0]);
+        let dropped = opened(&directory, &dropped)?;
+        let guessed = unreadable && matches!(stated, Stated::Interface(_));
+        if guessed {
+            let told = said(dropped)?.marked_parts();
+            assert!(
+                told.iter().any(|line| {
+                    line.contains("depot.Crate.amount") && line.contains("depot.private")
+                }),
+                "{told:?}"
+            );
+        } else {
+            let refused = dropped.err().ok_or("the marking was dropped")?;
+            assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
+        }
+        let corrected = said(opened(&directory, &depot("1.0.4", OPEN)?)?)?.marked_parts();
+        let changes = usize::from(guessed || matches!(stated, Stated::Undeclared));
+        assert_eq!(corrected.len(), changes, "{corrected:?}");
+        assert_eq!(
+            said(opened(&directory, &[])?)?.marked_parts(),
+            [""; 0],
+            "the corrected definitions are not final"
+        );
         Ok(())
     }
 
     #[hegel::test(crate::hegel_cases(16))]
-    fn an_installed_pack_starts_and_refuses_what_would_pass_on_a_marked_value(tc: hegel::TestCase) {
+    fn an_installed_pack_starts_and_a_change_is_checked_in_full(tc: hegel::TestCase) {
         let marked: [bool; 4] = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
         let [view, ..] = marked;
         let copies: &[bool] = if view { &[false, true] } else { &[false] };
@@ -858,13 +891,12 @@ mod tests {
     }
 
     #[hegel::test(crate::hegel_cases(12))]
-    fn an_installed_pack_starts_and_hides_a_marked_value_wherever_it_is_stated(
-        tc: hegel::TestCase,
-    ) {
+    fn an_installed_pack_starts_with_a_marking_wherever_it_is_stated(tc: hegel::TestCase) {
         let stated = tc.draw(hegel::generators::sampled_from(vec![
             Stated::ObjectType,
             Stated::ObjectForm,
             Stated::Unnamed,
+            Stated::Undeclared,
             Stated::Interface(json!(["depot.Boxed"])),
             Stated::Interface(json!("depot.Boxed")),
             Stated::Interface(json!({"first": "depot.Boxed"})),

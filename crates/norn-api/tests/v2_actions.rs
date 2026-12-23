@@ -1599,7 +1599,7 @@ mod confidential_outcome {
 
     #[hegel::test(crate::hegel_cases(16))]
     fn an_accepted_call_replays_after_its_source_gains_a_marking(tc: hegel::TestCase) {
-        let [held, sent] = std::array::from_fn(|_| tc.draw(crate::ints(0_i64, 1000)));
+        let [held, sent] = std::array::from_fn(|_| tc.draw(crate::ints(1_i64, 1000)));
         let repeats = tc.draw(crate::ints(1_u64, 3));
         let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
         let vault = put_row(

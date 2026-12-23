@@ -36,6 +36,8 @@ pub mod codes {
     pub const LIVE_DATA_UNCHECKED: &str = "defs.live_data_unchecked";
     pub const LIVE_DATA_UNBOUNDED: &str = "defs.live_data_unbounded";
     pub const NOT_INSTALLED: &str = "defs.not_installed";
+    pub const MARKING_ON_SAVED_RECORDS: &str = "defs.marking_on_saved_records";
+    pub const MARKING_DROPPED: &str = "defs.marking_dropped";
 }
 
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
@@ -357,6 +359,44 @@ fn admission_diagnostics(
     Ok(diagnostics)
 }
 
+fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic> {
+    let warning = |code: &str, message: String| RefusalDiagnostic {
+        severity: "warning".to_owned(),
+        span: None,
+        ..RefusalDiagnostic::error(code, message, "")
+    };
+    let mut found = Vec::new();
+    if !changes.marked_after_saving.is_empty() {
+        let types: Vec<&str> = changes
+            .marked_after_saving
+            .iter()
+            .map(String::as_str)
+            .collect();
+        found.push(warning(
+            codes::MARKING_ON_SAVED_RECORDS,
+            format!(
+                "this adds a marking to types that already have records: {}. The marking also applies to those records. From this change on, releases that read a storage version below {} refuse to open this cell or restore a later backup of it. Make a backup first if you may need to go back",
+                types.join(", "),
+                norn_cell::engine_release::JOINED_MARKINGS_VERSION
+            ),
+        ));
+    }
+    found.extend(changes.dropped.iter().map(|dropped| {
+        let place = dropped.property.as_ref().map_or_else(
+            || dropped.object_type.clone(),
+            |property| format!("{}.{property}", dropped.object_type),
+        );
+        warning(
+            codes::MARKING_DROPPED,
+            format!(
+                "{place} no longer carries the marking {}. It came only from a part of a norn.v2 form that could not be read, or no definition declares it. If a marking belongs there, state it before you install this. Records saved while it applied keep it, older ones lose it",
+                dropped.marking
+            ),
+        )
+    }));
+    found
+}
+
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -418,7 +458,7 @@ fn prepare_change<E: SqlEngine>(
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
-    let diagnostics = if include_advisory {
+    let mut diagnostics = if include_advisory {
         admission_diagnostics(tenant, &after_artifacts, &admitted)?
     } else {
         Vec::new()
@@ -448,6 +488,10 @@ fn prepare_change<E: SqlEngine>(
         } else {
             preflight_version(store, &model, &input, active.version)?
         };
+        if !unchanged {
+            let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
+            diagnostics.extend(marking_advice(&changes));
+        }
         let new_object_types = unserved_object_types(store.model(), &model);
         (
             model,

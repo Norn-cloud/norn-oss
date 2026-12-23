@@ -50,6 +50,8 @@ mod query_support;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod carried_markings;
+#[cfg(not(target_arch = "wasm32"))]
+mod carried_places;
 mod catalog_counts;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]

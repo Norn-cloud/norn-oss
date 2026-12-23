@@ -21,6 +21,7 @@ use crate::system::{
 };
 
 mod batch;
+mod late_markings;
 mod ledger;
 mod links;
 mod markings_batch;
@@ -465,6 +466,7 @@ pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) verified_receipts: ScopedCache<'a, crate::history::VerifiedReceipts>,
     pub(crate) quantity_boundary: Option<crate::quantity::FormatBoundary>,
     pub(crate) liveness: ReaderLiveness<'a>,
+    joined_markings: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl<'a, E: SqlEngine> HostReader<'a, E> {
@@ -479,6 +481,19 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 fork: None,
                 fork_state: None,
             },
+            joined_markings: None,
+        }
+    }
+    pub(crate) const fn with_joined_markings(
+        mut self,
+        joined: Option<&'a std::cell::Cell<bool>>,
+    ) -> Self {
+        self.joined_markings = joined;
+        self
+    }
+    fn note_joined(&self) {
+        if let Some(joined) = self.joined_markings {
+            joined.set(true);
         }
     }
     pub(crate) const fn with_verified_receipts(

@@ -52,7 +52,13 @@ pub mod codes {
     pub const DECISION_MARKED: &str = "v2.decision.marked";
     pub const DEFINITION_UNREADABLE: &str = "v2.definition.unreadable";
     pub const IFC_FLOW: &str = "v2.ifc.flow";
-    pub const MARKED_PARTS: [&str; 3] = [DECISION_MARKED, DEFINITION_UNREADABLE, IFC_FLOW];
+    pub const MARKING_UNKNOWN: &str = crate::markings::codes::UNKNOWN;
+    pub const MARKED_PARTS: [&str; 4] = [
+        DECISION_MARKED,
+        DEFINITION_UNREADABLE,
+        IFC_FLOW,
+        MARKING_UNKNOWN,
+    ];
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
@@ -180,6 +186,7 @@ pub(crate) fn check_scoped(
             out: &mut out,
         };
         world.unread_parts(&mut site);
+        world.undeclared_markings(&mut site);
         presentation::check(&mut site, ext);
         if ext.pointer("/object/invariants").is_some() {
             site.push(
@@ -270,6 +277,7 @@ struct World {
     objects: BTreeMap<String, Value>,
     carried: BTreeMap<String, CarriedMarkings>,
     unread: BTreeMap<String, Vec<Unreadable>>,
+    undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
     policies: BTreeMap<String, Grants>,
@@ -371,14 +379,24 @@ impl World {
         let every = catalog.label(markings.keys()).unwrap_or_default();
         let mut entities = Vec::new();
         let mut unread = BTreeMap::new();
+        let mut undeclared = BTreeMap::new();
         for (artifact, payload) in declared {
             if artifact.kind() == norn_ir::ArtifactKind::Entity
                 && let Ok(entity) = serde_json::from_value::<EntityMarkings>(payload.clone())
             {
-                if let Some(form) = entity.object_form()
-                    && !form.unreadable.is_empty()
-                {
-                    unread.insert(artifact.artifact_id.clone(), form.unreadable);
+                if let Some(form) = entity.object_form() {
+                    let named: Vec<(String, MarkingId)> = form
+                        .stated_markings()
+                        .into_iter()
+                        .filter(|(_, marking)| !markings.contains_key(*marking))
+                        .map(|(place, marking)| (place, marking.clone()))
+                        .collect();
+                    if !named.is_empty() {
+                        undeclared.insert(artifact.artifact_id.clone(), named);
+                    }
+                    if !form.unreadable.is_empty() {
+                        unread.insert(artifact.artifact_id.clone(), form.unreadable);
+                    }
                 }
                 entities.push(entity);
             }
@@ -394,6 +412,7 @@ impl World {
             objects,
             carried,
             unread,
+            undeclared,
             actions,
             governed,
             policies,
@@ -877,6 +896,20 @@ impl World {
                 format!(
                     "/object{}: the norn.v2 form of {} {}",
                     unread.place, site.artifact, unread.reason
+                ),
+            );
+        }
+    }
+
+    fn undeclared_markings(&self, site: &mut Site<'_>) {
+        for (place, marking) in self.undeclared.get(site.artifact).into_iter().flatten() {
+            site.push(
+                codes::MARKING_UNKNOWN,
+                &format!("{SLOT}/object{place}"),
+                format!(
+                    "/object{place}: the norn.v2 form of {} names the marking {:?}, which no definition declares, so nobody can be given the right to reveal it",
+                    site.artifact,
+                    marking.as_str()
                 ),
             );
         }

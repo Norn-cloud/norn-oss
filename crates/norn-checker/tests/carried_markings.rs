@@ -385,6 +385,33 @@ fn envelope(index: usize, payload: &Value) -> ArtifactEnvelope {
     .expect("a generated artifact")
 }
 
+fn proven(contracts: &MarkingContracts, known: &[&str], name: &str) -> CarriedMarkings {
+    let known = known
+        .iter()
+        .map(|marking| norn_ir::MarkingId((*marking).to_owned()))
+        .collect();
+    contracts.proven(&known).carried_by(name)
+}
+
+fn proves_only_what_is_declared(contracts: &MarkingContracts, name: &str) {
+    for known in MARKINGS {
+        let proven = proven(contracts, &[known], name);
+        let held = proven
+            .whole
+            .iter()
+            .chain(proven.properties.values().flatten());
+        assert!(held.into_iter().all(|marking| marking.as_str() == known));
+    }
+}
+
+fn named(own: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Option<String>> {
+    norn_checker::v2_ext::check(own, base)
+        .into_iter()
+        .filter(|finding| finding.code.as_str() == DEFINITION_UNREADABLE)
+        .map(|finding| finding.artifact_id)
+        .collect()
+}
+
 fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
     let (graph, shared) = drawn(tc);
     let mut documents = payloads(&graph, &shared);
@@ -436,7 +463,8 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         }))
     };
     let declared = declared.as_str().expect("a name");
-    let carried = read(&documents).carried_by(declared);
+    let contracts = read(&documents);
+    let carried = contracts.carried_by(declared);
     let mut without = documents.clone();
     if let Some(payload) = without[index].as_object_mut() {
         payload.remove("extensions");
@@ -460,6 +488,10 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         hidden(&carried.whole),
         member == "markings" || (member == "object" && !value.is_object())
     );
+    if !readable {
+        assert_eq!(proven(&contracts, &MARKINGS, declared), expected);
+    }
+    proves_only_what_is_declared(&contracts, declared);
     if member == "implements" && value != json!(7) {
         assert!(plain.carried_by(&name(0)).whole.is_subset(&carried.whole));
     }
@@ -468,13 +500,6 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         .enumerate()
         .map(|(index, payload)| envelope(index, payload))
         .collect();
-    let named = |own: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| -> Vec<Option<String>> {
-        norn_checker::v2_ext::check(own, base)
-            .into_iter()
-            .filter(|finding| finding.code.as_str() == DEFINITION_UNREADABLE)
-            .map(|finding| finding.artifact_id)
-            .collect()
-    };
     let expected: Vec<Option<String>> = (!readable)
         .then(|| Some(format!("sample.D{index}.entity")))
         .into_iter()

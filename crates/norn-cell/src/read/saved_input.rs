@@ -156,7 +156,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
     ) -> Result<bool, CellError> {
         Ok(self
-            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .joined_markings(world, object_type, id, version)?
             .is_some())
     }
 
@@ -168,7 +168,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         Ok(self
-            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .joined_markings(world, object_type, id, version)?
             .map(|(stored, _)| stored.0))
     }
 
@@ -180,7 +180,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: u64,
     ) -> Result<Option<Labels>, CellError> {
         Ok(self
-            .effective_and_occurrence_markings(world, object_type, id, Some(version))?
+            .joined_markings(world, object_type, id, Some(version))?
             .map(|(stored, occurrence)| {
                 stored.0.into_values().flatten().chain(occurrence).collect()
             }))
@@ -243,7 +243,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         pinned: u64,
         policies: &mut BTreeMap<u64, CachedPolicy>,
     ) -> Result<bool, CellError> {
-        if self.declares_markings()? || self.stores_markings()? {
+        if self.applies_markings()? {
             return Ok(false);
         }
         if self
@@ -395,22 +395,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(policy)
     }
 
-    fn declares_markings(&self) -> Result<bool, CellError> {
-        for declared in self.model.object_types() {
-            let name = declared.name.as_str();
-            if !self.model.object_markings(name)?.is_empty()
-                || self
-                    .model
-                    .effective_property_markings(name)?
-                    .values()
-                    .any(|labels| !labels.is_empty())
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn row_marks(
         &self,
         world: &str,
@@ -419,7 +403,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
     ) -> Result<Option<RowMarks>, CellError> {
         Ok(
-            proven(self.effective_and_occurrence_markings(world, object_type, id, version))?.map(
+            proven(self.joined_markings(world, object_type, id, version))?.map(
                 |(stored, occurrence)| RowMarks {
                     object_type: object_type.to_owned(),
                     occurrence,

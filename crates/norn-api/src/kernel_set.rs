@@ -884,10 +884,11 @@ pub fn admit_over(
     let (mut checked, values) = check_partition(&artifacts, |index, artifact| {
         index < retained && base.contains(&artifact.artifact_id)
     })?;
-    if !checked.receipt.admitted {
-        let (known, _) = check_partition(&installed, |_, artifact| {
+    if !checked.receipt.admitted
+        && let Ok((known, _)) = check_partition(&installed, |_, artifact| {
             base.contains(&artifact.artifact_id)
-        })?;
+        })
+    {
         checked = checked
             .over_installed(&known.diagnostics, |id| {
                 !added

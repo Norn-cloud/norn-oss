@@ -248,6 +248,13 @@ pub(crate) const fn legacy_sparse_allowed(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r >= held && r >= needed && (r == held || r == needed),
+))]
+pub(crate) const fn raised_version(held: u32, needed: u32) -> u32 {
+    if held < needed { needed } else { held }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == exact_fact(requested, stored),
 ))]
 pub(crate) fn same_fact(requested: EvidenceKey<'_>, stored: EvidenceKey<'_>) -> bool {

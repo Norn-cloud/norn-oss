@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use norn_ir::marking_wire::{EntityMarkings, NamedWire, SharedWire};
+use norn_ir::marking_wire::{EntityMarkings, Members, NamedWire, SharedWire};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, MarkingId, ObjectTypeDef, ObjectTypeExtension,
     Property, PropertyType,
@@ -55,14 +55,27 @@ type Statements = BTreeSet<Statement>;
 struct Contract {
     interface: bool,
     forms: BTreeSet<StatedIn>,
-    parents: BTreeSet<String>,
-    own: Statements,
+    parents: Members<String>,
+    own: Members<Statement>,
+}
+
+impl Contract {
+    fn is_own(&self, statement: &Statement) -> bool {
+        self.own.stated.contains(statement) || self.own.guessed.contains(statement)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct MarkingContracts {
     declared: BTreeMap<String, Contract>,
     added: BTreeMap<String, Statements>,
+}
+
+fn stated<T: Ord>(found: impl IntoIterator<Item = T>) -> Members<T> {
+    Members {
+        stated: found.into_iter().collect(),
+        ..Members::default()
+    }
 }
 
 fn direct<'a>(
@@ -168,26 +181,36 @@ impl MarkingContracts {
             contract.forms.insert(StatedIn::ObjectType);
             contract
                 .parents
+                .stated
                 .extend(object.extends.iter().chain(&object.implements).cloned());
             contract
                 .own
+                .stated
                 .extend(direct(&StatedIn::ObjectType, None, &object.markings));
             contract
                 .own
+                .stated
                 .extend(shared.named(&StatedIn::ObjectType, &object.properties));
         }
         if let Some(object) = payload.object_form() {
             names.extend(object.name);
             contract.forms.insert(StatedIn::ObjectForm);
-            contract.parents.extend(object.parents);
-            contract
-                .own
-                .extend(direct(&StatedIn::ObjectForm, None, &object.markings));
+            contract.parents.add(object.parents);
+            let form = StatedIn::ObjectForm;
+            contract.own.add(Members {
+                stated: direct(&form, None, &object.markings.stated),
+                guessed: direct(&form, None, &object.markings.guessed),
+            });
             for (id, property) in &object.properties {
-                let own = direct(&StatedIn::ObjectForm, Some(id), &property.markings);
-                contract.own.extend(own);
-                let uses = property.shared.iter().map(String::as_str);
-                contract.own.extend(shared.used(id, uses));
+                let of = |markings: &BTreeSet<MarkingId>, uses: &BTreeSet<String>| {
+                    let mut own = direct(&form, Some(id), markings);
+                    own.extend(shared.used(id, uses.iter().map(String::as_str)));
+                    own
+                };
+                contract.own.add(Members {
+                    stated: of(&property.markings.stated, &property.shared.stated),
+                    guessed: of(&property.markings.guessed, &property.shared.guessed),
+                });
             }
         }
         for name in names {
@@ -201,8 +224,8 @@ impl MarkingContracts {
                 Contract {
                     interface: true,
                     forms: BTreeSet::from([StatedIn::ObjectType]),
-                    parents: interface.extends.iter().cloned().collect(),
-                    own,
+                    parents: stated(interface.extends.iter().cloned()),
+                    own: stated(own),
                 },
             );
         }
@@ -221,8 +244,8 @@ impl MarkingContracts {
                 let held = held.get_mut();
                 held.interface &= contract.interface;
                 held.forms.extend(contract.forms);
-                held.parents.extend(contract.parents);
-                held.own.extend(contract.own);
+                held.parents.add(contract.parents);
+                held.own.add(contract.own);
             }
         }
     }
@@ -245,8 +268,8 @@ impl MarkingContracts {
             Contract {
                 interface: false,
                 forms: BTreeSet::from([StatedIn::ObjectType]),
-                parents: parents.chain(interfaces).collect(),
-                own,
+                parents: stated(parents.chain(interfaces)),
+                own: stated(own),
             },
         );
     }
@@ -270,12 +293,8 @@ impl MarkingContracts {
             Contract {
                 interface: true,
                 forms: BTreeSet::from([StatedIn::ObjectType]),
-                parents: def
-                    .extends
-                    .iter()
-                    .map(|name| name.as_str().to_owned())
-                    .collect(),
-                own,
+                parents: stated(def.extends.iter().map(|name| name.as_str().to_owned())),
+                own: stated(own),
             },
         );
     }
@@ -297,6 +316,21 @@ impl MarkingContracts {
             }
         }
         carried
+    }
+
+    #[must_use]
+    pub fn proven(&self, declared: &BTreeSet<MarkingId>) -> Self {
+        let known = |statement: &Statement| declared.contains(&statement.marking);
+        let mut proven = self.clone();
+        for contract in proven.declared.values_mut() {
+            contract.parents.guessed.clear();
+            contract.own.guessed.clear();
+            contract.own.stated.retain(known);
+        }
+        for added in proven.added.values_mut() {
+            added.retain(known);
+        }
+        proven
     }
 
     #[must_use]
@@ -326,9 +360,9 @@ impl MarkingContracts {
     fn stated_by(&self, name: &str) -> CarriedMarkings {
         let mut stated = CarriedMarkings::default();
         if let Some(contract) = self.declared.get(name) {
-            for statement in &contract.own {
+            for statement in contract.own.stated.iter().chain(&contract.own.guessed) {
                 let in_each_form = contract.forms.iter().all(|form| {
-                    contract.own.contains(&Statement {
+                    contract.is_own(&Statement {
                         stated: form.clone(),
                         ..statement.clone()
                     })
@@ -380,8 +414,10 @@ impl MarkingContracts {
                 continue;
             }
             if let Some(contract) = self.declared.get(next) {
-                sources.push((next, &contract.own));
-                pending.extend(contract.parents.iter().map(String::as_str));
+                sources.push((next, &contract.own.stated));
+                sources.push((next, &contract.own.guessed));
+                let parents = contract.parents.stated.iter();
+                pending.extend(parents.chain(&contract.parents.guessed).map(String::as_str));
             }
             sources.extend(self.added.get(next).map(|added| (next, added)));
         }
