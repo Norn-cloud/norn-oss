@@ -227,7 +227,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
         if (artifactId.endsWith(".entity")) targets.add(artifactId.slice(0,-7))
       for (const domain of project.domains) for (const object of domain.objects)
         for (const link of object.links) if (!targets.has(link.target))
-          throw Error(`“${plainName(link.name)}” on “${plainName(object.name)}” links to “${plainName(link.target)}”, which is not in this draft. Choose another object for the link, or remove it.`)
+          throw Error(told("“{link}” on “{object}” links to “{target}”, which is not in this draft. Choose another object for the link, or remove it.",{link:plainName(link.name),object:plainName(object.name),target:plainName(link.target)}))
     }
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
