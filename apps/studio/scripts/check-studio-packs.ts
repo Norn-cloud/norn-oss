@@ -70,8 +70,8 @@ async function scopeChecks(host:Host) {
   }
   const looked=(answer:Response)=>studioIdentity(async (path,init)=>path==="/work/api/me" ? answer.clone() : send(path,init),"",origin,"")
   await studioIdentity(send,"",origin)
-  for (const status of [403,404,409,503]) await assert.rejects(looked(new Response(null,{status})))
-  assert.equal((await looked(new Response(null,{status:401}))).access,"")
+  for (const status of [404,409,503]) await assert.rejects(looked(new Response(null,{status})))
+  for (const status of [401,403]) assert.equal((await looked(new Response(null,{status}))).access,"")
   const gate=Response.json({status:"inactive"},{status:403}), turned=await studioIdentity(async (path,init)=>path==="/work/api/me" ? gate.clone() : send(path,init),"",origin)
   assert(turned.inactive && turned.access===(await looked(gate)).access)
   const alternative=workspace(host,"sam")

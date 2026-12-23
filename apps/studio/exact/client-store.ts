@@ -52,7 +52,7 @@ function parsed(body: string) {
   } catch { return {} }
 }
 
-const moved = async (response: Response) => parsed(await response.clone().text().catch(() => "")).code === "object.snapshot_moved"
+const conflictOf = async (response: Response) => parsed(await response.clone().text().catch(() => ""))
 
 export const looks = new Set(["validate", "try", "past", "trace", "published"])
 
@@ -146,6 +146,10 @@ export function createClientStore(options: StoreOptions = {}) {
     doubted = ++order
     for (const [key, { at, order, versions, behind }] of entries) if (!behind) entries.set(key, { value: undefined, at, order, versions, closed: true })
   }
+  function pause() {
+    doubted = confirmed = ++order
+    vouched = -Infinity
+  }
   function returned() {
     parted = ++order
   }
@@ -168,7 +172,12 @@ export function createClientStore(options: StoreOptions = {}) {
           refused.add(refusedAs(path))
           lost()
         }
-        else if (response.status === 409 && reading(init)) { if (await moved(response)) doubt(); else lost() }
+        else if (response.status === 409 && reading(init)) {
+          const { code, status } = await conflictOf(response)
+          if (code === "object.snapshot_moved") doubt()
+          else if (status === "stale") pause()
+          else lost()
+        }
         else if (response.status === 409) accounts.clear()
         else if (response.ok && isAccount(path) && begun > confirmed) {
           vouched = asked

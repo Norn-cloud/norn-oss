@@ -330,16 +330,16 @@ export async function session(persisted = "", locale = "en") {
 }
 
 async function check(persisted: string) {
-  const turn = ++checks, profile = await readSession(persisted, "")
+  const turn = ++checks, profile = await readSession(persisted, "", 15_000)
   if (turn === checks) due = accountOf(profile) === entered.account && stateOf(profile) !== entered.state
   return profile
 }
 
 async function enter(persisted: string, locale: string) {
-  const turn = ++reads, renewing = due
+  const turn = ++reads, renewing = due, until = Date.now() + 60_000
   for (;;) {
     try {
-      const profile = await readSession(persisted, locale)
+      const profile = await readSession(persisted, locale, renewing ? Math.max(1, Math.min(30_000, until - Date.now())) : 30_000)
       if (turn === reads) {
         due = false
         if (!profile.unread) entered = { account: accountOf(profile), state: stateOf(profile) }
@@ -347,17 +347,21 @@ async function enter(persisted: string, locale: string) {
       return profile
     } catch (error) {
       if (!renewing || turn !== reads) throw error
+      if (Date.now() + 5_000 >= until) {
+        due = false
+        throw error
+      }
       await new Promise(done => setTimeout(done, 5_000))
       if (turn !== reads) throw error
     }
   }
 }
 
-async function readSession(persisted: string, locale: string) {
+async function readSession(persisted: string, locale: string, limit: number) {
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
+      const once = tab.capture(), signal = AbortSignal.timeout(limit)
       const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale, entered.account)
       if (!tab.recovery()) return profile
     }

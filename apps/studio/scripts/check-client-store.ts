@@ -103,7 +103,7 @@ function random(seed: number) {
 async function run(seed: number, steps: number) {
   const pick = random(seed), waiting: (() => void)[] = []
   const tagged = pick(4) !== 0, guarded = pick(3) === 0
-  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, moving = 0, target = "", calm = 0, usable = true
+  let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, moving = 0, target = "", calm = 0, usable = true, stale = false, pausedAt = 0
   let cleared = 0, sends = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
   const versions = [1, 1, 1], seen = new Map<string, { version: number; era: number; since: number; landed: number }>()
   const pin = () => `${person}:${release}:${session}`
@@ -145,7 +145,7 @@ async function run(seed: number, steps: number) {
       await pause()
       if (reads !== undefined) carried[reads]!--
     }
-    return Response.json(status === 200 ? body : {}, { status, headers })
+    return Response.json(status === 200 ? body : status === 409 && stale ? { status: "stale" } : {}, { status, headers })
   }
   const ageOf = (tag: string) => {
     const [, release = 0, session = 0] = tag.split(":").map(Number)
@@ -162,9 +162,9 @@ async function run(seed: number, steps: number) {
     const reading = init.method === undefined
     if (!reading) wrote = tick
     const response = await fromPeer(path, init), { status } = response
-    const moved = status === 409 && "code" in await response.clone().json() as boolean
+    const soft = status === 409 && Object.keys(await response.clone().json() as object).length > 0
     if (!reading) wrote = tick
-    if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading && !moved)) required = tick
+    if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading && !soft)) required = tick
     peerLast.set(path, status)
   }
   const send: Send = async (path, init) => {
@@ -174,13 +174,14 @@ async function run(seed: number, steps: number) {
     if (!reading) wrote = tick
     const order = ++sends, response = await watched(path, init)
     if (!reading) wrote = tick
-    const refusal = reading && response.status === 409 ? await response.clone().json() as { code?: string; pin: string } : {}, moved = "code" in refusal
+    const refusal = reading && response.status === 409 ? await response.clone().json() as { code?: string; status?: string; pin: string } : {}, moved = "code" in refusal, paused = "status" in refusal
+    if (paused) pausedAt = ++sends
     if (moved) {
       movedAt = ++sends
       movedAge = Math.max(movedAge, ageOf(refusal.pin!))
     }
     if (me && response.ok) provenAt = Math.max(provenAt, order)
-    if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading && !moved))) required = tick
+    if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading && !moved && !paused))) required = tick
     last.set(path, response.status)
     replied = clock
     learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
@@ -236,6 +237,7 @@ async function run(seed: number, steps: number) {
     if (value.held) {
       held++
       if (ageOf(value.pin) < movedAge) say(`an answer for ${value.pin} was kept after the rights or definitions changed`)
+      if (pausedAt > vouchedBy) say("a kept answer was shown while a release was published")
       if (value.behind && movedAt > provenAt) say("an old answer stayed before the account answered again")
       const place = JSON.stringify([owner, record]), first = value.behind ? marked.get(place) ?? clock : undefined
       if (first === undefined) marked.delete(place)
@@ -303,7 +305,10 @@ async function run(seed: number, steps: number) {
     else if (event === 43) { person = 1 - person; session++; store.drop() }
     else if (event === 44) release++
     else if (event === 45) { person = 1 - person; session++; required = tick; far.postMessage("drop") }
-    else if (event === 46) mode = ([401, 403, 409] as const)[pick(3)]!
+    else if (event === 46) {
+      mode = ([401, 403, 409] as const)[pick(3)]!
+      stale = pick(2) === 0
+    }
     else if (event === 47) {
       moving = 1 + pick(4)
       target = ""
@@ -481,6 +486,29 @@ async function checkMoved() {
   }
 }
 
+async function checkPublishing() {
+  for (const outcome of ["same", "changed"]) for (const tagged of [true, false]) {
+    let publishing = false, release = 1, reads = 0
+    const told: unknown[] = [], say = (text: string) => fault(`publishing, ${outcome}${tagged ? ", tagged" : ""}: ${text}`)
+    const store = createClientStore({ now: () => 1, wait: () => new Promise(() => {}), channel: { postMessage: message => { told.push(message) }, onmessage: null } })
+    const send = store.watch(async () => publishing ? Response.json({ status: "stale" }, { status: 409 }) : Response.json({ release, ...tagged ? { accountTag: String(release) } : {} }))
+    const account = () => store.reader(send, true)("/api/me", {})
+    const ask = { key: ["page"], owner: "a", load: async () => { reads++; await account(); return { held: false } }, mark: (_: { held: boolean }, held: boolean) => ({ held }) }
+    await store.show(ask)
+    const kept = store.size
+    publishing = true
+    for (let turn = 0; turn < 3; turn++) await account()
+    if (store.size !== kept || told.length) say("the kept answers were cleared")
+    publishing = false
+    if (outcome === "changed") release++
+    await account()
+    const next = store.show(ask)
+    if (next instanceof Promise === (outcome === "same")) say(outcome === "same" ? "the kept answer did not come back" : "an answer from the release before was shown")
+    await next
+    if (!reads) say("nothing was read")
+  }
+}
+
 async function checkPauses() {
   for (const calm of [99, 0, 1, 2, 3]) {
     let clock = 1, moving = false, reads = 0, version = 1
@@ -565,6 +593,7 @@ checkSends()
 checkReach()
 await checkLooks()
 await checkMoved()
+await checkPublishing()
 await checkPauses()
 await checkReset()
 for (const reply of [800, 2_000, 4_000]) await checkSlow({ reply, stops: 99, stage: 2, account: true, away: 0, fresh: reply * 3 })

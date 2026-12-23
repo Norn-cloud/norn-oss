@@ -3,7 +3,7 @@ import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
 import type { AppMark } from "./navigation.ts"
 import { firstSpace } from "./generated-model.ts"
 import { organizationProfile } from "./workspace-context.ts"
-import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
+import { SessionFailure, signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
@@ -132,7 +132,7 @@ async function mountedAccess(send: Send, expected: string) {
     const managed = await mountedAccount(send)
     return managed === "stopped" ? stopped : rolesOf(managed.data)
   } catch (error) {
-    if (worked === expected) throw error
+    if (worked === expected && !(error instanceof SessionFailure && error.reason === "denied")) throw error
     return ""
   }
 }
