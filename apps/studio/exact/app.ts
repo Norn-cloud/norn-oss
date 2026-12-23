@@ -307,7 +307,7 @@ export function accounts(pin: string) {
   return tab.accounts(pin)
 }
 
-export async function organizationDirectory(pin: string): Promise<OrganizationDirectory & { staff: boolean }> {
+export async function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
   const found = await tab.directory(pin)
   return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
 }
