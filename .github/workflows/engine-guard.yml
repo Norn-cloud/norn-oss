@@ -1,0 +1,81 @@
+name: Engine guard
+on:
+  push:
+    branches: [ci/engine-guard]
+permissions: {}
+concurrency:
+  group: engine-guard
+  cancel-in-progress: true
+jobs:
+  run:
+    name: pins, proofs and assurance of one commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SHA: 05b1acb7631a2611373aef2bd30b472ddc2cc5b1
+      BASE: 6112d92867755e82586d601aa42930223e25629b
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+      VERUS_USE_RUSTUP: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: bin
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: own-gate-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**') }}
+      - name: Build the gate
+        if: steps.bin.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.bin.outputs.cache-hit != 'true'
+        with:
+          path: crates/norn-skeleton-guard/target/release/norn-gate
+          key: ${{ steps.bin.outputs.cache-primary-key }}
+      - name: Install the pinned prover
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          curl -fsSL --retry 3 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/verus.zip" | sha256sum --check --status
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP/verus"
+          mkdir "$RUNNER_TEMP/gate"
+          cp crates/norn-skeleton-guard/target/release/norn-gate "$RUNNER_TEMP/gate/"
+          echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
+      - name: Pins
+        if: ${{ !cancelled() }}
+        run: norn-gate registry verus-specs | jq '."crates/norn-cell/src/migration/table_rule_core.rs" // .'
+      - name: Prove the module
+        if: ${{ !cancelled() }}
+        run: verus --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted crates/norn-cell/src/migration/table_rule_core.rs
+      - name: Assurance against the real base
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          norn-gate assurance --base "$BASE" --json > "$RUNNER_TEMP/engine.json" || {
+            jq -r '.review.findings[] | .rule + " " + .message' "$RUNNER_TEMP/engine.json"
+            exit 1
+          }
+          jq -r '"assurance ok at \(.binding.revision), dirty \(.binding.dirty_paths), structural \(.structural_ok)"' "$RUNNER_TEMP/engine.json"
+      - name: Guard against the real base
+        if: ${{ !cancelled() }}
+        run: norn-gate check --base "$BASE" --no-cargo --no-proofs
+      - name: All proofs with their pins
+        if: ${{ !cancelled() }}
+        run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json" && jq -c 'del(.modules, .proofs, .results)' "$RUNNER_TEMP/verus.json" | head -c 1500
+      - name: Reject wrong implementations
+        if: ${{ !cancelled() }}
+        run: python3 verification/engine/controls.py | head -c 1500
