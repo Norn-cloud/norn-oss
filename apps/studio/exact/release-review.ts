@@ -17,8 +17,8 @@ export type ReleaseStory = {
 const series = (locale: string, names: string[]) => locale.startsWith("ar") ? "\u200f" + names.map(name => "\u2068" + name + "\u2069").join("، ") : names.join(", ")
 
 export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
-export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
-export type ReviewPart = { id: "failed" | "access" | "effect" | "people" | "concerns" | "unusable" | "differs"; label: string; lines: ReviewLine[] }
+export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string; names: string }
+export type ReviewPart = { id: "failed" | "access" | "same" | "effect" | "people" | "concerns" | "unusable" | "differs"; label: string; lines: ReviewLine[] }
 export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
 
 const named = 6
@@ -54,7 +54,7 @@ function inWords(locale: string, story: ReleaseStory): ReleaseStory {
 export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   const story = inWords(locale, given)
   const { say, amount } = ruleWords(locale, [])
-  const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", ...rest })
+  const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", names: "", ...rest })
   const joined = (names: string[]) => names.length <= named ? series(locale, names) : say("{names} and {count} more", { names: series(locale, names.slice(0, named)), count: amount(names.length - named) })
   const people: Record<string, string> = { creator: say("Who created it"), updater: say("Who last changed it"), both: say("Who created or changed it") }
   const changes = story.rules.map(({ app, object, measures, actions, before, after, source }, index): ReviewChange => {
@@ -85,10 +85,9 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     ]
     if (waiting && waiting.fits.length + waiting.refused.length) {
       const { fits, refused, freed } = waiting, total = fits.length + refused.length
-      if (fits.length) lines.push(line(at("fits"), say("Waiting now: {count} of {total} fit the new rule ({names}).", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
-      if (refused.length) lines.push(line(at("held"), say("Waiting now: {count} of {total} do not fit the new rule ({names}).", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
-      if (freed.length) lines.push(line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }))
-      else if (past.added === past.refused) lines.push(line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
+      if (fits.length) lines.push(line(at("fits"), say("{count} of {total} waiting records fit the new rule.", { count: amount(fits.length), total: amount(total) }), { tone: "good", names: series(locale, fits) }))
+      if (refused.length) lines.push(line(at("held"), say("{count} of {total} waiting records do not fit the new rule.", { count: amount(refused.length), total: amount(total) }), { tone: "wrong", names: series(locale, refused) }))
+      if (freed.length) lines.push(line(at("opened"), say("Would now pass: {names}.", { names: joined(freed) }), { tone: "good" }))
     }
     return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
   })
@@ -120,9 +119,10 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   })
   const parts: ReviewPart[] = [
     { id: "failed", label: story.released ? say("This release could not be compared with the one before it.") : say("This draft could not be compared with what is live."), lines: !story.failed ? [] : [line("failed", story.released ? say("Reload the page. If it still fails, ask the person who maintains the model.") : say("You can’t publish it until the comparison works. Reload the page. If it still fails, ask the person who maintains the model."), { tone: "wrong" })] },
-    { id: "access", label: say("Access"), lines: roles },
+    { id: "access", label: say("Access"), lines: [...roles, ...access] },
     { id: "effect", label: say("What it does"), lines: effect },
-    { id: "people", label: say("Who it affects"), lines: [...reach, ...access, ...(settled ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [])] },
+    { id: "people", label: say("Who it affects"), lines: reach },
+    { id: "same", label: say("Access"), lines: settled ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [] },
     { id: "concerns", label: say("Look at this first"), lines: concerns },
     { id: "unusable", label: say("Not usable yet: no access rule"), lines: unusable },
     { id: "differs", label: say("Not published. The records changed, and the check gives a different result now."), lines: differs },
