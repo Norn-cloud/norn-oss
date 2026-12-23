@@ -86,6 +86,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.decisions ? { decisions: panel.decisions.map(row => ({ ...row, action: visit(row.action, "named"), scope: visit(row.scope, "ours"),
       when: clauses(row.when, visit), requirement: clauses(row.requirement, visit), reason: visit(row.reason, "named") })) } : {}),
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
+    ...(panel.members ? { members: panel.members.map(row => ({ ...row, detail: visit(row.detail, "ours") })) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
       rows: panel.sheet.rows.map(row => ({ ...row, label: spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),

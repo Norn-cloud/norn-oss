@@ -51,6 +51,7 @@ export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
   story?: ReleaseStory | null
   starters?: Entry[]
+  members?: Entry[]
   actionOverview?: ActionOverview | null
   path?: GraphInput | null
   sheet?: RuleSheet | null
