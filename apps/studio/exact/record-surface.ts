@@ -187,7 +187,7 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
+    const changed = row.version > 1 && row.changed?.length ? row.changed.slice(0, 12).map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
@@ -213,7 +213,7 @@ export function historyRows(doc: unknown, type: string, id: string): HistoryRow[
         (version.changedProperties !== undefined && !Array.isArray(version.changedProperties))) throw Error("Invalid history")
     const reported = dict(version.reportedSource) && dict(version.reportedSource.sourceRecordRef) ? version.reportedSource.sourceRecordRef : undefined
     const source = reported && scalar(reported.system) && scalar(reported.record) ? scalar(reported.system) + " · " + scalar(reported.record) : ""
-    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string").slice(0, 12)
+    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string")
     return { version: Number(version.version), commit: Number(version.commit), recordedAt: new Date(Number(version.logicalTime)).toISOString(),
       writer: reported ? "Mapped from source" : "Updated", source, changed }
   })

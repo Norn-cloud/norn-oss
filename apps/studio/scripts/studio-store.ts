@@ -223,7 +223,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (typeof input !== "number") checkAddresses(current.project,project)
       const content = JSON.stringify(decodeBlueprint(project))
       if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
-      db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
+      const unchanged = typeof input !== "number" && live.revision > 0 && isDeepStrictEqual(JSON.parse(content),JSON.parse(JSON.stringify(decodeBlueprint(live.blueprint))))
+      if (unchanged) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
+      else db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
     }
     previews.delete(editor.id)
     results.delete(editor.id)

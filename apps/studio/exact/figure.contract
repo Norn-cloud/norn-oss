@@ -73,7 +73,6 @@ shape DatesData
   next: number
   stops: DateStop[]
 
-fn limitWord(data: LimitData): string = data.state == "over" ? t("Over by") : data.state == "at" ? t("At the limit") : t("Remaining")
 fn marksWord(data: MarksData): string = data.state == "more" ? t("More than expected by") : data.state == "less" ? t("Less than expected by") : t("Matches what was expected")
 fn allowedWord(data: MarksData): string = data.allowed == "" ? "" : ". " + t("Allowed difference") + " " + data.allowed + (data.broken ? ". " + t("Outside what is allowed") : "")
 fn dateWord(place: string): string = place == "past" ? t("Past") : place == "today" ? t("Today") : t("Upcoming")
@@ -99,17 +98,12 @@ component LimitBar
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${label} ${data.value}. ${limitLabel} ${data.limit}. ${limitWord(data)} ${data.gap}` testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=`${label} ${data.value}. ${limitLabel} ${data.limit}` testId=tid
         row gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
           FigureValue(label=label, shown=data.value, strong=true)
           FigureValue(label=limitLabel, shown=data.limit, strong=false)
-        view position="relative" height="space.xl" aria-hidden=true testId=`${tid}-bar`
-          row position="absolute" inset-inline-start=0 top="space.xs" width="100%" height="space.md" border-radius="radius.pill" overflow="hidden" background-color="viz.track"
-            view width=`${min(data.fill, data.mark)}%` background-color="viz.indigo"
-            if data.state == "over"
-              view flex=1 background-color="viz.rose"
-          view position="absolute" top=0 bottom=0 inset-inline-start=`${data.mark}%` width="focus.ring" margin-inline-start=(data.mark == 100 ? -2 : -1) border-radius="radius.mark" background-color="ink.primary"
-        FigureValue(label=limitWord(data), shown=data.gap, strong=false)
+        if data.state == "over"
+          FigureValue(label=t("Over by"), shown=data.gap, strong=false)
 
 component PartsBar
   props

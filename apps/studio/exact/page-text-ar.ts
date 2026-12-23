@@ -298,7 +298,7 @@ export const messages = {
   "Access refused": "رُفض الوصول",
   "Cashier role lacks reveal grant for {marking}": "لا يملك دور أمين الصندوق صلاحية كشف {marking}",
   "External Auditor receives redacted evidence only": "يتلقّى المدقق الخارجي أدلة محجوبة فقط",
-  "{field} stays masked": "يبقى {field} مخفيًا",
+  "{field} stays masked": "تبقى قيمة {field} مخفية",
   "no receipt issued": "لم يصدر إيصال",
   "value never left the cell": "لم تغادر القيمة الخلية",
   "Untitled block": "كتلة بلا عنوان",

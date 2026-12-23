@@ -91,6 +91,13 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Foun
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", written: true }
 }
 
+function ruleFields(app: AppDesign, code: string): string[] {
+  const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
+  if (!rule || (rule.kind && rule.kind !== "condition")) return []
+  const keys = new Set([rule, ...rule.conditions ?? []].flatMap(test => test.other ? [test.field, test.value] : [test.field]))
+  return [...new Set(app.model.fields.filter(field => keys.has(field.key)).map(field => field.label))]
+}
+
 function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
@@ -101,6 +108,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")
@@ -119,6 +127,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
     optional:true,
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
+    fixes: code => ruleFields(app, code),
     changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
       before: displayValue(field, row.values[field.key]), after: displayValue(field, input[field.key]) })).filter(item => item.before !== item.after) }),
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),

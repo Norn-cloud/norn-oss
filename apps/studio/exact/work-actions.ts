@@ -6,7 +6,7 @@ import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { recordVersions } from "./record-versions.ts"
-import { activityFrom, historyRows, type ActivityEntry, type RecordTransition } from "./record-surface.ts"
+import { activityFrom, historyRows, type ActivityEntry, type HistoryRow, type RecordTransition } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
@@ -26,7 +26,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], fixes: "", ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -57,12 +57,16 @@ async function refused({ code, message, explanation }: Refused, adapter?: WorkAd
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
+const either = (names: readonly string[], locale = "en") => new Intl.ListFormat(/^en(-US)?$/i.test(locale) ? "en-GB" : locale, { type: "disjunction" }).format(names)
+
 async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
   const answer = await refused(result, adapter, locale)
-  const found = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
-  if (!found) return answer
+  if (answer.status !== "refused") return answer
+  const fixes = either(offer.fixes?.(result.code, answers, command.input) ?? [], locale)
+  const found = offer.limit?.(result.code, answers, command.input)
+  if (!found) return { ...answer, fixes }
   const { written, ...limit } = found
-  return { ...answer, limit: { ...limit, said: written ? answer.message : "" } }
+  return { ...answer, limit: { ...limit, said: written ? answer.message : "" }, fixes }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -187,17 +191,18 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string, guarded: boolean): Promise<{ activity: ActivityEntry[]; activityState: string; activityMore: boolean }> {
+async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string, guarded: boolean): Promise<{ history: HistoryRow[]; activity: ActivityEntry[]; activityState: string; activityMore: boolean }> {
   let state = "unavailable"
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
     if (response.ok) {
       const doc: unknown = JSON.parse(await response.text())
-      return { activity: activityFrom(historyRows(doc, type, id), [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
+      const history = historyRows(doc, type, id)
+      return { history, activity: activityFrom(history, [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
     } else if (response.status === 404 && guarded) state = "protected"
     else if (response.status === 403) state = "denied"
   } catch {}
-  return { activity: [], activityState: state, activityMore: false }
+  return { history: [], activity: [], activityState: state, activityMore: false }
 }
 
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
@@ -364,9 +369,9 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
-  const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
+  const { history: entries, ...activity } = !selected?.activity ? { history: [], activity: [], activityState: "", activityMore: false } : incomplete ? { history: [], activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
-  const layers = selected?.layers ? [await selected.layers()] : []
+  const layers = selected?.layers ? [await selected.layers(entries)] : []
   const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle

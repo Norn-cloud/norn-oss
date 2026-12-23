@@ -2,7 +2,7 @@ import { installedCatalog } from "./installed-views.ts"
 import { traceEvents } from "./generated-detail.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize, localDate, localInstant, wallTime } from "./record-model.ts"
+import { clockTime, formatNumber, humanize, localDate, localInstant, wallTime } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
@@ -37,8 +37,6 @@ export function sumShown(texts: readonly string[]): string | undefined {
 const plain = (text: string): Known => text === "" || text === "—" ? known("empty") : shown(text)
 
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
-
-const clockTime = (iso: string, locale: string) => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 
 function coversTime(history: History, row: History["versions"][number], at: number) {
   const before = history.versions[history.versions.indexOf(row) + 1]
