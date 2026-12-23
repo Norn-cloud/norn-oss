@@ -75,6 +75,9 @@ pub(super) struct LocalNames {
     pub(super) failed_actions: BTreeSet<String>,
     pub(super) settings: BTreeMap<String, SettingConst>,
     pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
+    pub(super) global_actions: BTreeSet<String>,
+    unattended_actions: BTreeSet<String>,
+    timer_targets: BTreeSet<String>,
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
 }
 
@@ -184,6 +187,29 @@ pub(super) fn lower(
                 .locals
                 .action_bindings
                 .insert(id.clone(), decl.contract.bindings.clone());
+            let unattended = decl.contract.global || decl.contract.preflight_only;
+            if (unattended && registry.locals.timer_targets.contains(&id))
+                || decl.timers.iter().any(|timer| {
+                    registry.locals.unattended_actions.contains(&timer.action)
+                        || (unattended && timer.action == id)
+                })
+            {
+                return Err(CompileError::new(
+                    "NORN-V2-ACCESS",
+                    "a timer cannot fire a global or preflight-only action",
+                    spec,
+                ));
+            }
+            registry
+                .locals
+                .timer_targets
+                .extend(decl.timers.iter().map(|timer| timer.action.clone()));
+            if unattended {
+                registry.locals.unattended_actions.insert(id.clone());
+            }
+            if decl.contract.global {
+                registry.locals.global_actions.insert(id.clone());
+            }
             Declared {
                 kind: DefinitionKind::Action,
                 id,

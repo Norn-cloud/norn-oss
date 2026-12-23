@@ -36,8 +36,8 @@ async function financeAlias(sam:Client,kim:Client) {
   assert.equal((await submitStep(
     kim.send,adapters,"cash-count",supervisor,"","register-till","user:sam",register.proof,
   )).status,"confirmed")
-  assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Closed")
-  assert.equal((await sam.queue("main-till","till-oversight")).detail[0]?.status,"Closed")
+  assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Ready for a first shift")
+  assert.equal((await sam.queue("main-till","till-oversight")).detail[0]?.status,"Ready for a first shift")
   const before=await kim.queue("main-till","till-oversight")
   const opened=await prepareStep(
     kim.send,adapters,"till-oversight",supervisor,"main-till","open-shift","400.00",before.stamp,
@@ -46,13 +46,13 @@ async function financeAlias(sam:Client,kim:Client) {
   assert.equal((await submitStep(
     kim.send,adapters,"till-oversight",supervisor,"main-till","open-shift","400.00",opened.proof,
   )).status,"confirmed")
-  assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Open")
+  assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Waiting for count")
   const cashier=(await sam.profile()).workPin
   const blind=await sam.queue("main-till","till-oversight")
   const count=await prepareStep(sam.send,adapters,"till-oversight",cashier,"main-till","submit-count","410.00",blind.stamp)
   assert.equal(count.status,"ready",count.message)
   assert.equal((await submitStep(sam.send,adapters,"till-oversight",cashier,"main-till","submit-count","410.00",count.proof)).status,"confirmed")
-  assert.equal((await kim.queue("main-till","cash-count")).detail[0]?.status,"Awaiting review")
+  assert.equal((await kim.queue("main-till","cash-count")).detail[0]?.status,"Count ready for review")
   const inbox=await loadInbox(kim.send,adapters,supervisor)
   assert.equal(inbox.flatMap(group=>group.rows).filter(row=>row.id==="main-till").length,1)
   for(const page of ["cash-count","till-oversight"]){

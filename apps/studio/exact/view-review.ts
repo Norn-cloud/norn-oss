@@ -11,25 +11,39 @@ type Report = ReturnType<typeof reportRecord>
 type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string;
   priorReason?:string; checks?:ReturnType<typeof reportMetrics> }
 
-function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[]) {
-  return { status,message,proof,receipt,focus,title,checks }
+function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[], code="") {
+  return { status,message,code,proof,receipt,focus,title,checks }
 }
 
-function rejected(code:string) {
-  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code))
+function rejected(code:string, message = "") {
+  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code, message),"","","","",[],code)
 }
 
-function refusal(code:string) {
-  const hint = code.split(".").at(-1)
+function interrupted(error:unknown) {
+  const reason = error instanceof Error ? error.message : ""
+  const [code,message] = /session|workspace/i.test(reason)
+    ? ["client.session_changed","Couldn’t confirm your session or workspace. Reopen this view and try again."]
+    : /^(?:View selection|View definitions|Report selection) changed$/.test(reason)
+      ? ["client.view_changed","This view changed while you were working. Refresh and review it again."]
+    : /^(?:Inconsistent|Unexpected|Ambiguous|Mismatched|Invalid|Unsupported|Stored page totals) |^(?:Missing report evidence|Report evidence unavailable|Missing view scope)$/.test(reason)
+      ? ["client.integrity_check","The stored report didn’t pass an integrity check, so nothing was sent. Ask the workspace maintainer to inspect this revision."]
+    : /denied$|^Report review unavailable$/.test(reason)
+      ? ["client.access","Report review isn’t available to you here. Check your workspace access."]
+      : ["client.unavailable","Couldn’t reach the workspace to check this report. Try again."]
+  return outcome("unavailable",message,"","","","",[],code)
+}
+
+function refusal(code:string, message:string) {
+  const hint = code.replace(/^report_reconciliation\./, "")
   if (hint === "reconciliation_blocked") return "The totals or source checks are unresolved. Request a correction."
   if (hint === "missing_reason") return "Explain what needs to change before sending this back."
   if (hint === "not_independent") return "Someone other than the person who submitted this report must review it."
-  if (hint === "permission_denied") return "Your current assignment does not allow this action."
+  if (code === "action.permission_denied" || code === "client.permission_denied" || hint === "permission_denied") return "Your current assignment does not allow this action."
   if (code === "core.fuel") return "The host couldn’t check all the evidence. Keep the full summary and ask the workspace maintainer for help."
   if (hint === "reused_evidence") return "Use new page evidence, a new report and receipt. Keep unchanged pages and their evidence intact."
   if (hint === "stale_case" || hint === "wrong_state" || hint === "revision_mismatch") return "This revision changed. Refresh and review it again."
   if (hint === "missing_evidence") return "The capture is incomplete. Check the report references and page coverage."
-  return "This change wasn’t allowed. Check your assignment and the current report revision."
+  return message || "The cell refused this change."
 }
 
 function intake(text:string, prior?:{item:Report; evidence:Awaited<ReturnType<typeof references>>}):Command {
@@ -164,7 +178,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (op === "open" || op === "correct" || op === "recover_correction") {
       if (op !== "open" && item?.status !== "correction_requested")
         return outcome("stale","Select the returned report before attaching corrected evidence.")
-      if (!page.canSubmit) return outcome("refused",refusal("permission_denied"))
+      if (!page.canSubmit) return rejected("client.permission_denied")
       const prior = item && selection ? {item,evidence:await references(send,pin,selection)} : undefined
       try { command = intake(text,prior) }
       catch (error) { return outcome("invalid",reportInputMessage(error,op !== "open")) }
@@ -196,7 +210,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     const expected = await digest([pin,key,token])
     if (submit && expected !== proof) return outcome("stale","The review changed. Check the latest details before saving.")
     if (action === decideCase ? !permissions.canDecide : !permissions.canSubmit)
-      return outcome("refused",refusal("permission_denied"))
+      return rejected("client.permission_denied")
     if (recovering && action === correctCase && !matches(await installedReport(send,pin,command.target),opening(command,actor)))
       return outcome("stale","The file differs from the original correction.")
     const scoped:Send = async (path,init) => {
@@ -210,15 +224,16 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (!submit) {
       const result = await preflightAction(scoped,action,ids,input,token)
       await confirm()
-      if (result.kind === "refused") return rejected(result.code)
+      if (result.kind === "refused") return rejected(result.code, result.message || result.explanation)
       if (result.kind !== "ready") return outcome("unavailable","The check couldn’t finish. Try again.")
       if (retry || result.replay) return outcome("replay","This revision is already on file. Retrieve the original receipt.",
         expected,"","",command.title,command.checks)
+      if (recovering) return outcome("unavailable","The cell could not confirm a replay. No changes were sent.")
       return outcome("ready",command.explanation,expected,"","",command.title,command.checks)
     }
     const result = await installedAction(scoped,action,ids,input,token)
     await confirm()
-    if (result.kind === "refused") return rejected(result.code)
+    if (result.kind === "refused") return rejected(result.code, result.message || result.explanation)
     if (result.kind !== "committed") throw Error("Result uncertain")
     const record = await installedReport(send,pin,command.target)
     const message = verifyChange(command,actor,result.output,record)
@@ -229,9 +244,9 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     await confirm()
     return outcome("committed",row ? message : command.title + " · " + message + " This revision is outside the visible list.",
       "",result.receipt,row?.key ?? "",command.title)
-  } catch {
+  } catch (error) {
     return sent
-      ? outcome("unknown","The save may have completed. Check the same request again to recover its receipt.")
-      : outcome("unavailable","Couldn’t check this report. Refresh and check your workspace access.")
+      ? outcome("unknown","The save may have completed. Check the same request again to recover its receipt.","","","","",[],"client.outcome_unknown")
+      : interrupted(error)
   }
 }

@@ -108,6 +108,7 @@ impl Modify for RouteEffects {
         crate::object_routes::get_object_query,
         crate::object_routes::get_queried_object,
         crate::object_routes::lineage::get_object_lineage,
+        crate::object_routes::activity::get_activity,
         crate::privacy::reveal,
         crate::view_routes::query_view,
         crate::view_routes::lookup_view,

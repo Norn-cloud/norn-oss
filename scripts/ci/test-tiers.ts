@@ -17,11 +17,10 @@ import {
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 
 export type TestTier = "all" | "fast" | "heavy"
-export type TestProfile = "default" | "pr" | "nightly" | "release" | "staging"
+export type TestProfile = "default" | "nightly" | "release" | "staging"
 export type RustTargetKind = "lib" | "bin" | "test"
 export type RustTestBucket = "fast" | "release-evidence-heavy" | "heavy"
 export type TsPackage = "authoring" | "sdk" | "reconcile"
-export type TsTestBucket = "fast" | "heavy"
 
 export interface ReleaseEvidenceRow {
   readonly kind: "Property" | "Oracle" | "Example"
@@ -39,6 +38,8 @@ export interface RustTestCase {
   readonly name: string
   readonly fullName: string
   readonly ignored: boolean
+  readonly ignoreReason: string | null
+  readonly gates: readonly string[]
   readonly bucket: RustTestBucket
   readonly releaseEvidence: boolean
   readonly reasons: readonly string[]
@@ -48,8 +49,6 @@ export interface TsTestFile {
   readonly package: TsPackage
   readonly relPath: string
   readonly packageRelPath: string
-  readonly bucket: TsTestBucket
-  readonly reasons: readonly string[]
 }
 
 export interface WorkspaceTestInventory {
@@ -78,7 +77,6 @@ export function parseTestProfile(raw: string | undefined): Effect.Effect<TestPro
   if (
     normalized === "" ||
     normalized === "default" ||
-    normalized === "pr" ||
     normalized === "nightly" ||
     normalized === "release" ||
     normalized === "staging"
@@ -87,7 +85,7 @@ export function parseTestProfile(raw: string | undefined): Effect.Effect<TestPro
   }
   return Effect.fail(
     new ScriptError({
-      message: `NORN_TEST_PROFILE must be default, pr, nightly, release, or staging, got ${JSON.stringify(raw)}`,
+      message: `NORN_TEST_PROFILE must be default, nightly, release, or staging, got ${JSON.stringify(raw)}`,
       exitCode: 2,
     }),
   )
@@ -98,10 +96,7 @@ export function resolveEffectiveTestTier(
   rawProfile: string | undefined,
 ): Effect.Effect<{ readonly tier: TestTier; readonly profile: TestProfile }, ScriptError> {
   return Effect.gen(function* () {
-    const parsedTier = yield* parseTestTier(rawTier)
-    const profile = yield* parseTestProfile(rawProfile)
-    const tier: TestTier = profile === "pr" && parsedTier === "all" ? "fast" : parsedTier
-    return { tier, profile }
+    return { tier: yield* parseTestTier(rawTier), profile: yield* parseTestProfile(rawProfile) }
   })
 }
 
@@ -249,6 +244,8 @@ interface ParsedRustFn {
   readonly isTest: boolean
   readonly isHegelAttr: boolean
   readonly ignored: boolean
+  readonly ignoreReason: string | null
+  readonly gates: readonly string[]
   readonly body: string
 }
 
@@ -256,6 +253,7 @@ interface ParsedRustModDecl {
   readonly name: string
   readonly modPath: string
   readonly explicitPath: string | null
+  readonly gates: readonly string[]
 }
 
 interface ParsedRustFile {
@@ -323,6 +321,19 @@ function isIgnoreAttr(attr: string): boolean {
   return compact === "ignore" || compact.startsWith("ignore=")
 }
 
+function extractIgnoreReason(rawAttrs: readonly string[]): string | null {
+  for (const attr of rawAttrs) {
+    const m = /^ignore\s*=\s*"([^"]+)"$/.exec(attr.trim())
+    if (m) return m[1]!
+  }
+  return null
+}
+
+function gatesOf(attrs: readonly string[], outer: readonly string[]): readonly string[] {
+  const own = attrs.flatMap(attr => /^cfg\((\w+)\)$/.exec(attr.replaceAll(/\s+/g, ""))?.[1] ?? []).filter(gate => gate !== "test")
+  return own.length === 0 ? outer : [...outer, ...own]
+}
+
 function extractPathAttr(rawAttrs: readonly string[]): string | null {
   for (const attr of rawAttrs) {
     const m = /^path\s*=\s*"([^"]+)"$/.exec(attr.trim())
@@ -340,6 +351,7 @@ function parseRustBlock(
   outFns: ParsedRustFn[],
   outMods: ParsedRustModDecl[],
   outIncludes: { readonly relPath: string; readonly modPath: string }[],
+  gates: readonly string[] = [],
 ): void {
   let i = startIdx
   while (i < endIdx) {
@@ -391,13 +403,14 @@ function parseRustBlock(
           name: modName,
           modPath: nextModPrefix.join("::"),
           explicitPath: extractPathAttr(rawAttrs),
+          gates: gatesOf(attrs, gates),
         })
         i = delimIdx + 1
         continue
       }
       const closeBrace = findMatchingDelimiter(stripped, delimIdx, "{", "}")
       if (closeBrace < 0 || closeBrace >= endIdx) break
-      parseRustBlock(rawSrc, stripped, delimIdx + 1, closeBrace, nextModPrefix, outFns, outMods, outIncludes)
+      parseRustBlock(rawSrc, stripped, delimIdx + 1, closeBrace, nextModPrefix, outFns, outMods, outIncludes, gatesOf(attrs, gates))
       i = closeBrace + 1
       continue
     }
@@ -445,6 +458,8 @@ function parseRustBlock(
           isTest,
           isHegelAttr,
           ignored,
+          ignoreReason: extractIgnoreReason(rawAttrs),
+          gates: gatesOf(attrs, gates),
           body: stripped.slice(bodyStart, bodyEnd + 1),
         })
         i = bodyEnd + 1
@@ -820,19 +835,10 @@ export function scanTsTests(root: string = REPO): Effect.Effect<readonly TsTestF
         .filter(name => name.endsWith(".test.ts"))
         .sort()
       for (const name of files) {
-        const fullPath = join(fullDir, name)
-        const text = yield* readFileText(fullPath)
-        const reasons: string[] = []
-        if (/\bArbitrary\./.test(text)) reasons.push("arbitrary")
-        if (/\b(?:matching|between|literals|shuffled|oneOf|constantFrom)\s*\(/.test(text)) {
-          reasons.push("property-generator")
-        }
         out.push({
           package: pkg,
           relPath: `${dir}/${name}`,
           packageRelPath: `test/${name}`,
-          bucket: reasons.length > 0 ? "heavy" : "fast",
-          reasons,
         })
       }
     }
@@ -901,11 +907,13 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           readonly filePath: string
           readonly modPrefix: readonly string[]
           readonly isRootOrModRs: boolean
-        }[] = [{ filePath: resolve(target.entryPath), modPrefix: [], isRootOrModRs: true }]
+          readonly gates: readonly string[]
+        }[] = [{ filePath: resolve(target.entryPath), modPrefix: [], isRootOrModRs: true, gates: [] }]
         const visitedInTarget = new Set<string>()
         const reachedFiles: {
           readonly filePath: string
           readonly relFile: string
+          readonly gates: readonly string[]
           readonly parsed: ParsedRustFile
           readonly fnReasons: ReadonlyMap<ParsedRustFn, readonly string[]>
         }[] = []
@@ -922,7 +930,7 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           const parsed = parseRustSource(rawSrc, item.modPrefix)
           const relFile = normalizeSlash(relative(root, item.filePath))
           const fnReasons = classifyFileFunctions(parsed, rawSrc, relFile)
-          reachedFiles.push({ filePath: item.filePath, relFile, parsed, fnReasons })
+          reachedFiles.push({ filePath: item.filePath, relFile, gates: item.gates, parsed, fnReasons })
 
           if (
             relFile.endsWith("/tests/suites.rs") ||
@@ -941,18 +949,18 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
             if (!resolved) continue
             const modParts = extMod.modPath ? extMod.modPath.split("::") : []
             const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs })
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: isModRs, gates: [...item.gates, ...extMod.gates] })
           }
 
           for (const inc of parsed.includes) {
             const resolved = resolve(dirname(item.filePath), inc.relPath)
             if (!isRegularFile(resolved)) continue
             const modParts = inc.modPath ? inc.modPath.split("::") : []
-            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs })
+            stack.push({ filePath: resolved, modPrefix: modParts, isRootOrModRs: item.isRootOrModRs, gates: item.gates })
           }
         }
 
-        for (const { relFile, parsed, fnReasons } of reachedFiles) {
+        for (const { relFile, gates, parsed, fnReasons } of reachedFiles) {
           for (const fn of parsed.fns) {
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
@@ -986,6 +994,8 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
               name: fn.name,
               fullName,
               ignored: fn.ignored,
+              ignoreReason: fn.ignoreReason,
+              gates: [...gates, ...fn.gates],
               bucket,
               releaseEvidence: isRelease,
               reasons,
@@ -1086,10 +1096,9 @@ export function buildRustNextestFilter(
 export function selectTsTestFiles(
   inventory: WorkspaceTestInventory,
   pkg: TsPackage,
-  tier: TestTier,
 ): readonly string[] {
   return inventory.tsTests
-    .filter(t => t.package === pkg && (tier === "all" || t.bucket === tier))
+    .filter(t => t.package === pkg)
     .map(t => t.packageRelPath)
     .sort()
 }
@@ -1105,10 +1114,9 @@ export interface ParityReport {
     readonly rustHeavyOnly: number
     readonly rustIgnoredHeavy: number
     readonly rustLibBinHeavy: number
-    readonly authoringFast: number
-    readonly authoringHeavy: number
-    readonly sdkFast: number
-    readonly sdkHeavy: number
+    readonly authoring: number
+    readonly sdk: number
+    readonly reconcile: number
   }
 }
 
@@ -1128,17 +1136,18 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
       }
     }
-    if (!ciYml.includes("github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all'")) {
-      errors.push("ci.yml must restrict fast tier exclusively to pull_request when vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' (staging/main/merge_group must always run all)")
+    const tiers = ciYml.split("\n").filter(line => line.includes("NORN_TEST_TIER:")).map(line => line.trim())
+    if (tiers.length === 0 || tiers.some(tier => tier !== "NORN_TEST_TIER: all")) {
+      errors.push("ci.yml must run every test tier on every event")
+    }
+    if (!ciYml.includes("    needs: [plan, core, test, tests, ")) {
+      errors.push("ci.yml must require the list of tests that ran and tests left out")
     }
     if (!ciYml.includes("format('core ({0})', matrix.part)")) {
       errors.push("ci.yml core job name expression must use valid format('core ({0})', matrix.part)")
     }
     if (!ciYml.includes('.conclusion == "success" and .head_sha == $sha and .head_branch == "staging" and .event == "push"')) {
       errors.push("ci.yml staging promotion must require passing staging push runs for exact head_sha")
-    }
-    if (!ciYml.includes("NORN_TEST_TIER:")) {
-      errors.push("ci.yml must configure NORN_TEST_TIER")
     }
     if (!ciYml.includes("NORN_TEST_PROFILE:")) {
       errors.push("ci.yml must configure NORN_TEST_PROFILE")
@@ -1149,6 +1158,9 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     }
     if (/--test\s+suites[\s\S]{0,120}-E\s+'test\(\/\^psm_\//.test(nightlyYml)) {
       errors.push("nightly.yml still restricts deep property runs to --test suites regex")
+    }
+    if (!nightlyYml.includes("--cfg kernel_trace")) {
+      errors.push("nightly.yml must run the kernel_trace tests that pull requests leave out")
     }
     if (!nightlyYml.includes("NORN_TEST_TIER: heavy")) {
       errors.push("nightly.yml deep verification must set NORN_TEST_TIER: heavy")
@@ -1257,7 +1269,7 @@ export function verifyInventoryAndParity(
       }
       const tc = matched[0]!
       if (tc.bucket !== "fast" && tc.bucket !== "release-evidence-heavy") {
-        errors.push(`release.rs row ${row.package} ${row.test} is excluded from PR fast tier (${tc.bucket})`)
+        errors.push(`release.rs row ${row.package} ${row.test} is excluded from the fast tier (${tc.bucket})`)
       }
       if (row.kind === "Property" && tc.bucket !== "release-evidence-heavy") {
         errors.push(`release.rs ${row.kind} row ${row.package} ${row.test} must be classified release-evidence-heavy`)
@@ -1304,33 +1316,13 @@ export function verifyInventoryAndParity(
       errors.push("heavy nextest filter must be complement not(<fastOnly>) across all targets")
     }
 
-    const authoringFast = selectTsTestFiles(inv, "authoring", "fast")
-    const authoringHeavy = selectTsTestFiles(inv, "authoring", "heavy")
-    const authoringAll = selectTsTestFiles(inv, "authoring", "all")
-    const sdkFast = selectTsTestFiles(inv, "sdk", "fast")
-    const sdkHeavy = selectTsTestFiles(inv, "sdk", "heavy")
-    const sdkAll = selectTsTestFiles(inv, "sdk", "all")
-    const reconcileFast = selectTsTestFiles(inv, "reconcile", "fast")
-    const reconcileHeavy = selectTsTestFiles(inv, "reconcile", "heavy")
-    const reconcileAll = selectTsTestFiles(inv, "reconcile", "all")
-
-    for (const [label, fast, heavy, all, requireHeavy] of [
-      ["authoring", authoringFast, authoringHeavy, authoringAll, true],
-      ["sdk", sdkFast, sdkHeavy, sdkAll, true],
-      ["reconcile", reconcileFast, reconcileHeavy, reconcileAll, false],
-    ] as const) {
-      const fastSet = new Set(fast)
-      const overlap = heavy.filter(f => fastSet.has(f))
-      const union = [...new Set([...fast, ...heavy])].sort()
-      if (overlap.length > 0) {
-        errors.push(`${label} TS fast/heavy overlap: ${overlap.join(", ")}`)
-      }
-      if (JSON.stringify(union) !== JSON.stringify(all)) {
-        errors.push(`${label} TS fast ∪ heavy does not equal all`)
-      }
-      if (fast.length === 0 || (requireHeavy && heavy.length === 0)) {
-        errors.push(`${label} TS must have required suites (got fast=${fast.length}, heavy=${heavy.length})`)
-      }
+    const tsCounts = {
+      authoring: selectTsTestFiles(inv, "authoring").length,
+      sdk: selectTsTestFiles(inv, "sdk").length,
+      reconcile: selectTsTestFiles(inv, "reconcile").length,
+    }
+    for (const [label, count] of Object.entries(tsCounts)) {
+      if (count === 0) errors.push(`${label} TS must have a test suite`)
     }
 
     if (opts?.checkWorkflows !== false) {
@@ -1349,10 +1341,7 @@ export function verifyInventoryAndParity(
         rustHeavyOnly: heavyOnly.length,
         rustIgnoredHeavy: ignoredHeavy.length,
         rustLibBinHeavy: libBinHeavy.length,
-        authoringFast: authoringFast.length,
-        authoringHeavy: authoringHeavy.length,
-        sdkFast: sdkFast.length,
-        sdkHeavy: sdkHeavy.length,
+        ...tsCounts,
       },
     }
   })
@@ -1390,10 +1379,8 @@ function formatInventoryTable(inv: WorkspaceTestInventory): string {
   lines.push(`Unwalked Rust test files: ${inv.unwalkedRustTestFiles.length}`)
   lines.push("")
   for (const pkg of ["authoring", "sdk", "reconcile"] as const) {
-    const fast = selectTsTestFiles(inv, pkg, "fast")
-    const heavy = selectTsTestFiles(inv, pkg, "heavy")
-    lines.push(`TS ${pkg}: fast=${fast.length} (${fast.join(", ")})`)
-    lines.push(`TS ${pkg}: heavy=${heavy.length} (${heavy.join(", ")})`)
+    const files = selectTsTestFiles(inv, pkg)
+    lines.push(`TS ${pkg}: ${files.length} (${files.join(", ")})`)
   }
   return lines.join("\n")
 }
@@ -1403,7 +1390,7 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
     const cmd = argv[0]
     if (!cmd || cmd === "--help" || cmd === "-h") {
       yield* writeLine(
-        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk|reconcile --tier all|fast|heavy | verify-parity [--no-workflows]>",
+        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk|reconcile | verify-parity [--no-workflows]>",
       )
       return 0
     }
@@ -1437,12 +1424,9 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
     }
     if (cmd === "ts-files") {
       let pkgRaw: string | undefined
-      let tierRaw: string | undefined
       for (let i = 1; i < argv.length; i += 1) {
         if (argv[i] === "--package" && i + 1 < argv.length) {
           pkgRaw = argv[++i]
-        } else if (argv[i] === "--tier" && i + 1 < argv.length) {
-          tierRaw = argv[++i]
         }
       }
       if (pkgRaw !== "authoring" && pkgRaw !== "sdk" && pkgRaw !== "reconcile") {
@@ -1450,9 +1434,8 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
           new ScriptError({ message: `ts-files requires --package authoring|sdk|reconcile, got ${JSON.stringify(pkgRaw)}`, exitCode: 2 }),
         )
       }
-      const tier = yield* parseTestTier(tierRaw)
       const inv = yield* scanWorkspaceTests(REPO)
-      for (const file of selectTsTestFiles(inv, pkgRaw, tier)) {
+      for (const file of selectTsTestFiles(inv, pkgRaw)) {
         yield* writeLine(file)
       }
       return 0

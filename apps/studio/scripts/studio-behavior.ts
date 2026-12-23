@@ -1,0 +1,99 @@
+import type { DraftDomain } from "../exact/studio-schema.ts"
+import type { Compilation } from "./studio-compile.ts"
+import { entry, type Context, type Form } from "./studio-form.ts"
+import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
+import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
+import { declarationItem, engineMessage } from "./studio-declarations.ts"
+import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
+
+const kinds = ["refusal", "ledger", "action", ...lawKinds, "scenario"]
+export function declarationSources(domain: DraftDomain) {
+  const sources: string[] = []
+  const ids = new Set<string>()
+  for (const x of domain.declarations) {
+    const id = x.kind + "/" + x.id
+    if (ids.has(id)) throw Error("Duplicate declaration " + id)
+    ids.add(id)
+    if (!kinds.includes(x.kind))
+      throw Error(domain.namespace + " · No authoring support for " + x.kind + " " + x.id + ".")
+  }
+  for (const kind of kinds)
+    for (const x of domain.declarations.filter((item) => item.kind === kind)) {
+      try {
+        if (kind === "scenario") scenarioSteps(x)
+        else {
+          const statement = actionKinds.includes(kind) ? actionSource(domain, x) : lawSource(domain, x)
+          if (statement) sources.push(statement)
+        }
+      } catch (error) {
+        throw Error(
+          [domain.namespace, x.kind, x.id, error instanceof Error ? error.message : String(error)].join(" · "),
+        )
+      }
+    }
+  return sources
+}
+
+export function declarations(f: Form, ctx: Context, compile: () => Compilation) {
+  const domains = ctx.project.domains ?? []
+  const selected = f.panel.item || domains[0]!.namespace
+  const [ns, kind, id] = selected.split("/")
+  const domain = domains.find((d) => d.namespace === ns)
+  if (!domain) throw Error("Choose a domain.")
+  const existing = domain.declarations.filter((d) => kinds.includes(d.kind))
+  const rows = domains.flatMap((d) => [
+    entry(d.namespace, d.namespace, "", "Domain"),
+    ...d.declarations
+      .filter((x) => kinds.includes(x.kind))
+      .map((x) => entry(declarationItem(d, x), x.id, x.owner ?? d.namespace, x.kind)),
+  ])
+  const count = rows.length
+  f.list("Actions and rules", "Choose a declaration or add one to a domain.", "Model", rows)
+  f.panel.item = selected
+  if (!kind) {
+    f.heading(ns!, "Add a declaration")
+    f.panel.starters = [
+      ...[...actionKinds, "scenario"].map((k) => entry(ns + "/" + k + "/+", "Add " + k, domain.namespace)),
+      ...domain.objects.flatMap((o) =>
+        lawKinds.map((k) =>
+          entry(ns + "/" + k + "/+/" + o.name, "Add " + (k === "noOverlap" ? "no overlap rule" : k), o.name),
+        ),
+      ),
+    ]
+  } else {
+    const current = existing.find((x) => x.kind === kind && x.id === id)
+    if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
+    if (actionKinds.includes(kind)) actionForm(f, domain, kind, current)
+    else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
+    else scenarioForm(f, compile, domain, current)
+    f.panel.starters = f.panel.rows.splice(count)
+  }
+  if (f.panel.terms.some((term) => term.flag)) {
+    f.action(
+      "validate",
+      "Check expression",
+      async (values) => {
+        const before = structuredClone(domain.declarations)
+        try {
+          await f.submit({ command: "save", digest: "", values: f.panel.fields.map((field) => values[field.key]) })
+          compile()
+          return { readOnly: true, message: "Expression admitted. Save to keep the change." }
+        } catch (error) {
+          throw Error(engineMessage(f, error))
+        } finally {
+          domain.declarations = before
+        }
+      },
+      "quiet",
+    )
+  }
+  f.action(
+    "admit",
+    "Check draft",
+    () => {
+      const result = compile()
+      return { readOnly: true, message: "Draft admitted.", lines: [result.receipt] }
+    },
+    "quiet",
+  )
+}

@@ -102,7 +102,7 @@ test("purchasing needs a consistent admitted catalog, permitted rows and a curre
   const balances = {viewId:"purchasing.balances",snapshotVersion:1,limit:1,rows:[{orders:0,total:0,received:0}]}
   const open = {viewId:"purchasing.outstanding",snapshotVersion:1,limit:1,rows:[{unpaid:0}]}
   const data = session(me,definitions,balances,open,orders,definitions,me)
-  expect(await data.purchases()).toEqual({rows:[],total:0,received:0,unpaid:0})
+  expect(await data.purchases()).toEqual({rows:[],currency:"USD",total:0,received:0,unpaid:0})
   const scoped = "?limit=1&"+query.slice(1)
   const summary = ["/api/me",defs,"/api/host/v1/views/purchasing.balances"+scoped,"/api/host/v1/views/purchasing.outstanding"+scoped]
   expect(data.paths).toEqual([...summary,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),defs,"/api/me"])
@@ -412,4 +412,30 @@ test("direct generic view pages refuse changed scope, membership or definitions 
   const [redefined] = await session(scopedMe, narrowed, { ...answer, rows: [narrowRow] }, narrowed, scopedMe).page(view.viewId, "", scopedPin)
   expect(redefined?.pin).not.toBe(direct!.pin)
   expect(redefined?.rows[0]?.key).not.toBe(priorKey)
+})
+
+test("render quantities with their unit and list, record and json columns as exact text", async () => {
+  const pin = await discover()
+  const measured = { ...view, select: [
+    { name: "weight", ty: { kind: "quantity", amount: { kind: "decimal", scale: 3 }, unit: { system: "ucum", code: "kg" } } },
+    { name: "length", ty: { kind: "decimal", scale: 1, unit: { system: "qudt", code: "unit:M" } } },
+    { name: "tags", ty: { kind: "list", elem: { kind: "enum", values: ["fragile", "cold_chain"] }, maxLen: 4 } },
+    { name: "dims", ty: { kind: "record", members: { depth: { kind: "int" }, on_hand: { kind: "option", inner: { kind: "decimal", unit: { system: "ucum", code: "kg" } } } } } },
+    { name: "extra", ty: { kind: "json-ext" } },
+  ] }
+  const row = { weight: "1250.500", length: 2.5, tags: ["fragile", "cold_chain"], dims: { depth: 9007199254740993, on_hand: null },
+    extra: { batch: 12345678901234567890, ok: true } }
+  const raw = JSON.stringify({ ...answer, fieldMarkings: {}, revealPurposes: {}, rows: [row] })
+    .replace('"depth":9007199254740992', '"depth":9007199254740993').replace("12345678901234567000", "12345678901234567890")
+  const data = session(me, catalog([measured]), new Response(raw), catalog([measured]), me)
+  const fields = (await data.read(view.viewId, pin))[0]!.rows[0]!.fields
+  expect(fields.map(f => f.display)).toEqual(["1,250.500\u00a0kg", "2.5\u00a0M", "Fragile, Cold chain",
+    "Depth: 9,007,199,254,740,993; On hand: ", '{"batch":12345678901234567890,"ok":true}'])
+  expect(fields.map(f => f.value)).toEqual(["1250.500", "2.5", '["fragile","cold_chain"]',
+    '{"depth":9007199254740993,"on_hand":null}', '{"batch":12345678901234567890,"ok":true}'])
+  for (const value of [["a", "b", "c", "d", "e"], [1], { depth: 1 }])
+    for (const name of ["tags", "dims"]) {
+      const bad = JSON.stringify({ ...answer, fieldMarkings: {}, revealPurposes: {}, rows: [{ ...row, [name]: value }] })
+      await expect(session(me, catalog([measured]), new Response(bad)).read(view.viewId, pin)).rejects.toThrow("Unsupported view value")
+    }
 })

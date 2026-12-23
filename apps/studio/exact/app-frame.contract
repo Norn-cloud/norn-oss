@@ -1,0 +1,103 @@
+use PillAction from "./controls.contract"
+use Segment from "./registry.contract"
+
+shape Viewport
+  width: number
+  height: number
+  prefersReducedMotion: bool
+  prefersColorScheme: string
+
+style Line
+  align-items="center" gap=12 padding="10px 0" flex-wrap="wrap"
+  border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+
+shape Language
+  lang: string
+  dir: string
+
+component ShellLinks
+  props
+    work: bool
+    studio: bool
+    open: action
+  view
+    if work
+      button class=PillAction press=open("@inbox") testId="open-my-work"
+        text t("My work")
+    if studio
+      button class=PillAction press=open("@studio") testId="open-studio-apps"
+        text t("Studio apps")
+
+component Title
+  props
+    label: string
+    level: number
+    grow: bool
+    tid: string
+  resource locale = exactPage() as shape Language
+  derive tracking = locale.lang.startsWith("ar") ? "0" : "-0.025em"
+  view
+    if grow
+      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking flex=1 min-width=0 overflow-wrap="anywhere" testId=tid
+    else
+      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking overflow-wrap="anywhere" testId=tid
+
+component SectionTab
+  props
+    label: string
+    active: bool
+    choose: action
+    tid: string
+  view
+    button class=Segment role="tab" aria-selected=active press=choose testId=tid background-color=(active ? "segment.active" : "transparent") box-shadow=(active ? "shadow.control" : "none")
+      text label font="type.row" font-weight=(active ? 500 : 400) color=(active ? "ink.primary" : "ink.muted")
+
+style Island
+  min-width=0 min-height=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"
+  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
+  @media (max-width: 819px)
+    border-width=0 border-radius=0
+
+style Tool
+  display="flex" align-items="center" justify-content="center" cursor="pointer"
+  width=34 height=34 padding=0 border-width=0 border-radius=20 background-color="surface.well" color="ink.primary"
+  :hover
+    background-color="space.studio.selected"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.muted" opacity=0.5
+  @media (max-width: 819px)
+    min-width=44 min-height=44
+
+component SampleChip
+  view
+    text t("Sample data") font="type.meta" color="ink.muted" flex-shrink=0 white-space="nowrap" padding="2px 8px" border-radius="radius.pill" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
+
+style PageStep
+  display="flex" align-items="center" justify-content="center" width=32 height=32 padding=0 border-width=0 border-radius=8 cursor="pointer" background-color="transparent" color="ink.primary"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    color="ink.muted" opacity=0.5
+  @media (max-width: 819px)
+    min-width=44 min-height=44
+
+style RecordButton
+  display="flex" flex-direction="row" align-items="center" gap=12 padding=0 padding-inline="0 16px"
+  width="100%" box-sizing="border-box" height=74 flex-shrink=0 cursor="pointer"
+  border-width=0 border-bottom-width=1 border-style="solid" border-color="line.hairline" color="ink.primary"
+  :hover
+    background-color="space.studio"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+
+style RecordLabel
+  min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" text-align="start"
+
+style GraphNode
+  min-width=0 padding="12px 14px" border-radius="radius.panel" border-width=1 border-style="solid" border-color="line.border" background-color="surface.well"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2

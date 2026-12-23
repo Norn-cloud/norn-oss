@@ -19,6 +19,7 @@ use crate::cell_host::{
 use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::naming_series::type_series;
+use crate::refusal::RefusalCategory;
 
 use super::super::series::{
     V2SeriesAllocation, allocate_v2_candidate, authorize_v2_generated_replay,
@@ -37,7 +38,7 @@ use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
 };
 use super::values::{decode, runtime};
-use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, unwired};
+use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, typed, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
 
@@ -45,6 +46,8 @@ pub(super) type Clearance<'a> = (&'a V2Policy, &'a LabelCatalog, &'a LabelSet);
 
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
 const CLAIM_PREFIX: &str = "$claim/";
+const ID_UNAVAILABLE: &str = "action.id_unavailable";
+const ID_UNAVAILABLE_MESSAGE: &str = "This ID is not available. Use a different ID.";
 
 pub(super) struct Gate<'a> {
     call: &'a ActionCall<'a>,
@@ -75,6 +78,93 @@ impl<'a> Gate<'a> {
         }
     }
 
+    fn request<'r>(
+        &'r self,
+        target: &'r FactKey,
+        target_values: Option<&'r JsonObject>,
+    ) -> ActionAuthzRequest<'r> {
+        ActionAuthzRequest {
+            action: self.call.action,
+            scope: &self.call.scope,
+            actor: &self.call.actor,
+            input: &self.call.input,
+            target,
+            target_values,
+        }
+    }
+
+    fn admit<X>(
+        &self,
+        name: &str,
+        key: &FactKey,
+        values: Option<&JsonObject>,
+    ) -> Result<(), Refused<X>> {
+        if self.primary != Some(name) {
+            return self.check(name, key, values);
+        }
+        let request = self.request(key, values);
+        let refused = self.authorizer.refuses_caller(&request);
+        let hidden = self.authorizer.hides_target(&request);
+        match (self.authorizer.authorize(&request), values.is_some()) {
+            (Ok(()), true) => Ok(()),
+            (Err(ActionDenial::Forbidden { reason }), exists) if refused || (exists && !hidden) => {
+                Err(ActionRefusal::PermissionDenied { reason })
+            }
+            (Ok(()) | Err(_), _) => Err(ActionRefusal::TargetNotFound),
+        }
+    }
+
+    fn admit_bound<X>(&self, row: &Bound) -> Result<(), Refused<X>> {
+        if row.mode == BindingMode::Produce && (!row.state.exists() || self.conceals(row)) {
+            return Ok(());
+        }
+        self.admit(&row.name, &row.key, row.state.values.as_ref())
+    }
+
+    fn conceals(&self, row: &Bound) -> bool {
+        row.mode == BindingMode::Produce && self.authorizer.conceals_ids(&row.key.object_type)
+    }
+
+    pub(super) fn admit_created<'b, X>(
+        &self,
+        bound: impl IntoIterator<Item = &'b Bound>,
+    ) -> Result<(), Refused<X>> {
+        bound
+            .into_iter()
+            .filter(|row| row.state.exists() && self.conceals(row))
+            .try_for_each(|row| self.admit(&row.name, &row.key, row.state.values.as_ref()))
+    }
+
+    pub(super) fn admit_creator<X>(&self, target: &FactKey) -> Result<(), Refused<X>> {
+        let request = self.request(target, None);
+        if self.authorizer.refuses_caller(&request)
+            && let Err(ActionDenial::Forbidden { reason }) = self.authorizer.authorize(&request)
+        {
+            return Err(ActionRefusal::PermissionDenied { reason });
+        }
+        Ok(())
+    }
+
+    pub(super) fn unused_ids<X>(
+        &self,
+        bound: &[Bound],
+        reads: &[ClaimRead],
+    ) -> Result<(), Refused<X>> {
+        for (row, read) in bound.iter().zip(reads) {
+            if !self.conceals(row) {
+                continue;
+            }
+            if read.state != ClaimSnapshotState::Absent || read.version != 0 {
+                return Err(typed(
+                    ID_UNAVAILABLE,
+                    RefusalCategory::Conflict,
+                    ID_UNAVAILABLE_MESSAGE,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check<X>(
         &self,
         name: &str,
@@ -83,14 +173,7 @@ impl<'a> Gate<'a> {
     ) -> Result<(), Refused<X>> {
         let call = self.call;
         if self.primary == Some(name) {
-            let verdict = self.authorizer.authorize(&ActionAuthzRequest {
-                action: call.action,
-                scope: &call.scope,
-                actor: &call.actor,
-                input: &call.input,
-                target: key,
-                target_values: values,
-            });
+            let verdict = self.authorizer.authorize(&self.request(key, values));
             return match (verdict, values.is_some()) {
                 (Ok(()), true) => Ok(()),
                 (Err(ActionDenial::Forbidden { reason }), true) => {
@@ -174,16 +257,15 @@ fn bind<H: CellHost + ?Sized>(
             ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
         })?;
         let state = host.load(&key).map_err(super::super::host_failure)?;
-        if binding.mode != BindingMode::Produce || state.exists() {
-            gate.check(&binding.name, &key, state.values.as_ref())?;
-        }
-        by_name.insert(binding.name.as_str(), bound.len());
-        bound.push(Bound {
+        let row = Bound {
             name: binding.name.clone(),
             mode: binding.mode,
             key,
             state,
-        });
+        };
+        gate.admit_bound(&row)?;
+        by_name.insert(binding.name.as_str(), bound.len());
+        bound.push(row);
     }
     Ok((bound, deferred))
 }
@@ -450,10 +532,18 @@ fn bind_with_series<H: CellHost + ?Sized>(
         .get(trigger_index)
         .and_then(Option::as_ref)
         .map(|row| &row.key);
+    if trigger_binding.mode == BindingMode::Produce {
+        let unnamed = || {
+            let name = trigger_binding.object_type.as_str();
+            FactKey::new(name, name)
+        };
+        gate.admit_creator(&fixed_trigger.cloned().unwrap_or_else(unnamed))?;
+    }
     let recorded = host.load(record_key).map_err(super::super::host_failure)?;
     if let Some(existing) =
         recorded_v2_generated_call(&recorded, call, &trigger_binding.object_type, fixed_trigger)?
     {
+        gate.admit_created(slots.iter().flatten())?;
         authorize_v2_generated_replay(host, call, authorizer, &existing)?;
         return Ok(SeriesBind::Replayed(Box::new(existing)));
     }
@@ -599,15 +689,14 @@ fn bind_one<H: CellHost + ?Sized>(
         ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
     })?;
     let state = host.load(&key).map_err(super::super::host_failure)?;
-    if binding.mode != BindingMode::Produce || state.exists() {
-        gate.check(&binding.name, &key, state.values.as_ref())?;
-    }
-    Ok(Bound {
+    let row = Bound {
         name: binding.name.clone(),
         mode: binding.mode,
         key,
         state,
-    })
+    };
+    gate.admit_bound(&row)?;
+    Ok(row)
 }
 
 fn clear_scope_rule<H: CellHost + ?Sized>(

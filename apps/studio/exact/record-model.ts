@@ -1,8 +1,71 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
 
+const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
+const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const grouped = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+
+export function formatNumber(value: string | number): string {
+  const text = typeof value === "number" ? (Number.isSafeInteger(value) ? String(value) : "") : value.trim()
+  const match = /^([-−]?)(0|[1-9]\d*)(\.\d+)?$/.exec(text)
+  if (!match) return typeof value === "number" ? "" : value
+  return (match[1] ? "−" : "") + grouped(match[2]!) + (match[3] ?? "")
+}
+
+export function formatMoney(value: string, currency: string): string {
+  const numeric = /^[-−]?(0|[1-9]\d*)(\.\d+)?$/.test(value.trim())
+  return numeric && /^[A-Z]{3}$/.test(currency) ? formatNumber(value) + " " + currency : formatNumber(value)
+}
+
+export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
+
+export function formatDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  const month = match ? months[Number(match[2]) - 1] : undefined
+  return match && month ? Number(match[3]) + " " + month + " " + match[1] : value
+}
+
+export function formatInstant(value: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(value)
+  if (!match) return value
+  const day = formatDate(match[1]!)
+  if (day === match[1]) return value
+  const zone = match[4] === "Z" || match[4] === "+00:00" ? " UTC" : match[4] ? " " + match[4].replace("-", "−") : ""
+  return day + ", " + match[2] + ":" + match[3] + zone
+}
+
+export function humanize(value: string): string {
+  return /^[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)+$|^[a-z][a-z0-9]*$/.test(value)
+    ? value.replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase()) : value
+}
+
+export function stageLabel(key:string) {
+  return key.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
+}
+
+export function isTitleText(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const text = value.trim()
+  return text !== "" && /[\p{L}\p{N}]/u.test(text) && !opaqueId.test(text) && !/^(?:true|false|null|undefined)$/i.test(text) &&
+    !/^[-+−]?\d[\d.,]*$/.test(text) && !/^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(text) && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(text)
+}
+
+export function singular(title: string): string {
+  const word = title.trim()
+  if (/(?:ss|us|is)$/i.test(word)) return word
+  if (/ies$/i.test(word)) return word.slice(0, -3) + "y"
+  if (/(?:ss|ch|sh|x|z)es$/i.test(word)) return word.slice(0, -2)
+  return /s$/i.test(word) ? word.slice(0, -1) : word
+}
+
+export function recordTypeLabel(app: Pick<AppDesign, "title"> & { name?: unknown }): string {
+  return typeof app.name === "string" && app.name.trim() ? app.name.trim() : singular(app.title) || "Record"
+}
+
 export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
+  const text = fields.filter(field => field.kind === "text")
   const titleField = fields.find(field => field.key === app.titleField) ??
-    fields.find(field => field.kind === "text") ?? fields[0]!
+    titleKeys.map(key => text.find(field => field.key === key)).find(field => field !== undefined) ?? text[0] ?? fields[0]!
   const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
@@ -13,14 +76,33 @@ export function fieldValue(field: AppField, value: unknown): string {
   return typeof value === "string" ? value : ""
 }
 
-export function stageLabel(key:string) {
-  return key.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
+export function displayValue(field: AppField, value: unknown): string {
+  if (field.kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : ""
+  if (field.kind === "int") return typeof value === "number" ? formatNumber(value) : ""
+  if (typeof value !== "string") return ""
+  return field.kind === "date" ? formatDate(value) : value
+}
+
+export function recordTitle(app: AppDesign, values: Record<string, unknown>, id: string, position: number, fields = app.model.fields): string {
+  const { titleField } = recordDisplayFields(app, fields)
+  if (titleField.key === app.titleField && titleField.kind !== "text") {
+    const chosen = displayValue(titleField, values[titleField.key])
+    if (chosen) return chosen
+  }
+  const text = fields.filter(field => field.kind === "text")
+  const ordered = [titleField, ...titleKeys.flatMap(key => text.filter(field => field.key === key)), ...text]
+  for (const field of ordered) {
+    const value = field.kind === "text" ? values[field.key] : undefined
+    if (isTitleText(value)) return value.trim()
+  }
+  for (const value of [values.reference, id]) if (isTitleText(value)) return value.trim()
+  return recordTypeLabel(app) + " · Row " + position
 }
 
 export function recordHighlights(app:AppDesign, values:Record<string,unknown>, stage:string) {
   const {titleField,summaryField}=recordDisplayFields(app)
   const featured=app.blocks?.filter(block=>block.kind==="field") ?? []
-  const highlight=(field:AppField,label:string)=>({id:field.key,label,value:fieldValue(field,values[field.key]) || "—"})
+  const highlight=(field:AppField,label:string)=>({id:field.key,label,value:displayValue(field,values[field.key]) || "—"})
   if (featured.length) return featured.map(block=>highlight(app.model.fields.find(field=>field.key===block.field)!,block.label))
   const field=summaryField ?? app.model.fields.find(field=>field.key!==titleField.key)
   return [
@@ -195,8 +277,8 @@ export function checkModel(app: AppDesign | CompanyObject): void {
   if ("id" in app && (typeof app.id !== "string" || !/^[a-z][a-z0-9-]{0,23}$/.test(app.id)))
     fail("app.id", "use a lowercase app id with hyphens, up to 24 characters")
   const modelValue: RecordModel = app.model
-  if (modelValue.fields.length < 1 || modelValue.fields.length > 16)
-    fail("model.fields", "add between 1 and 16 fields")
+  if (modelValue.fields.length < 1)
+    fail("model.fields", "add at least one field")
   const fields = modelValue.fields.map((field, index) => appField(field, `model.fields[${index}]`))
   const fieldKeys = new Set<string>()
   for (const field of fields) {

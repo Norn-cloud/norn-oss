@@ -63,7 +63,7 @@ export function addDesign(project:Blueprint,app:AppDesign) {
 }
 
 export function projectOf(apps:AppDesign[],assignments:Assignment[]=[]):Blueprint {
-  const project:Blueprint={objects:[],duties:[],apps:[],assignments,groups:[]}
+  const project:Blueprint={domains:[],objects:[],duties:[],apps:[],assignments,groups:[]}
   for (const app of apps) addDesign(project,app)
   return project
 }
@@ -110,7 +110,7 @@ export function upgradeLegacy(old:LegacyBlueprint) {
 
 export function readBlueprint(input:unknown,base?:()=>Blueprint) {
   if (input && typeof input==="object" && (Object.hasOwn(input,"objects") || Object.hasOwn(input,"duties")))
-    return decodeBlueprint(input)
+    return {domains:[],...decodeBlueprint(input)}
   const project=upgradeLegacy(decodeLegacyBlueprint(input))
   if (base) {
     const original=base()

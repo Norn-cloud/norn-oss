@@ -354,6 +354,8 @@ fn affine(
         action_id: action_id.clone(),
         action_version: ActionVersionV2::V2,
         bindings,
+        preflight_only: false,
+        global: false,
     };
     Ok((action_id, payload))
 }

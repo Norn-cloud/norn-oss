@@ -247,7 +247,11 @@ impl Clauses {
             && self.action.system_params.keys().all(|name| {
                 matches!(
                     name.as_str(),
-                    ACTOR_ID | NOW | TODAY | norn_ir::v2::decision::DECISION_CAPABILITY
+                    ACTOR_ID
+                        | NOW
+                        | TODAY
+                        | norn_ir::v2::decision::DECISION_CAPABILITY
+                        | norn_ir::v2::decision::AUTHORITY_CAPABILITY
                 )
             })
     }
@@ -282,12 +286,21 @@ impl Clauses {
         call: &super::ActionCall<'_>,
         schema: &BTreeMap<String, CoreType>,
         inputs: &mut BTreeMap<String, Value>,
-        decision: bool,
+        (decision, authority): (bool, bool),
     ) -> Result<(), Refused<X>> {
-        use norn_ir::v2::decision::DECISION_CAPABILITY;
-        match (decision, self.action.system_params.get(DECISION_CAPABILITY)) {
-            (true, Some(CoreType::Bool)) | (false, None) => {}
-            _ => return Err(unwired("invalid decision capability")),
+        use norn_ir::v2::decision::{AUTHORITY_CAPABILITY, DECISION_CAPABILITY};
+        for (capability, declared, reason) in [
+            (DECISION_CAPABILITY, decision, "invalid decision capability"),
+            (
+                AUTHORITY_CAPABILITY,
+                authority,
+                "invalid authority capability",
+            ),
+        ] {
+            match (declared, self.action.system_params.get(capability)) {
+                (true, Some(CoreType::Bool)) | (false, None) => {}
+                _ => return Err(unwired(reason)),
+            }
         }
         for name in self.action.system_params.keys() {
             if schema.contains_key(name) {
@@ -296,7 +309,7 @@ impl Clauses {
                 )));
             }
             let value = match name.as_str() {
-                DECISION_CAPABILITY => continue,
+                DECISION_CAPABILITY | AUTHORITY_CAPABILITY => continue,
                 ACTOR_ID => Value::Text(call.actor.clone()),
                 NOW => i128::from(call.turn.now.as_millis())
                     .checked_mul(NANOS_PER_MILLI)

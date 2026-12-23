@@ -445,7 +445,7 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
             if inspected.is_empty() {
                 continue;
             }
-            let Some(snap) = reader.effective_markings(world, &rec.object_type, &rec.id, None)?
+            let Some(snap) = reader.lineage_markings(world, &rec.object_type, &rec.id, None)?
             else {
                 labels.insert("norn.unknown-lineage".to_owned());
                 continue;
