@@ -210,7 +210,7 @@ export type WorkItem = {
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
-  layers?: (history: readonly HistoryRow[]) => Promise<DetailLayers>
+  layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]
 }
