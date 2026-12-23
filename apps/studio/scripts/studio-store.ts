@@ -21,6 +21,7 @@ import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { fieldNames, fieldShapes, fieldStops, newFields, stopText, type FieldShapes } from "./studio-field-stops.ts"
 import { labelChanges } from "./record-labels.ts"
 import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
@@ -44,7 +45,8 @@ function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog
   if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Put it back, or discard this draft.")
 }
 
-export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
+export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[],
+  versionAt:(version:number) => Promise<InstalledCatalog|undefined>=async()=>undefined) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -320,6 +322,17 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const [problem]=found.filter(item=>!known.includes(item))
     if (problem) throw Error("This change would leave part of a page without what it shows. "+problem+". Undo your last change, or ask the person who maintains the model.")
   }
+  const shapes = new Map<number,FieldShapes>()
+  async function checkFields(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"],project:Blueprint) {
+    const old = fieldShapes(installed), now = fieldShapes(next), past:FieldShapes[] = []
+    if (newFields(old,now)) for (let version=live.nativeVersion-1; version>0; version--) {
+      const known = shapes.get(version) ?? fieldShapes(scoped(target,(await versionAt(version))?.artifacts ?? []))
+      shapes.set(version,known)
+      past.push(known)
+    }
+    const [stop] = fieldStops(old,now,past)
+    if (stop) throw Error(stopText(stop,fieldNames([project,live.blueprint],[...next,...installed])))
+  }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
@@ -345,6 +358,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
+    await checkFields(installed,JSON.parse(compiled.artifacts),project)
     assertCurrent(editor,stamp)
     const evidence=await session.capture({live,project,compiled,plan,stamp})
     const affected=domainImpact(live.blueprint,project).affected
@@ -455,6 +469,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const plan=await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
     if (plan.receiptSha256!==compiled.receipt || plan.baseVersion!==live.nativeVersion)
       throw Error("The cell cannot install this source on its current definitions.")
+    await checkFields(scoped(target,(await catalog()).artifacts),JSON.parse(compiled.artifacts),project)
     await release(project,compiled,plan,impactContext,installer,native,reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages))
   }
   function beginWrite() {
