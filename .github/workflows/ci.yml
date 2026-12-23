@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI {0} against {1}', github.ref_name, inputs.base || 'the point where it left main') || '' }}
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -6,6 +7,11 @@ on:
     branches: [main, staging]
   merge_group:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with, by default the point where the branch left main
+        type: string
+        default: ""
 permissions: {}
 concurrency:
   group: ci-${{ github.event_name == 'push' && format('{0}-push', github.ref_name) || (github.event_name == 'merge_group' || contains(fromJSON('["main","staging","ui/product-train","product/integration"]'), github.head_ref || github.ref_name)) && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.ref_name) }}
@@ -27,7 +33,6 @@ jobs:
       is_writer: ${{ steps.plan.outputs.is_writer }}
       promoted_run_id: ${{ steps.plan.outputs.promoted_run_id }}
     env:
-      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
     steps:
       - name: Start the plan-to-gate clock
@@ -53,33 +58,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          GIVEN_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.base }}
           NORN_CI_FEATURES_MODE: pr
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           bun scripts/ci/moon-crates.ts --check-locks
           head_sha=$(git rev-parse --verify "HEAD^{commit}")
-          base_sha=""
-          if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/staging ]]; then
-            # Always diff staging against the last green main commit, never event.before.
-            main_sha=$(git rev-parse --verify "refs/remotes/origin/main^{commit}")
-            if ! git merge-base --is-ancestor "$main_sha" "$head_sha"; then
-              echo "::error::staging ($head_sha) does not contain origin/main ($main_sha); rebase or merge main first"
-              exit 1
-            fi
-            if [[ $main_sha == "$head_sha" ]]; then
-              base_sha=$(git rev-parse --verify "HEAD^^{commit}" 2>/dev/null || printf '%s' "$main_sha")
-            else
-              base_sha=$main_sha
-            fi
-          else
-            if [[ -n ${NORN_CI_BASE:-} && $NORN_CI_BASE != 0000000000000000000000000000000000000000 ]]; then
-              base_sha=$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)
-            fi
-            if [[ -z $base_sha ]]; then
-              base_sha=$(git rev-parse --verify "HEAD^^{commit}")
-            fi
-          fi
+          base_sha=$(bun scripts/ci/comparison-base.ts)
+          echo "Compared with \`$base_sha\`, $(git rev-list --count "$base_sha..$head_sha") commits." >> "$GITHUB_STEP_SUMMARY"
           export NORN_CI_BASE="$base_sha"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
 
@@ -1166,9 +1153,45 @@ jobs:
             .moon/cache/outputs
           key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-cell-${{ github.run_id }}-${{ github.run_attempt }}
 
+  names:
+    name: names
+    needs: plan
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Read the branch's commits and main's name gate.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Take the gate and its terms from main
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/gate" refs/remotes/origin/main
+          cd "$RUNNER_TEMP/gate/tools/norn-ts"
+          bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Changed files, their paths and commit messages
+        env:
+          BASE: ${{ needs.plan.outputs.base_sha }}
+          PUBLISHED: b5a5d270663d7890c1e392c790d15f2ff88c68d1
+        run: |
+          set -euo pipefail
+          gate=(bun "$RUNNER_TEMP/gate/scripts/ci/name-gate.ts" --terms "$RUNNER_TEMP/gate/.github/name-gate.json")
+          "${gate[@]}" changed --base "$BASE" --rev HEAD
+          published=()
+          if git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
+            published=(--not "$PUBLISHED")
+          fi
+          git log --format=%B "$BASE..HEAD" "${published[@]}" | "${gate[@]}" text
+
   ci:
     name: ci
-    needs: [plan, core, test, tests, verus, spock, assurance]
+    needs: [plan, names, core, test, tests, verus, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1182,6 +1205,7 @@ jobs:
           TEST_GROUPS: ${{ needs.plan.outputs.groups }}
           PROMOTED_RUN_ID: ${{ needs.plan.outputs.promoted_run_id }}
           PLAN: ${{ needs.plan.result }}
+          NAMES: ${{ needs.names.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
           TESTS: ${{ needs.tests.result }}
@@ -1192,6 +1216,7 @@ jobs:
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
           [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
+          [ "$NAMES" = success ] || { [ "$EVENT" != workflow_dispatch ] && [ "$NAMES" = skipped ]; } || { echo "::error::names ended $NAMES"; exit 1; }
           if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
             [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }

@@ -1131,7 +1131,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
     const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
 
-    for (const jobId of ["plan", "gate", "core", "test", "verus", "spock", "assurance", "ci"]) {
+    for (const jobId of ["plan", "gate", "names", "core", "test", "verus", "spock", "assurance", "ci"]) {
       if (!new RegExp(`^  ${jobId}:$`, "m").test(ciYml)) {
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
       }
@@ -1148,6 +1148,11 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     }
     if (!ciYml.includes('.conclusion == "success" and .head_sha == $sha and .head_branch == "staging" and .event == "push"')) {
       errors.push("ci.yml staging promotion must require passing staging push runs for exact head_sha")
+    }
+    for (const [label, text] of [["ci.yml", ciYml], ["nightly.yml", nightlyYml]] as const) {
+      if (!text.includes("$(bun scripts/ci/comparison-base.ts") || text.includes("format('{0}^'")) {
+        errors.push(`${label} must take the commit it compares with from scripts/ci/comparison-base.ts`)
+      }
     }
     if (!ciYml.includes("NORN_TEST_PROFILE:")) {
       errors.push("ci.yml must configure NORN_TEST_PROFILE")
