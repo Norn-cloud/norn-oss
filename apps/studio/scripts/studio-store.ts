@@ -326,7 +326,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const [stop] = fieldStops(old,now,past,tableRules)
     const names = fieldNames([project,live.blueprint],[...next,...installed])
     if (stop) throw new Stopped(stopText(stop,names),fieldPlace(project,stop.type,stop.fields,names))
-    return fieldStops(now,old,[old],tableRules).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && (!field.required || field.kind==="date")))))
+    return fieldStops(now,old,[old],tableRules).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && !field.required))))
   }
   async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
     try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }

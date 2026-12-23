@@ -12,7 +12,7 @@ function blankValue(field: AppField) {
   return field.kind === "bool" ? "false" : field.kind === "int" ? "0" : ""
 }
 
-function typedValue(field: AppField, value: unknown): string | number | boolean {
+function typedValue(field: AppField, value: unknown): string | number | boolean | undefined {
   if (typeof value !== "string") throw Error("Enter a value for " + field.label)
   if (field.kind === "bool") {
     if (value !== "true" && value !== "false") throw Error("Choose a value for " + field.label)
@@ -23,6 +23,7 @@ function typedValue(field: AppField, value: unknown): string | number | boolean 
     return Number(value)
   }
   if (!value.trim() && field.required) throw Error("Enter a value for " + field.label)
+  if (field.kind === "date" && !value.trim()) return undefined
   if (field.kind === "date" && !isRecordDate(value)) throw Error("Choose a valid date for " + field.label)
   if (!recordTextFits(value)) throw Error("Shorten " + field.label)
   return value
@@ -46,7 +47,7 @@ function inputRecord(fields: AppField[], answers: Record<string, string>) {
   const known = new Set(fields.map(field => field.key))
   if (Object.keys(answers).some(key => !known.has(key))) throw Error("Unknown record field")
   return Object.fromEntries(fields.map(field => [field.key, typedValue(field,
-    Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field))])) as Record<string, string | number | boolean>
+    Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field))]).filter(([, value]) => value !== undefined)) as Record<string, string | number | boolean>
 }
 
 function command(app: AppDesign, action: string, record: string, input: Record<string, string | number | boolean> = {}): Command {
@@ -134,8 +135,8 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
   }
 }
 
-export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  return comparisonHolds(values,fields,test)
+export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison, undated = false) {
+  return comparisonHolds(values,fields,test,undated)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {
@@ -262,7 +263,7 @@ export function recordPage(app: AppDesign, definition: string): WorkPage {
   const namespace = modelNamespace(app)
   const createRoles = app.model.roles.filter(role => role.create).map(role => modelRole(app, role.key))
   const editRoles = app.model.roles.filter(role => role.edit).map(role => modelRole(app, role.key))
-  const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind })
+  const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind, ...(field.kind === "date" && field.nullable ? { optional: true as const } : {}) })
   const form = [{ name: "reference", kind: "text" as const }, ...fields.map(args)]
   const ids = Object.keys(recordTargets(app,"record"))
   const bindings: WorkBinding[] = []

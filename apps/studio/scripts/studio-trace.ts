@@ -76,6 +76,7 @@ export function casesOf(tests: readonly CaseTest[], fields: readonly Measure[]) 
   }
   const read = [...new Set([...whole, ...bounds.keys(), ...spaces, ...pairs.flat()])]
   const against = (key: string, value: string, bound: string) => {
+    if (known.get(key)!.kind === "date" && (value === "" || bound === "")) return "undated"
     const left = exactValue(value), right = exactValue(bound)
     return !numeric(known.get(key)!.kind) ? value === bound ? 0 : value < bound ? -1 : 1 : left && right ? compareExact(left, right) : value
   }

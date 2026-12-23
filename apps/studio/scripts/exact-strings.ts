@@ -717,7 +717,6 @@ export const messages = {
   "How this plan was found": "كيف وُجدت هذه الخطة",
   "best of all {count} combinations checked, for the past {weeks} weeks": "الأفضل بين كل التركيبات المفحوصة وعددها {count}، لآخر {weeks} أسابيع",
   "Method": "الطريقة",
-  "Dates are always required here for now.": "التواريخ مطلوبة دائمًا هنا حاليًا.",
   "Data used": "البيانات المستخدمة",
   "Gap to the best possible": "الفارق عن أفضل ما يمكن",
   "The middle value of this weekday over {weeks} weeks. The range around it is as wide as 8 of 10 past misses.": "القيمة الوسطى لهذا اليوم من الأسبوع خلال {weeks} أسابيع. عرض النطاق حولها يكفي 8 من كل 10 أخطاء سابقة.",

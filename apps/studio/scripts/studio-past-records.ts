@@ -25,6 +25,7 @@ function comparable(app: AppDesign, rules: AppRule[]): AppDesign | undefined {
 function savedValue(field: AppField, value: unknown) {
   if (field.kind === "int") return typeof value === "number" && isRecordInteger(String(value)) ? String(value) : undefined
   if (field.kind === "bool") return typeof value === "boolean" ? String(value) : undefined
+  if (field.kind === "date" && field.nullable && value === null) return ""
   if (typeof value !== "string") return undefined
   return (field.kind === "date" ? isRecordDate(value) : recordTextFits(value) && !controls.test(value)) ? value : undefined
 }
