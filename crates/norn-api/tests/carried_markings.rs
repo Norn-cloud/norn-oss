@@ -100,7 +100,8 @@ fn view(id: &str, columns: &[&str]) -> Value {
         })
         .collect();
     json!({
-        "viewId": id, "from": VAULT, "filter": null, "groupBy": [], "select": select,
+        "viewId": id, "from": VAULT, "access": "treasury.policy", "filter": null,
+        "groupBy": [], "select": select,
         "orderBy": [{"column": "label", "direction": "asc"}], "defaultLimit": 10, "maxLimit": 100
     })
 }
@@ -118,6 +119,15 @@ fn documents(
         .as_array_mut()
         .ok_or("no markings")?
         .push(second);
+    let rules = documents[4]["payload"]["rules"]
+        .as_array_mut()
+        .ok_or("no rules")?;
+    let mut keeper = rules.last().cloned().ok_or("no reveal rule")?;
+    keeper["ruleId"] = json!("reveal_keeper");
+    keeper["allOf"] = json!([
+        {"role": {"anyOf": ["keeper"]}}, {"marking": {"anyOf": [MARKINGS[1]]}}
+    ]);
+    rules.push(keeper);
     let stub = documents.last().cloned().ok_or("no interface")?;
     for (owner, (name, parents)) in OWNERS.iter().enumerate() {
         let place = |form| [true, false].map(|whole| stated(statements, owner, whole, form));
