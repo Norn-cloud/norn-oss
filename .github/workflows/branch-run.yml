@@ -1,0 +1,83 @@
+name: Branch run
+run-name: guards ${{ inputs.sha }} against ${{ inputs.base }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full pushed commit to check
+        type: string
+        required: true
+      base:
+        description: Full commit to compare with
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: base-guards-${{ inputs.sha }}-${{ inputs.base }}
+  cancel-in-progress: true
+jobs:
+  run:
+    name: guards that compare with a base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out the commit with its history.
+    env:
+      SHA: ${{ inputs.sha }}
+      NORN_CI_BASE: ${{ inputs.base }}
+      NORN_CI_SCOPE: full
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      GATE: ${{ github.workspace }}/crates/norn-skeleton-guard/target/release/norn-gate
+    steps:
+      - name: Check the request
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $NORN_CI_BASE =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Require a base this commit grew from
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$NORN_CI_BASE" != "$SHA"
+          git merge-base --is-ancestor "$NORN_CI_BASE" "$SHA"
+          echo "Comparing \`$SHA\` with \`$NORN_CI_BASE\`, $(git rev-list --count "$NORN_CI_BASE..$SHA") commits." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the gate
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
+          cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+      - name: Source guards
+        id: check
+        run: '"$GATE" check --root "$GITHUB_WORKSPACE" --base "$NORN_CI_BASE" --no-proofs --no-locks --no-cargo'
+      - name: Engine contracts
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          status=0
+          "$GATE" assurance --base "$NORN_CI_BASE" --json > "$RUNNER_TEMP/engine.json" || status=$?
+          jq -r '.review.findings[] | .rule + " " + .message' "$RUNNER_TEMP/engine.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e --arg sha "$SHA" '.binding.revision == $sha and .structural_ok and (.journeys | length > 0)' "$RUNNER_TEMP/engine.json"
+          exit "$status"
+      - name: Hosted storage channel
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        run: '"$GATE" rivetkit-channel --root "$GITHUB_WORKSPACE" --base "$NORN_CI_BASE" --require-lock'
+      - name: Name gate
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        run: bun scripts/ci/name-gate.ts --terms .github/name-gate.json changed --base "$NORN_CI_BASE" --rev HEAD
+      - name: Report whether the base decides the DataFusion tests
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        env:
+          NORN_CI_FEATURES_MODE: pr
+        run: bun scripts/ci/features.ts --key 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
