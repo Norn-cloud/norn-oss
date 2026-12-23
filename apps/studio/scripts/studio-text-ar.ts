@@ -1290,6 +1290,7 @@ export const messages = {
   "Allow saved records without {name}.": "السماح بسجلات محفوظة بلا {name}.",
   "Require a saved value for {name}.": "اشتراط قيمة محفوظة في {name}.",
   "Change {name} from required to optional.": "تغيير {name} من مطلوب إلى اختياري.",
+  "Yes/no": "نعم أو لا",
   "Remove field {name} ({type}).": "إزالة الحقل {name} ({type}).",
   "Change the order of {kind} in {name}.": "تغيير ترتيب {kind} في {name}.",
   "fields": "الحقول",

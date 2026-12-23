@@ -225,6 +225,7 @@ export const messages = {
   "Refuses": "ترفض",
   "Allows": "تسمح",
   "What changes": "ما الذي يتغير",
+  "Update from source": "التحديث من المصدر",
   "After publishing": "بعد النشر",
   "What it does": "ما أثره",
   "Who it affects": "من يتأثر به",
