@@ -687,7 +687,8 @@ component WorkSpace
   derive homes = spaces.filter(s => s.id != "studio")
   action keepBase
     basePage = page
-  task holdBase when !aside key=page
+  derive baseSpace = match first(apps.filter(a => a.id == basePage)) { case some(app) => app.space, case none => "" }
+  task holdBase when !aside and (chat == "" or baseSpace != heldSpace) key=page
     change(keepBase)
   action refreshShelf
     refresh stored
