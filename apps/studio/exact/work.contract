@@ -777,6 +777,22 @@ component WorkInbox
   action retry
     clearNotice()
     refreshInbox()
+  resource attention = exactPage() as shape WorkAttention
+  state following = false
+  derive followable = current(inboxes) and reviewing == ""
+  resource pulse = workNews(pin, "", "my-work", writing.lang) when following and followable as shape WorkNews else empty()
+  action beat
+    if !following
+      following = true
+    else if !pending(pulse)
+      refresh pulse
+  task follow when followable and attention.visibilityState != "hidden"
+    every(2000, beat)
+  action catchUp
+    turn = turn + 1
+    refresh inboxes
+  task followChange when followable and current(pulse) and pulse.stamp != "" key=pulse.stamp
+    change(catchUp)
   action reviewSource(id: string)
     clearNotice()
     reviewing = id

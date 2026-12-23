@@ -331,6 +331,10 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
 export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin: string, shown: string, page: string, locale: string) {
   if (!page) return { ...await workNames(pin, shown), page, stamp: "" }
   try {
+    if (page === "my-work") {
+      const groups = await loadInbox(send, adapters, pin, locale)
+      return { ready: true, page, stamp: groups.some(group => !group.available || group.incomplete) ? "" : await digest([pin, groups]) }
+    }
     const work = await openWork(send, adapters, page, pin, { locale })
     const list = await work.adapter.load(work.context)
     return { ready: true, page, stamp: work.incomplete ? "" : await stamp(work, list) }
