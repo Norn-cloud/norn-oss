@@ -5,7 +5,8 @@ import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { markLabels } from "./studio-marks.ts"
 import { nativeCli } from "./native-cli.ts"
-import { applySourceRules, sourceRuleChanges } from "./source-rules.ts"
+import { formulaWords, parseFormula } from "../exact/formula.ts"
+import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -28,7 +29,6 @@ export type DefinitionsPlan = {
   newObjectTypes: string[]; checkedObjects?: number; receiptSha256: string; impactSnapshot?:string
   diagnostics: { code:string; message:string }[]
 }
-export class Unanswered extends Error {}
 export class Outdated extends Error {}
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
 export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
@@ -235,7 +235,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
 
-export function impact(live: Blueprint, draft: Blueprint): string[] {
+export function impact(live: Blueprint, draft: Blueprint, modules: readonly SourceModule[] = [], limit = 100): string[] {
   const items = (value: Blueprint) => new Map(resolveApps(value).map(a => [a.id,a]))
   const old = items(live), next = items(draft)
   const changes: string[] = []
@@ -243,13 +243,17 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   const fieldLabel = (app: CompanyObject, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
   const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
   const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
-  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string}) => {
+  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string;other?:boolean | undefined}) => {
+    const words = (formula: string) => text(formulaWords(parseFormula(formula),key => fieldLabel(app,key)),80)
+    if (condition.other) return words(condition.field) + " " + opName(condition.operator) + " " + words(condition.value)
+    if (typeof parseFormula(condition.field) !== "string") return words(condition.field) + " " + opName(condition.operator) + " " + condition.value
     const field=app.model.fields.find(candidate => candidate.key === condition.field)
+    if (field?.kind === "date") return fieldLabel(app,condition.field) + " " + opName(condition.operator) + " " + condition.value
     const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
       ? " " + condition.value : ""
     return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
   }
-  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string;other?:boolean | undefined}[] = [], combine = "all") =>
     values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
   const mappingSource = (value: {column:string;transform:string}) =>
     value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
@@ -259,8 +263,9 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     return before.filter(item => retained.has(item.key)).map(item => item.key).join("/") !==
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
-  const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
-  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [])) add(line)
+  const add = (value: string) => { if (changes.length < limit) changes.push(value); else if (changes.length === limit) changes[limit - 1] = "Additional release changes omitted." }
+  const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
@@ -286,6 +291,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const prior=live.duties.find(d=>d.id===before.bindings[role.key])
       add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned") + " (" + app.bindings[role.key] + ")")
     }
+    if ((before.nativeLabel ?? "")!==(app.nativeLabel ?? "")) add("Change the record name of "+title+" from "+text(before.nativeLabel ?? "none")+" to "+text(app.nativeLabel ?? "none")+".")
     const start=changes.length
     for (const [label,left,right] of [
       ["fields",before.model.fields,app.model.fields],["roles",before.model.roles,app.model.roles],
@@ -415,6 +421,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       }
       if (hash(before.destinations) !== hash(app.destinations)) add("Change action destinations in " + title + ".")
       if (moved(before.pipeline?.steps ?? [],app.pipeline?.steps ?? [])) add("Change the order of import steps in " + title + ".")
+      if (moved((before.pipeline?.fields ?? []).map(({field})=>({key:field})),(app.pipeline?.fields ?? []).map(({field})=>({key:field})))) add("Change the order of import columns in " + title + ".")
       if (hash(before.views ?? []) !== hash(app.views ?? [])) add("Change saved queue views in " + title + ".")
       if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
       if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")

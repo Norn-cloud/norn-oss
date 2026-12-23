@@ -115,7 +115,7 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
   const route = walked(object.path, state), at = route.indexOf(state)
   if (at < 0) return []
   return route.map((id, i) => {
-    const event = i <= at ? events.find(item => item.to === id) : undefined
+    const reached = i <= at ? events.filter(item => item.to === id) : [], event = reached.find(item => item.at.includes("T")) ?? reached[0]
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
       by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(localDayOf(event.at), locale).replaceAll(" ", "\u00a0") : "" }
   })

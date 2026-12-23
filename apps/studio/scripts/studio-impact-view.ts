@@ -21,12 +21,11 @@ const outcome=(row:ImpactObservation|undefined)=>!row ? "no input" : row.outcome
 export function impactGroups(target:Target,live:LiveVersion,actor:string,plan:DefinitionsPlan,
   capabilities:ReturnType<typeof dutyChanges>,replays:Awaited<ReturnType<typeof captureImpact>>) {
   const sources:string[]=[], records:string[]=[], actions:string[]=[], totals:string[]=[], proposals:string[]=[]
-  const limits=[
+  const limits=!replays.length ? [] : [
     "Publishing changes definitions and assignments. It does not import these rows or send patches.",
     "Only mapped values and record creation are checked. Removed outputs do not delete stored records. History entries, edits, later steps and clock-dependent outcomes are unknown.",
     "A patch compares declared outputs. No provider was queried. Remote values, removals, acceptance and downstream effects are unknown.",
   ]
-  if (!replays.length) limits.push("No comparable mapping inputs for this change. Row and action impact is unknown.")
   for (const {app,source,evidence} of replays) {
     const label=app+" · "+source
     if (evidence.coverage==="unavailable") {
@@ -61,7 +60,6 @@ export function impactGroups(target:Target,live:LiveVersion,actor:string,plan:De
   }
   if (replays.some(run=>run.evidence.coverage==="unavailable"))
     limits.push("Unavailable inputs have no counts or differences. Each run needs a complete, readable selection of up to "+MAX_TEST_ROWS+" rows.")
-  if (!proposals.length) proposals.push("No patch could be inferred from the compared inputs. Undeclared destinations remain unknown.")
   return [
     releaseGroup("Review scope",[target.id+" / "+target.environmentId+" · "+actor+" · release "+live.revision+
       " · definitions and policy v"+plan.baseVersion+" → v"+plan.nextVersion,

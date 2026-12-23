@@ -1,7 +1,9 @@
 import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel } from "../exact/blueprint.ts"
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
-import { checkModel, enforcedRules, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { checkModel, enforcedRules, plainComparison, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { fieldMeasures } from "../exact/formula.ts"
+import { conditionSource } from "./source-rules.ts"
 export { domainProgram, typeSource } from "./domain-source.ts"
 export { checkModel } from "../exact/record-model.ts"
 
@@ -36,7 +38,8 @@ function present(field: AppField, source: string) {
 }
 
 function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {
-  const field = fields.find(item => item.key === comparison.field)!
+  const field = plainComparison(comparison, fields)
+  if (!field) return conditionSource({ conditions: [comparison] }, fieldMeasures(fields), key => `${source}.${key}`)
   const selected = value(field, source)
   if (comparison.operator === "present") return present(field, source)
   const literal = field.kind === "text" || field.kind === "date" ? quote(comparison.value)
@@ -48,7 +51,7 @@ function checkedComparison(comparison: Comparison, fields: AppField[], source: s
 function all(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" && ") : "true" }
 function any(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" || ") : "false" }
 function conditionRule(rule: AppRule, fields: AppField[], source: string) {
-  const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value }, ...(rule.conditions ?? [])]
+  const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value, ...(rule.other ? { other: true } : {}) }, ...(rule.conditions ?? [])]
   const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source))
   return rule.combine === "any" ? any(expressions) : all(expressions)
 }

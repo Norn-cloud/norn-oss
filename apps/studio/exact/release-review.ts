@@ -1,0 +1,134 @@
+import { isolate } from "./area-text.ts"
+import type { AccessLine } from "./access-matrix.ts"
+import type { Measure } from "./formula.ts"
+import { ruleWords } from "./rule-grid.ts"
+import type { PastReport, RuleRow } from "./rule-table.ts"
+
+export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null; source: boolean; arabic?: Record<string, string> }
+export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
+export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[]; arabic?: Record<string, string> }
+export type WriteFinding = { action: string; object: string; app: string }
+export type ReleaseDifference = { object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
+export type ReleaseStory = {
+  access: AccessLine[]; unknown: string[]; failed: boolean
+  checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
+  gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]; differs: ReleaseDifference[]
+}
+const series = (locale: string, names: string[]) => locale.startsWith("ar") ? "\u200f" + names.map(name => "\u2068" + name + "\u2069").join("، ") : names.join(", ")
+
+export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
+export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
+export type ReviewPart = { id: "failed" | "access" | "effect" | "people" | "concerns" | "unusable" | "differs"; label: string; lines: ReviewLine[] }
+export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
+
+const named = 6
+const shown = 6
+
+export const refusesAll = ({ past }: RuleEffect) => !!past?.checked && past.refused === past.checked
+export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">): string[] {
+  const { say, amount } = ruleWords(locale, [])
+  return story.effects.flatMap(effect => [
+    ...(refusesAll(effect) ? [say("This would refuse all {total} past records in {name}.", { total: amount(effect.past!.checked), name: effect.object })] : []),
+    ...(effect.blocked.length ? [say("Nothing can pass {action}. Together these rules refuse every record.", { action: series(locale, effect.blocked.map(step => say(step))) })] : []),
+  ])
+}
+
+function inWords(locale: string, story: ReleaseStory): ReleaseStory {
+  if (!locale.startsWith("ar")) return story
+  const said = (names: Record<string, string> | undefined) => (label: string) => names && Object.hasOwn(names, label) ? names[label]! : label
+  return {
+    ...story,
+    rules: story.rules.map(rule => {
+      const word = said(rule.arabic)
+      const row = (item: RuleRow | null) => item && { ...item, label: word(item.label) }
+      return { ...rule, before: row(rule.before), after: row(rule.after), object: word(rule.object), measures: rule.measures.map(measure => ({ ...measure, label: word(measure.label) })), actions: rule.actions.map(action => ({ ...action, label: word(action.label) })) }
+    }),
+    effects: story.effects.map(effect => {
+      const word = said(effect.arabic)
+      return { ...effect, object: word(effect.object), blocked: effect.blocked.map(word), steps: effect.steps.map(word) }
+    }),
+    differs: story.differs.map(item => ({ ...item, object: said(item.arabic)(item.object) })),
+  }
+}
+
+export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
+  const story = inWords(locale, given)
+  const { say, amount } = ruleWords(locale, [])
+  const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", ...rest })
+  const joined = (names: string[]) => names.length <= named ? series(locale, names) : say("{names} and {count} more", { names: series(locale, names.slice(0, named)), count: amount(names.length - named) })
+  const people: Record<string, string> = { creator: say("Who created it"), updater: say("Who last changed it"), both: say("Who created or changed it") }
+  const changes = story.rules.map(({ app, object, measures, actions, before, after, source }, index): ReviewChange => {
+    const words = ruleWords(locale, measures), row = after ?? before!
+    const steps = (rule: RuleRow) => rule.on === "all" ? say("Every change") : series(locale, rule.on.split("+").map(id => say(actions.find(action => action.id === id)?.label ?? id)))
+    const told = (rule: RuleRow | null) => {
+      if (!rule) return say("No rule")
+      if (rule.off) return say("Turned off")
+      const parts = [...(rule.person ? [say("And the person is") + ": " + people[rule.person]] : []), ...(rule.parts.length ? [words.stated(rule.parts, rule.either)] : [])]
+      return [...(before && after && before.label !== after.label ? [isolate(rule.label)] : []), ...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
+    }
+    const base = { id: String(index), app, item: after?.key ?? "" }, fields = [...new Set(row.parts.map(part => words.measured(part.field).label))]
+    const [from] = before?.parts ?? [], [to] = after?.parts ?? [], same = before && after && before.on === after.on && before.label === after.label && !before.off && !after.off && !before.person && !after.person
+    if (same && from && to && before.parts.length === 1 && after.parts.length === 1 && from.field === to.field && from.operator === to.operator && !from.other && !to.other && ["gt", "ge", "lt", "le"].includes(to.operator))
+      return { ...base, title: say("{name}: {before} → {after}", { name: say("{name} limit", { name: object }), before: words.shownValue(words.measured(from.field), from.value), after: words.shownValue(words.measured(to.field), to.value) }), place: fields.join(""), before: "", after: "" }
+    return { ...base, title: source && fields.length ? say("Rule on {name}", { name: series(locale, fields) }) : isolate(row.label), place: object, before: told(before), after: told(after) }
+  })
+  const effect = story.effects.flatMap(({ app, object, past, problem, waiting, blocked }): ReviewLine[] => {
+    const at = (key: string) => app + "/" + key
+    const none = blocked.length ? [line(at("blocked"), say("Nothing can pass {action}. Together these rules refuse every record.", { action: series(locale, blocked.map(step => say(step))) }), { tone: "wrong" })] : []
+    if (!past) return [...none, line(at("past"), problem ? say("Past records of {name} could not be checked: {reason}", { name: object, reason: problem }) : say("{name} has no past records to check.", { name: object }), { tone: problem ? "wrong" : "quiet" })]
+    const { missed } = ruleWords(locale, []), name = object
+    const lines = !past.checked ? [line(at("past"), say("{name} has no past records to check.", { name }), { tone: "quiet" })] : [
+      line(at("past"), past.refused === past.checked ? say("This would refuse all {total} past records in {name}.", { total: amount(past.checked), name }) : past.refused ? say("{count} of {total} past records in {name} would be refused.", { count: amount(past.refused), total: amount(past.checked), name })
+        : say("None of the {total} past records in {name} would be refused.", { total: amount(past.checked), name }), { tone: past.refused ? "wrong" : "good" }),
+      ...(past.added ? [line(at("added"), past.added === past.refused ? say("The rule in force accepts all of them today.") : say("The rule in force accepts {count} of them today.", { count: amount(past.added) }), { tone: "wrong" })] : []),
+      ...(past.freed > (waiting?.freed.length ?? 0) ? [line(at("freed"), say("{count} that the rule in force refuses would now be accepted.", { count: amount(past.freed) }), { tone: "good" })] : []),
+    ]
+    if (waiting && waiting.fits.length + waiting.refused.length) {
+      const { fits, refused, freed } = waiting, total = fits.length + refused.length
+      if (fits.length) lines.push(line(at("fits"), say("Waiting now: {count} of {total} fit the new rule ({names}).", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
+      if (refused.length) lines.push(line(at("held"), say("Waiting now: {count} of {total} do not fit the new rule ({names}).", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
+      if (freed.length) lines.push(line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }))
+      else if (past.added === past.refused) lines.push(line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
+    }
+    return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
+  })
+  const reach = story.effects.flatMap(({ app, steps, people: names }) => [
+    ...(steps.length ? [line(app + "/steps", say("The rule is checked at: {steps}.", { steps: series(locale, steps.map(step => say(step))) })),
+      line(app + "/who", names.length ? say("{names} can do these steps.", { names: joined(names) }) : say("Nobody has a role for these steps yet."), names.length ? {} : { tone: "wrong" })] : []),
+  ])
+  const access = [
+    ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
+    ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
+  ]
+  const settled = !access.length && !story.access.length && !story.unknown.length && !story.failed
+  const roles = story.access.map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
+  const concerns = [
+    ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
+  ]
+  const unusable = story.findings.map((item, index) => line("finding/" + index, item.action + " · " + item.object, { tone: "quiet", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) }))
+  const listed = story.changes.slice(0, shown).map((text, index) => line("other/" + index, text)), left = story.changes.length - listed.length
+  const others = [...story.unknown.map((name, index) => line("unknown/" + index, say("Other change: {name}", { name }), { tone: "wrong" })), ...listed]
+  const differs = story.differs.flatMap(({ object: name, refused, accepted, waiting, settled }, index): ReviewLine[] => {
+    const at = (key: string) => "differs/" + index + "/" + key, counted = (names: string[]) => ({ count: amount(names.length), name, names: joined(names) })
+    const lines = [
+      ...(refused.length ? [line(at("refused"), say("{count} more in {name} would now be refused: {names}.", counted(refused)), { tone: "wrong" })] : []),
+      ...(waiting.length ? [line(at("waiting"), say("Now also waiting in {name}, and would be refused: {names}.", counted(waiting)), { tone: "wrong" })] : []),
+      ...(accepted.length ? [line(at("accepted"), say("{count} fewer in {name} would be refused: {names}.", counted(accepted)), { tone: "good" })] : []),
+      ...(settled.length ? [line(at("settled"), say("No longer waiting in {name}: {names}.", counted(settled)), { tone: "good" })] : []),
+    ]
+    return lines.length ? lines : [line(at("other"), say("Read the check again before you publish."), { tone: "wrong" })]
+  })
+  const parts: ReviewPart[] = [
+    { id: "failed", label: say("This draft could not be compared with what is live."), lines: story.failed ? [line("failed", say("You can’t publish it until the comparison works. Reload the page. If it still fails, ask the person who maintains the model."), { tone: "wrong" })] : [] },
+    { id: "access", label: say("Access"), lines: roles },
+    { id: "effect", label: say("What it does"), lines: effect },
+    { id: "people", label: say("Who it affects"), lines: [...reach, ...access, ...(settled ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [])] },
+    { id: "concerns", label: say("Look at this first"), lines: concerns },
+    { id: "unusable", label: say("Not usable yet: no access rule"), lines: unusable },
+    { id: "differs", label: say("Not published. The records changed, and the check gives a different result now."), lines: differs },
+  ]
+  return {
+    locale, stops: stopsWork(locale, story), heading: say("What changes"), now: say("Now"), next: say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",
+    parts: parts.filter(part => part.lines.length),
+  }
+}
