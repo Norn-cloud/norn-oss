@@ -9,7 +9,7 @@ import type { HistoryRow } from "./record-surface.ts"
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, named: 6, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
-export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
+export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; face: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
   linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean; late: number }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; late: number; amount: string }
@@ -18,7 +18,7 @@ export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told" | "later"
 export type DetailLayers = {
-  icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
+  icon: string; initials: string; face: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
 }
 
@@ -73,7 +73,7 @@ export function readsOf(object: GeneratedObject, action: GeneratedAction | undef
     ...action.needs.flatMap(need => [...of(need), ...of(need.other)]), ...action.apart.flatMap(of)])]
 }
 
-export type FactSource = { key: string; label: string; text: string; kind: DetailFact["kind"]; linkType: string; linkId: string; icon: string; tone: string; ltr: boolean }
+export type FactSource = { key: string; label: string; text: string; kind: DetailFact["kind"]; linkType: string; linkId: string; icon: string; tone: string; ltr: boolean; face?: string }
 
 const quota = { amount: 2, date: 2, person: 2, other: 2 } as const
 
@@ -108,7 +108,7 @@ export function daysLate(object: GeneratedObject, row: CellRow): number | null {
   return typeof done === "string" && typeof due === "string" && dayOnly.test(done) && dayOnly.test(due) ? Math.max(0, Math.round((Date.parse(done) - Date.parse(due)) / dayMs)) : null
 }
 
-export type TraceEvent = { told: string; id: string; title: string; by: string; at: string; to: string }
+export type TraceEvent = { told: string; id: string; title: string; by: string; who: string; at: string; to: string }
 
 export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type: string) => readonly CellRow[], person: (id: string, held: CellRow) => string, today: string): TraceEvent[] {
   return traces.flatMap((trace, index) => {
@@ -117,7 +117,7 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
       const by = trace.by ? item.values[trace.by] : "", dated = trace.at ? item.values[trace.at] : ""
       const at = typeof dated === "string" && dated && localDayOf(dated) <= today ? dated : ""
       if ((trace.only && item.values[trace.only.property] !== trace.only.value) || (!by && !at)) return []
-      return [{ id: index + ":" + item.id, title: happened(trace.label), told: typeof by === "string" && by ? took(trace.label, person(by, item)) : "", by: typeof by === "string" && by ? person(by, item) : "", at, to: trace.to }]
+      return [{ id: index + ":" + item.id, title: happened(trace.label), told: typeof by === "string" && by ? took(trace.label, person(by, item)) : "", by: typeof by === "string" && by ? person(by, item) : "", who: typeof by === "string" ? by : "", at, to: trace.to }]
     })
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
@@ -127,7 +127,7 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
   const changedAll = (entry: HistoryRow, keys: readonly string[]) => keys.every(key => !key || !!entry.changed?.includes(key))
   const timed = events.map(event => {
     const { join, by, at, to, loose } = traceOf(event)
-    if (loose && !join.length && !history.find(item => item.changed?.includes(at))?.changed!.includes(by)) return { ...event, by: "", told: "" }
+    if (loose && !join.length && !history.find(item => item.changed?.includes(at))?.changed!.includes(by)) return { ...event, by: "", who: "", told: "" }
     if (join.length || event.at.includes("T")) return event
     const entry = history.find(item => !item.source && changedAll(item, [by, at, to ? property : ""]))
     const same = !!entry && (event.at ? [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at) : entry.version > 1)
@@ -140,7 +140,7 @@ export function recordedEvents(events: readonly TraceEvent[], traces: readonly T
     const { join, by, at } = traceOf(event)
     return (join.length ? !event.at.includes("T") || Date.parse(event.at) >= Date.parse(entry.recordedAt) - 60000 : changedAll(entry, [by, at])) ? event : { ...event, to: "" }
   })
-  return told.some(event => event.to === state) ? told : [{ id: traces.length + ":v" + entry.version, title: word, told: "", by: entry.by ? person(entry.by) : "", at: entry.recordedAt, to: state }, ...told]
+  return told.some(event => event.to === state) ? told : [{ id: traces.length + ":v" + entry.version, title: word, told: "", by: entry.by ? person(entry.by) : "", who: entry.by ?? "", at: entry.recordedAt, to: state }, ...told]
 }
 
 export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string, stopped: boolean): DetailStep[] {
@@ -157,7 +157,7 @@ export function detailEvents(events: readonly TraceEvent[], now: number, locale:
   const source = (event: TraceEvent) => Number(event.id.slice(0, event.id.indexOf(":")))
   const told = (event: TraceEvent) => events.some(other => other.title === event.title && other.by === event.by && (other.at.includes("T") || other.at === event.at && source(other) < source(event)))
   const shown = events.filter(event => event.at && (event.at.includes("T") || !told(event))).slice(0, detailLimits.events)
-  return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.told || event.title, detail: event.told ? "" : event.by, initials: event.by ? recordInitials(event.by) : "",
+  return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.told || event.title, detail: event.told ? "" : event.by, initials: event.by ? recordInitials(event.by) : "", face: event.who,
     icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }
 

@@ -1058,6 +1058,7 @@ export const messages = {
   "Payment proposal": "مقترح دفعة",
   "Highlights": "تمييز الحقول",
   "Details": "التفاصيل",
+  "Some page settings weren’t used.": "لم تُستخدم بعض إعدادات الصفحة.",
   "Hide details": "إخفاء التفاصيل",
   "Open": "فتح",
   "Open original": "فتح الأصل",

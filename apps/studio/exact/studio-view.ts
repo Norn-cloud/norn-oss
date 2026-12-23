@@ -48,6 +48,7 @@ export type Input = {
 export type Control = Pick & { tone: "primary" | "quiet" | "danger" }
 export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"grant"|"remove"|"receipt"; rows:Pick[] }
 export type StudioPanel = Selection & {
+  leftOut?: string[]
   releaseGroups?: ReleaseGroup[]
   story?: ReleaseStory | null
   starters?: Entry[]

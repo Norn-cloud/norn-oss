@@ -1,9 +1,9 @@
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir, Dot from "./controls.contract"
 use PageHead from "./page-head.contract"
-use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, SpaceArtifacts, SpaceChats, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
+use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, SpaceArtifacts, SpaceChats, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs, PersonFace from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
-use PeoplePicker, PersonFace from "./people-picker.contract"
+use PeoplePicker from "./people-picker.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText, placedField, placeAsked from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
@@ -109,6 +109,7 @@ shape StudioPanel
   access: AccessPage[]
   controls: StudioButton[]
   notes: string[]
+  leftOut: string[]
   review: string
   testing: string
 
@@ -211,6 +212,7 @@ component Designer
     openOrganizations: action
     noteUnsaved: action
     account: string
+    accountId: string
     testing: string
     compact: bool
     screenWidth: number
@@ -851,7 +853,7 @@ component Designer
       case none
         error = false
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
+    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pickTool, switchSpace=visitSpace, account=account, accountId=accountId, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel) and panel.stamp == ""
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
@@ -1202,6 +1204,8 @@ component Designer
                           else if panel.notes.length > 0 and !running
                             column padding=13 gap=8 background-color="surface.subtle" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
+                          if panel.leftOut.length > 0 and !running
+                            LeftOut(parts=panel.leftOut)
                           if panel.section == "roles" and !panel.item.startsWith("+")
                             RoleMembers(members=panel.members, controls=panel.controls, busy=busy, take=run)
                           match first(displayed.filter(v => v.key == "importText"))
@@ -1291,7 +1295,7 @@ component RoleMembers
         text t("No one has this role yet.") font="type.row" color="ink.muted"
       for member in members key=member.id
         row align-items="center" gap="space.md" min-width=0 min-height="size.row" testId=("role-member-" + member.id)
-          PersonFace(name=member.label)
+          PersonFace(name=member.label, id=member.id, size=26)
           column flex=1 min-width=0
             text member.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
             if member.detail != ""
@@ -1513,6 +1517,21 @@ component ImportResults
               text result.detail font="type.row" color=(entryTone(result.tone, "neutral") == "rose" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
       if checks.length == 0
         text t("There are no rows to import.") color="ink.muted" font="type.row" role="status"
+
+component LeftOut
+  props
+    parts: string[]
+  state shown = false
+  action toggle
+    shown = !shown
+  view
+    column gap="space.xs" testId="left-out"
+      row align-items="center" flex-wrap="wrap" gap="space.md"
+        text t("Some page settings weren’t used.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        button class=StudioLink press=toggle aria-expanded=shown testId="left-out-details"
+          text t("Details")
+      if shown
+        text parts.join("\n") font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
 
 component MappingReview
   props

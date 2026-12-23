@@ -1,6 +1,6 @@
-use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField, Writing from "./controls.contract"
+use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, personTone, TextField, Writing from "./controls.contract"
 use WorkLink from "./registry.contract"
-use vizColor, TableRow from "./registry.contract"
+use vizColor, softColor, tagInk, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
@@ -54,6 +54,7 @@ shape DetailFact
   value: string
   icon: string
   initials: string
+  face: string
   kind: string
   tone: string
   ltr: bool
@@ -99,6 +100,8 @@ shape DetailSecret
 
 shape DetailLayers
   icon: string
+  initials: string
+  face: string
   kind: string
   turn: string
   step: string
@@ -124,6 +127,7 @@ shape DetailLayers
 shape WorkRow
   id: string
   initials: string
+  face: string
   title: string
   reference: string
   amount: string
@@ -460,15 +464,18 @@ component FrameFoot
     row align-items="center" flex-wrap="wrap" gap="space.md" min-width=0 padding="space.sm space.lg"
       children
 
+fn named(icon: string): bool = icon == "person" or icon == "company"
+
 component ObjectMark
   props
     initials: string
+    face: string
     icon: string
     size: string
   view
-    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color="surface.well" aria-hidden=true
+    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" and icon != "company" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color=(initials != "" and named(icon) ? softColor(personTone(face)) : "surface.well") aria-hidden=true
       if initials != ""
-        text initials font=(size == "header" ? "type.strong" : "type.label") color="ink.muted"
+        text initials font=(size == "header" ? "type.strong" : "type.label") color=(named(icon) ? tagInk(personTone(face)) : "ink.muted")
       else
         image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
 
@@ -494,7 +501,7 @@ component RecordFact
     dir: string
   view
     row gap="space.lg" align-items="flex-start" min-width=0 testId=`fact-${fact.id}`
-      ObjectMark(initials=fact.initials, icon=fact.icon, size="row")
+      ObjectMark(initials=fact.initials, face=fact.face, icon=fact.icon, size="row")
       column flex=1 min-width=0
         text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if fact.kind == "protected"
