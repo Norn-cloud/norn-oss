@@ -2389,9 +2389,13 @@ mod confidential_outcome {
             call,
         ];
         let later = vec![labelled("treasury.Vault", "other", at(now))];
-        for (day, rows) in [(2, together), (3, later)] {
+        for (day, rows) in [(2_u64, together), (3, later)] {
             store
-                .commit(&writes("org_demo/dev".into(), day * DAY_MS, rows))
+                .commit(&writes(
+                    "org_demo/dev".into(),
+                    day.saturating_mul(DAY_MS),
+                    rows,
+                ))
                 .unwrap();
         }
         let host = dev_host(store, demo_scope(), Shelved).unwrap();
@@ -2488,7 +2492,7 @@ mod confidential_outcome {
         let wanted = [true, removed, removed && again, deleted];
         for (day, ((rows, links), wanted)) in (2_u64..).zip(commits.into_iter().zip(wanted)) {
             if wanted {
-                let mut batch = writes("org_demo/dev".into(), day * DAY_MS, rows);
+                let mut batch = writes("org_demo/dev".into(), day.saturating_mul(DAY_MS), rows);
                 batch.links = links;
                 store.commit(&batch).unwrap();
             }
