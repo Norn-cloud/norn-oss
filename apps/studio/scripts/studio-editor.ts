@@ -132,7 +132,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
     f.heading("Release " + id,previous.titles.join(" · "))
-    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),...store.releasedChanges(previous.revision),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -173,11 +173,18 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       return {readOnly:true,restart:true,message:"The updated source is installed."}
     },"quiet")
   }
-  if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
+  let compared = true
+  if (saved && !stale) try {
+    const groups = store.draftGroups(editor.id,project)
+    if (!review) f.panel.releaseGroups = groups
+  } catch {
+    compared = false
+    f.note("This draft could not be compared with what is live, so it can’t be published. Reload the page. If it still fails, ask the person who maintains the model.")
+  }
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
+  if (compared && review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
     const waited = !!store.refusedInstall()
     if (waited) await install()

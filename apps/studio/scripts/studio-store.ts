@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { describeSources, installer, installModules, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { domainImpact } from "./studio-domain-impact.ts"
+import { accessText, releaseChanges, type ReleaseChanges, type Sides } from "./studio-release-changes.ts"
 import { impactGroups, releaseGroup } from "./studio-impact-view.ts"
 import { dutyChanges, type ImpactSession } from "./studio-impact.ts"
 import type { ReleaseGroup } from "../exact/studio-view.ts"
@@ -308,16 +309,31 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     return releaseGroup("Saved tests",rows,caution ? "caution" : "normal")
   }
+  const changeText=({live,project}:Sides)=>impact(live,project,Infinity)
+  let compared:{key:string;changes:ReleaseChanges}|undefined
+  function draftChanges(actor:string,project:Blueprint) {
+    const key=hash([actor,live.revision,live.digest,project])
+    if (compared?.key!==key) compared={key,changes:releaseChanges({live:live.blueprint,project},people,actor,{before:publishedFinance,after:financePolicy},changeText)}
+    return compared.changes
+  }
+  const changeGroups=({access,unknown}:ReleaseChanges)=>[releaseGroup("Access",accessText(access)),
+    releaseGroup("Other changes",unknown.map(name=>"Other change: "+name))].filter(group=>group.rows.length)
+  function releasedChanges(revision:number) {
+    const row=db.query<{revision:number},[number]>("SELECT revision FROM release WHERE active=1 AND revision<? ORDER BY revision DESC LIMIT 1").get(revision)
+    const sides={live:original(row?.revision ?? 0),project:original(revision)}
+    return changeGroups(releaseChanges(sides,people,"",{before:financePolicy,after:financePolicy},changeText))
+  }
   function draftGroups(actor:string,project:Blueprint) {
     const model=domainImpact(live.blueprint,project)
     const access=accessChanges(live.blueprint,project,people,publishedFinance,financePolicy)
     const listed=(change:"gains"|"loses")=>access.flatMap(item=>item[change].length ? [item.person+" · "+item[change].map(gain=>gain.action+" ("+gain.object+")").join(", ")] : [])
     return [
+      ...changeGroups(draftChanges(actor,project)),
       releaseGroup("People who gain access",listed("gains"),"grant"),
       releaseGroup("People who lose access",listed("loses"),"remove"),
       releaseGroup("Removed declarations",model.removals,"remove"),
       releaseGroup("Model changes",model.changes),
-      releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
+      releaseGroup("Changes",changeText({live:live.blueprint,project})),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
   let left:{digest:string;parts:string[]}|undefined
@@ -480,7 +496,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, releasedChanges,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
