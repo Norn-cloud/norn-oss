@@ -34,8 +34,8 @@ function effect(before: Context["project"], after: Context["project"], ctx: Cont
   return [
     added.length ? (added.length===1?told("Company access gained · {count} assignment.",{count:"1"}):told("Company access gained · {count} assignments.",{count:String(added.length)})) : "Company access gained · none.",
     removed.length ? (removed.length===1?told("Company access revoked · {count} assignment.",{count:"1"}):told("Company access revoked · {count} assignments.",{count:String(removed.length)})) : "Company access revoked · none. Other grant sources may still apply.",
-    ...(added.length?[told("Gains · {details}",{details:ours(names(added).join(", "))})]:[]),
-    ...(removed.length?[told("Loses · {details}",{details:ours(names(removed).join(", "))})]:[]),
+    ...names(added).map(item=>told("Gains · {details}",{details:ours(item)})),
+    ...names(removed).map(item=>told("Loses · {details}",{details:ours(item)})),
   ]
 }
 
