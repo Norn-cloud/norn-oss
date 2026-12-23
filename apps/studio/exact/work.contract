@@ -557,7 +557,8 @@ component WorkspacePicker
     sample: bool
     choose: action
     switchOrganization: action
-  resource options = accounts(pin) as shape Membership[] else empty()
+  resource writing = exactPage() as shape Writing
+  resource options = accounts(pin, writing.lang) as shape Membership[] else empty()
   derive alone = sample and current(options) and options.length == 1
   derive sole = match first(options) { case some(option) => option.id, case none => "" }
   action enter(id: string)
