@@ -213,6 +213,7 @@ icons
   icon.nut = icon(svg "lucide-nut.svg")
   icon.ontology = icon(svg "lucide-network.svg")
   icon.package = icon(svg "lucide-package.svg")
+  icon.palette = icon(svg "lucide-palette.svg")
   icon.panelLeft = icon(svg "lucide-panel-left.svg")
   icon.panelRight = icon(svg "lucide-panel-right.svg")
   icon.people = icon(svg "lucide-users.svg")
