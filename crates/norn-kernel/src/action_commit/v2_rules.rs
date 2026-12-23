@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use norn_checker::ifc::v2::{
     admission::{ActionFlows, ProgramFacts},
@@ -33,6 +34,7 @@ use crate::refusal::RefusalCategory;
 
 use super::super::{
     types::ActionCall,
+    v2_admitted::rule_facts,
     v2_claims::claim_commit_pc,
     v2_labels::{joined, occurrences, visited},
     v2_lcwa::{SliceCoverage, UnknownPolicy},
@@ -535,7 +537,7 @@ pub(super) struct Rule {
     on_unknown: UnknownPolicy,
     pub(super) id: String,
     pub(super) output: CoreType,
-    pub(super) facts: ProgramFacts,
+    pub(super) facts: Arc<ProgramFacts>,
     pub(super) reads: BTreeMap<ReadPath, Option<CoreType>>,
     pub(super) declassify: BTreeSet<String>,
 }
@@ -560,8 +562,7 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
     footprint(&program.body, program, &mut reads, &mut declassify);
-    let facts = ProgramFacts::admit_rule(payload, env)
-        .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
+    let facts = rule_facts(payload, env).map_err(|e| unwired(&e))?;
     Ok(Rule {
         on_unknown: payload.on_unknown.effective(),
         id: payload.rule_id.clone(),

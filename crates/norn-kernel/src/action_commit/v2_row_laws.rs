@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use norn_checker::ifc::v2::admission::ProgramFacts;
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, RuntimeValue, SliceKey};
 
+use super::v2_admitted::rule_facts;
 use super::v2_exec::V2Policy;
 use super::v2_exec::effects::{settings, today, today_in};
 use super::v2_exec::values::present;
@@ -143,7 +143,7 @@ fn evaluate(
         aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
         budget: FUEL_BUDGET,
     };
-    let facts = ProgramFacts::admit_rule(law, &env).map_err(|e| format!("{id}: {e}"))?;
+    let facts = rule_facts(law, &env)?;
     let admitted = facts.admitted();
     if !admitted.program().params.is_empty() {
         return Err(format!("{id} takes parameters a stored row cannot supply"));

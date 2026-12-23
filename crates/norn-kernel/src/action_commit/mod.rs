@@ -12,6 +12,7 @@ mod receipt;
 mod record_codec;
 mod series;
 mod types;
+mod v2_admitted;
 pub mod v2_claims;
 pub mod v2_commit;
 #[allow(
