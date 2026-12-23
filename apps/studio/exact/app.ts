@@ -33,12 +33,10 @@ import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createClientStore, openChannel, type Ask } from "./client-store.ts"
 import { joins, keptRead } from "./kept-reads.ts"
-import { guardReturn } from "./page-return.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
-import { accountProfile, workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
-import { behaviorText } from "./behavior-locale.ts"
+import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
 import { gridData, gridRanks, type GridSource } from "./grid.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
@@ -289,22 +287,6 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
 const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
-let seated = "", language = "en"
-const seatOf = (pin: string) => pin ? JSON.stringify(JSON.parse(pin).slice(0, 2)) : ""
-guardReturn(async restored => {
-  const before = store.account
-  if (restored) store.drop()
-  else if (!seated) return true
-  try {
-    const answer = await store.reader(tab.capture(), true)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-    if ([401, 403].includes(answer.status)) return false
-    if (restored && answer.ok) return before !== "" && store.account === before
-    return seatOf((await accountProfile(async () => answer)).pin) === seated
-  } catch (error) {
-    if (tab.recovery()) return false
-    throw error
-  }
-}, text => behaviorText(text, language))
 type Kept = Record<string, unknown> & { held?: boolean }
 
 function shown<T>(value: T, held: boolean, away: boolean, behind: number): T {
@@ -339,13 +321,7 @@ export async function session(persisted = "", locale = "en") {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
-      if (!tab.recovery()) {
-        if (locale) {
-          seated = profile.signedOut ? "" : seatOf(profile.pin)
-          language = locale
-        }
-        return profile
-      }
+      if (!tab.recovery()) return profile
     }
   } catch (error) {
     if (!tab.recovery()) throw error

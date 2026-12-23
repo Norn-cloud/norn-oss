@@ -291,6 +291,7 @@ fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] 
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
 fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value).length == 0)
+fn unasked(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => item.key != "" and !item.key.startsWith("@") and item.value.trim() != "" and inputs.filter(f => f.key == item.key).length == 0)
 fn implied(field: WorkFormField, value: string): bool = field.code == "own" and onlyOption(field, value)
 fn noteText(draft: WorkFormAnswer[], recordId: string): string = answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
@@ -1183,6 +1184,13 @@ component WorkBoard
     resumed()
   task findForm when current(board) and board.available and resume.step != "" and resume.page == app.id and resume.record == "" and selected == "" key=resume.step
     after(1, resumeForm)
+  action carryForm
+    let own = board.basis + ":" + setup
+    if mode == "create" and draftOf != "" and draftOf != own
+      draft = draft.filter(a => a.key != "@record" and a.key != "@ready" and a.key != "@rules").concat([WorkFormAnswer(key="@rules", value="changed")])
+      draftOf = own
+  task followBasis when current(board) and board.available key=board.basis
+    change(carryForm)
   action clearMode
     mode = ""
     setup = ""
@@ -1877,6 +1885,7 @@ component WorkRecord
   state followed = ""
   state chosenLang = ""
   state chosenBasis = ""
+  state chosenPin = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   state restingInfo = false
@@ -1925,6 +1934,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
@@ -1945,11 +1955,12 @@ component WorkRecord
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
-      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
+      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
       chosenBasis = info.basis
+      chosenPin = pin
   task keepOffer when current(info) and info.available key=(info.stamp + writing.lang)
     change(followStamp)
   action refreshWork
@@ -1978,6 +1989,7 @@ component WorkRecord
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
+    chosenPin = pin
     offer = id
     draftOf = ""
     focus("work-form")
@@ -2248,6 +2260,8 @@ component WorkSteps
   state answers: WorkFormAnswer[] = []
   state showFilled = false
   state gate = ""
+  state asks: WorkFormAnswer[] = []
+  state gone: WorkFormAnswer[] = []
   state seenLang = ""
   state renewing = false
   state doubtful = false
@@ -2257,7 +2271,7 @@ component WorkSteps
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
   derive checking = pending(prepared) or pending(asked) or renewing
-  derive note = noteText(draft, recordId)
+  derive note = [noteText(draft, recordId)].concat(gone.length > 0 ? [t("No longer asked for: {fields}.", fields=gone.map(item => item.value).join(t(", ")))] : []).filter(part => part != "").join(" ")
   derive ended = gate != ""
   derive submitting = pending(applied)
   derive busy = checking or submitting
@@ -2278,6 +2292,9 @@ component WorkSteps
   action resetStep
     if chosenAt != "" and chosenAt != stamp and seenLang == writing.lang and draftOf == basis + ":" + step.id and answerOf(draft, "@ready", "") != ""
       keep(draftOf, draft.filter(a => a.key != "@ready").concat([WorkFormAnswer(key="@record", value="changed")]))
+    let left = draftOf == basis + ":" + step.id ? unasked(step.inputs, draft) : []
+    gone = draftOf == basis + ":" + step.id ? unasked(step.inputs, gone).filter(item => left.filter(other => other.key == item.key).length == 0).concat(left.map(item => WorkFormAnswer(key=item.key, value=answerOf(asks, item.key, item.key) + ": " + item.value))) : []
+    asks = step.inputs.map(field => WorkFormAnswer(key=field.key, value=field.label))
     seenLang = writing.lang
     chosenAt = stamp
     entry = (draftOf == basis + ":" + step.id ? answerOf(draft, "", "") : "")
