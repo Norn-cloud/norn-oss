@@ -48,11 +48,6 @@ shape Attention
   visibilityState: string
   restores: number
 
-shape AccountPulse
-  beat: number
-  at: number
-  refusals: number
-
 shape StudioAccess
   requested: string
   index: OntologyIndex
@@ -216,7 +211,7 @@ component App
   task watchAccount when awake and guarded
     every(15000, askAccount)
   state heardRefusals = 0
-  resource pulse = profile("", `@${beat}`) when guarded as shape AccountPulse else empty()
+  resource pulse = profile("", `@${beat}`) when guarded as shape Profile else empty()
   derive pulsing = guarded and current(pulse) and !pending(pulse)
   action nextBeat
     beat = beat + 1
@@ -228,17 +223,17 @@ component App
   task followRefusal when pulsing and !away and pulse.refusals != heardRefusals
     after(1, hearRefusal)
   action notePulse
-    if lastAt != 0 and (pulse.at - lastAt > 20000 or pulse.at < lastAt)
+    if lastAt != 0 and (pulse.asked - lastAt > 20000 or pulse.asked < lastAt)
       showModal("account-cover")
       away = true
       turn = pulse.beat
-      since = pulse.at
+      since = pulse.asked
       slow = false
       stuck = false
       judgedAccess = ""
       askAccount()
-    lastAt = pulse.at
-  task followPulse when pulsing and awake and !away and pulse.at != lastAt
+    lastAt = pulse.asked
+  task followPulse when pulsing and awake and !away and pulse.asked != lastAt
     after(1, notePulse)
   action sleepAccount
     slept = true
@@ -279,10 +274,10 @@ component App
     stuck = false
     askAccount()
   action judgeReturn
-    lastAt = pulse.at
-    since = pulse.at
+    lastAt = pulse.asked
+    since = pulse.asked
     judgedAccess = ""
-    if pulse.at >= leftAt and pulse.at - leftAt < 20000 and window.restores == leftRestores and (!presenceKnown or (agreed and presence.access == identity.access))
+    if pulse.asked >= leftAt and pulse.asked - leftAt < 20000 and window.restores == leftRestores and (!presenceKnown or (agreed and presence.access == identity.access))
       comeBack()
     askAccount()
   task judgeTurn when returned and pulsing and turn != 0 and since == 0 and pulse.beat >= turn
