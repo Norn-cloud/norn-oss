@@ -297,7 +297,7 @@ fn assert_follows(path: &Path, yard: &Yard, strict: bool) -> Outcome<()> {
 fn is_plain(error: &CellError) -> bool {
     !matches!(
         error,
-        CellError::Sqlite(_) | CellError::Engine(_) | CellError::TableRuleRefused
+        CellError::Sqlite(_) | CellError::Engine(_) | CellError::TableRuleRefused { .. }
     )
 }
 
