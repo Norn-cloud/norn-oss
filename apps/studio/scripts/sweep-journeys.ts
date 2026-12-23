@@ -106,7 +106,7 @@ export async function checkOpenTabs(context:BrowserContext) {
 
 export async function checkStudioReturn(page:Page) {
   const editor = page.getByTestId("studio-editor").filter({visible:true})
-  const inbox = page.getByTestId("inbox-refresh").filter({visible:true})
+  const inbox = page.getByTestId("inbox-refresh").or(page.getByRole("heading",{name:"No apps assigned",exact:true})).filter({visible:true})
   const swap = async (space:string,place:Locator,foreign:Locator) => {
     await (await spaceTarget(page,space)).click()
     await place.waitFor()
