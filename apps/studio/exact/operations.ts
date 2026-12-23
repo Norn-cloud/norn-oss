@@ -17,7 +17,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -50,14 +50,24 @@ export async function trySample(send: Send, id: unknown) {
   return { confirmed: true }
 }
 
-async function samplePeople(send: Send): Promise<SamplePerson[]> {
+const leavingPath = (path: unknown) => typeof path === "string" && /^\/[a-z][a-z0-9/-]*$/.test(path) ? path : ""
+
+export async function signOutAt(send: Send, path: string) {
+  if (!leavingPath(path)) throw Error("No sign-out address")
+  const response = await send(path, { cache: "no-store", credentials: "same-origin", redirect: "manual" })
+  if (response.type !== "opaqueredirect") throw Error("Sign out unconfirmed")
+  return { confirmed: true }
+}
+
+async function samplePeople(send: Send): Promise<{ people: SamplePerson[]; signOutPath: string }> {
   const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = response.ok ? await response.json() : null
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
-  return data.people.map((person: unknown) => {
+  const people = data.people.map((person: unknown) => {
     if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
     return { id: person.id, name: person.name, note: person.note, mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
   })
+  return { people, signOutPath: leavingPath(data.signOutPath) }
 }
 
 async function readProfile(send: Send, sample = false) {
@@ -90,7 +100,7 @@ function scope(data: unknown) {
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],{apps:[],spaces:[]},designer) }
@@ -148,7 +158,7 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
+  if (profile.signedOut && sample) return { ...entry, ...await samplePeople(send) }
   if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")

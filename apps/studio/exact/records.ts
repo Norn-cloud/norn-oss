@@ -1,7 +1,7 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, newRecordLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
+import { emptyList, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { FoundLimit } from "./rule-limits.ts"
 
@@ -91,12 +91,12 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Foun
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "", written: true }
 }
 
-function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
+function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
   const action = modelNamespace(app) + ".create"
   return {
-    action, id: "create-record", label: "Create " + recordTypeLabel(app),
+    action, id: "create-record", label: newRecordLabel(app, locale),
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
@@ -218,7 +218,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
   const roles = app.model.roles.map(role => modelRole(app, role.key))
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
-    id: app.id, namespace, roles, actions,
+    id: app.id, namespace, roles, actions, detailed: true,
     refusalMessage: (code, language) => {
       if (code === namespace + ".route_condition") return "This action no longer matches the record. Refresh to see the available steps."
       const rule = app.model.rules.find(item => code === namespace + "." + item.key)
@@ -230,13 +230,13 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
       const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
-        ? initialRecord(app, fields) : undefined
+        ? initialRecord(app, fields, context.locale) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
         label: stageLabel(stage), value: formatNumber(items.filter(item => item.contributions["stage:" + stage] !== undefined).length) }))
       return { rows: items, records:rows, metrics, offers,
-        empty: rows.length ? "No records need attention." : create ? "Create the first record to start this app." : "No records yet.",
+        ...emptyList(rows.length > 0, !!create),
         importHint: app.pipeline ? app.pipeline.name + " · Expected columns · " + [...new Set([app.pipeline.keyColumn,
           ...app.pipeline.fields.filter(m => m.transform !== "constant").map(m => m.column)])].join(", ") : "" }
     },

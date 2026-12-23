@@ -1,9 +1,10 @@
-use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField from "./controls.contract"
+use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField, Writing from "./controls.contract"
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
+use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
+use ChartLine from "./chart.contract"
 use OriginValue, OriginLinkAction from "./value-origin.contract"
-use LimitBar, PartsBar, TwoMarks, TrendLine, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -59,6 +60,10 @@ shape DetailFact
   linkType: string
   linkId: string
   trend: TrendData
+  rise: string
+  from: string
+  notable: bool
+  late: number
 
 shape DetailOnward
   id: string
@@ -73,12 +78,17 @@ shape DetailLine
   status: string
   tone: string
   note: string
+  late: number
   amount: string
 
 shape DetailLines
   label: string
   page: string
   count: number
+  open: number
+  next: string
+  late: number
+  ended: number
   items: DetailLine[]
   more: DetailLine[]
 
@@ -89,6 +99,9 @@ shape DetailSecret
 
 shape DetailLayers
   icon: string
+  kind: string
+  turn: string
+  step: string
   lead: string
   leadLabel: string
   leadField: string
@@ -106,6 +119,7 @@ shape DetailLayers
   events: TimelineData
   onward: DetailOnward[]
   lines: DetailLines
+  others: DetailLines
 
 shape WorkRow
   id: string
@@ -120,10 +134,10 @@ shape WorkRow
   reason: string
   attention: bool
   next: string
-  nextForm: string
   icon: string
   lane: string
   aside: string
+  open: number
 
 shape RecordTimer
   id: string
@@ -147,6 +161,8 @@ shape ActivityEntry
   version: number
   by: string
   at: string
+  near: string
+  time: string
   receipt: string
 
 shape RelatedItem
@@ -186,7 +202,7 @@ fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kin
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed)].filter(part => part != "").join(" · ")
 fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
-fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
+fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "stage" ? t("Not possible at this stage.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
 fn claimWord(mode: string): string = mode == "pinned" ? t("Pinned") : mode == "single-use" ? t("Single use") : t("Consumed")
@@ -277,9 +293,7 @@ component RecordFields
           column gap="space.sm" min-width=0 testId=`record-group-${group.id}`
             if groupHeading(group) != ""
               text groupHeading(group) font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
-            dl display="grid" grid-template-columns="minmax(0, 1fr)" column-gap=32 margin=0 min-width=0
-              @media (min-width: 820px)
-                grid-template-columns="repeat(2, minmax(0, 1fr))"
+            dl display="grid" grid-template-columns="repeat(auto-fit, minmax(min(100%, 300px), 1fr))" column-gap=32 margin=0 min-width=0
               for item in group.values key=item.id
                 row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
@@ -291,32 +305,98 @@ component RecordFields
 
 fn stepTone(state: string): string = state == "done" ? "emerald" : state == "stopped" ? "rose" : "indigo"
 
+component StepMark
+  props
+    state: string
+  view
+    row width="size.line" height="size.line" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-width="focus.ring" border-style="solid" border-color=(state == "upcoming" ? "line.input" : vizColor(stepTone(state))) background-color=(state == "done" or state == "stopped" ? vizColor(stepTone(state)) : "transparent") aria-hidden=true
+      if state == "done" or state == "stopped"
+        image glyph(state == "done" ? "checkmark" : "close") class=IconSmall color="surface.island" aria-hidden=true
+      else if state == "current"
+        view width="space.md" height="space.md" border-radius="radius.pill" background-color="viz.indigo"
+
+component StepRow
+  props
+    step: DetailStep
+    last: bool
+    explain: action
+  slot
+  view
+    row role="listitem" gap="space.lg" min-width=0 align-items="stretch" aria-current=(step.state == "current" ? "step" : "") testId=`record-step-${step.id}`
+      column align-items="center" flex-shrink=0
+        StepMark(state=step.state)
+        if !last
+          view flex=1 width="focus.ring" min-height="space.md" border-radius="radius.mark" background-color=(step.state == "done" ? "viz.emerald" : "line.border") aria-hidden=true
+      column flex=1 min-width=0 padding-bottom=(last ? "0" : "space.xl")
+        row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0 min-height="size.line"
+          if step.state == "upcoming"
+            text step.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          else
+            OriginValue(label=step.label, press=explain("@status"), tid=`origin-of-step-${step.id}`)
+              text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
+          if step.by != "" or step.at != ""
+            row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
+              if step.by != ""
+                text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if step.at != ""
+                text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        children
+
+component RecordWork
+  props
+    steps: DetailStep[]
+    explain: action
+  slot
+  derive ahead = steps.filter(s => s.state == "upcoming")
+  view
+    column role="list" aria-label=t("Progress") min-width=0 testId="record-work"
+      for step in steps.filter(s => s.state == "done") key=step.id
+        StepRow(step=step, last=false, explain=explain)
+          view height=0
+      match first(steps.filter(s => s.state == "current"))
+        case some(step)
+          StepRow(step=step, last=(ahead.length == 0), explain=explain)
+            column min-width=0 padding-top="space.md"
+              children
+        case none
+          view height=0
+      for step, index in ahead key=step.id
+        StepRow(step=step, last=(index == ahead.length - 1), explain=explain)
+          view height=0
+
 component RecordSteps
   props
     steps: DetailStep[]
+    explain: action
+  state open = false
+  derive reached = steps.filter(s => s.state != "upcoming")
+  derive now = steps.filter(s => s.state == "current").concat(reached.slice(reached.length - 1)).slice(0, 1)
+  action toggle
+    open = !open
   view
     if steps.length > 0
-      row role="list" aria-label=t("Progress") min-width=0 gap="space.md" testId="record-steps"
-        @media (max-width: 819px)
-          flex-direction="column" gap=0
-        for step, index in steps key=step.id
-          row role="listitem" flex=1 min-width=0 gap="space.md" align-items="flex-start" aria-current=(step.state == "current" ? "step" : "") testId=`record-step-${step.id}`
-            @media (min-width: 820px)
-              flex-direction="column"
-            column align-items="center" align-self="stretch" flex-shrink=0
-              @media (min-width: 820px)
-                flex-direction="row" gap="space.md"
-              row width="size.line" height="size.line" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-width="focus.ring" border-style="solid" border-color=(step.state == "upcoming" ? "line.input" : vizColor(stepTone(step.state))) background-color=(step.state == "done" or step.state == "stopped" ? vizColor(stepTone(step.state)) : "transparent")
-                if step.state == "done" or step.state == "stopped"
-                  image glyph(step.state == "done" ? "checkmark" : "close") class=IconSmall color="surface.island" aria-hidden=true
-                else if step.state == "current"
-                  view width="space.md" height="space.md" border-radius="radius.pill" background-color="viz.indigo"
-              if index < steps.length - 1
-                view flex=1 min-width="focus.ring" min-height="focus.ring" border-radius="radius.mark" background-color=(step.state == "done" ? "viz.emerald" : "line.border")
-            column flex=1 min-width=0 padding-bottom="space.md"
-              text step.label font=(step.state == "upcoming" ? "type.row" : "type.strong") color=(step.state == "upcoming" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
-              if step.by != "" or step.at != ""
-                text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column gap="space.sm" min-width=0 testId="record-steps"
+        row gap="space.xs" min-width=0 aria-hidden=true
+          for step in steps key=step.id
+            view flex=1 height="space.xs" border-radius="radius.mark" background-color=(step.state == "upcoming" ? "line.border" : vizColor(stepTone(step.state)))
+        row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0
+          for step in now key=step.id
+            text step.label font="type.strong" overflow-wrap="anywhere"
+            if step.by != ""
+              text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if step.at != ""
+              text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          view flex=1
+          button class=WorkLink press=toggle aria-expanded=open testId="record-steps-all"
+            text t("Step {n} of {total}", n=`${reached.length}`, total=`${steps.length}`)
+            image glyph("dropdown") class=IconSmall rotate=(open ? "180deg" : "0deg") aria-hidden=true
+        if open
+          column role="list" aria-label=t("Progress") min-width=0 padding-top="space.md"
+            for step, index in steps key=step.id
+              StepRow(step=step, last=(index == steps.length - 1), explain=explain)
+                view height=0
+
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? (step == "" ? t("Waiting for someone else.") : t("Waiting for someone else:") + " " + step + ".") : turn == "later" ? t("The next step is possible from {date}.", date=step) : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props
@@ -342,10 +422,67 @@ component RecordFigure
                 text t("Reveal")
             else
               text (secret.held ? t("Protected") : t("Shown to you")) font="type.meta" color="ink.muted"
+    else if layers.visual == "dates"
+      DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
+    else if layers.visual == "steps"
+      RecordSteps(steps=layers.steps, explain=explain)
     if layers.figureField != ""
       OriginLinkAction(label=layers.label, press=explain(layers.figureField), tid="origin-of-figure")
-    if layers.dates.ready
-      DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
+
+component Framed
+  props
+    title: string
+    headId: string
+    closable: bool
+    busy: bool
+    close: action
+    tid: string
+  slot
+  view
+    column padding="space.xs" gap="space.xs" min-width=0 border-radius="radius.island" background-color="surface.well" role="group" aria-label=title testId=tid
+      row align-items="center" gap="space.md" min-width=0 min-height="segment.desktop" padding-inline="space.lg space.xs"
+        text title id=headId tabindex=-1 outline="none" font="type.strong" color="ink.muted" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+        if closable
+          button class=WorkLink press=close disabled=busy aria-label=t("Close") title=t("Close")
+            image glyph("close") class=IconControl aria-hidden=true
+      children
+
+component FrameCard
+  slot
+  view
+    column gap="space.xl" padding="space.xl" min-width=0 border-radius="radius.well" background-color="surface.island"
+      children
+
+component FrameFoot
+  slot
+  view
+    row align-items="center" flex-wrap="wrap" gap="space.md" min-width=0 padding="space.sm space.lg"
+      children
+
+component ObjectMark
+  props
+    initials: string
+    icon: string
+    size: string
+  view
+    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color="surface.well" aria-hidden=true
+      if initials != ""
+        text initials font=(size == "header" ? "type.strong" : "type.label") color="ink.muted"
+      else
+        image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
+
+fn lateSays(days: number, lang: string): string = lang.startsWith("ar") ? `${t("late")} ${daysSay(days, lang)}` : `${daysSay(days, lang)} ${t("late")}`
+
+component LateMark
+  props
+    days: number
+  resource page = exactPage() as shape Writing
+  view
+    row gap="space.sm" align-items="center" min-width=0
+      image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
+      text lateSays(days, page.lang) font="type.label" color="ink.amber" min-width=0 overflow-wrap="anywhere"
+
+fn riseSays(fact: DetailFact): string = `${fact.trend.turn == "up" ? t("up") : t("down")} ${fact.rise == "" ? fact.trend.change : fact.rise + " " + t("from") + " " + fact.from} ${t("since")} ${fact.trend.since}`
 
 component RecordFact
   props
@@ -355,22 +492,11 @@ component RecordFact
     explain: action
     dir: string
   view
-    row gap="space.lg" align-items="flex-start" min-width=0 grid-column=(fact.trend.ready ? "1 / -1" : "auto") testId=`fact-${fact.id}`
-      row width="segment.desktop" height="segment.desktop" flex-shrink=0 align-items="center" justify-content="center" border-radius=(fact.kind == "person" ? "radius.pill" : "radius.search") background-color="surface.well" aria-hidden=true
-        if fact.initials != ""
-          text fact.initials font="type.label" color="ink.muted"
-        else
-          image glyph(fact.icon) class=IconControl color="ink.muted"
+    row gap="space.lg" align-items="flex-start" min-width=0 testId=`fact-${fact.id}`
+      ObjectMark(initials=fact.initials, icon=fact.icon, size="row")
       column flex=1 min-width=0
-        if fact.trend.ready
-          TrendLine(data=fact.trend, label=fact.label, tid=`fact-trend-${fact.id}`)
-        else
-          text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        if fact.trend.ready and fact.explained
-          OriginLinkAction(label=fact.label, press=explain(fact.id), tid=`origin-of-${fact.id}`)
-        else if fact.trend.ready
-          view height=0
-        else if fact.kind == "protected"
+        text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if fact.kind == "protected"
           button class=WorkLink margin="-5px -7px" align-self="flex-start" color="ink.primary" press=reveal(fact.id) aria-label=(t("Reveal") + " " + fact.label) testId=`reveal-${fact.id}`
             @media (max-width: 819px)
               margin="-13px -7px"
@@ -381,11 +507,23 @@ component RecordFact
               margin="-13px -7px"
             text fact.value font="type.strong" min-width=0 overflow-wrap="anywhere"
             image glyphDir("forward", dir) class=IconSmall color="ink.muted" aria-hidden=true
+        else if !fact.explained
+          text fact.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
         else
           OriginValue(label=(fact.label + ": " + cellWord(fact.value)), press=explain(fact.id), tid=`origin-of-${fact.id}`)
             if fact.tone != ""
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
+          if fact.late > 0
+            LateMark(days=fact.late)
+          if fact.trend.ready and fact.trend.change != ""
+            row gap="space.sm" align-items="center" min-width=0 testId=`fact-trend-${fact.id}`
+              if fact.notable
+                image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
+              text riseSays(fact) font=(fact.notable ? "type.label" : "type.meta") color=(fact.notable ? "ink.amber" : "ink.muted") min-width=0 overflow-wrap="anywhere"
+            view position="relative" height="size.line" margin-top="space.xs" aria-hidden=true testId=`fact-line-${fact.id}`
+              view position="absolute" inset="space.xs 0px" scale=(dir == "rtl" ? "-1 1" : "1 1")
+                ChartLine(series=fact.trend.line)
 
 component RecordDetails
   props
@@ -419,6 +557,8 @@ component RecordDetails
           if term.trim() == ""
             children
 
+fn linesSay(lines: DetailLines): string = lines.open < 0 ? "" : lines.open == 0 ? t("Nothing still open") : `${lines.open} ${t("of")} ${lines.count} ${t("still open")}` + (lines.next == "" ? "" : `. ${lines.next}`)
+
 component RecordLines
   props
     lines: DetailLines
@@ -429,6 +569,12 @@ component RecordLines
   view
     if lines.items.length > 0
       column gap="space.sm" min-width=0 testId="record-lines"
+        if lines.open >= 0
+          FigureSays(says=linesSay(lines), alarm=false, tid="record-lines")
+        if lines.late > 0
+          row gap="space.sm" align-items="center" min-width=0 testId="record-lines-late"
+            image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
+            text `${lines.late} ${t("of the last")} ${lines.ended} ${t("came late")}` font="type.label" color="ink.amber" min-width=0 overflow-wrap="anywhere"
         row gap="space.md" align-items="baseline" min-width=0
           text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
           text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
@@ -440,8 +586,12 @@ component RecordLines
                   text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   if line.code != ""
                     text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
-                if line.note != ""
-                  text line.note font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+                if line.note != "" or line.late > 0
+                  row gap="2px 10px" align-items="center" flex-wrap="wrap" min-width=0
+                    if line.note != ""
+                      text line.note font="type.meta" color="ink.muted" text-align="start" min-width=0 overflow-wrap="anywhere"
+                    if line.late > 0
+                      LateMark(days=line.late)
               column align-items="flex-end" flex-shrink=0 gap="space.hair"
                 if line.amount != ""
                   text line.amount font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"
@@ -456,9 +606,9 @@ component RecordLines
 component RecordOverview
   props
     layers: DetailLayers
+    worked: bool
     groups: RecordGroup[]
     entries: ActivityEntry[]
-    waiting: string
     openLink: action
     reveal: action
     canReveal: string[]
@@ -472,20 +622,13 @@ component RecordOverview
     seeAll()
   view
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
-      @media (min-width: 1190px)
-        grid-template-columns="minmax(0, 1fr) 264px" grid-template-rows="auto auto 1fr" column-gap=36
-      column gap=22 min-width=0
-        RecordSteps(steps=layers.steps)
-        if waiting != ""
-          row gap="space.md" align-items="center" min-width=0 role="status"
-            image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
-            text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
-        RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
-        RecordLines(lines=layers.lines, openLink=openLink)
+      if layers.lines.count > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
+        column gap=22 min-width=0
+          if !worked or layers.visual != "steps"
+            RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
+          RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
-        view display="grid" grid-template-columns="repeat(auto-fill, minmax(148px, 1fr))" gap="16px 14px" grid-auto-flow="dense" align-content="start" min-width=0 testId="record-facts"
-          @media (min-width: 1190px)
-            grid-template-columns="minmax(0, 1fr)" grid-column=2 grid-row="1 / span 3"
+        view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
             RecordFact(fact=fact, openLink=openLink, reveal=reveal, explain=explain, dir=dir)
       if layers.events.count > 0 or entries.length > 0
@@ -500,6 +643,7 @@ component RecordOverview
               view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
+      RecordLines(lines=layers.others, openLink=openLink)
       RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
         children
 
@@ -524,6 +668,8 @@ component RecordLifecycle
         for claim in claims key=claim.id
           RecordStatus(tone=claimTone(claim.mode), word=claimWord(claim.mode), label=(claim.label != "" ? claim.label : claim.mode == "single-use" ? t("Can be used once") : ""), detail=(claim.detail == "" ? "" : t("Used up by") + " " + claim.detail))
 
+fn entryAt(entry: ActivityEntry): string = entry.near == "" ? entry.at : (entry.near == "today" ? t("Today") : t("Yesterday")) + t(", ") + entry.time
+
 component RecordActivity
   props
     entries: ActivityEntry[]
@@ -537,11 +683,10 @@ component RecordActivity
           row gap=11 align-items="flex-start" min-width=0 padding="12px 0" border-top-width=(index == 0 ? 0 : 1) border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
-                if entry.kind != ""
+                if entry.kind != "" and entry.title != ""
                   row gap="space.sm" align-items="center" flex-shrink=0
                     view class=Dot background-color=vizColor(activityTone(entry.kind)) aria-hidden=true
-                    if entry.title != ""
-                      text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
+                    text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
                 text activityTitle(entry) font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
               if activityDetail(entry) != ""
                 text activityDetail(entry) font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -551,7 +696,7 @@ component RecordActivity
                 if entry.by != "" and entry.at != ""
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                 if entry.at != ""
-                  text entry.at font="type.meta" color="ink.muted" white-space="nowrap" direction="ltr"
+                  text entryAt(entry) font="type.meta" color="ink.muted" white-space="nowrap" direction=(entry.near == "" ? "ltr" : "inherit")
                 if entry.receipt != ""
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                   text shortHash(entry.receipt) font="type.mono" color="ink.muted" title=entry.receipt aria-label=(t("Receipt") + " " + entry.receipt) overflow-wrap="anywhere" direction="ltr"

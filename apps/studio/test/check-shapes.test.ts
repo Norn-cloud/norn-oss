@@ -3,9 +3,10 @@ import { join } from "node:path"
 import { readFileSync } from "node:fs"
 import { handMadeOptions, ownShapes, readContracts, shapeErrors, type ShapeBudget, type ShapeList } from "../scripts/check-shapes.ts"
 
-const none: ShapeList = { choice: [], table: [], graph: [], file: [], history: [] }
-const parts: ShapeList = { choice: ["Switch"], table: ["Grid"], graph: ["Graph"], file: ["FileViewer"], history: ["HistoryTimeline"] }
-const budget = (existing: Partial<ShapeList> = {}): ShapeBudget => ({ parts, existing: { ...none, ...existing } })
+const none: ShapeList = { choice: [], table: [], graph: [], file: [], history: [], card: [], form: [] }
+const parts: ShapeList = { choice: ["Switch"], table: ["Grid"], graph: ["Graph"], file: ["FileViewer"], history: ["HistoryTimeline"], card: ["BoardCard"], form: ["WorkField"] }
+const budget = (existing: Partial<ShapeList> = {}, until = "2027-01-31", owner = "charts"): ShapeBudget => ({ parts, existing: Object.fromEntries(
+  Object.entries({ ...none, ...existing }).map(([family, names]) => [family, Object.fromEntries(names.map(name => [name, { owner, until }]))])) as ShapeBudget["existing"] })
 const component = (name: string, ...body: string[]) => ["component " + name, "  view", ...body.map(line => "    " + line)].join("\n")
 const drawn = (name: string, ...body: string[]) => ownShapes({ "a.contract": component(name, ...body) }, parts).map(item => item.family)
 

@@ -1,4 +1,4 @@
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant, plainText } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localDayOf, localInstant, plainText, wallTime } from "./record-model.ts"
 import { isCurrency, money, timestamp } from "./work-items.ts"
 
 export type RecordValueKind = "text" | "number" | "money" | "date" | "instant" | "bool" | "enum" | "reference" | "json"
@@ -22,7 +22,7 @@ export type RelatedItem = { type: string; id: string; title: string; detail: str
 export type RelatedGroup = { id: string; label: string; items: RelatedItem[] }
 
 export type ActivityKind = "edit" | "approval" | "receipt" | "refusal" | "timer" | "import" | "created"
-export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; changed: string; version: number; by: string; at: string; receipt: string }
+export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; changed: string; version: number; by: string; at: string; near: "" | "today" | "yesterday"; time: string; receipt: string }
 export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; changed?: string[]; by?: string }
 export type ActivityReceipt = {
   id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string
@@ -177,8 +177,11 @@ function writerActivity(writer: string, version: number): { kind: ActivityKind; 
   return { kind: "edit", title: "" }
 }
 
-export function activityFrom(history: readonly HistoryRow[], receipts: readonly ActivityReceipt[] = [], names: Readonly<Record<string, string>> = {}, locale = "en"): ActivityEntry[] {
-  const at = (iso: string) => displayText("instant", iso, [], locale)
+export function activityFrom(history: readonly HistoryRow[], receipts: readonly ActivityReceipt[] = [], names: Readonly<Record<string, string>> = {}, locale = "en", now = new Date().toISOString()): ActivityEntry[] {
+  const at = (iso: string) => {
+    const away = Math.round((Date.parse(localDayOf(now)) - Date.parse(localDayOf(iso))) / 86400000)
+    return { at: displayText("instant", iso, [], locale), near: away === 0 ? "today" as const : away === 1 ? "yesterday" as const : "" as const, time: wallTime(iso).slice(11, 16) }
+  }
   const byCommit = new Map<number, ActivityReceipt>()
   for (const receipt of receipts) if (receipt.commit !== undefined && !byCommit.has(receipt.commit)) byCommit.set(receipt.commit, receipt)
   const joined = new Set<ActivityReceipt>()
@@ -187,18 +190,18 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
+    const changed = row.version > 1 && row.changed?.length ? row.changed.filter(key => !Object.keys(names).length || Object.hasOwn(names, key)).slice(0, 12).map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
-      title: receipt?.title ?? title, detail, changed, version: row.version, by: receipt?.by ?? row.by ?? "", at: at(row.recordedAt), receipt: receipt?.receipt ?? "",
+      title: receipt?.title ?? title, detail, changed, version: row.version, by: receipt?.by ?? row.by ?? "", ...at(row.recordedAt), receipt: receipt?.receipt ?? "",
     } }
   })
   receipts.forEach((receipt, index) => {
     if (joined.has(receipt)) return
     rows.push({ ms: instant(receipt.at), order: history.length + index, entry: {
       id: receipt.id ?? "r" + index, kind: receipt.kind ?? "receipt", title: receipt.title, detail: receipt.detail ?? "", changed: "", version: 0,
-      by: receipt.by ?? "", at: at(receipt.at), receipt: receipt.receipt,
+      by: receipt.by ?? "", ...at(receipt.at), receipt: receipt.receipt,
     } })
   })
   return rows.sort((a, b) => b.ms - a.ms || a.order - b.order).map(row => row.entry)
@@ -213,7 +216,7 @@ export function historyRows(doc: unknown, type: string, id: string): HistoryRow[
         (version.changedProperties !== undefined && !Array.isArray(version.changedProperties))) throw Error("Invalid history")
     const reported = dict(version.reportedSource) && dict(version.reportedSource.sourceRecordRef) ? version.reportedSource.sourceRecordRef : undefined
     const source = reported && scalar(reported.system) && scalar(reported.record) ? scalar(reported.system) + " · " + scalar(reported.record) : ""
-    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string").slice(0, 12)
+    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string")
     return { version: Number(version.version), commit: Number(version.commit), recordedAt: new Date(Number(version.logicalTime)).toISOString(),
       writer: reported ? "Mapped from source" : "Updated", source, changed }
   })

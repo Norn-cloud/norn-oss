@@ -5,7 +5,7 @@ import type { ImportRow, WorkAdapter } from "./work-items.ts"
 import { digest, importState } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
 import { bindCommand } from "./work-pages.ts"
-import { identity, permit } from "./work-actions.ts"
+import { permit } from "./work-actions.ts"
 import { areaText, isArabic, type Say } from "./area-text.ts"
 import { phraseBook } from "./phrase.ts"
 import type { messages } from "./work-import-ar.ts"
@@ -79,6 +79,8 @@ async function linkedRows(say: Speak, send: Send, adapters: readonly WorkAdapter
       incoming ? say("No new records need review.") : say("No visible records match this source view.") }
 }
 
+const rowKey = ({ active: { org, env, actor } }: Awaited<ReturnType<typeof openWork>>, command: unknown) => digest([org, env, actor, command])
+
 async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, approval: string,
   csv: {contents:string;sample:boolean} | null, incoming: boolean, language: string) {
   const say = await areaText<Message>(language, () => import("./work-import-ar.ts"))
@@ -109,7 +111,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       } else if (row.afterOrder && command.ids.receivable) {
         row.reason += " " + say("Checked after the order on row {line} is recorded.",{line:newOrders.get(row.afterOrder)!})
       } else {
-        const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
+        const check = await preflightAction(work.request,command.action,command.ids,command.input,await rowKey(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
           row.reason = check.kind === "refused" ? await heldReason(say,check,work.adapter,language) : say("Couldn’t check this row. Nothing was recorded. Review the rows again.")
@@ -133,7 +135,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         entry.reason = say("Import paused. Check the earlier row before trying again.")
         continue
       }
-      const key = await identity(work,command)
+      const key = await rowKey(work,command)
       if (!csv && !entry.sourceVersion) throw Error("Missing source version")
       let submitted = false
       const request: Send = (path,init) => {
@@ -149,6 +151,9 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         entry.reason = say("Receipt {receipt}",{receipt:answer.receipt.slice(7,19)})
         entry.receipt = answer.receipt
         created++
+      } else if (answer.kind === "sent") {
+        entry.status = "Unconfirmed"
+        entry.reason = "Sent. You can’t see the result of this one. Someone who can see it can confirm."
       } else {
         interrupted = true
         const uncertain = answer.kind === "unknown" && submitted
