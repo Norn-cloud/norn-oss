@@ -157,6 +157,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     const body: unknown = await response.clone().json().catch(() => null)
     check(version)
     if (record(body) && isReason(body.code)) throw invalidate(actor, body.code)
+    if (response.status === 409 && record(body) && (body.status === "stale" || body.status === "busy")) return
     if (account || response.status === 401)
       throw invalidate(actor, response.status === 401 ? "UNAUTHORIZED" : "WORKSPACE_CHANGED")
   }
