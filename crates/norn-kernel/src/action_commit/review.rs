@@ -10,8 +10,8 @@ use serde::Serialize;
 use super::super::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
 use super::{
     ActionAuthorizer, ActionCall, ActionRefusal, CellHost, FactEvent, FactKey, JsonObject,
-    RefusalCategory, TypeCatalog, V2_EXTENSION, cached_label_catalog, cached_v2_action,
-    declares_v2, resolve_clearance,
+    RefusalCategory, TypeCatalog, V2_EXTENSION, cached_label_catalog, declares_v2,
+    resolve_clearance,
 };
 
 pub struct ScopedEvidence<'a> {
@@ -382,13 +382,9 @@ fn validate_mapping(
     {
         return Err(Finding::InvalidMapping);
     }
-    let raw = template
-        .action
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get(V2_EXTENSION))
-        .ok_or(Finding::InvalidMapping)?;
-    let compiled = cached_v2_action::<()>(&template.action.action_id, raw)
+    let compiled = catalog
+        .compiled_actions()
+        .get::<()>(template.action)
         .map_err(|_error| Finding::InvalidMapping)?;
     let decl = &compiled.ext.action;
     let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;

@@ -444,7 +444,10 @@ impl Model {
         }
         let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
             (Arc::from(law_artifacts), Arc::from(setting_artifacts));
-        let definition_work = Arc::new(norn_kernel::DefinitionWork::default());
+        let definition_work = Arc::new(norn_kernel::DefinitionWork::governed_by(
+            Arc::clone(&law_artifacts),
+            Arc::clone(&setting_artifacts),
+        ));
         let has_normalized_keys = effective_objects.values().any(|obj| {
             obj.keys
                 .iter()

@@ -95,7 +95,7 @@ impl<'a> CommitOptions<'a> {
         let Some(p) = proof else {
             return;
         };
-        if p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts()) {
+        if p.matches_governing_laws(&model.action_catalog()) {
             (self.references, self.property_reads, self.write_lineage) =
                 (p.reference_reads(), p.property_reads(), p.write_lineage());
         }

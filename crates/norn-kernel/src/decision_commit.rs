@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -54,6 +55,32 @@ pub struct TypeCatalog<'a> {
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
+    governing: Option<GoverningArtifacts>,
+    actions: crate::action_commit::v2_exec::CompiledActions,
+}
+
+#[derive(Debug)]
+struct GoverningArtifacts {
+    laws: Arc<[norn_ir::ArtifactEnvelope]>,
+    settings: Arc<[norn_ir::ArtifactEnvelope]>,
+    digest: OnceLock<Option<String>>,
+}
+
+impl DefinitionWork {
+    #[must_use]
+    pub fn governed_by(
+        laws: Arc<[norn_ir::ArtifactEnvelope]>,
+        settings: Arc<[norn_ir::ArtifactEnvelope]>,
+    ) -> Self {
+        Self {
+            governing: Some(GoverningArtifacts {
+                laws,
+                settings,
+                digest: OnceLock::new(),
+            }),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,6 +113,29 @@ impl<'a> TypeCatalog<'a> {
         Self {
             types: ObjectTypeIndex::Borrowed(types),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn compiled_actions(&self) -> &crate::action_commit::v2_exec::CompiledActions {
+        &self.work.actions
+    }
+
+    pub(crate) fn governing_laws_digest(&self) -> Option<Cow<'_, str>> {
+        let digest = || {
+            crate::action_commit::ActionReferenceReads::governing_laws_digest(
+                self.law_artifacts
+                    .iter()
+                    .chain(self.setting_artifacts.iter()),
+            )
+        };
+        match &self.work.governing {
+            Some(own)
+                if std::ptr::eq(&raw const *own.laws, self.law_artifacts)
+                    && std::ptr::eq(&raw const *own.settings, self.setting_artifacts) =>
+            {
+                own.digest.get_or_init(digest).as_deref().map(Cow::Borrowed)
+            }
+            _ => digest().map(Cow::Owned),
         }
     }
 
