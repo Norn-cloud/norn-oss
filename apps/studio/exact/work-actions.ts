@@ -12,7 +12,7 @@ import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
+import { type DayWindow, digest, metricOf, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -389,7 +389,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
-  const metric = list.metrics.find(m => m.id === filter)
+  const metric = metricOf(list, filter)
   if (!metric && filter !== "attention" && filter !== "all") throw Error("Unknown queue filter")
   const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || needsYou(row,work)) &&
     (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
@@ -443,7 +443,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       counts: new Map(incomplete ? [] : lanes.map(lane => [lane.id, matching.filter(row => row.lane === lane.id).length])) }),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => needsYou(row,work)).length,
-    metrics: incomplete ? [] : list.metrics,
+    metrics: incomplete ? [] : metric && !list.metrics.includes(metric) ? [...list.metrics, metric] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
     detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "",

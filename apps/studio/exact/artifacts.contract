@@ -89,7 +89,7 @@ shape ArtifactNews
 
 fn artifactKind(kind: string): string = kind == "dashboard" ? t("Dashboard") : kind == "chart" ? t("Chart") : t("Saved list")
 fn artifactAsk(op: string, item: Artifact): ArtifactAsk = ArtifactAsk(op=op, id=item.id, version=item.version, title=item.title, space=item.space, pinned=item.pinned, page=item.page, filter=item.filter, term=item.term, layout=item.layout, sort=item.sort, down=item.down, tiles=item.tiles)
-fn artifactProblem(outcome: string): string = outcome == "changed" ? t("This changed in the meantime. Check it and try again.") : outcome == "missing" ? t("This is no longer available.") : outcome == "full" ? t("This workspace can’t hold more saved items. Delete some first.") : outcome == "page" ? t("You can’t save something you can’t open.") : outcome == "offline" ? t("Couldn’t save this. Check your connection, then try again.") : ""
+fn artifactProblem(outcome: string): string = outcome == "changed" ? t("This changed in the meantime. Check it and try again.") : outcome == "missing" ? t("This is no longer available.") : outcome == "full" ? t("This workspace can’t hold more saved items. Delete some first.") : outcome == "page" ? t("You can’t save something you can’t open.") : outcome == "invalid" ? t("This name or search can’t be saved. Shorten it and try again.") : outcome == "offline" ? t("Couldn’t save this. Check your connection, then try again.") : ""
 fn artifactSaid(news: ArtifactNews): string = news.op == "delete" ? t("“{name}” deleted", name=news.title) : news.op == "restore" ? t("“{name}” restored", name=news.title) : news.op == "move" ? t("“{name}” moved to {place}", name=news.title, place=news.place) : news.op == "pin" ? t("“{name}” pinned", name=news.title) : news.op == "unpin" ? t("“{name}” unpinned", name=news.title) : news.op == "rename" ? t("Renamed to “{name}”", name=news.title) : news.place == "" ? t("“{name}” saved", name=news.title) : t("“{name}” saved to {place}", name=news.title, place=news.place)
 fn blankArtifact(): Artifact = Artifact(id="", version=0, space="", title="", partial=false, reach="", priced=false, pinned=false, maker="", mine=false, kind="", icon="", source="", day="", page="", filter="", term="", layout="", sort="", down=false, from="", tiles=[])
 fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=i.source, title=i.title, note=(i.reach == "none" ? t("Only you") : i.maker), pinned=i.pinned)), total=items.length)
@@ -188,21 +188,26 @@ component ArtifactReading
   resource writing = exactPage() as shape Writing
   derive figure = first(figures.filter(f => f.id == tile.id))
   derive count = match figure { case some(f) => f.count, case none => "" }
+  derive ready = match figure { case some(f) => f.state == "ready", case none => false }
   action show
     open(tile.page)
   view
     if tile.figure != "status"
       column gap="space.xs" min-width=0 flex=(tile.figure == "amount" ? "1 1 15rem" : "1 1 9rem") testId=`figure-${tile.id}`
-        button class=WorkLink press=show width="100%" padding=0 flex="1 0 auto" align-items="flex-start" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
-          column flex=1 min-width=0
-            text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
-            if tile.figure == "amount"
-              text [tile.from, t("Total amount")].filter(p => p != "" and p != tile.title).join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            else if tile.from != tile.title
-              text tile.from font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        button class=WorkLink press=show width="100%" padding=0 flex="1 0 auto" align-items="stretch" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
+          column flex=1 min-width=0 gap="space.xs"
+            column flex="1 0 auto" min-width=0
+              text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
+              if tile.figure == "amount"
+                text [tile.from, t("Total amount")].filter(p => p != "" and p != tile.title).join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              else if tile.from != tile.title
+                text tile.from font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if ready
+              text count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" align-self="flex-start" max-width="100%" overflow-wrap="anywhere" testId=`figure-count-${tile.id}`
           RowChevron(dir=writing.dir)
-        ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
-          text count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" align-self="flex-start" max-width="100%" overflow-wrap="anywhere" testId=`figure-count-${tile.id}`
+        if !ready
+          ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
+            view height=0
     else
       column gap="space.lg" min-width=0 flex="1 1 100%" testId=`figure-${tile.id}`
         button class=WorkLink press=show width="100%" padding=0 gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`

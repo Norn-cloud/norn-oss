@@ -6,7 +6,10 @@ const Page = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))
 const Space = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,79}$/))
 const Id = Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/))
 const Version = Schema.Int.check(Schema.isGreaterThan(0))
-const Title = plain(80).check(Schema.isPattern(/\S/))
+const Name = plain(80).check(Schema.isPattern(/\S/))
+const Title = Schema.Union([Name, Schema.Struct({ en: Name, ar: Name })])
+export type ArtifactTitle = typeof Title.Type
+export const titleIn = (title: ArtifactTitle, locale: string) => typeof title === "string" ? title : title[locale === "ar" ? "ar" : "en"]
 export const layouts = ["list-detail", "table", "board"] as const
 const source = { page: Page, filter: plain(120), term: plain(200) }
 const List = Schema.Struct({ kind: Schema.Literal("view"), ...source, layout: Schema.Literals(layouts), sort: plain(120), down: Schema.Boolean })
@@ -30,12 +33,17 @@ export const ArtifactSchema = Schema.Struct({
   maker: Schema.String, mine: Schema.Boolean, at: Schema.String,
 })
 export type Artifact = typeof ArtifactSchema.Type
-export const ArtifactListSchema = Schema.Struct({ format: Schema.Literal("norn-artifacts/1"), revision: Schema.String, items: Schema.Array(ArtifactSchema) })
+export const ArtifactListSchema = Schema.Struct({ format: Schema.Literal("norn-artifacts/1"), revision: Schema.String, items: Schema.Array(Schema.Unknown) })
 export const ArtifactResultSchema = Schema.Struct({ format: Schema.Literal("norn-artifact-change/1"), id: Id, version: Version })
 export type ArtifactRefusal = "changed" | "missing" | "full" | "page"
 
 export const readCommand = (value: unknown) => decodeStrict(CommandSchema, value)
 export const readContent = (value: unknown) => decodeStrict(ContentSchema, value)
+export const readTitle = (value: unknown) => decodeStrict(Title, value)
+export const readArtifact = (value: unknown) => decodeStrict(ArtifactSchema, value)
+export function legible<T>(read: () => T): T | null {
+  try { return read() } catch { return null }
+}
 
 export type OpenPages = ReadonlyMap<string, ReadonlySet<string>>
 
