@@ -223,6 +223,9 @@ jobs:
           {
             printf 'norn CLI, Rivet runner for linux-x86_64 and the registry, built from this commit.\n\n'
             printf 'Source commit: %s\n\n' "$source_commit"
+            printf '## Before you upgrade\n\n'
+            printf 'Back up every store first, and keep the backup with the engine that made it. Going back to an older engine is not always possible. '
+            printf 'From the version that includes #715 on, a type with more than 10,000 records can gain an optional field; once one has, an engine from before #715 cannot rebuild that store from its history.\n\n'
             printf '```\n'
             cat dist/SHA256SUMS
             printf '```\n'
