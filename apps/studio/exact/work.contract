@@ -4,8 +4,8 @@ use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
-use DecidePage from "./decide.contract"
+use answerOf, ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
+use LeftOut, DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -255,7 +255,6 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
-fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
@@ -690,10 +689,10 @@ component WorkSpace
                   case some(app)
                     if app.view == "plan"
                       column class=Island flex=1
-                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
+                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       column class=Island flex=1
-                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
+                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else
                       WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
 
@@ -2414,17 +2413,14 @@ component WorkSteps
                   WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
                 case none
                   view height=0
-            else if note != ""
+            else if note != "" and (dropped.length == 0 or answerOf(draft, "@rules", "") == "" or answerOf(draft, "@unsure", "") != "")
               row gap="space.md" align-items="center" role="status" testId="work-check-again"
                 view class=Dot background-color="viz.amber" aria-hidden=true
                 text note font="type.row" color="ink.primary" overflow-wrap="anywhere"
             else
               view height=0
       if dropped.length > 0
-        column gap="space.sm" min-width=0 padding="space.lg size.iconControl" border-radius="radius.well" background-color="space.gold" role="alert" testId="work-left-out"
-          text t("This form changed. These answers no longer fit, so they were left out:") font="type.row" color="ink.amber" overflow-wrap="anywhere"
-          for item in dropped key=item.key
-            text (item.key + ": " + item.value) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+        LeftOut(title=t("This form changed. These answers no longer fit, so they were left out:"), items=dropped, tid="work-left-out")
       if !confirming
         row align-items="center" flex-wrap="wrap" gap=10
           if step.reveal
