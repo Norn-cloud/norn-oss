@@ -67,7 +67,7 @@ export function readWorkspace(path: string): WorkspaceFolder {
   return { root, id, name, people, folders, sourcePaths, ...opens ? { opens } : {} }
 }
 
-type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
+type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "signOut" | "root" | "publishWaitSeconds"> & { assets: string; seedRoles?: Record<string, string[]> }
 export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
