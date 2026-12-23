@@ -5,6 +5,7 @@ import type { CellRow, RecordSteps, StepStamp, WorkItem, WorkList } from "./work
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
 import { descending, utcDay } from "./record-history.ts"
+import { personWord } from "./work-words.ts"
 
 export type VersionField = { id: string; label: string; kind: string; value: string; state: "value" | "empty" | "unknown" | "hidden"; touched: number }
 export type VersionStop = {
@@ -94,14 +95,14 @@ export function generatedFields(item: Pick<WorkItem, "facts" | "groups">): Curre
 }
 
 export function appSteps(events: readonly CellRow[], reference: string, revision: number, version: number,
-  names: ReadonlyMap<string, string>, words: Pick<RecordSteps, "stages" | "labels" | "recorded"> = {}): VersionStep[] {
+  names: ReadonlyMap<string, string>, words: Pick<RecordSteps, "stages" | "labels" | "recorded"> = {}, locale = "en"): VersionStep[] {
   const stage = (key: string) => words.stages?.[key] ?? stageLabel(key)
   return events.slice(0, stepLimit).flatMap(({ values }) => {
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
         typeof values.step_label !== "string" || typeof values.from_stage !== "string" || typeof values.to_stage !== "string" ||
         typeof values.occurred_at !== "string") return []
     return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: happened(values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label),
-      by: names.get(values.actor_id) ?? values.actor_id.replace(/^user:/, ""), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
+      by: personWord(values.actor_id, names, locale), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
       stage: stage(values.to_stage), recorded: words.recorded?.(values) ?? {} }]
   })
 }
@@ -138,7 +139,7 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
     ? { reference: values!.reference, revision: Number(values!.revision) } : selected.steps
   if (own && !(record(doc) && doc.partial === true)) {
     const events = await work.timeline(own.reference).catch(() => undefined)
-    steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map(), own)
+    steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map(), own, work.context.locale)
   } else if (!own) steps = stampedSteps(doc, selected.stamps ?? [])
   const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
