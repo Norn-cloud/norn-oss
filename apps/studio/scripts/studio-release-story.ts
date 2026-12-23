@@ -18,13 +18,14 @@ import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { assignedRoles, designFor, type Person } from "./studio-project.ts"
 import { roleLabels } from "./studio-access-map.ts"
 import { rightChanges, rightNames, rightsOf, rightsTable, type NameOf } from "./studio-rights.ts"
+import type { Closed } from "./studio-closed.ts"
 import { sourceApp, tryPast, type SourceTable } from "./studio-source-rules.ts"
 
 type Changed = { arabic?: Record<string, string>; changes: RuleChange[]; app: string; object: string; actions: { id: string; label: string }[]; source: string; pair: { now: SourceObject; live: SourceObject } | null }
 const spaced = (name: string) => names(name.replace(/([a-z0-9])([A-Z])/g, "$1 $2"))
 type Watch = (row: CellRow, refused: boolean, change: string) => void
 export type CheckedEffect = RuleEffect & { hits: string[] }
-export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
+export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"]; closed: Closed }
 
 const alike = (left: RuleRow | undefined, right: RuleRow | undefined) => JSON.stringify(left && bare(left)) === JSON.stringify(right && bare(right))
 const bare = ({ key, label, arabic = "", on, person, either, off, parts }: RuleRow) => [key, label, arabic, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]
@@ -174,6 +175,7 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
     const base = { app, object: pair ? model.objects.find(item => item.type === type)?.plural ?? object : object, steps: steps.map(step => step.label), people: people.filter(person => assignedRoles(project, person.id).some(role => allowed.has(role))).map(person => person.name), ...(arabic ? { arabic } : {}) }
     const rows = pair ? pair.now.rows : record!.model.rules.map(ruleRow), shut = reviewRows(rows, pair ? pair.now.fields : fieldMeasures(record!.model.fields), steps.map(step => step.id)).blocked
     const blocked = steps.filter(step => shut.includes(step.id)).map(step => step.label)
+    if (pair && readers.closed.type(source)) { effects.push({ ...base, past: null, problem: "", blocked, waiting: null, hits: [] }); continue }
     const open = waitingFor(model, type), waiting = { fits: [] as string[], refused: [] as string[], freed: [] as string[] }
     const hits: string[] = [], ids: [string, string][] = []
     const watch: Watch = (row, refused, change) => {

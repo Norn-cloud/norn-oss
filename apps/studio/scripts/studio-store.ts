@@ -20,7 +20,7 @@ import { rebaseDraft } from "./studio-rebase.ts"
 import { accessChanges, accessObjects } from "./studio-access-map.ts"
 import { advisorySummary, findings, isWriteGapLine, writeGaps, type WriteGap } from "./studio-findings.ts"
 import { differences, listedChanges, personChanges, releaseStory, ruleEffects, type CheckedEffect, type StoryReaders } from "./studio-release-story.ts"
-import { sealedGroups, sealedStory, type Closed } from "./studio-closed.ts"
+import { nothingOpen, sealedGroups, sealedPages, sealedStory, unseenIn, type Closed, type Unseen } from "./studio-closed.ts"
 import type { AccessGap, PageChange, ReleaseDifference, ReleaseStory } from "../exact/release-review.ts"
 import type { OpenPage } from "./applet-files.ts"
 import { readSourceRules } from "./source-rules.ts"
@@ -40,10 +40,10 @@ export type OpenPages = (artifacts: readonly unknown[], roles: readonly string[]
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: CheckedEffect[] }
 
-type Applied = { digest:string; snapshot:string; at:string; groups:ReleaseGroup[] }
+type Applied = { digest:string; snapshot:string; at:string; groups:ReleaseGroup[]; unseen?:Unseen[] }
 type Sent = { request:string; applied?:Applied }
 type Ready = Pick<Review,"plan" | "effects"> & { recordsAt:number; impactContext:string; artifacts:string; inputs:string; compiled:Compilation }
-type Preview = Review & Ready & { pages:PageChange[]; unsure:AccessGap[]; answers?:string; differs?:ReleaseDifference[]; binding:string }
+type Preview = Review & Ready & { pages:PageChange[]; unseen:Unseen[]; unsure:AccessGap[]; answers?:string; differs?:ReleaseDifference[]; binding:string }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -552,10 +552,12 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       return objectGrants(live.blueprint).some(grant => grant.user===editor.id && grant.source===source) ? live.blueprint.apps.find(app => app.source===source)?.id ?? "" : ""
     }
     const reads = [[project,financePolicy],[live.blueprint,publishedFinance]] as const, named = reads.map(([blueprint,read]) => accessObjects(blueprint,read))
-    const {pages,unsure} = personChanges(current,side(project,JSON.parse(compiled.artifacts)),sources(project),people,editor.id,(type,action) => {
+    const {pages:moved,unsure} = personChanges(current,side(project,JSON.parse(compiled.artifacts)),sources(project),people,editor.id,(type,action) => {
       const object = named.flatMap(objects => objects.filter(item => item.source===type.split(".")[0]))[0]
       return object && {object:object.label,name:object.actions.find(item => item.id===action)?.label ?? ""}
     })
+    const closed = readers?.closed ?? nothingOpen((live.blueprint.modules ?? []).map(module=>module.namespace))
+    const pages = sealedPages(moved,closed), unseen = unseenIn(moved,{live:live.blueprint,project},sources(project),closed)
     const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers,pageOf) : Promise.resolve<CheckedEffect[]>([])
     effects.catch(()=>undefined)
     note("Checking what the engine will change")
@@ -565,10 +567,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
     assertCurrent(editor,stamp)
-    return {project,nextReports,pages,unsure,lasting,plan,effects,impactContext,recordsAt:from,artifacts:compiled.artifacts,inputs,compiled}
+    return {project,nextReports,pages,unseen,unsure,lasting,plan,effects,impactContext,recordsAt:from,artifacts:compiled.artifacts,inputs,compiled}
   }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Ready, readers?:StoryReaders) {
-    const {project,nextReports,pages,unsure,lasting,plan,effects,impactContext,recordsAt:from,inputs,compiled} = await prepare(editor,stamp,native,session,prior,readers)
+    const {project,nextReports,pages,unseen,unsure,lasting,plan,effects,impactContext,recordsAt:from,inputs,compiled} = await prepare(editor,stamp,native,session,prior,readers)
     const evidence=await session.capture({live,project,compiled,plan,stamp})
     const affected=domainImpact(live.blueprint,project).affected
     const records:string[]=[]
@@ -597,7 +599,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     steps.set(editor.id,"Checking past records")
     const checked = await effects
     if (recordsAt!==from) throw new Outdated("Records kept changing during the check. Review the release again.")
-    return { reviewed:{ digest,groups,plan,gaps:fresh,pages,unsure,coverage:[...lasting,...coverage.filter(line=>!covered.includes(line))],effects:checked,impactContext,recordsAt:from,binding:session.binding,artifacts:compiled.artifacts,inputs,compiled }, compiled, project, nextReports }
+    return { reviewed:{ digest,groups,plan,gaps:fresh,pages,unseen,unsure,coverage:[...lasting,...coverage.filter(line=>!covered.includes(line))],effects:checked,impactContext,recordsAt:from,binding:session.binding,artifacts:compiled.artifacts,inputs,compiled }, compiled, project, nextReports }
   }
   function activeReview(actor:string,binding:string) {
     const preview=previews.get(actor)
@@ -661,7 +663,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (writes || recordsAt!==reviewed.recordsAt) continue
       steps.set(editor.id,"Publishing the release")
       const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports,{request:sentAs(editor.id,stamp,digest),
-        applied:{digest:reviewed.digest,snapshot:reviewed.plan.impactSnapshot ?? "",at:new Date().toISOString(),groups:reviewed.groups}})
+        applied:{digest:reviewed.digest,snapshot:reviewed.plan.impactSnapshot ?? "",at:new Date().toISOString(),groups:reviewed.groups,unseen:reviewed.unseen}})
       if (refused) refused="Your release is published. Try the update again."
       return published
     } catch (error) {

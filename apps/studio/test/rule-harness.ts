@@ -21,8 +21,7 @@ export function ruleHarness() {
     install: offline,
     financePolicy: store.financePolicy,
     current: async () => true,
-    closed: () => false,
-    test: { impact: { binding: "rules" }, person: "", stamp: "" } as unknown as TestSession,
+    test: { closed: { type: () => false, action: () => false, opens: () => false }, impact: { binding: "rules" }, person: "", stamp: "" } as unknown as TestSession,
   }
   const open = (section: string, item: string, app: string) => studioEditor(host, { app, section, item })
   return {

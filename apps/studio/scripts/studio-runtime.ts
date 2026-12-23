@@ -21,7 +21,7 @@ import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
-import type { Closed } from "./studio-closed.ts"
+import { sealedError, type Closed } from "./studio-closed.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
 import { sentAs, openStudioStore, type OpenPages, type PageProblems } from "./studio-store.ts"
@@ -49,7 +49,7 @@ type Runtime = {
 }
 
 type Trial = Installation & {
-  stamp:string; id:string; person:Person; origin:string; financePolicy:FinancePolicyReader
+  stamp:string; id:string; user:string; person:Person; origin:string; financePolicy:FinancePolicyReader
   timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
 }
 
@@ -153,7 +153,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   function timer(pin: string) {
     return setTimeout(() => { void stop(pin) },30*60*1000).unref()
   }
-  function testSession(session: StudioSession, current: () => Promise<boolean>): TestSession {
+  function testSession(session: StudioSession, current: () => Promise<boolean>, closed: Closed): TestSession {
     const {pin} = session
     const active = trials.get(pin)
     function requestAs(cell:string, person:Person, roles:string[]):Send {
@@ -216,7 +216,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
       return {blueprint,person,roles,read}
     }
+    const barred=(person:Person,blueprint:Parameters<typeof assignedRoles>[0])=>{
+      if (closed.opens([...assignedRoles(blueprint,person.id),...seedRoles[person.id] ?? []]))
+        throw Error(told("This person can open records your roles don’t open, so you can’t test as them. Choose someone else.",{}))
+    }
     return {
+      closed,
       impact:{
         binding:hash([session.pin,session.accountRevision,session.amr,session.organization?.role,asEditor(authority,session)]),
         visibleCount:async (project,type)=>{
@@ -285,16 +290,20 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       stop:() => stop(pin),
       switch:(person: Person) => {
         if (!active || active !== trials.get(pin)) throw Error("Start a fresh test first.")
+        barred(person,active.blueprint)
         active.person = person
         active.id = randomUUID()
         clearTimeout(active.timer)
         active.timer = timer(pin)
       },
       start:async (stamp,person,compiled) => {
+        const editor = asEditor(authority,session)
+        if (!editor) throw Error("Access to this test changed.")
+        barred(person,store.assertCurrent(editor,stamp).project)
         await runInDraft(stamp,compiled,async trial => {
           await stop(pin)
           if (closing) throw Error("The workspace is closing.")
-          trials.set(pin,{stamp,id:randomUUID(),person,...trial,financePolicy:installedFinance(trial.blueprint,JSON.parse(compiled.artifacts)),timer:timer(pin)})
+          trials.set(pin,{stamp,id:randomUUID(),user:session.user.id,person,...trial,financePolicy:installedFinance(trial.blueprint,JSON.parse(compiled.artifacts)),timer:timer(pin)})
         })
       },
       decision:async (stamp,appId,cases) => {
@@ -328,6 +337,14 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         })
       },
     }
+  }
+  async function closedTo(user:string) {
+    const {blueprint}=store.active()
+    return closedTypes(await publishedModel().catch(error=>{ console.error(error instanceof Error ? error.message : error); return null }),assignedRoles(blueprint,user),(blueprint.modules ?? []).map(module=>module.namespace))
+  }
+  async function stopBarred() {
+    for (const [pin,{user,person,blueprint}] of trials)
+      if ((await closedTo(user)).opens([...assignedRoles(blueprint,person.id),...seedRoles[person.id] ?? []])) await stop(pin)
   }
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
@@ -364,7 +381,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       if (running) return running
     }
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
-    const test=testSession(session,current), admitted=native(origin,session)
+    const closed=await closedTo(session.user.id), test=testSession(session,current,closed), admitted=native(origin,session)
     let command
     if (body) {
       try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
@@ -389,25 +406,28 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const attempt = async <T>(work: () => T | Promise<T>) => {
       try { return await work() }
       catch (error) {
+        const {project}=store.draft(editor.id), sides=[store.active().blueprint,project,store.startOf(editor.id)]
+        if (error instanceof Error) sealedError(error,sides,closed)
         if (speak && error instanceof Error) error.message = refusalText(error.message,words())
         if (speak && error instanceof Stopped && error.open) error.open.label = refusalText(error.open.label,words())
         throw error
       }
     }
     const reader:ModelReader|undefined = !body && ["ontology","model"].includes(param("section")) && isModelHome(param("item")) ? {
-      published:await publishedModel().catch(error=>{ console.error(error instanceof Error ? error.message : error); return null }),
+      published:await publishedModel().catch(()=>null),
       roles:assignedRoles(store.active().blueprint,session.user.id),locale:speak ? "ar" : "en",sources:store.sources(store.draft(editor.id).project),
     } : undefined
-    const guarded = param("section") === "releases" || !!sourceObject(param("app"))
-    const closed:Closed = guarded ? closedTypes(await publishedModel(),assignedRoles(store.active().blueprint,session.user.id)) : () => true
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,closed,...(reader ? {reader} : {})},
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(reader ? {reader} : {})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
-      const outcome = await view.submit(stamp,input), next = store.draft(editor.id)
+      const outcome = await view.submit(stamp,input), object = sourceObject(param("app"))
+      if (publishes) await stopBarred()
+      if (object && (await closedTo(session.user.id)).type(object)) throw Error(told("Your access to these records changed. Reload Studio.",{}))
+      const next = store.draft(editor.id)
       if (!next.saved || test.person || closing) store.halt(editor.id)
       else if (next.stamp!==stamp) store.ahead(editor,next.stamp,admitted,test.impact,test,current)
       return speak ? outcomeText(outcome,words()) : outcome

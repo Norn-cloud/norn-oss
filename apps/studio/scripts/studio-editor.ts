@@ -3,7 +3,7 @@ import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ont
 import type { Outcome, ReleaseGroup, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
-import { designFor, type Editor, type Person } from "./studio-project.ts"
+import { assignedRoles, designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
 import { stopsWork } from "../exact/release-review.ts"
@@ -39,10 +39,11 @@ import { apps, definitions, page } from "./studio-pages.ts"
 import { installer } from "./source-modules.ts"
 import { ours, told } from "./studio-told.ts"
 import type { ModelReader } from "./studio-models.ts"
-import { closedLabel, sealedGroups, sealedStory, sealedText, type Closed } from "./studio-closed.ts"
+import { closedLabel, sealedGroups, sealedStory, sealedText, openLines, type Closed } from "./studio-closed.ts"
 
 export type TestSession = {
   impact: ImpactSession
+  closed: Closed
   person: string
   stamp: string
   import: TestImport
@@ -65,7 +66,6 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
-  closed: Closed
   reader?: ModelReader
 }
 
@@ -90,11 +90,13 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   if (app && !able.has(id)) {
     f.note(person.name + " has no role in " + app.title + " yet, so they can’t open it. " + (editor.assign ? "Assign a role, then come back to test." : "Ask someone who manages access to assign one."))
     if (editor.assign) f.action("assign","Assign a role",() => ({readOnly:true,section:"access",item:"person:" + id}))
-  } else if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
+  } else if (test.person && test.stamp === stamp && !test.closed.opens(assignedRoles(project,id))) f.action("switch","Continue as " + person.name,() => {
     test.switch(person)
     return {readOnly:true,restart:true}
   })
-  if (!app || able.has(id)) f.action("test",test.person ? "Start fresh test" : "Test as " + person.name,async () => {
+  const barred = test.closed.opens(assignedRoles(project,id))
+  if (barred) f.note(told("This person can open records your roles don’t open, so you can’t test as them. Choose someone else.",{}))
+  if (!barred && (!app || able.has(id))) f.action("test",test.person ? "Start fresh test" : "Test as " + person.name,async () => {
     const compiled = store.compilation(project)
     store.assertCurrent(editor,stamp)
     await test.start(stamp,person,compiled)
@@ -106,7 +108,8 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install,closed}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+  const {closed} = test
   if (f.panel.item === "+step") return f.heading(store.step(editor.id))
   const live = store.active()
   const history = store.history(f.panel.item)
@@ -135,9 +138,11 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (previous) {
     f.heading("Release " + id,"")
     f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
-    const check = store.applied(previous.revision), told = store.released(previous.revision,closed)
-    f.panel.story = told.story
-    f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...told.groups)
+    const check = store.applied(previous.revision), before = store.released(previous.revision,closed)
+    f.panel.story = before.story
+    f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...before.groups)
+    for (const {label} of check?.unseen ?? []) f.note(told("{person} published this release. Their roles didn’t open {object}, so part of the review was hidden from them.",
+      {person:people.find(person=>person.id===previous.author)?.name ?? "Former member",object:label}))
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -265,15 +270,15 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const f = form(panel)
   const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {}}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
-  else if (fromSource && section === "rules" && host.closed(sourceId)) {
+  else if (fromSource && section === "rules" && test.closed.type(sourceId)) {
     f.heading("Rules")
     panel.locked = closedLabel(imported,sourceId)
   }
   else if (section === "releases") releases(f,ctx,host)
-  else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
+  else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft),test.closed)
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
-  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf,hides:test.closed.action})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -300,17 +305,14 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp),test.closed)
 
-  if (["apps","releases","rules"].includes(section) && panel.locked === undefined) for (const reason of host.leftOut ?? [])
+  if (["apps","releases","rules"].includes(section) && panel.locked === undefined) for (const reason of openLines(host.leftOut ?? [],test.closed))
     f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
-    catch (error) {
-      if (section === "releases" && error instanceof Error) error.message = sealedText(error.message,[active.blueprint,project],host.closed)
-      throw formRefusal(error,panel,input)
-    }
+    catch (error) { throw formRefusal(error,panel,input) }
   }
   async function apply(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")

@@ -8,13 +8,14 @@ import { objectGrants } from "./studio-permissions.ts"
 import { sourceApp } from "./studio-source-rules.ts"
 import { installedObjects, objectTitle } from "./studio-declarations.ts"
 import { moduleUses, rootOf } from "./source-modules.ts"
+import type { Closed } from "./studio-closed.ts"
 import { plainName } from "../exact/model-graph.ts"
 import { recordSeparation } from "./studio-reuse.ts"
 import { starterModel } from "./model-source.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
 import { pageActions, typedSource, type RecordMatch } from "./studio-compile.ts"
 
-export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
+export function apps(f: Form, ctx:Context, matches:RecordMatch[], closed:Closed) {
   const {project,editor,dir}=ctx
   const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
@@ -53,6 +54,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     const module=rootOf(shipped.name)
     const parts=[...new Set(moduleUses(project).filter(use=>use.id===shipped.name).map(use=>use.part))]
     f.heading(objectTitle(shipped),shipped.name)
+    if (closed.type(shipped.name)) return f.note("Installed from source · "+plainName(module),"Your roles don’t open these records.")
     f.note("Installed from source · "+plainName(module),
       quantity(shipped.fields.length,"field")+" · "+quantity(shipped.links.length,"link"),
       parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+plainName(module)+" changes them.")

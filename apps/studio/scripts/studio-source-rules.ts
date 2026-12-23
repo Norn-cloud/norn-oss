@@ -12,7 +12,7 @@ import { casesOf, observeRules, onceEach, type RuleProbe } from "./studio-trace.
 import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
-export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
+export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast>; hides: (action: string) => boolean }
 
 const listed = 50
 const workload = 3000
@@ -117,7 +117,7 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
 const typedText = (field: Measure, value: string) => numeric(field.kind) ? amountText({ kind: field.kind, scale: field.scale, currency: "" }, value) : value
 const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", bool: "false", date: "2026-01-15", money: "1", decimal: "1" }
 
-export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
+export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast, hides }: SourceTable) {
   const own = project.sourceRules ?? []
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
   if (!object || !published) throw Error(told("The source of this object is not installed in this workspace.",{}))
@@ -157,7 +157,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
-    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, unruled: object.unruled, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
+    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked.map(({ ids, ...item }, index) => ids.some(hides) ? { ...item, key: "closed_" + index, label: told("A check on records your roles don’t open", {}) } : item), unruled: object.unruled, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {

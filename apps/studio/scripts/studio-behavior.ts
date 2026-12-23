@@ -1,6 +1,8 @@
 import type { Blueprint } from "../exact/studio-schema.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
+import { openLines, type Closed } from "./studio-closed.ts"
+import { told } from "./studio-told.ts"
 import { declarationName } from "./studio-action-overview.ts"
 import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
@@ -35,13 +37,13 @@ export function declarationSources(domain: SourceDomain) {
   return sources
 }
 
-export function declarations(f: Form, ctx: Context, compile: (project?: Blueprint) => Compilation) {
+export function declarations(f: Form, ctx: Context, compile: (project?: Blueprint) => Compilation, closed: Closed) {
   const domains = ctx.project.domains ?? []
   const selected = f.panel.item || domains[0]!.namespace
   const [ns, kind, id] = selected.split("/")
   const found = domains.find((d) => d.namespace === ns)
   if (!found) throw Error("Choose a domain.")
-  const domain = withInstalled(ctx.project, found)
+  const domain = withInstalled({ modules: ctx.project.modules?.map(module => ({ ...module, objects: module.objects.filter(object => !closed.type(module.namespace + "." + object.name)) })) }, found)
   const existing = domain.declarations.filter((d) => kinds.includes(d.kind))
   const rows = domains.flatMap((d) => [
     entry(d.namespace, d.name || d.namespace, d.name && d.name !== d.namespace ? d.namespace : "", "Domain"),
@@ -66,6 +68,11 @@ export function declarations(f: Form, ctx: Context, compile: (project?: Blueprin
   } else {
     const current = existing.find((x) => x.kind === kind && x.id === id)
     if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
+    if (current && !openLines([JSON.stringify(current.spec)], closed).length) {
+      f.heading(declarationName(current))
+      f.note(told("This action uses records your roles don’t open, so its parts aren’t shown.", {}))
+      return
+    }
     if (actionKinds.includes(kind)) actionForm(f, domain, kind, ctx, compile, current)
     else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
     else scenarioForm(f, compile, domain, current)

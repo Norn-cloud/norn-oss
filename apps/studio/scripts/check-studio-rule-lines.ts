@@ -115,13 +115,13 @@ const sampleOf = (field: Measure) => field.kind === "bool" ? "true" : field.kind
 const ruleOf = (object: SourceObject, action: string, test: Omit<SourceTest, "on">, key = "new_rule"): SourceRule => ({ object: object.id, key, label: "New rule", on: [action], ...test, by: "sam", at: "2026-01-01T00:00:00.000Z" })
 
 const editor = { id: "sam", publish: true, assign: true }, context = { dir: "", project: projectOf([makeDesign("records", "Desk requests", "People", "desk-requests")]), people: [], editor }
-function opened(module: SourceModule, object: SourceObject) {
+function opened(module: SourceModule, object: SourceObject, hides = false) {
   const panel: StudioPanel = { app: "object/" + object.id.replace(".", "-"), section: "rules", item: "", stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
-  sourceRuleTable(form(panel), context, { object: object.id, modules: [module], waiting: [], live: [], readPast: () => { throw Error("Opening the page reads no past records.") } })
+  sourceRuleTable(form(panel), context, { object: object.id, modules: [module], waiting: [], live: [], readPast: () => { throw Error("Opening the page reads no past records.") }, hides: () => hides })
   const { rows, actions, locked, unruled } = panel.sheet!
   return [rows.map(row => row.key), actions.filter(action => !action.id.includes("+")).map(action => action.id), locked, unruled]
 }
-const listed = (object: SourceObject) => [object.rows.map(row => row.key), object.actions.map(action => action.id), object.locked, object.unruled]
+const listed = (object: SourceObject) => [object.rows.map(row => row.key), object.actions.map(action => action.id), object.locked.map(({ ids: _, ...item }) => item), object.unruled]
 
 let edits = 0, declined = 0, actions = 0
 function lawful(module: SourceModule) {
@@ -129,6 +129,7 @@ function lawful(module: SourceModule) {
   for (const object of readSourceRules([module])) {
     const kept = (after: SourceObject, but = "") => after.rows.filter(row => row.key !== but).map(row => [row.key, rowTest(row)])
     assert.deepEqual(opened(module, object), listed(object), object.id + ": the page opens with every rule and action")
+    assert.deepEqual(object.locked.filter(item => JSON.stringify(opened(module, object, true)[2]).includes(JSON.stringify(item.label))), [], object.id + ": a check on closed records is not named")
     for (const action of object.actions) {
       actions++
       for (const field of object.fields) for (const operator of field.kind === "text" ? ["eq", "empty"] as const : field.kind === "bool" ? ["eq"] as const : ["gt", "le"] as const) {

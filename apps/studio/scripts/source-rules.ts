@@ -11,7 +11,7 @@ export type SourceAction = { id: string; label: string; creates: boolean }
 export type SourceRow = RuleRow & { source: SourceTest | null; sourceLabel?: string | undefined; sourceArabic?: string | undefined; edited: boolean; clash: boolean }
 export type SourceObject = {
   id: string; label: string; path: string; actions: SourceAction[]; fields: Measure[]
-  rows: SourceRow[]; locked: { key: string; label: string; actions: string[] }[]; unruled: string[]
+  rows: SourceRow[]; locked: { key: string; label: string; actions: string[]; ids: string[] }[]; unruled: string[]
 }
 
 type Condition = SourceRule["conditions"][number]
@@ -366,10 +366,10 @@ function objectRules(reading: Reading, type: string) {
         return { id: value, label: reading.words.get(place) ?? (/^[a-z][a-z0-9_]*$/.test(value) ? words(value) : value), arabic: reading.arabic.get(place) ?? "" }
       }) } : {}) })
   }
-  const found: Found[] = [], locked = new Map<string, { key: string; label: string; actions: string[] }>()
+  const found: Found[] = [], locked = new Map<string, { key: string; label: string; actions: string[]; ids: string[] }>()
   const lock = (action: { id: string }, { key, label }: { key: string; label: string }) => {
-    const item = locked.get(key) ?? { key, label, actions: [] }
-    locked.set(key, { ...item, actions: [...new Set([...item.actions, actionLabel(reading, action.id)])] })
+    const item = locked.get(key) ?? { key, label, actions: [], ids: [] }
+    locked.set(key, { ...item, ids: [...new Set([...item.ids, reading.namespace + "." + action.id])], actions: [...new Set([...item.actions, actionLabel(reading, action.id)])] })
   }
   for (const action of actions) for (const place of action.places) {
     const refusal = refusals.get(place.code)!, test = testOf(action, place.condition)
@@ -518,6 +518,16 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
   return editedSources(modules, edits).map(module => keepLabels(module, installed))
 }
 
+const ruleTypes = new WeakMap<object, string>()
+export const ruleTypeOf = (error: unknown): string => error instanceof Error ? ruleTypes.get(error) ?? ruleTypeOf(error.cause) : ""
+function about<Answer>(type: string, work: () => Answer): Answer {
+  try { return work() }
+  catch (error) {
+    if (error instanceof Error) ruleTypes.set(error, type)
+    throw error
+  }
+}
+
 function editedSources(modules: readonly SourceModule[], edits: readonly SourceRule[]): SourceModule[] {
   if (!edits.length) return [...modules]
   const left = new Set(edits)
@@ -535,7 +545,7 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
     }
     const removed = new Map<ts.ArrayLiteralExpression, ts.Node[]>()
     const declarations: { text: string; at: number }[] = [], named = new Map<string, Sentence>(), messages = new Map<ts.Expression, string>()
-    for (const edit of mine) {
+    for (const edit of mine) about(edit.object, () => {
       const type = edit.object.slice(reading.namespace.length + 1)
       if (![...reading.objects.values()].some(object => object.name === type)) throw Error("The source no longer has “" + words(type) + "”. Remove its rule “" + edit.label + "”.")
       const { actions, found, fields } = objectRules(reading, type)
@@ -557,23 +567,23 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
           const { message } = match.refusal
           if (message && edit.arabic !== undefined) messages.set(message, edit.label)
         }
-        if (sameTest(edit, match.row.source!)) continue
+        if (sameTest(edit, match.row.source!)) return
         for (const { action, place } of match.places) {
           if (edit.off || !targets.includes(action)) removed.set(place.list, [...removed.get(place.list) ?? [], place.node])
           else patches.push({ from: place.condition.getStart(reading.file), to: place.condition.getEnd(), text: source(action) })
         }
         if (!edit.off) for (const action of targets) if (!match.places.some(at => at.action === action))
           append(action, "Norn.refuseIf(" + source(action) + ", " + match.refusal.name + ")", match.refusal.name, !!action.refusal?.elements.some(item => item.getText(reading.file) === match.refusal.name))
-        continue
+        return
       }
       if (reading.refusals.size && [...reading.refusals.values()].some(item => item.code === edit.key)) throw Error("The source already has a rule named “" + edit.key + "”.")
-      if (edit.off) continue
+      if (edit.off) return
       const name = "Rule_" + reading.namespace + "_" + edit.key
       if (!/^[a-z][a-z0-9_]{0,40}$/.test(edit.key) || reading.constants.has(name) || targets.some(action => action.locals.has(name))) throw Error("Give the rule “" + edit.label + "” a different message.")
       declarations.push({ at: Math.min(...targets.map(action => action.statement.getStart(reading.file))), text: "export const " + name + " = Norn.refusal(" + reading.domain + ", { code: " + quote(edit.key) + ", status: \"precondition\"" + (edit.arabic === undefined ? "" : ", message: " + quote(edit.label)) + " })\n" })
       named.set(edit.key, { code: edit.key, label: edit.label, arabic: edit.arabic })
       for (const action of targets) append(action, "Norn.refuseIf(" + source(action) + ", " + name + ")", name, false)
-    }
+    })
     if (named.size) patches.push(...relabelled(reading, [...named.values()]))
     for (const [node, label] of messages) patches.push({ from: node.getStart(reading.file), to: node.getEnd(), text: quote(label) })
     for (const { at, text } of declarations) patches.push({ from: at, to: at, text })
@@ -587,7 +597,7 @@ function editedSources(modules: readonly SourceModule[], edits: readonly SourceR
     for (const list of new Set([...removed.keys(), ...listed.keys()])) patches.push(...relisted(list, removed.get(list) ?? [], listed.get(list) ?? []))
     return { ...module, source: patched(module.source, patches) }
   })
-  if (left.size) throw Error("The source for the rule “" + [...left][0]!.label + "” is not installed in this workspace.")
+  if (left.size) about([...left][0]!.object, () => { throw Error("The source for the rule “" + [...left][0]!.label + "” is not installed in this workspace.") })
   return changed
 }
 

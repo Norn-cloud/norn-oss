@@ -85,12 +85,12 @@ export function rightNames(tables: readonly RightsTable[], own: NameOf) {
     const made = own(type, "")?.object, found = models.flatMap(model => model.objects.filter(item => item.type === type))[0]
     return made ? { english: made, arabic: "" } : { english: found?.plural ?? fieldLabel(local(type)), arabic: word("plural:" + type, "ar") ?? word("objectType:" + type, "ar") ?? "" }
   }
-  return (right: Right): Pick<RightChange, "name" | "object" | "arabic"> => {
+  return (right: Right): Pick<RightChange, "name" | "object" | "arabic"> & { type?: string } => {
     if (right.kind === "show" || right.kind === "share") {
       const places = models.flatMap(model => model.objects.flatMap(item => item.fields.filter(field => field.marking === right.name).map(field => ({ item, field }))))[0]
       if (!places) return { name: fieldLabel(local(right.name)), object: "", arabic: { name: "", object: "" } }
       const { item, field } = places, place = object(item.type)
-      return { name: field.label, object: place.english, arabic: { name: word("property:" + item.type + "." + field.key, "ar") ?? "", object: place.arabic } }
+      return { type: item.type, name: field.label, object: place.english, arabic: { name: word("property:" + item.type + "." + field.key, "ar") ?? "", object: place.arabic } }
     }
     const bindings = right.kind === "act" ? models.flatMap(model => model.actions.filter(action => action.id === right.name))[0]?.bindings ?? [] : []
     const place = object(bindings.some(item => item.objectType === right.type && item.mode !== "pin") ? right.type : (bindings.find(item => item.mode === "produce") ?? bindings.find(item => item.mode === "consume"))?.objectType ?? right.type), made = right.kind === "act" ? own(right.type, right.name)?.name : undefined
@@ -99,7 +99,7 @@ export function rightNames(tables: readonly RightsTable[], own: NameOf) {
   }
 }
 
-export function rightChanges(before: Map<string, Right>, after: Map<string, Right>, names: (right: Right) => Pick<RightChange, "name" | "object" | "arabic">) {
+export function rightChanges(before: Map<string, Right>, after: Map<string, Right>, names: ReturnType<typeof rightNames>) {
   const told = (right: Right, limit: RightChange["limit"]): RightChange => ({ kind: right.kind, type: right.type, limit, ...names(right) })
   const gains: RightChange[] = [], losses: RightChange[] = []
   for (const [key, right] of after) {

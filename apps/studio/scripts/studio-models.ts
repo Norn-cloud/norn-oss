@@ -9,7 +9,8 @@ import { roleName, declarationName } from "./studio-action-overview.ts"
 import { readSourceRules } from "./source-rules.ts"
 import { rootOf, type SourceModule } from "./source-modules.ts"
 import { sourceApp } from "./studio-source-rules.ts"
-import type { Closed } from "./studio-closed.ts"
+import { nothingOpen, type Closed } from "./studio-closed.ts"
+import { messages } from "./studio-text-ar.ts"
 
 export type Published = { artifacts: readonly unknown[]; applets: AppletSpec[] }
 export type ModelReader = { published: Published | null; roles: readonly string[]; locale: string; sources: readonly SourceModule[] }
@@ -31,9 +32,17 @@ function readModel(published: Published, locale: string): Reading {
 
 const holds = (roles: readonly string[], granted: Iterable<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
 
-export function closedTypes(published: Published, roles: readonly string[]): Closed {
-  const { model, access } = readModel(published, "en")
-  return type => !holds(roles, access.reads.get(type)) && !model.actions.some(action => holds(roles, action.roles) && action.bindings.some(binding => binding.objectType === type))
+export function closedTypes(published: Published | null, roles: readonly string[], modules: readonly string[]): Closed {
+  if (!published) return nothingOpen(modules)
+  const { model, access } = readModel(published, "en"), own = (id: string) => modules.includes(rootOf(id))
+  const shut = (type: string, held: readonly string[]) => own(type) && !holds(held, access.reads.get(type)) &&
+    !model.actions.some(action => holds(held, action.roles) && action.bindings.some(binding => binding.objectType === type))
+  const actions = new Map(model.actions.map(action => [action.id, action]))
+  return {
+    type: type => shut(type, roles),
+    action: id => own(id) && (actions.get(id)?.bindings.some(binding => shut(binding.objectType, roles)) ?? false),
+    opens: held => model.objects.some(({ type }) => shut(type, roles) && !shut(type, held)),
+  }
 }
 
 const plain = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? plain(type.inner) : type
@@ -43,7 +52,7 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   const modules = new Set((project.modules ?? []).map(module => module.namespace))
   if (!modules.size || !published) return []
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
-  const closed = closedTypes(published, roles)
+  const closed = closedTypes(published, roles, [...modules])
   const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
   const used = new Set(["history"])
   const mark = (types: readonly string[]) => {
@@ -54,10 +63,11 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
   return model.domains.filter(domain => modules.has(rootOf(domain.id))).map(domain => ({
     id: domain.id, label: domain.label, count: domain.objects.length, icon: mark(domain.objects), drafted: false,
     types: () => {
-      const ruled = new Set(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => object.id))
+      const ruled = new Map(readSourceRules(sources.filter(source => source.path === rootOf(domain.id) + ".norn.ts"), project.sourceRules ?? []).map(object => [object.id, new Set(object.rows.map(row => row.key.split("#")[0]!))]))
+      const check = "A check on records your roles don’t open", hidden = { code: "closed", message: locale === "ar" ? messages[check] : check }
       return domain.objects.map((type): ModelType => {
         const object = objects.get(type)!, bound = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
-        const locked = closed(type)
+        const locked = closed.type(type)
         const base = { id: type, label: object.label, icon: iconOf(model, object), locked }
         if (locked) return { ...base, fields: [], actions: [], rules: [], links: [], pages: [] }
         const own = bound.filter(action => action.bindings.some(binding => binding.objectType === type && (binding.mode !== "pin" || action.writes.includes(binding.name))))
@@ -70,7 +80,7 @@ function installedGroups(project: Blueprint, { published, roles, locale, sources
         const links = object.links.map((link): ModelField => ({ id: link.name, label: link.label, kind: link.many ? "links" : "link", locked: false, note: objects.get(link.target)?.label ?? plainName(link.target) }))
         return { ...base, fields: [...fields, ...links],
           actions: own.map(action => ({ id: action.id, label: action.label, people: listed(action.roles.map(said), 3) })),
-          rules: [...new Map(own.flatMap(action => action.refusals.map(({ code, message }) => [message, { id: code, label: message }] as const))).values()],
+          rules: [...new Map(own.flatMap(action => action.refusals.map(refusal => closed.action(action.id) && !ruled.get(type)?.has(refusal.code.split(".").at(-1)!) ? hidden : refusal).map(({ code, message }) => [message, { id: code, label: message }] as const))).values()],
           links: [...ruled.has(type) ? [{ id: "rules", app: sourceApp(type), section: "rules", item: "" }] : []],
           pages: [...object.desk ? [object.desk] : [], generatedPageId(type)] }
       })
