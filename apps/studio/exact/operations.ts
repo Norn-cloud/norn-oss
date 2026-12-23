@@ -57,14 +57,15 @@ export async function signOutAt(send: Send, path: string) {
   return { confirmed: true }
 }
 
-async function samplePeople(send: Send): Promise<SamplePerson[]> {
+async function samplePeople(send: Send): Promise<{ people: SamplePerson[]; signOutPath: string }> {
   const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = response.ok ? await response.json() : null
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
-  return data.people.map((person: unknown) => {
+  const people = data.people.map((person: unknown) => {
     if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
     return { id: person.id, name: person.name, note: person.note, mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
   })
+  return { people, signOutPath: leavingPath(data.signOutPath) }
 }
 
 async function readProfile(send: Send, sample = false) {
@@ -153,7 +154,7 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
+  if (profile.signedOut && sample) return { ...entry, ...await samplePeople(send) }
   if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
