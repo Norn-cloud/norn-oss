@@ -2177,8 +2177,8 @@ mod confidential_outcome {
             let (beside, (object_type, key, property)) = if then {
                 (note("l2", "new"), ("treasury.Ledger", "l2", "note"))
             } else {
-                let vault = labelled("treasury.Vault", "other", 5);
-                (vault, ("treasury.Vault", "other", "balance"))
+                let vault = labelled("treasury.Vault", "desk", 5);
+                (vault, ("treasury.Vault", "desk", "balance"))
             };
             let call = call_by_kim(&store, "treasury.Ledger", "l1");
             let rows = vec![note("l1", "counted"), beside, call];
