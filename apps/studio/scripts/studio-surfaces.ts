@@ -5,7 +5,7 @@ import { checkViews } from "../exact/record-views.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { workModule } from "./work-sources.ts"
+import { told } from "./studio-told.ts"
 import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 
 const accentNames: Readonly<Record<string,string>> = {indigo:"Blue",amber:"Orange"}
@@ -13,12 +13,6 @@ const accentNames: Readonly<Record<string,string>> = {indigo:"Blue",amber:"Orang
 const routePattern = /^[a-z][a-z0-9-]{0,23}$/
 const accents = ["indigo","amber","emerald","violet"] as const
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
-
-function appSource(dir: string, app: AppDesign) {
-  if (app.kind === "records") return app.source+".Record"
-  const module=workModule(dir,app.kind)
-  return app.source+"."+module.source
-}
 
 function surfaceId(values: Values, before?: SharedPage) {
   return before?.id ?? (fieldValue(values,"id") || stableKey(fieldValue(values,"title")).replaceAll("_","-"))
@@ -85,7 +79,7 @@ export function checkSurfaces(project: Blueprint): void {
   }
 }
 
-export function surfaces(f: Form, {app,project,editor,dir}: Active) {
+export function surfaces(f: Form, {app,project,editor}: Active) {
   const pages=app.surfaces ?? []
   const selected=f.list("Shared pages","Create another page over this app’s same records and business rules. Company roles control access to the shared record.","Pages",[
     ...pages.map(page=>entry(page.id,page.title,page.space,page.role || "All assigned people")),...(editor.assign?[entry("+","+ Add shared page")]:[]),
@@ -101,8 +95,8 @@ export function surfaces(f: Form, {app,project,editor,dir}: Active) {
   const views=app.kind === "records" ? app.views ?? [] : []
   const fields=app.kind === "records" ? app.model.fields : []
   const blocks=app.kind === "records" ? app.blocks ?? [] : []
-  f.heading(target ? "Edit shared page" : "New shared page",target ? "Page address · /apps/"+target.id : "A second queue over the same " + appSource(dir,app) + " records. Changes, history and rules stay with the company object.")
-  f.note("Source records · "+app.title+" · "+appSource(dir,app))
+  f.heading(target ? "Edit shared page" : "New shared page",target ? "Page address · /apps/"+target.id : "A second page with the same records. They share every change, the history and the rules.")
+  f.note(told("Its records come from the page {name}.",{name:app.title}))
   f.field("title","Page name",title,[],"For example, My approvals")
   if (!target) f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
   f.field("space","Space",target?.space ?? app.space,[],"Shared pages can live beside other work in a space.")
@@ -150,6 +144,6 @@ export function surfaces(f: Form, {app,project,editor,dir}: Active) {
     },"danger")
   }
   const audience=assignedPeople(project,app,f.panel.fields.find(field=>field.key==="role")?.value ?? "")
-  f.note("Current audience · "+audience.length+" assigned people")
-  f.note("This page creates no grants. Someone needs an existing role on the source app before the page can show their records.")
+  f.note(audience.length===1?told("{count} person can see this page now.",{count:"1"}):told("{count} people can see this page now.",{count:String(audience.length)}))
+  f.note("This page gives nobody new rights. People see its records only if one of their roles allows it.")
 }

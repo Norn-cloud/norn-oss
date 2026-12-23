@@ -11,7 +11,7 @@ import { rootOf, type SourceModule } from "./source-modules.ts"
 import { sourceApp } from "./studio-source-rules.ts"
 
 export type Published = { artifacts: readonly unknown[]; applets: AppletSpec[] }
-export type ModelReader = { published: Published | null; roles: readonly string[]; locale: string; sources: readonly SourceModule[] }
+export type ModelReader = { published: Published | null; roles: readonly string[]; locale: string; names: Readonly<Record<string, string>>; sources: readonly SourceModule[] }
 type Group = ModelEntry & { drafted: boolean; types: () => ModelType[] }
 type Reading = { model: MemberModel; access: ReturnType<typeof projectModel>["access"] }
 
@@ -31,12 +31,12 @@ function readModel(published: Published, locale: string): Reading {
 const plain = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? plain(type.inner) : type
 const listed = (items: readonly string[], most: number) => items.slice(0, most).join(" · ") + (items.length > most ? " · …" : "")
 
-function installedGroups(project: Blueprint, { published, roles, locale, sources }: ModelReader): Group[] {
+function installedGroups(project: Blueprint, { published, roles, locale, names, sources }: ModelReader): Group[] {
   const modules = new Set((project.modules ?? []).map(module => module.namespace))
   if (!modules.size || !published) return []
   const { model, access } = readModel(published, locale), objects = new Map(model.objects.map(object => [object.type, object]))
   const holds = (granted: ReadonlySet<string> | undefined) => [...granted ?? []].some(role => roles.includes(role))
-  const said = (role: string) => { const name = roleName(project, role); return locale === "ar" ? name.ar : name.en }
+  const said = (role: string) => { const name = roleName(project, role); return names[role] && name.en === plainName(role) ? names[role] : locale === "ar" ? name.ar : name.en }
   const used = new Set(["history"])
   const mark = (types: readonly string[]) => {
     const icons = types.map(type => iconOf(model, objects.get(type)!)), icon = icons.find(name => !used.has(name)) ?? icons[0]!
