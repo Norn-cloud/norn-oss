@@ -5,7 +5,7 @@ import { formatBoolean, formatNumber, humanize, listed, localDate, localDayOf, l
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
-import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
+import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type StepStamp, type Tone, type WorkAdapter,
   type RecordDates, businessDay, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
@@ -208,11 +208,19 @@ function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, loca
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
   const prefix = object.domain + "."
   const kept = object.fields.filter(field => !stepFields.includes(field.key) && events.fields.some(held => held.key === field.key))
-  return { steps: { reference, revision, recorded: event => Object.fromEntries(kept.flatMap(field => event[field.key] === undefined || event[field.key] === null ? []
-      : [[field.key, placeText(object, model.actions, field, event[field.key], event, locale)]])),
+  return { steps: { reference, revision, recorded: event => Object.fromEntries(kept.flatMap(field => event[field.key] === undefined ? []
+      : [[field.key, event[field.key] === null ? "" : placeText(object, model.actions, field, event[field.key], event, locale)]])),
     stages: object.fields.find(field => field.key === statusKey(object))?.values ?? {},
     ...locale && !/^en(-|$)/i.test(locale) ? { labels: { ...Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])),
       ...events.fields.find(field => field.key === "step_key")?.values } } : {} } }
+}
+
+function stamped(model: MemberModel, object: GeneratedObject, row: CellRow, today: string, locale?: string): StepStamp[] {
+  const state = object.fields.find(field => field.key === statusKey(object))
+  return object.traces.filter(trace => trace.type === object.type && !trace.join.length && trace.at).flatMap((trace): StepStamp[] =>
+    traceEvents(row, [trace], () => [], (id, from) => personName(id, from.values), today).filter(event => event.at.includes("T")).map(event => ({
+      at: trace.at, time: Date.parse(event.at), signed: trace.loose ? trace.by : "", holds: [trace.by, trace.only?.property ?? ""].filter(Boolean), by: event.by, label: trace.label,
+      state: state && trace.to ? state.key : "", to: state && trace.to ? placeText(object, model.actions, state, trace.to, row.values, locale) : "" })))
 }
 
 function surfaceValues(object: GeneratedObject, row: CellRow, actions: readonly GeneratedAction[]) {
@@ -374,7 +382,10 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const steps = detailSteps(object, state, events, value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
+  const opened = history.find(item => item.changed?.includes(statusKey(object) ?? "")), maker = row.values[object.maker]
+  const begun = opened?.version === 1 && !opened.source && !events.some(event => event.to === state) ?
+    [{ id: "", title: "", by: typeof maker === "string" && maker ? personName(maker, row.values) : "", at: opened.recordedAt, to: state, told: "" }] : []
+  const steps = detailSteps(object, state, [...events, ...begun], value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
@@ -954,13 +965,13 @@ function advances(object: GeneratedObject, action: GeneratedAction, state: strin
   if (outcomes[state] || object.lifecycle?.terminal.includes(state) || !approves(object, action) && finished(object, state)) return false
   const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)?.name
   const fixed = transitionFor(object, action)?.to, targets = [...action.moves.filter(move => move.binding === own && move.property === statusKey(object) && move.from === state).map(move => move.to), ...fixed ? [fixed] : []]
-  const standing = object.standing.includes(state)
+  const standing = object.standing.includes(state), settled = standing && !!path && roundOf(path, state) === "resting"
   const aimed = action.saved.flatMap(item => item.binding === own && item.property === statusKey(object) && typeof item.value === "string" ? [item.value] : [])
   if (!targets.length && path && aimed.length && roundOf(path, state) && aimed.every(to => !onMainPath(path, to))) return false
   if (setAside(object, state)) return false
   if (!targets.length || !path) return !standing && targets.every(to => outcomes[to] !== "cancelled")
   if (!goalTold(outcomes) && standing && endsOnly(action)) return false
-  return targets.some(to => outcomes[to] !== "cancelled" && (approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))
+  return targets.some(to => outcomes[to] !== "cancelled" && (!settled && approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))
 }
 
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
@@ -1027,7 +1038,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row) || iconOf(model, object), ...followed(model, object) ? doneBy(object, row) : {},
     ...shared.dated ? { when: whenOf(shared.dated, object, row, offers, context) } : {},
     layers: (history = []) => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting, later.length ? localDate(later.sort()[0]!, context.locale) : ""), state, context, rowsOf, history),
-    stamps: object.traces.flatMap(({ type, join, by, at }) => type === object.type && !join.length && by ? [{ by, at }] : []), activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    activity: object.type, stamps: stamped(model, object, row, todayOf(context), context.locale), ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 
