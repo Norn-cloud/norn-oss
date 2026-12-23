@@ -2,6 +2,7 @@ import type { studioIntent } from "../exact/intent.ts"
 import type { ruleValue, ruleView } from "../exact/rule-sentence.ts"
 import type { ruleSheet } from "../exact/rule-grid.ts"
 import type { layoutGraph } from "../exact/graph.ts"
+import type { createWorkspaceTab } from "../exact/workspace-context.ts"
 import type { studioLayout } from "../exact/layout-preview.ts"
 import { admitDefinition } from "./screen-admission.ts"
 import type { HostBinding, Surface } from "../exact/bindings.ts"
@@ -21,6 +22,9 @@ const ruleSheetArity: Parameters<typeof ruleSheet>["length"] = 6
 const ruleValueArity: Parameters<typeof ruleValue>["length"] = 4
 const graphArity: Required<Parameters<typeof layoutGraph>>["length"] = 2
 const layoutArity: Required<Parameters<typeof studioLayout>>["length"] = 3
+type WorkspaceTab = ReturnType<typeof createWorkspaceTab>
+const accountsArity: Required<Parameters<WorkspaceTab["accounts"]>>["length"] = 2
+const directoryArity: Required<Parameters<WorkspaceTab["directory"]>>["length"] = 2
 
 export type CoveredBinding = HostBinding & { covers: Cover[] }
 const render = (...caps: string[]): Cover[] => caps.map(cap => ({ cap, mode: "render" }))
@@ -58,8 +62,8 @@ export const hostBindings: CoveredBinding[] = [
   {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
   {id:"trySample",name:"trySample",effect:"action",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"profile",name:"profile",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:all,covers:[]},
-  {id:"accounts",name:"accounts",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
-  {id:"organizationDirectory",name:"organizationDirectory",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
+  {id:"accounts",name:"accounts",effect:"read",arity:accountsArity,min_arity:accountsArity,arguments:[t,t],surfaces:web,covers:[]},
+  {id:"organizationDirectory",name:"organizationDirectory",effect:"read",arity:directoryArity,min_arity:directoryArity,arguments:[t,t],surfaces:web,covers:[]},
   {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"selectOrganization",name:"selectOrganization",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"keepPage",name:"keepPage",effect:"action",arity:3,min_arity:3,arguments:[t,t,b],surfaces:preview,covers:[]},
