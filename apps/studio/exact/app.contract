@@ -757,10 +757,11 @@ component App
   action openPublished(page: string)
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
+  derive testPage = installedPageAllowed ? installedPage : match first(identity.workApps) { case some(app) => app.id, case none => installedPage }
   action leaveTest
     openPublished("@studio")
   action manageTest
-    visitTool(installedPage, "test", "")
+    visitTool(testPage, "test", "")
   action choosePublishedSpace(id: string)
     if id == "studio" and canLaunch
       peeking = false
@@ -961,6 +962,8 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
+          if identity.testing != ""
+            TestBar(pin=identity.appPin, person=identity.testing, page=testPage, leave=leaveTest, manage=manageTest)
           WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, chatSpaces=identity.chatSpaces, chat=chatOpen, visitChat=visitChat, seenChats=chatsSeen, seeChat=seeChat, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), accountId=accountPerson(identity.pin), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
@@ -990,7 +993,7 @@ component App
                           if (identity.appPin != "" and (!compact or e.name == "order")) or (compact and exploring)
                             row gap=8 padding="8px 12px" align-items="center" flex-shrink=0
                               if compact and exploring
-                                PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2, testing="", manageTest=openOrganizations)
+                                PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2)
                               view flex=1
                               if identity.appPin != ""
                                 ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
@@ -1006,7 +1009,7 @@ component App
                                 column class=PageCanvas
                                   if compact and e.name != "order"
                                     row gap=8 align-items="center" testId="shell-header"
-                                      PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2, testing="", manageTest=openOrganizations)
+                                      PageHead(title=spaceLabel(nav.tab, nav.tab), note="", level=2)
                                       view flex=1
                                       if identity.appPin != ""
                                         ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)

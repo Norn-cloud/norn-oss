@@ -231,8 +231,6 @@ component ChatPage
     seen: action
     changed: action
     keep: action
-    testing: string
-    manageTest: action
   resource writing = exactPage() as shape Writing
   resource presence = exactPage() as shape Presence
   resource info = chats(source, pin, chatId, ChatAsk(ask="page", page="", record="", locale=writing.lang)) when !["", "new", "all"].includes(chatId) as shape ChatAnswer else empty()
@@ -340,7 +338,7 @@ component ChatPage
   action leaveRename(stay: bool)
     stopRename()
   view
-    PageHead(title=(ready ? info.title : t("Chat")), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+    PageHead(title=(ready ? info.title : t("Chat")), note=readersOf(spaceTitle), level=1)
       view flex=1
       if ready and info.opener and info.canWrite
         HeadMenu(icon="more", title="", note="", label=t("Chat options"), on=false, tid="chat-menu")
@@ -439,8 +437,6 @@ component NewChat
     about: ChatPlace
     visit: action
     opened: action
-    testing: string
-    manageTest: action
   resource writing = exactPage() as shape Writing
   resource attached = chats(source, pin, "", ChatAsk(ask="card", page=about.page, record=about.record, locale=writing.lang)) when about.record != "" as shape ChatAnswer else empty()
   state title = ""
@@ -469,7 +465,7 @@ component NewChat
   task ready when true key=about.record
     after(1, begin)
   view
-    PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+    PageHead(title=t("New chat"), note=readersOf(spaceTitle), level=1)
     column flex=1 width="100%" max-width="32rem" margin-inline="auto" box-sizing="border-box" gap="space.xl" padding="space.xl" min-width=0
       if about.record != ""
         column gap="space.sm" min-width=0
@@ -498,8 +494,6 @@ component ChatsPage
     seen: string
     open: action
     create: action
-    testing: string
-    manageTest: action
   resource writing = exactPage() as shape Writing
   resource all = chats(source, pin, "", ChatAsk(ask="all", page="", record="", locale=writing.lang)) as shape ChatAnswer else empty()
   resource presence = exactPage() as shape Presence
@@ -508,7 +502,7 @@ component ChatsPage
   task keepFresh when presence.visibilityState != "hidden" and !pending(all)
     every(30000, update)
   view
-    PageHead(title=t("Chats"), note=readersOf(spaceTitle), level=1, testing=testing, manageTest=manageTest)
+    PageHead(title=t("Chats"), note=readersOf(spaceTitle), level=1)
       view flex=1
       if current(all) and all.canStart
         HeadButton(icon="plus", label=t("New chat"), on=false, busy=false, press=create, tid="chats-new")

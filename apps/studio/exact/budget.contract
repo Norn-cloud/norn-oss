@@ -181,8 +181,6 @@ component BudgetPage
     compact: bool
     record: string
     visit: action
-    testing: string
-    manageTest: action
     resume: HeldDraft
     resumed: action
     shelf: string
@@ -332,7 +330,7 @@ component BudgetPage
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
       PlanKeeper(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
-      PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
+      PageHead(title=title, note="", level=1)
       PageGround(tid="budget")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)

@@ -597,8 +597,6 @@ component WorkSpace
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
-  action manageTest
-    switchSpace("studio")
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
   resource recent = chats(chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatAnswer else empty()
@@ -709,18 +707,18 @@ component WorkSpace
               if chat != "" and chatSource != ""
                 column class=Island flex=1
                   if chat == "new"
-                    NewChat(pin=pin, source=chatSource, spaceTitle=group.title, about=ChatPlace(page=aboutPage, record=aboutRecord), visit=visit, opened=startedChat, testing=testing, manageTest=manageTest)
+                    NewChat(pin=pin, source=chatSource, spaceTitle=group.title, about=ChatPlace(page=aboutPage, record=aboutRecord), visit=visit, opened=startedChat)
                   else if chat == "all"
-                    ChatsPage(pin=pin, source=chatSource, spaceTitle=group.title, person=person, seen=seenChats, open=openChat, create=createChat, testing=testing, manageTest=manageTest)
+                    ChatsPage(pin=pin, source=chatSource, spaceTitle=group.title, person=person, seen=seenChats, open=openChat, create=createChat)
                   else
-                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages.filter(p => p.id != "@inbox"), visit=visit, seen=seeChat, changed=updateChats, keep=keepWords, testing=testing, manageTest=manageTest)
+                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages.filter(p => p.id != "@inbox"), visit=visit, seen=seeChat, changed=updateChats, keep=keepWords)
               else if page == "@inbox" and apps.length > 0
-                WorkInbox(talks=talks, discuss=discuss, pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(talks=talks, discuss=discuss, pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
                     column class=Island flex=1
-                      PageHead(title=(page == "@inbox" ? t("My work") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
+                      PageHead(title=(page == "@inbox" ? t("My work") : group.title), note="", level=2)
                       column class=WorkCanvas align-items="center" justify-content="center"
                         if apps.length == 0
                           image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -744,12 +742,12 @@ component WorkSpace
                   case some(app)
                     if app.view == "plan"
                       column class=Island flex=1
-                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
+                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else if app.view == "budget"
                       column class=Island flex=1
-                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
+                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
                     else
-                      WorkBoard(talks=talks, discuss=discuss, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain, recordsOpened=recordsOpened)
+                      WorkBoard(talks=talks, discuss=discuss, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve, testing=testing, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -776,8 +774,6 @@ component WorkInbox
     shelf: string
     shelve: action
     explain: action
-    testing: string
-    manageTest: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
@@ -856,7 +852,7 @@ component WorkInbox
     row flex=1 min-width=0 min-height=0 gap="space.md"
       if !compact or reviewing == ""
         column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto")
-          PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+          PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1))
             view flex=1
             HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if !split
@@ -881,7 +877,7 @@ component WorkInbox
       if split or (compact and reviewing != "")
         column class=Island flex=1
           if compact
-            PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+            PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1))
               view flex=1
               HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if message != ""
@@ -1090,7 +1086,6 @@ component WorkBoard
     explain: action
     recordsOpened: number
     testing: string
-    manageTest: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   derive wide = viewport.width >= 1280
@@ -1406,7 +1401,7 @@ component WorkBoard
     row flex=1 min-width=0 min-height=0 gap="space.md"
       column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
         if !compact or !showPane
-          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
+          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1))
             if searching
               WorkSearch(query=query, typed=typeSearch, submit=search, pressed=searchKey, close=closeSearch, open=true)
             else
@@ -1489,7 +1484,9 @@ component WorkBoard
                     row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
                       image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
                     text emptyText(board.emptyCode, board.empty) font="type.strong" color="ink.primary" text-align="center" max-width=360 overflow-wrap="anywhere" role="status"
-                    if startHere
+                    if testing != "" and board.all == 0
+                      text t("A test copy starts empty, so protected values of the real company stay out. Add a test record to try the steps.") font="type.row" color="ink.muted" text-align="center" max-width=420 overflow-wrap="anywhere" testId="test-empty"
+                    if startHere or (testing != "" and board.all == 0 and board.offers.length > 0)
                       row gap=9 align-items="center" justify-content="center" flex-wrap="wrap"
                         for offer in board.offers key=offer.id
                           button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
