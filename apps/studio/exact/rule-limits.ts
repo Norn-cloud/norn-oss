@@ -61,6 +61,11 @@ export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string,
   return found
 }
 
+export const today = "__norn_today"
+
+export const startsToday = (limits: readonly RuleLimit[], key: string) => limits.some(({ value, bound, most }) =>
+  !most && "input" in value && value.input === key && "input" in bound && bound.input === today)
+
 export function savedValue(binding: string, property: string, rule: unknown, types: ReadonlyMap<string, string>): { saved: SavedValue; sum: Sum | null } {
   const program = programOf(rule, types)
   const slot: Slot = program?.slot(program.result) ?? null

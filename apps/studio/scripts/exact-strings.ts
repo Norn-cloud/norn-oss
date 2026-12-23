@@ -2110,6 +2110,8 @@ export const messages = {
   "Use": "استخدم",
   "Today": "اليوم",
   "Yesterday": "أمس",
+  "Tomorrow": "غدًا",
+  "Today or later": "اليوم أو بعده",
   "day/month/year hour:minute": "يوم/شهر/سنة ساعة:دقيقة",
   "Not entered": "لم يُدخَل",
   "Can’t be undone": "لا يمكن التراجع عنه",

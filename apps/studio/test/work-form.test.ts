@@ -170,8 +170,8 @@ test("a typed day reads day first and rejects days that do not exist", () => {
   expect(["22/12/2026 14:30", "2026-12-22T09:05", "22/12/2026 25:00"].map(readMoment)).toEqual(["2026-12-22T14:30", "2026-12-22T09:05", ""])
 })
 
-test("today and yesterday fill the date field, across a year end", () => {
+test("today, yesterday and tomorrow fill the date field, across a year end", () => {
   const day = dayEntry(new Date(2026, 0, 1))
-  expect(day).toEqual({ today: "2026-01-01", yesterday: "2025-12-31" })
-  expect([day.today, day.yesterday].map(readDay)).toEqual(["2026-01-01", "2025-12-31"])
+  expect(day).toEqual({ today: "2026-01-01", yesterday: "2025-12-31", tomorrow: "2026-01-02" })
+  expect([day.today, day.yesterday, day.tomorrow].map(readDay)).toEqual(["2026-01-01", "2025-12-31", "2026-01-02"])
 })

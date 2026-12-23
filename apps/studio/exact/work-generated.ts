@@ -9,7 +9,7 @@ import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked } from "./generated-measures.ts"
-import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, startsToday, today, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
@@ -548,7 +548,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     const type = inner(input.type), fixed = fixedCurrency(input)
     const minor = input.money && type.kind === "int"
-    const field = formField(input.key, input.type, { label: input.label, ...input.person ? { code: "account" } : {},
+    const field = formField(input.key, input.type, { label: input.label, ...input.person ? { code: "account" } : type.kind === "date" && startsToday(action.limits, input.key) ? { code: "ahead" } : {},
       ...type.kind === "enum" ? { choices: type.values.map(id => ({ id, label: input.values[id] ?? humanize(id), ...isCurrency(id) ? { unit: id } : {} })) } : {},
       ...kept ? { value: minor ? majorUnits(kept, String(fixed)) : kept } : {} })
     fields.push(!input.money ? field : { ...field, kind: "money", ...isCurrency(fixed) ? { unit: fixed } : { unitFrom: input.money.input || refKey(input.money.binding) } })
@@ -648,7 +648,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
     }
     for (const rule of action.limits) {
-      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), preferred, range) : null
+      const broken = rule.code === code ? brokenLimit(rule, { ...input, [today]: scope.context.clock?.date ?? new Date().toISOString().slice(0, 10) }, binding => held(binding, answers), preferred, range) : null
       if (!broken) continue
       const target = rule.field && model.objects.find(item => item.type === rule.field!.type)
       const field = target?.fields.find(item => item.key === rule.field!.property)

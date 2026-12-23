@@ -382,5 +382,5 @@ export function formFields(spec: readonly FormSpec[], values: Readonly<Record<st
 const dayKey = (day: Date) => [String(day.getFullYear()).padStart(4, "0"), ...[day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, "0"))].join("-")
 
 export function dayEntry(now = new Date()) {
-  return { today: dayKey(now), yesterday: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
+  return { today: dayKey(now), yesterday: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)), tomorrow: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)) }
 }
