@@ -67,3 +67,67 @@ jobs:
           path: out
           if-no-files-found: error
           retention-days: 7
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out the measured revisions.
+    strategy:
+      matrix:
+        include:
+          - { name: main, ref: 7ac91131a1c729c92b82c869e29812e97de66a01 }
+          - { name: memory, ref: 11d233fcc4a826da0a6fb95fb8aebf1e6db1364f }
+          - { name: reads, ref: "" }
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref || github.sha }}
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release -p norn-cli --bin norn
+          cp target/release/norn norn-${{ matrix.name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-${{ matrix.name }}
+          path: norn-${{ matrix.name }}
+          retention-days: 2
+  nonstop:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the measurement.
+    strategy:
+      fail-fast: false
+      matrix:
+        records: [2000, 30000]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-*
+          merge-multiple: true
+      - shell: bash
+        run: |
+          chmod +x norn-*
+          order="main memory reads reads memory main"
+          if [[ "${{ matrix.records }}" == 30000 ]]; then order="main reads"; fi
+          for name in $order; do
+            bun benchmarks/parallel/nonstop.mjs "$name" "./norn-$name" ${{ matrix.records }} 20 | tee -a nonstop.log
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nonstop-${{ matrix.records }}
+          path: nonstop.log
+          retention-days: 7
