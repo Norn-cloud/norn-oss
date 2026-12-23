@@ -362,7 +362,7 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
       return unavailableQueue()
     }
     kept.tries++
-    return { ...kept.queue, behind: true, incomplete: kept.queue.incomplete || kept.tries > 1 }
+    return { ...kept.queue, behind: true, incomplete: kept.queue.incomplete || kept.tries > 2 }
   }
 }
 
