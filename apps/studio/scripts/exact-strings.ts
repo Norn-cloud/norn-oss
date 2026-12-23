@@ -2057,7 +2057,7 @@ export const messages = {
   "Couldn’t load the items, so this can’t be confirmed. Try again.": "تعذّر تحميل البنود، لذا لا يمكن تأكيد هذه الخطوة. حاول مرة أخرى.",
   "Couldn’t load the items.": "تعذّر تحميل البنود.",
   "The items aren’t shared with you.": "هذه البنود غير مُشارَكة معك.",
-  "The items changed since you last saw them here.": "تغيّرت البنود منذ آخر مرة رأيتها هنا.",
+  "The items changed since you first opened this record.": "تغيّرت البنود منذ أن فتحت هذا السجل أول مرة.",
   "was {value}": "كانت {value}",
   "Removed": "محذوفة",
   "This comes from the source system. It can’t be typed here.": "تأتي هذه القيمة من النظام المصدر، ولا يمكن كتابتها هنا.",

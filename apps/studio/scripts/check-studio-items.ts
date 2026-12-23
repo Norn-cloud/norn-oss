@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { markLines, shownLines } from "../exact/item-rows.ts"
+import { markLines, shownLines, sinceShown } from "../exact/item-rows.ts"
 import type { WorkColumn } from "../exact/work-items.ts"
 
 let state = 41
@@ -23,5 +23,14 @@ for (let round = 0; round < 5000; round++) {
   }
   assert.ok(markLines(after, after).every(line => !line.mark), "nothing is marked when nothing changed")
   marks += marked.filter(line => line.mark).length
+}
+for (let page = 0; page < 500; page++) {
+  const lists = Array.from({ length: 2 + roll(5) }, () => shownLines(columns, rows(), "USD"))
+  for (const lines of [...lists, lists[0]!]) {
+    const view = sinceShown(String(page), { state: "ready", label: "", columns: [], lines, total: "", totalLabel: "", changed: false })
+    assert.deepEqual(view.lines, markLines(lists[0]!, lines), "however many changes follow, the marks compare with the first list shown")
+    assert.equal(view.changed, view.lines.some(line => line.mark), "the notice shows exactly when a line is marked")
+  }
+  assert.ok(!sinceShown(String(page), { state: "ready", label: "", columns: [], lines: lists[0]!, total: "", totalLabel: "", changed: false }).changed, "going back to the first list takes the marks away")
 }
 console.log("items: 5000 pairs of lists, " + marks + " marks, every one says what changed")

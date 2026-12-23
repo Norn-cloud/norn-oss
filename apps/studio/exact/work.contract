@@ -327,7 +327,7 @@ fn numericAt(view: ItemView, at: number): bool = match view.columns.at(at) { cas
 fn partAt(view: ItemView, at: number): string = match view.columns.at(at) { case some(c) => c.part, case none => "" }
 fn cellsAs(view: ItemView, line: ShownLine, part: string): LineCell[] = line.cells.filter((cell, i) => partAt(view, i) == part)
 fn lineInk(line: ShownLine, cell: LineCell): string = cell.hidden != "" or line.mark == "removed" ? "ink.muted" : "ink.primary"
-fn lineDetail(view: ItemView, line: ShownLine): string = [cellsAs(view, line, "factor").map(cell => cellShown(cell)).join(" × ")].concat(cellsAs(view, line, "").map(cell => cellShown(cell))).filter(part => part != "").join(" · ")
+fn lineDetail(view: ItemView, line: ShownLine): string = "\u2068" + [cellsAs(view, line, "factor").map(cell => cellShown(cell)).join(" × ")].concat(cellsAs(view, line, "").map(cell => cellShown(cell))).filter(part => part != "").join(" · ") + "\u2069"
 fn earlier(cell: LineCell): string = cell.before == "" ? cellShown(cell) : cell.before
 fn lineBefore(view: ItemView, line: ShownLine): string = [cellsAs(view, line, "factor").map(cell => earlier(cell)).join(" × ")].concat(cellsAs(view, line, "sum").map(cell => earlier(cell))).concat(cellsAs(view, line, "").filter(cell => cell.before != "").map(cell => cell.before)).filter(part => part != "").join(" · ")
 fn totalSpan(view: ItemView): string = `1 / ${view.columns.length}`
@@ -2914,7 +2914,7 @@ component ItemLines
         if view.changed
           row gap="space.md" align-items="center" min-width=0 role="status" testId="work-items-changed"
             view class=Dot background-color="viz.amber" aria-hidden=true
-            text t("The items changed since you last saw them here.") font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+            text t("The items changed since you first opened this record.") font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
         view display="grid" grid-template-columns=shownTracks(view) gap="space.lg" min-width=0 align-items="end" aria-hidden=true
           @media (max-width: 1139px)
             display="none"
