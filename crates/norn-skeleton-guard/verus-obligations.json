@@ -122,6 +122,14 @@
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
+  "crates/norn-cell/src/migration/table_rule_core.rs": {
+    "@specification": "32378cdcaaf83dbe6a3a1e5486285d57a82d654ba4b95bc69d8ae8560eacf356",
+    "is_definition_table": "r => ensures\n    r == names_definition_table(name@),",
+    "keeps_recorded_values": "r => ensures\n    r == !loses_recorded_values(change),",
+    "probe_answer": "r => ensures\n    r == match found {\n        None => Some(false),\n        Some(one) => if one == 1 { Some(true) } else { None },\n    },",
+    "proof:a_filled_table_of_records_is_never_removed": "proof fn a_filled_table_of_records_is_never_removed(changes: Seq<Change>, at: int)\n        requires\n            keeps_every_recorded_value(changes),\n            0 <= at < changes.len(),\n        ensures\n            changes[at] != (Change::RemoveTable { derived: false, filled: true }),\n            changes[at] != (Change::RemoveColumn { filled: true, copied: false }),",
+    "proof:an_admitted_change_extends_a_lossless_series": "proof fn an_admitted_change_extends_a_lossless_series(changes: Seq<Change>, next: Change)\n        ensures\n            keeps_every_recorded_value(changes.push(next)) <==>\n                keeps_every_recorded_value(changes) && !loses_recorded_values(next),"
+  },
   "crates/norn-cell/src/review_subjects.rs": {
     "@specification": "9ffa570e3ae5d80d48b0633252f78455fae3d4e4446b788dd5ee66e2ae052e2c",
     "alias_contains": "result => ensures\n    result == alias_has(aliases@, ancestor@),",

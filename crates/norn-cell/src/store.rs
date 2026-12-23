@@ -1335,7 +1335,7 @@ impl<E: SqlEngine> HostStore<E> {
             .conn
             .transaction(|| crate::migration::table_rules::repair(&store.conn, &store.model));
         if let Err(error) = repaired {
-            tracing::warn!(%error, "table rules differ from the installed definitions until the next publish");
+            crate::migration::table_rules::tell_unrepaired(&store.conn, &store.model, &error);
         }
         Ok(store)
     }

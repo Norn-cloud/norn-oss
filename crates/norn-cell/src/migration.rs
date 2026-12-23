@@ -1,3 +1,4 @@
+mod table_rule_core;
 pub(crate) mod table_rules;
 pub(crate) mod v2_laws;
 

@@ -152,8 +152,8 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
-units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
+sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/migration/table_rules.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
+units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/migration/table_rule_core.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
@@ -163,6 +163,9 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell/src/history_selection.rs#storage_root" = ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"]
 "crates/norn-cell/src/marking_evidence.rs#slot_count_after" = ["crates/norn-cell/src/system.rs::edit_marking_slot"]
 "crates/norn-cell/src/marking_evidence.rs#same_migrated_column" = ["crates/norn-cell/src/migration.rs::installed_column_default", "crates/norn-cell/src/system.rs::check_marking_slot_schema"]
+"crates/norn-cell/src/migration/table_rule_core.rs#is_definition_table" = ["crates/norn-cell/src/migration/table_rules.rs::change", "crates/norn-cell/src/migration/table_rules.rs::stored_schema", "crates/norn-cell/src/migration/table_rules.rs::stored_columns", "crates/norn-cell/src/migration/table_rules.rs::tell"]
+"crates/norn-cell/src/migration/table_rule_core.rs#keeps_recorded_values" = ["crates/norn-cell/src/migration/table_rules.rs::change"]
+"crates/norn-cell/src/migration/table_rule_core.rs#probe_answer" = ["crates/norn-cell/src/migration/table_rules.rs::finds"]
 "crates/norn-cell/src/review_subjects.rs#model_is_a" = ["crates/norn-cell/src/model.rs::Model::is_a"]
 
 [layers.external]
@@ -303,6 +306,36 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "migration"
 guard = "crate::marking_evidence::same_migrated_column"
+
+[mediation."crates/norn-cell/src/migration/table_rules.rs::change -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/migration/table_rule_core.rs"
+law = "migration"
+guard = "crate::migration::table_rule_core::keeps_recorded_values"
+
+[mediation."crates/norn-cell/src/migration/table_rules.rs::finds -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/migration/table_rule_core.rs"
+law = "migration"
+guard = "crate::migration::table_rule_core::probe_answer"
+
+[mediation."crates/norn-cell/src/migration/table_rules.rs::stored_columns -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/migration/table_rule_core.rs"
+law = "migration"
+guard = "crate::migration::table_rule_core::is_definition_table"
+
+[mediation."crates/norn-cell/src/migration/table_rules.rs::stored_schema -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/migration/table_rule_core.rs"
+law = "migration"
+guard = "crate::migration::table_rule_core::is_definition_table"
+
+[mediation."crates/norn-cell/src/migration/table_rules.rs::tell -> tracing::warn!"]
+layer = "durable"
+unit = "crates/norn-cell/src/migration/table_rule_core.rs"
+law = "migration"
+guard = "crate::migration::table_rule_core::is_definition_table"
 
 [mediation."crates/norn-cell/src/read/markings_batch.rs::HostReader::point_commitment_matches -> query"]
 layer = "durable"

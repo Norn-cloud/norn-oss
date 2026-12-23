@@ -5,6 +5,7 @@ use norn_projections::sqlite_ddl::{
     OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, ValueEncoding, quote_identifier,
 };
 
+use super::table_rule_core::Change;
 use super::{refused, sql_default_literal, table_has_rows};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
@@ -13,6 +14,12 @@ use crate::model::Model;
 
 const LOOSENED: &str = "_norn_loosened";
 const GUARD: &str = "IF NOT EXISTS ";
+const ADDING: [&str; 4] = [
+    "CREATE TABLE ",
+    "CREATE INDEX ",
+    "CREATE UNIQUE INDEX ",
+    "INSERT ",
+];
 
 struct Declared<'a> {
     owner: &'a str,
@@ -121,6 +128,108 @@ fn declared_tables(model: &Model) -> Vec<Declared<'_>> {
     declared
 }
 
+enum Step<'a> {
+    Statement(&'a str),
+    DropTable {
+        derived: bool,
+        filled: bool,
+    },
+    DropIndex(&'a str),
+    DropColumn {
+        name: &'a str,
+        filled: bool,
+        copied: bool,
+    },
+    AddColumn(&'a str, &'a str),
+    CopyColumn {
+        from: &'a str,
+        to: &'a str,
+    },
+    RenameColumn {
+        from: &'a str,
+        to: &'a str,
+    },
+}
+
+fn change<E: SqlEngine>(engine: &E, table: &str, step: &Step<'_>) -> Result<(), CellError> {
+    let quoted = quote_identifier(table);
+    let (change, sql) = match *step {
+        Step::Statement(sql) if ADDING.iter().any(|start| sql.starts_with(start)) => {
+            (Change::Add, sql.to_owned())
+        }
+        Step::Statement(_) => {
+            return Err(CellError::Engine(
+                "a table statement neither creates nor fills".to_owned(),
+            ));
+        }
+        Step::DropTable { derived, filled } => (
+            Change::RemoveTable { derived, filled },
+            format!("DROP TABLE {quoted}"),
+        ),
+        Step::DropIndex(name) => (
+            Change::RemoveIndex,
+            format!("DROP INDEX {}", quote_identifier(name)),
+        ),
+        Step::DropColumn {
+            name,
+            filled,
+            copied,
+        } => (
+            Change::RemoveColumn { filled, copied },
+            format!(
+                "ALTER TABLE {quoted} DROP COLUMN {}",
+                quote_identifier(name)
+            ),
+        ),
+        Step::AddColumn(name, sql_type) => (
+            Change::Add,
+            format!(
+                "ALTER TABLE {quoted} ADD COLUMN {} {sql_type}",
+                quote_identifier(name)
+            ),
+        ),
+        Step::CopyColumn { from, to } => (
+            Change::Add,
+            format!(
+                "UPDATE {quoted} SET {} = {}",
+                quote_identifier(to),
+                quote_identifier(from)
+            ),
+        ),
+        Step::RenameColumn { from, to } => (
+            Change::Add,
+            format!(
+                "ALTER TABLE {quoted} RENAME COLUMN {} TO {}",
+                quote_identifier(from),
+                quote_identifier(to)
+            ),
+        ),
+    };
+    if !crate::migration::table_rule_core::is_definition_table(table.as_bytes())
+        || !crate::migration::table_rule_core::keeps_recorded_values(change)
+    {
+        return Err(refused(format!(
+            "cannot change table `{table}`: recorded values would be lost"
+        )));
+    }
+    engine.execute_batch(&sql)
+}
+
+fn finds<E: SqlEngine>(engine: &E, probe: &str) -> Result<bool, CellError> {
+    let found = engine.query_optional(probe, params![], |row| row.get::<i64>(0))?;
+    crate::migration::table_rule_core::probe_answer(found)
+        .ok_or_else(|| CellError::Engine("a stored rows probe gave an unknown answer".to_owned()))
+}
+
+fn tell(tables: &[&str], what: &str) {
+    if tables
+        .iter()
+        .all(|table| crate::migration::table_rule_core::is_definition_table(table.as_bytes()))
+    {
+        tracing::warn!(tables = %tables.join(", "), "{what}");
+    }
+}
+
 fn stored_schema<E: SqlEngine>(engine: &E) -> Result<StoredSchema, CellError> {
     let mut stored = StoredSchema::default();
     for values in engine.query(
@@ -135,6 +244,9 @@ fn stored_schema<E: SqlEngine>(engine: &E) -> Result<StoredSchema, CellError> {
             row.get::<String>(2)?,
             row.get::<String>(3)?,
         );
+        if !crate::migration::table_rule_core::is_definition_table(table.as_bytes()) {
+            continue;
+        }
         match kind.as_str() {
             "table" => {
                 stored.tables.insert(name, sql);
@@ -149,6 +261,11 @@ fn stored_schema<E: SqlEngine>(engine: &E) -> Result<StoredSchema, CellError> {
 }
 
 fn stored_columns<E: SqlEngine>(engine: &E, table: &str) -> Result<Vec<StoredColumn>, CellError> {
+    if !crate::migration::table_rule_core::is_definition_table(table.as_bytes()) {
+        return Err(CellError::Engine(format!(
+            "`{table}` is not a table of the definitions"
+        )));
+    }
     engine
         .query(
             "SELECT c.name, c.type, c.\"notnull\", c.dflt_value \
@@ -196,9 +313,7 @@ fn holds_values<E: SqlEngine>(
         "SELECT 1 FROM {} WHERE {name} IS NOT NULL{beyond_default} LIMIT 1",
         quote_identifier(table)
     );
-    Ok(engine
-        .query_optional(&sql, params![], |row| row.get::<i64>(0))?
-        .is_some())
+    finds(engine, &sql)
 }
 
 fn repeats<E: SqlEngine>(engine: &E, source: &str, unique: &str) -> Result<bool, CellError> {
@@ -211,9 +326,7 @@ fn repeats<E: SqlEngine>(engine: &E, source: &str, unique: &str) -> Result<bool,
         "SELECT 1 FROM {source} WHERE {} GROUP BY {columns} HAVING count(*) > 1 LIMIT 1",
         filled.join(" AND ")
     );
-    Ok(engine
-        .query_optional(&sql, params![], |row| row.get::<i64>(0))?
-        .is_some())
+    finds(engine, &sql)
 }
 
 struct Follower<'a, E> {
@@ -250,26 +363,33 @@ impl Declared<'_> {
 }
 
 impl<E: SqlEngine> Follower<'_, E> {
-    fn drop_table(&mut self, table: &str) -> Result<(), CellError> {
+    fn drop_table(&mut self, table: &str, derived: bool, filled: bool) -> Result<(), CellError> {
+        change(self.engine, table, &Step::DropTable { derived, filled })?;
         self.stored.indexes.retain(|_, index| index.table != table);
-        self.engine
-            .execute_batch(&format!("DROP TABLE {}", quote_identifier(table)))
+        Ok(())
     }
 
-    fn drop_index(&mut self, name: &str) -> Result<(), CellError> {
+    fn drop_index(&mut self, table: &str, name: &str) -> Result<(), CellError> {
+        change(self.engine, table, &Step::DropIndex(name))?;
         self.stored.indexes.remove(name);
-        self.engine
-            .execute_batch(&format!("DROP INDEX {}", quote_identifier(name)))
+        Ok(())
     }
 
     fn drop_indexes_over(&mut self, table: &str, column: &str) -> Result<(), CellError> {
-        for values in self.engine.query(
-            "SELECT i.name FROM main.sqlite_schema AS i \
-             JOIN pragma_index_info(i.name, 'main') AS c \
-             WHERE i.type = 'index' AND i.sql IS NOT NULL AND i.tbl_name = ?1 AND c.name = ?2",
-            params![table, column],
-        )? {
-            self.drop_index(&SqlRow(values).get::<String>(0)?)?;
+        let quoted = quote_identifier(column);
+        let over: Vec<_> = stored_schema(self.engine)?
+            .indexes
+            .into_iter()
+            .filter(|(_, index)| {
+                index.table == table
+                    && index_columns(&index.sql)
+                        .split(", ")
+                        .any(|part| part.starts_with(&quoted))
+            })
+            .map(|(name, _)| name)
+            .collect();
+        for name in over {
+            self.drop_index(table, &name)?;
         }
         Ok(())
     }
@@ -310,35 +430,54 @@ impl<E: SqlEngine> Follower<'_, E> {
             }
         }
         for (name, next) in &changes {
-            self.drop_index(name)?;
+            self.drop_index(table.table, name)?;
             if let Some(next) = next {
-                self.engine.execute_batch(next)?;
+                change(self.engine, table.table, &Step::Statement(next))?;
             }
         }
         Ok(!changes.is_empty())
     }
 
-    fn drop_column(&mut self, table: &str, column: &str) -> Result<(), CellError> {
-        self.drop_indexes_over(table, column)?;
-        self.engine.execute_batch(&format!(
-            "ALTER TABLE {} DROP COLUMN {}",
-            quote_identifier(table),
-            quote_identifier(column)
-        ))
+    fn drop_column(
+        &mut self,
+        table: &str,
+        name: &str,
+        (filled, copied): (bool, bool),
+    ) -> Result<(), CellError> {
+        self.drop_indexes_over(table, name)?;
+        let step = Step::DropColumn {
+            name,
+            filled,
+            copied,
+        };
+        change(self.engine, table, &step)
     }
 
     fn loosen(&mut self, table: &str, column: &StoredColumn) -> Result<(), CellError> {
-        let (quoted, name) = (quote_identifier(table), quote_identifier(&column.name));
-        self.engine.execute_batch(&format!(
-            "ALTER TABLE {quoted} ADD COLUMN \"{LOOSENED}\" {}",
-            column.sql_type
-        ))?;
-        self.engine
-            .execute_batch(&format!("UPDATE {quoted} SET \"{LOOSENED}\" = {name}"))?;
-        self.drop_column(table, &column.name)?;
-        self.engine.execute_batch(&format!(
-            "ALTER TABLE {quoted} RENAME COLUMN \"{LOOSENED}\" TO {name}"
-        ))
+        let name = column.name.as_str();
+        change(
+            self.engine,
+            table,
+            &Step::AddColumn(LOOSENED, &column.sql_type),
+        )?;
+        let copy = Step::CopyColumn {
+            from: name,
+            to: LOOSENED,
+        };
+        change(self.engine, table, &copy)?;
+        let differs = format!(
+            "SELECT 1 FROM {} WHERE {} IS NOT {} LIMIT 1",
+            quote_identifier(table),
+            quote_identifier(LOOSENED),
+            quote_identifier(name)
+        );
+        let copied = !finds(self.engine, &differs)?;
+        self.drop_column(table, name, (true, copied))?;
+        let rename = Step::RenameColumn {
+            from: LOOSENED,
+            to: name,
+        };
+        change(self.engine, table, &rename)
     }
 
     fn follow_columns(
@@ -353,8 +492,9 @@ impl<E: SqlEngine> Follower<'_, E> {
             }
             let declared = table.column(&column.name);
             if before.is_some_and(|known| table.leaves_over(&column.name, known)) {
-                if !holds_values(self.engine, table.table, &column)? {
-                    self.drop_column(table.table, &column.name)?;
+                let filled = holds_values(self.engine, table.table, &column)?;
+                if !filled {
+                    self.drop_column(table.table, &column.name, (filled, false))?;
                     changed = true;
                     continue;
                 }
@@ -380,9 +520,10 @@ impl<E: SqlEngine> Follower<'_, E> {
         let publishing = before.is_some();
         let known = before.map(|tables| tables.get(table.table));
         let rebuilt = table.derived && known.is_some_and(|known| differs || known.is_none());
-        if rebuilt || (differs && !table_has_rows(self.engine, table.table)?) {
-            self.drop_table(table.table)?;
-            self.engine.execute_batch(table.create)?;
+        let filled = (rebuilt || differs) && table_has_rows(self.engine, table.table)?;
+        if rebuilt || (differs && !filled) {
+            self.drop_table(table.table, table.derived, filled)?;
+            change(self.engine, table.table, &Step::Statement(table.create))?;
             return Ok(true);
         }
         let loosened = self.follow_indexes(table, publishing)?;
@@ -392,11 +533,34 @@ impl<E: SqlEngine> Follower<'_, E> {
     }
 }
 
+pub(crate) fn tell_unrepaired<E: SqlEngine>(engine: &E, model: &Model, error: &CellError) {
+    let stored = stored_schema(engine).unwrap_or_default();
+    let differing: Vec<_> = declared_tables(model)
+        .into_iter()
+        .filter(|table| stored.tables.get(table.table) != Some(&stored_form(table.create)))
+        .map(|table| table.table)
+        .collect();
+    tell(
+        &differing,
+        &format!(
+            "table rules differ from the installed definitions until the next publish: {error}"
+        ),
+    );
+}
+
 pub(crate) fn repair<E: SqlEngine>(engine: &E, model: &Model) -> Result<(), CellError> {
     follow_definitions(engine, None, model)?;
     add_link_columns(engine, model)?;
-    for statement in model.schema().statements() {
-        engine.execute_batch(statement)?;
+    let schema = model.schema();
+    for (table, statements) in schema
+        .object_tables
+        .iter()
+        .map(|t| (&t.table, &t.statements))
+        .chain(schema.link_tables.iter().map(|t| (&t.table, &t.statements)))
+    {
+        for statement in statements {
+            change(engine, table, &Step::Statement(statement))?;
+        }
     }
     Ok(())
 }
@@ -464,7 +628,8 @@ pub(crate) fn follow_definitions<E: SqlEngine>(
                 && !wanted.contains(table.table)
                 && follower.stored.tables.contains_key(table.table)
             {
-                follower.drop_table(table.table)?;
+                let filled = table_has_rows(engine, table.table)?;
+                follower.drop_table(table.table, table.derived, filled)?;
                 changed.push(table.table);
             }
         }
@@ -475,7 +640,10 @@ pub(crate) fn follow_definitions<E: SqlEngine>(
         }
     }
     if previous.is_none() && !changed.is_empty() {
-        tracing::info!(tables = %changed.join(", "), "table rules brought in line with the installed definitions");
+        tell(
+            &changed,
+            "table rules brought in line with the installed definitions",
+        );
     }
     Ok(())
 }
@@ -616,12 +784,8 @@ pub(crate) fn add_link_columns<E: SqlEngine>(engine: &E, model: &Model) -> Resul
             .filter_map(|column| Some((column.column.as_deref()?, column.encoding)));
         for (column, encoding) in columns.chain(overflow) {
             if !has_column(engine, &link.table, column)? {
-                engine.execute_batch(&format!(
-                    "ALTER TABLE {} ADD COLUMN {} {}",
-                    quote_identifier(&link.table),
-                    quote_identifier(column),
-                    encoding.sql_type()
-                ))?;
+                let step = Step::AddColumn(column, encoding.sql_type());
+                change(engine, &link.table, &step)?;
             }
         }
     }
@@ -662,17 +826,14 @@ pub(crate) fn refuse_link_columns<E: SqlEngine>(
             if column.nullable
                 && !next.nullable
                 && let Some(stored) = &column.column
-                && engine
-                    .query_optional(
-                        &format!(
-                            "SELECT 1 FROM {} WHERE {} IS NULL LIMIT 1",
-                            quote_identifier(&before.table),
-                            quote_identifier(stored)
-                        ),
-                        params![],
-                        |row| row.get::<i64>(0),
-                    )?
-                    .is_some()
+                && finds(
+                    engine,
+                    &format!(
+                        "SELECT 1 FROM {} WHERE {} IS NULL LIMIT 1",
+                        quote_identifier(&before.table),
+                        quote_identifier(stored)
+                    ),
+                )?
             {
                 return Err(refused(format!(
                     "cannot require property `{name}.{property}` while stored edges lack a value"
@@ -712,21 +873,19 @@ pub(crate) fn fill_derived_keys<E: SqlEngine>(
             if keep_first {
                 insert = insert.replacen("INSERT ", "INSERT OR IGNORE ", 1);
             }
-            engine
-                .execute_batch(&format!("{insert} {}", rows.physical_key(key)?))
-                .map_err(repeated_value)?;
+            let filled = format!("{insert} {}", rows.physical_key(key)?);
+            change(engine, &key.table, &Step::Statement(&filled)).map_err(repeated_value)?;
             if keep_first {
-                let missing: i64 = engine.query_row(
-                    &format!(
-                        "SELECT (SELECT count(*) FROM ({})) - (SELECT count(*) FROM {})",
-                        rows.physical_key(key)?,
-                        quote_identifier(&key.table)
-                    ),
-                    params![],
-                    |row| row.get(0),
-                )?;
-                if missing > 0 {
-                    tracing::warn!(table = %key.table, missing, "stored rows repeat a value of a unique rule; the first of each is kept in its key table");
+                let missing = format!(
+                    "SELECT 1 WHERE (SELECT count(*) FROM ({})) > (SELECT count(*) FROM {})",
+                    rows.physical_key(key)?,
+                    quote_identifier(&key.table)
+                );
+                if finds(engine, &missing)? {
+                    tell(
+                        &[&key.table],
+                        "stored rows repeat a value of a unique rule; the first of each is kept",
+                    );
                 }
             }
         }
