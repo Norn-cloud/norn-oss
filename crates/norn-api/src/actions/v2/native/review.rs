@@ -132,7 +132,8 @@ fn sight<E: SqlEngine>(
                 written: Vec::new(),
             });
             let mut sights =
-                crate::seen::ShownNow::new(host, cell.owner(), reader).sights(subjects, &given)?;
+                crate::seen::ShownNow::new(host, cell.owner(), reader, (&[], &subjects))?
+                    .sights(subjects, &given)?;
             if let Some(sight) = sights.get_mut(EVIDENCE) {
                 sight.opened = opened;
             }
@@ -492,7 +493,20 @@ fn review<E: SqlEngine>(
             Err(_) => refused(&mut cell, attempted, &refusal),
         };
     }
-    let mut shown_now = crate::seen::ShownNow::new(host, cell.owner(), &reader);
+    let shown = proposal
+        .result
+        .keys()
+        .map(|binding| {
+            let fact = proposal.facts.get(binding).ok_or_else(not_found)?;
+            Ok(crate::seen::Subject {
+                binding: binding.clone(),
+                object_type: fact.object_type.as_str().to_owned(),
+                id: fact.key.clone(),
+                written: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let shown_now = crate::seen::ShownNow::new(host, cell.owner(), &reader, (&[], &shown))?;
     for (binding, values) in &mut proposal.result {
         let fact = proposal.facts.get(binding).ok_or_else(not_found)?;
         let withheld = shown_now.withhold((fact.object_type.as_str(), &fact.key), values)?;

@@ -304,7 +304,7 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
 
 impl<E: SqlEngine> ShownNow<'_, E> {
     pub(crate) fn withhold(
-        &mut self,
+        &self,
         (object_type, id): (&str, &str),
         values: &mut RuntimeObject,
     ) -> Result<Vec<String>, Refusal> {
@@ -313,7 +313,7 @@ impl<E: SqlEngine> ShownNow<'_, E> {
             .model()
             .effective_property_markings(object_type)
             .map_err(Refusal::host)?;
-        let row = self.row(object_type, id)?;
+        let row = self.row(&(object_type.to_owned(), id.to_owned()))?;
         let withheld: Vec<String> = values
             .keys()
             .filter(|field| {
