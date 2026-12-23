@@ -1,3 +1,4 @@
+import { isolate } from "./area-text.ts"
 import { boardView } from "./board.ts"
 import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
@@ -69,7 +70,7 @@ async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answ
   const found = offer.limit?.(result.code, answers, command.input)
   if (!found) return { ...answer, fixes }
   const { written, ...limit } = found
-  return { ...answer, limit: { ...limit, said: written ? ended(answer.message) : "" }, fixes }
+  return { ...answer, limit: { ...limit, said: written ? isolate(ended(answer.message)) : "" }, fixes }
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
