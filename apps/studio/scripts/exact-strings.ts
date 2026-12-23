@@ -1953,6 +1953,7 @@ export const messages = {
   "Refresh to see the latest record, then try again.": "حدّث لعرض أحدث نسخة من السجل ثم حاول مرة أخرى.",
   "Refresh and check the record before retrying.": "حدّث وتحقّق من السجل قبل إعادة المحاولة.",
   "Run the check again before confirming.": "أعد الفحص قبل التأكيد.",
+  "The server gave no reason.": "لم يذكر الخادم السبب.",
   "Nothing was recorded. Try again.": "لم يُسجَّل شيء. حاول مرة أخرى.",
   "Reload the workspace and sign in again.": "أعد تحميل مساحة العمل وسجّل الدخول مرة أخرى.",
   "Wait a moment, then refresh.": "انتظر لحظة ثم حدّث.",

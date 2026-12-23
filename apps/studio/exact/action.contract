@@ -158,6 +158,7 @@ component ActionRefusal
     busy: bool
     again: action
     tid: string
+  derive why = reason == "" and status == "failed" ? t("The server gave no reason.") : reason
   view
     column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
       row align-items="center" gap="space.md" min-width=0
@@ -166,10 +167,10 @@ component ActionRefusal
         if actionRetry(status) != ""
           button class=ActionTool press=again disabled=busy testId=`${tid}-again`
             text actionRetry(status) font="type.meta" color="ink.primary"
-      if reason != "" or actionNext(status) != ""
+      if why != "" or actionNext(status) != ""
         column gap=2 min-width=0
-          if reason != ""
-            text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+          if why != ""
+            text why font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
           if actionNext(status) != ""
             text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
       if code != ""
