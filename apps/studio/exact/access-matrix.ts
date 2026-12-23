@@ -1,4 +1,4 @@
-export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "when" | "rule"; field: string; operator: string; value: string }
+export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "apart" | "when" | "rule"; field: string; operator: string; value: string }
 export type AccessGridCell = {
   id: string
   row: string
@@ -10,7 +10,7 @@ export type AccessGridCell = {
   locked: string
 }
 export type AccessGridRow = { id: string; label: string; detail: string; cells: AccessGridCell[] }
-export type AccessGridGroup = { id: string; label: string; fixed: boolean; rows: AccessGridRow[] }
+export type AccessGridGroup = { id: string; label: string; fixed: boolean; source: boolean; rows: AccessGridRow[] }
 export type AccessGridColumn = { id: string; label: string; people: number; here: boolean }
 export type AccessRisk = {
   id: string
@@ -48,6 +48,7 @@ export type AccessPage = {
   views: AccessChoices
   scopes: AccessChoices
   editable: boolean
+  unread: boolean
   columns: AccessGridColumn[]
   groups: AccessGridGroup[]
   risks: AccessRisk[]

@@ -19,7 +19,7 @@ import { messages } from "./exact-strings.ts"
 import { sourceLabels } from "./source-rules.ts"
 import { impact } from "./studio-compile.ts"
 import { messages as panelMessages } from "./studio-text-ar.ts"
-import { arabicText, panelText, panelWords, refusalText, visitPanel } from "./studio-text.ts"
+import { arabicText, panelText, panelWords, refusalText, typedValues, visitPanel } from "./studio-text.ts"
 
 const dir = join(import.meta.dir, "../exact")
 const slots = (text: string) => [...text.matchAll(/\{[a-z]+\}/g)].map(match => match[0]).sort()
@@ -65,7 +65,7 @@ const said = (code: string) => code.split(/"([^"]*)"/).map((part, at) => at % 2 
 const needs = [...model.matchAll(/\bbroken\(("[^"]+")\)/g)].map(match => "The plan shop.order needs " + said(match[1]!))
 const reasons = [...[...model.matchAll(/refuse\(Error\((".*?)\)\)/g)].map(match => said(match[1]!)), ...needs]
 none("A reason for leaving out part of a page has no Arabic.", reasons.length < 14 ? ["Only " + reasons.length + " reasons found"] : reasons.flatMap(reason => [reason, reason.replace(/^The applet /, "The page file ")]).flatMap(reason => [
-  "Part of a page is left out because it does not fit the published rules. " + reason + ".",
+  reason,
   "This change would leave part of a page without what it shows. " + reason + ". Undo your last change, or ask the person who maintains the model.",
 ]).filter(text => /[A-Za-z]/.test(arabicText(text, noWords).replaceAll("shop.order", ""))))
 
@@ -130,7 +130,8 @@ try {
   const left = (text: string) => [text.replace(/[\u2066-\u2069]/g, ""), ...[...text.matchAll(/\u2068([^\u2068\u2069]*)\u2069/g)].map(slot => slot[1]!)].join("\n").split(/ · |\n|, |،| → /).map(part => part.trim().replace(/^\+ /, "")).filter(part => /[A-Za-z]{2}/.test(part) && !/[\u0600-\u06ff]/.test(part) && !part.split(/ \(|\)$/).filter(Boolean).every(name => words.names.has(name)) && !people.has(part) && !code.test(part) && !/[<>={}]|^\w+\(/.test(part))
   for (const panel of panels) {
     const said = panelText(panel, words)
-    if (kept(said) !== kept(panel)) moved.add(panel.section + "/" + panel.item)
+    const sent = typedValues(panel, said.fields.map(field => field.value), words)
+    if (kept({ ...said, fields: said.fields.map((field, at) => ({ ...field, value: sent[at]! })) }) !== kept(panel)) moved.add(panel.section + "/" + panel.item)
     visitPanel(said, text => { for (const part of left(text)) english.add(part); return text })
   }
   for (const message of refusals) for (const part of left(refusalText(message, words))) english.add(part)

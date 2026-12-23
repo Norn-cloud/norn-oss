@@ -30,6 +30,7 @@ shape AccessGridGroup
   id: string
   label: string
   fixed: bool
+  source: bool
   rows: AccessGridRow[]
 
 shape AccessGridColumn
@@ -107,6 +108,7 @@ shape AccessPage
   views: Options
   scopes: Options
   editable: bool
+  unread: bool
   columns: AccessGridColumn[]
   groups: AccessGridGroup[]
   risks: AccessRisk[]
@@ -122,7 +124,7 @@ fn accessAction(raw: string): string = raw == "View records" ? t("View records")
 
 fn conditionTest(c: AccessCondition): string = c.operator == "present" ? t("{field} has a value", field=c.field) : c.operator == "eq" ? t("{field} is {value}", field=c.field, value=c.value) : c.operator == "ne" ? t("{field} is not {value}", field=c.field, value=c.value) : c.operator == "gt" ? t("{field} is more than {value}", field=c.field, value=c.value) : c.operator == "ge" ? t("{field} is at least {value}", field=c.field, value=c.value) : c.operator == "lt" ? t("{field} is less than {value}", field=c.field, value=c.value) : t("{field} is at most {value}", field=c.field, value=c.value)
 
-fn conditionText(c: AccessCondition): string = c.kind == "creator" ? t("Not the person who created it") : c.kind == "updater" ? t("Not the last person to edit it") : c.kind == "both" ? t("Not the person who created or last edited it") : c.kind == "requester" ? t("Not the person who asked for it") : c.kind == "rule" ? t("Checked when {test}", test=conditionTest(c)) : t("Only if {test}", test=conditionTest(c))
+fn conditionText(c: AccessCondition): string = c.kind == "creator" ? t("Not the person who created it") : c.kind == "updater" ? t("Not the last person to edit it") : c.kind == "both" ? t("Not the person who created or last edited it") : c.kind == "requester" ? t("Not the person who asked for it") : c.kind == "apart" ? t("Not the person in “{field}”", field=c.field) : c.kind == "rule" ? t("Checked when {test}", test=conditionTest(c)) : t("Only if {test}", test=conditionTest(c))
 
 fn changeCount(count: number, short: bool): string = short ? (count == 1 ? t("1 change") : t("{count} changes", count=formatNumber(count, "decimal"))) : count == 1 ? t("1 change in this draft") : t("{count} changes in this draft", count=formatNumber(count, "decimal"))
 
@@ -144,7 +146,7 @@ fn nameColumn(id: string, label: string, note: string, width: number, press: boo
 
 fn accessRow(row: AccessGridRow, shown: string[], saving: string, lit: string, lead: number, span: number): GridRow = GridRow(gridRow(row.id, accessAction(row.label), [nameCell("action", accessAction(row.label), row.detail, "", lead)].concat(row.cells.filter(cell => shown.includes(cell.column)).map(cell => grantCell(cell, saving, accessAction(row.label), span)))), lit=(row.id == lit))
 
-fn accessGroup(group: AccessGridGroup, closed: bool): GridRow = GridRow(key=group.id, kind="group", label=group.label, note="", tag=(group.fixed ? t("Set by the app") : ""), cells=[], level=0, fold=(closed ? "closed" : "open"), lit=false, movable=false)
+fn accessGroup(group: AccessGridGroup, closed: bool): GridRow = GridRow(key=group.id, kind="group", label=group.label, note="", tag=(group.source ? t("Set in the source") : group.fixed ? t("Set by the app") : ""), cells=[], level=0, fold=(closed ? "closed" : "open"), lit=false, movable=false)
 
 fn groupTouched(group: AccessGridGroup, shown: string[]): bool = group.rows.map(row => row.cells.map(cell => shown.includes(cell.column) and (cell.state != "none" or cell.change == "removed")).includes(true)).includes(true)
 
@@ -175,7 +177,8 @@ component RoleGrid
   derive columns = pool.filter(c => picked.includes(c.id))
   derive shown = columns.map(c => c.id)
   derive rest = pool.filter(c => !shown.includes(c.id))
-  derive groups = page.groups.filter((group, i) => scope == "all" or i == 0 or groupTouched(group, shown))
+  derive mixed = page.columns.filter(c => !c.here).length > 0
+  derive groups = page.groups.filter((group, i) => scope == "all" or !mixed or i == 0 or groupTouched(group, shown))
   derive rows = groups.map(group => [accessGroup(group, closed.includes(group.id))].concat(closed.includes(group.id) ? [] : group.rows.map(row => accessRow(row, shown, saving, lit, lead, span)))).flat()
   derive heads = [nameColumn("action", t("Action"), "", lead, false)].concat(columns.map(c => nameColumn(c.id, c.label, peopleCount(c.people), span, page.editable)))
   derive grid = GridData(gridTable(heads, rows, rows.length, false, "", "asc", lead + span * columns.length), fit="content", row=lit)
@@ -206,7 +209,8 @@ component RoleGrid
   view
     column gap="space.lg" min-width=0
       row gap="space.lg" align-items="center" flex-wrap="wrap"
-        OptionControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tabs=false, tid="access-scope")
+        if mixed
+          OptionControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tabs=false, tid="access-scope")
         if rest.length > 0
           OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
         if page.risks.length > 0
@@ -217,6 +221,10 @@ component RoleGrid
               image glyph("dropdown") class=IconControl rotate=(risksOpen ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
       if risksOpen and page.risks.length > 0
         AccessRisks(risks=page.risks, jump=jump)
+      if page.unread
+        text t("The access set in the source could not be read. Reload the page.") font="type.row" color="ink.rose" role="alert" overflow-wrap="anywhere" testId="access-unread"
+      if groups.filter(group => group.source).length > 0
+        text (page.editable ? t("What is marked “Set in the source” can only be changed there, but you can still choose who has each role here.") : t("What is marked “Set in the source” can only be changed there.")) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="access-source"
       Grid(grid=grid, label=t("What each role can do"), height=height, selectable=false, flush=false, emptyLabel=t("Add a role to see what it can do."), act=act, tid="access-grid")
 
 component PeopleGrid
@@ -308,7 +316,7 @@ component PersonAccessView
       column gap="space.xs"
         text t("What {name} can do, by role and rule.", name=person.name) font="type.row" overflow-wrap="anywhere"
         text t("A specific record can still be refused by its own conditions.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        text (person.apps.length == 0 ? t("Sees no apps made in Studio") : t("Sees these apps made in Studio: {list}", list=person.apps.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text (person.apps.length == 0 ? t("Sees no apps") : t("Sees these apps: {list}", list=person.apps.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       column class=AccessBlock
         text t("Roles") font="type.strong" role="heading" aria-level=3
         for role in roles key=role.id

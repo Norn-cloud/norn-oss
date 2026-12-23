@@ -347,10 +347,10 @@ component RuleEditor
         row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
+          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
             text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
-          button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
+          button class=StudioPress press=addRule disabled=busy testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
         if problem != "" and !(open == "+" and sent == "add") and (open == "" or sent != "cell")
@@ -439,7 +439,7 @@ component RuleEditor
                   button class=StudioPress press=askAgain disabled=busy align-self="flex-start" testId="rule-ask-again"
                     text t("Try again")
           if !sheet.source
-            button class=StudioPress press=command("keep", "", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") border-radius="radius.pill" align-self="flex-start" testId="rule-keep"
+            button class=StudioPress press=command("keep", "", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") align-self="flex-start" testId="rule-keep"
               text t("Save as test")
         if cases.length > 0
           column gap="space.sm" min-width=0 testId="rule-cases"
@@ -501,7 +501,7 @@ component RuleName
     column gap="space.sm" min-width=0
       RuleSentences(english=english, arabic=arabic, wrong=(problem != ""), busy=busy, sayEnglish=sayEnglish, sayArabic=sayArabic, enter=save, tid="rule-name")
       if changed
-        button class=StudioPress press=save disabled=busy border-radius="radius.pill" align-self="flex-start" testId="rule-name-save"
+        button class=StudioPress press=save disabled=busy align-self="flex-start" testId="rule-name-save"
           text t("Save")
       if problem != "" and !busy
         RuleMissing(text=problem, tid="rule-name")
@@ -568,10 +568,10 @@ component RuleStory
         text word.money font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="rule-currency"
       if word.state == "changed" or word.state == "clash"
         row gap="space.md" align-items="center" flex-wrap="wrap"
-          button class=StudioPress press=command("restore", word.row, "", "", "", "", "", "", "") disabled=busy border-radius="radius.pill" testId="rule-restore"
+          button class=StudioPress press=command("restore", word.row, "", "", "", "", "", "", "") disabled=busy testId="rule-restore"
             text t("Go back to the original rule")
           if word.state == "clash"
-            button class=StudioPress press=command("hold", word.row, "", "", "", "", "", "", "") disabled=busy border-radius="radius.pill" testId="rule-hold"
+            button class=StudioPress press=command("hold", word.row, "", "", "", "", "", "", "") disabled=busy testId="rule-hold"
               text t("Keep my change")
 
 component RuleMeasure
@@ -761,7 +761,7 @@ component RuleLine
         if fault != ""
           text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
         row gap="space.md" align-items="center"
-          button class=StudioPress press=save disabled=(!ready or busy) background-color="action.fill" color="action.text" border-radius="radius.pill" testId=("rule-line-save-" + part.id)
+          button class=StudioPress press=save disabled=(!ready or busy) background-color="action.fill" color="action.text" testId=("rule-line-save-" + part.id)
             text (part.id == "" ? t("Add condition") : t("Save condition"))
           if part.id != "" and (rule.parts.length > 1 or rule.person != "")
             button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
@@ -865,5 +865,5 @@ component RuleStart
           RuleMissing(text=t("Write the message people will see."), tid="rule-start-label")
       if problem != "" and !busy
         RuleMissing(text=problem, tid="rule-start")
-      button class=StudioPress press=save disabled=busy background-color="action.fill" color="action.text" border-radius="radius.pill" align-self="flex-start" testId="rule-start-save"
+      button class=StudioPress press=save disabled=busy background-color="action.fill" color="action.text" align-self="flex-start" testId="rule-start-save"
         text t("Add rule")

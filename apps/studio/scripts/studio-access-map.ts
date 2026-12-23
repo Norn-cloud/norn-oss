@@ -18,7 +18,7 @@ export type AccessAction = {
   endpoint: string
   holders: Map<string,AccessCondition[]>
 }
-export type AccessObject = { source: string; label: string; fixed: boolean; actions: AccessAction[] }
+export type AccessObject = { source: string; label: string; fixed: boolean; origin?: "source"; actions: AccessAction[] }
 
 const words = (value: string) => value.split(/[._-]/).filter(Boolean).join(" ").replace(/^./,first=>first.toUpperCase())
 const condition = (kind: AccessCondition["kind"],field = "",operator = "",value = ""): AccessCondition => ({kind,field,operator,value})
@@ -79,7 +79,7 @@ function financeActions(object: CompanyObject,readPolicy: FinancePolicyReader): 
     holders:new Map(Object.values(object.bindings).map(duty=>[duty,[]]))},...actions.values()]
 }
 
-export function accessObjects(project: Blueprint,readPolicy: FinancePolicyReader): AccessObject[] {
+export function accessObjects(project: Blueprint,readPolicy: FinancePolicyReader,source: readonly AccessObject[] = []): AccessObject[] {
   return [
     ...project.objects.map(object=>({source:object.source,label:object.name,fixed:object.kind!=="records",
       actions:object.kind==="records" ? recordActions(object) : financeActions(object,readPolicy)})),
@@ -91,6 +91,7 @@ export function accessObjects(project: Blueprint,readPolicy: FinancePolicyReader
           read:false,endpoint:"/v2/actions/"+domain.namespace+"."+item.id,holders:holders()})),
       ]}
     }),
+    ...source,
   ]
 }
 
@@ -105,23 +106,24 @@ export function roleLabels(project: Blueprint) {
 export function roleChoice(project: Blueprint,id: string) {
   const {label} = project.duties.find(duty=>duty.id===id)!
   const used = project.objects.filter(object=>Object.values(object.bindings).includes(id)).map(object=>object.name)
-  return label+" · "+(used.join(", ") || "not bound to an object")
+  return label+" · "+(used.join(", ") || "not used in an app yet")
 }
 
 export const cellKey = (source: string,action: string,duty: string) => JSON.stringify([source,action,duty])
 
-export function accessColumns(project: Blueprint,source: string): AccessGridColumn[] {
+export function accessColumns(project: Blueprint,source: string,objects: readonly AccessObject[] = []): AccessGridColumn[] {
   const grants = companyGrants(project), labels = roleLabels(project)
-  const here = new Set(Object.values(project.objects.find(object=>object.source===source)?.bindings ?? {}))
-  return project.duties.map(duty=>({here:here.has(duty.id),id:duty.id,label:labels.get(duty.id)!,people:grants.filter(grant=>grant.duty===duty.id).length}))
+  const here = new Set([...Object.values(project.objects.find(object=>object.source===source)?.bindings ?? {}),
+    ...objects.filter(object=>object.source===source).flatMap(object=>object.actions.flatMap(action=>[...action.holders.keys()]))])
+  return project.duties.map(duty=>({here:!source || here.has(duty.id),id:duty.id,label:labels.get(duty.id)!,people:grants.filter(grant=>grant.duty===duty.id).length}))
 }
 
-export function accessGroups(project: Blueprint,live: Blueprint,readPolicy: FinancePolicyReader,first: string,editable: boolean): AccessGridGroup[] {
-  const before = new Map(accessObjects(live,readPolicy).flatMap(object=>object.actions.map(action=>[object.source+"/"+action.id,action.holders] as const)))
+export function accessGroups(project: Blueprint,live: Blueprint,readPolicy: FinancePolicyReader,first: string,editable: boolean,source: readonly AccessObject[] = []): AccessGridGroup[] {
+  const before = new Map(accessObjects(live,readPolicy,source).flatMap(object=>object.actions.map(action=>[object.source+"/"+action.id,action.holders] as const)))
   const liveObjects = new Set(live.objects.map(object=>object.source))
-  const objects = accessObjects(project,readPolicy)
+  const objects = accessObjects(project,readPolicy,source)
   return [...objects.filter(object=>object.source===first),...objects.filter(object=>object.source!==first)].map(object=>({
-    id:object.source,label:object.label,fixed:object.fixed,rows:object.actions.map(action=>{
+    id:object.source,label:object.label,fixed:object.fixed,source:object.origin==="source",rows:object.actions.map(action=>{
       const prior = before.get(object.source+"/"+action.id)
       const compared = object.fixed ? !!prior : liveObjects.has(object.source)
       return {id:object.source+"/"+action.id,label:action.label,detail:action.detail,cells:project.duties.map((duty): AccessGridCell=>{
@@ -211,7 +213,7 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
   return people.map(({id,name})=>({id,name,roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
 }
 
-export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
+export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader,seen: (user: string,roles: readonly string[]) => string[] = () => [],source: readonly AccessObject[] = []): PersonAccess {
   const duties = assignedRoles(project,person.id)
   const permits = allowedEndpoints(project,duties,readPolicy)
   const labels = roleLabels(project)
@@ -227,9 +229,9 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
   ]
   return {
     id:person.id,name:person.name,
-    apps:assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title),
+    apps:[...new Set([...seen(person.id,duties),...assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title)])],
     roles:[...roles.filter(holds),...roles.filter(role=>!holds(role))],
-    objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
+    objects:accessObjects(project,readPolicy,source).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
       const giving = [...action.holders.keys()].filter(duty=>duties.includes(duty))
       const allowed = action.endpoint ? permits(action.endpoint) : giving.length>0
       if (allowed!==(giving.length>0)) throw Error("The access page and the server disagree about "+action.id+".")
@@ -299,10 +301,10 @@ export function countChanges(live: Blueprint,project: Blueprint,readPolicy: Fina
     [...new Set([...oldGroups.keys(),...nextGroups.keys()])].filter(key=>oldGroups.get(key)!==nextGroups.get(key)).length
 }
 
-export function accessChanges(live: Blueprint,project: Blueprint,people: Person[],before: FinancePolicyReader,after: FinancePolicyReader): AccessChange[] {
+export function accessChanges(live: Blueprint,project: Blueprint,people: Person[],before: FinancePolicyReader,after: FinancePolicyReader,source: readonly AccessObject[] = []): AccessChange[] {
   const held = (blueprint: Blueprint,readPolicy: FinancePolicyReader) => {
     const byDuty = new Map<string,[string,AccessGain][]>()
-    for (const object of accessObjects(blueprint,readPolicy)) for (const action of object.actions) for (const duty of action.holders.keys())
+    for (const object of accessObjects(blueprint,readPolicy,source)) for (const action of object.actions) for (const duty of action.holders.keys())
       byDuty.set(duty,[...byDuty.get(duty) ?? [],[object.source+"/"+action.id,{action:action.label,object:object.label}]])
     const users = new Map<string,Map<string,AccessGain>>()
     for (const {user,duty} of companyGrants(blueprint)) {

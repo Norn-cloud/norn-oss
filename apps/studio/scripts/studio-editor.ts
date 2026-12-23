@@ -16,7 +16,7 @@ import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { modelRoles } from "./studio-access.ts"
+import { companyRoleList, modelRoles } from "./studio-access.ts"
 import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -36,6 +36,8 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { emptyData, emptyWorkflow } from "./studio-empty.ts"
+import { ownSource } from "./source-access.ts"
 import { installer } from "./source-modules.ts"
 import { ours, told } from "./studio-told.ts"
 import type { ModelReader } from "./studio-models.ts"
@@ -64,6 +66,9 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  seen?: Context["seen"]
+  source?: Context["source"]
+  installed?: Context["installed"]
   reader?: ModelReader
 }
 
@@ -248,8 +253,15 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
+  else {
+    tool("access","Access")
+    tool("roles","Roles",project.duties.length)
+    tool("groups","Groups",project.groups?.length ?? 0)
+  }
+  if (!tools.some(item=>item.id==="data")) tool("data","Data")
+  if (!tools.some(item=>item.id==="workflow")) tool("workflow","Workflow")
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
-  if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
+  tool("releases","Releases",active.revision)
   const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : fromSource ? "rules" : "apps"
   const panel: StudioPanel = {
     stamp,saved,stale,tools,section,app:app?.id ?? (fromSource ? selection.app : ""),item:selection.item,
@@ -260,18 +272,23 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {}}
+  const ctx: Context = {editor,dir,people:members,project,live:active.blueprint,...host.financePolicy ? {financePolicy:host.financePolicy} : {},...host.seen ? {seen:host.seen} : {},...host.installed ? {installed:host.installed} : {},...host.source !== undefined ? {source:host.source && ownSource(host.source,project.modules)} : {}}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft),host.reader)
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
   else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (section === "data" && (!app || selectedObject || !app.pipeline)) emptyData(f)
+  else if (section === "workflow" && (!app || (selectedObject && !records))) emptyWorkflow(f,sourceId)
+  else if (!app && section === "access") access(f,ctx,active.blueprint,sourceId,store.previousAccess(editor.id,stamp))
+  else if (!app && section === "roles") companyRoleList(f,ctx)
+  else if (!app && section === "groups") groups(f,ctx)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
-    if (section === "access") access(f,selected,active.blueprint,store.previousAccess(editor.id,stamp))
+    if (section === "access") access(f,selected,active.blueprint,app.source,store.previousAccess(editor.id,stamp))
     else if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (!records && section === "rules") {
@@ -282,7 +299,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+      if (section!=="workflow" && !panel.sheet && !panel.item.startsWith("company:") && consumers.length!==1) f.note(consumers.length ? "Changes apply to "+consumers.join(", ") : "No apps yet")
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
@@ -295,8 +312,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
-  if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
-    f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
+  if (["apps","releases","rules"].includes(section)) panel.leftOut = (host.leftOut ?? []).map(reason => reason.replace(/^The applet /,"The page file "))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
