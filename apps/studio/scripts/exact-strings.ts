@@ -2118,6 +2118,8 @@ export const messages = {
   "An owner can restore it.": "يمكن لأحد المالكين استعادته.",
   "The pages of this app couldn’t be loaded. Trying again.": "تعذّر تحميل صفحات هذا التطبيق. تجري إعادة المحاولة.",
   "Checking your account…": "جارٍ التحقّق من حسابك…",
+  "Updating": "جارٍ التحديث",
+  "New records keep being saved. This page shows the last complete state, and changes wait until it has caught up.": "ما زالت سجلات جديدة تُحفظ. تعرض هذه الصفحة آخر حالة مكتملة، وتنتظر التغييرات حتى تكتمل القراءة.",
   "Checking your work": "جارٍ التحقّق من مهامك",
   "Some apps are unavailable": "بعض التطبيقات غير متاحة",
   "New source records": "سجلات مصدر جديدة",
