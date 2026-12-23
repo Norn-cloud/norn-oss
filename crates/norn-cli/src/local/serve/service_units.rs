@@ -46,6 +46,14 @@ const SELECT: &[&str] = &[
     "RootImage",
     "ReadWritePaths",
     "BindPaths",
+    "BindReadOnlyPaths",
+    "TemporaryFileSystem",
+    "MountImages",
+    "ExtensionImages",
+    "ExtensionDirectories",
+    "Group",
+    "SupplementaryGroups",
+    "AmbientCapabilities",
     "Environment",
     "PassEnvironment",
     "UnsetEnvironment",
@@ -75,11 +83,15 @@ fn is_standard(name: &str) -> bool {
             .is_some_and(|kind| kind == "mount")
 }
 
+type FileId = (u64, u64);
+
 #[derive(Clone)]
 pub(super) struct Process {
     arguments: String,
     executable: PathBuf,
+    executable_file: FileId,
     program: PathBuf,
+    program_file: FileId,
     started: u64,
 }
 
@@ -92,6 +104,54 @@ fn start_time(stat: &str) -> Option<u64> {
         .ok()
 }
 
+#[cfg(unix)]
+fn file_id(path: &Path) -> std::io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(path).map(|file| (file.dev(), file.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_path: &Path) -> std::io::Result<FileId> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn unreadable_program(error: &std::io::Error) -> &'static str {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        "needs root: can't read the running program"
+    } else {
+        "main process unavailable"
+    }
+}
+
+fn mounts_over(property: &str, value: &str, programs: [&Path; 2]) -> Result<bool, &'static str> {
+    if value.contains(['\\', '"', '\'']) {
+        return Err("unrecognized mount setting");
+    }
+    if property.starts_with("Extension") {
+        return Ok(!value.is_empty()
+            && programs
+                .iter()
+                .any(|path| path.starts_with("/usr") || path.starts_with("/opt")));
+    }
+    for entry in value.split_ascii_whitespace() {
+        let mut parts = entry.split(':');
+        let source = parts.next().unwrap_or_default();
+        let target = if property == "TemporaryFileSystem" {
+            source
+        } else {
+            parts.next().unwrap_or(source)
+        };
+        let target = Path::new(target.trim_start_matches(['-', '+']));
+        if !target.is_absolute() {
+            return Err("unrecognized mount setting");
+        }
+        if programs.iter().any(|path| path.starts_with(target)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn running_process(pid: u32, program: &str) -> Result<Process, &'static str> {
     let read = |name: &str| {
         crate::cell::read_regular_file_bounded(
@@ -101,11 +161,14 @@ pub(super) fn running_process(pid: u32, program: &str) -> Result<Process, &'stat
         )
         .map_err(|_error| "main process unavailable")
     };
+    let running = PathBuf::from(format!("/proc/{pid}/exe"));
+    let program = std::fs::canonicalize(program).map_err(|_error| "program unavailable")?;
     Ok(Process {
         arguments: read("cmdline")?,
-        executable: std::fs::read_link(format!("/proc/{pid}/exe"))
-            .map_err(|_error| "main process unavailable")?,
-        program: std::fs::canonicalize(program).map_err(|_error| "program unavailable")?,
+        executable: std::fs::read_link(&running).map_err(|error| unreadable_program(&error))?,
+        executable_file: file_id(&running).map_err(|error| unreadable_program(&error))?,
+        program_file: file_id(&program).map_err(|_error| "program unavailable")?,
+        program,
         started: start_time(&read("stat")?).ok_or("unrecognized process state")?,
     })
 }
@@ -161,6 +224,8 @@ impl<'a> EffectiveUnit<'a> {
             ("RootImage", ""),
             ("ReadWritePaths", ""),
             ("BindPaths", ""),
+            ("SupplementaryGroups", ""),
+            ("AmbientCapabilities", ""),
             ("PassEnvironment", ""),
             ("UnsetEnvironment", ""),
             ("Restart", s.restart.as_str()),
@@ -177,6 +242,9 @@ impl<'a> EffectiveUnit<'a> {
                 return Err(key);
             }
         }
+        if !["", s.identity.as_str()].contains(&self.get("Group")?) {
+            return Err("Group");
+        }
         let environment = self.get("Environment")?;
         let expected = s.environment_sha256.as_deref();
         if let Some(digest) = expected {
@@ -192,6 +260,7 @@ impl<'a> EffectiveUnit<'a> {
         match self.get("Type")? {
             "simple" | "exec" => {}
             "notify" if self.get("NotifyAccess")? == "main" => {}
+            "notify-reload" => return Err("Type=notify-reload is not supported"),
             _ => return Err("Type"),
         }
         let main_pid = self
@@ -219,7 +288,20 @@ impl<'a> EffectiveUnit<'a> {
         }
         let program = s.command.first().ok_or("no program")?;
         let actual = process(main_pid, program)?;
+        for property in [
+            "BindReadOnlyPaths",
+            "TemporaryFileSystem",
+            "MountImages",
+            "ExtensionImages",
+            "ExtensionDirectories",
+        ] {
+            let programs = [Path::new(program), actual.program.as_path()];
+            if mounts_over(property, self.get(property)?, programs)? {
+                return Err(property);
+            }
+        }
         if actual.executable != actual.program
+            || actual.executable_file != actual.program_file
             || actual.executable.to_string_lossy().ends_with(" (deleted)")
         {
             return Err("running program drift");

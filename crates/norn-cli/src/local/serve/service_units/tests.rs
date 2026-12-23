@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use super::super::service_plan::{Service, tests::layout};
-use super::{EXTRA, Process, SELECT, compare, start_time};
+use super::{EXTRA, Process, SELECT, compare, start_time, unreadable_program};
 
 const RECORDED: &str = "\
 Type=simple
@@ -27,6 +27,14 @@ NoNewPrivileges=yes
 StateDirectoryMode=0700
 StateDirectory=cell
 BindPaths=
+BindReadOnlyPaths=
+TemporaryFileSystem=
+MountImages=
+ExtensionImages=
+ExtensionDirectories=
+Group=
+SupplementaryGroups=
+AmbientCapabilities=
 Id=cell.service
 Names=cell.service
 Requires=sysinit.target system.slice -.mount cache.service
@@ -65,7 +73,9 @@ fn running() -> Process {
         ]
         .join("\0"),
         executable: PathBuf::from("/usr/bin/norn"),
+        executable_file: (8, 41),
         program: PathBuf::from("/usr/bin/norn"),
+        program_file: (8, 41),
         started: 1_470_656_108,
     }
 }
@@ -140,6 +150,14 @@ fn a_recorded_healthy_service_passes_and_every_changed_property_is_refused() {
         ("RootImage", "/srv/image"),
         ("ReadWritePaths", "/srv"),
         ("BindPaths", "/srv"),
+        ("BindReadOnlyPaths", "/srv/bin:/usr/bin:rbind"),
+        ("TemporaryFileSystem", "/usr:ro"),
+        ("MountImages", "/srv/image:/usr/bin/norn"),
+        ("ExtensionImages", "/srv/image"),
+        ("ExtensionDirectories", "/srv/extension"),
+        ("Group", "adm"),
+        ("SupplementaryGroups", "adm"),
+        ("AmbientCapabilities", "cap_net_admin"),
         ("Environment", "MODE=test"),
         ("PassEnvironment", "MODE"),
         ("UnsetEnvironment", "MODE"),
@@ -247,6 +265,8 @@ fn a_different_or_replaced_process_is_refused() {
     };
     let refused = [
         other(|p| p.executable = PathBuf::from("/usr/bin/other")),
+        other(|p| p.executable_file.0 = 9),
+        other(|p| p.executable_file.1 = 42),
         other(|p| p.executable = PathBuf::from("/usr/bin/norn (deleted)")),
         other(|p| {
             p.executable = PathBuf::from("/usr/bin/norn (deleted)");
@@ -263,6 +283,54 @@ fn a_different_or_replaced_process_is_refused() {
     assert!(passes([RECORDED; 2], &[running(), restarted]).is_err());
     let later = with("ActiveEnterTimestampMonotonic", "14706561098459");
     assert!(passes([RECORDED, &later], &[running(), running()]).is_err());
+}
+
+#[test]
+fn a_mount_is_refused_only_where_it_can_replace_the_program() {
+    for (property, elsewhere, over) in [
+        (
+            "BindReadOnlyPaths",
+            "/srv/a:/run/a:rbind /usr/binaries",
+            "/srv/a:/run/a:rbind -/usr/bin",
+        ),
+        ("TemporaryFileSystem", "/run/a:ro /var", "/run/a:ro /"),
+        (
+            "MountImages",
+            "/usr/image:/run/a:root:ro",
+            "-/srv/image:/usr:root:ro",
+        ),
+    ] {
+        loaded(&with(property, elsewhere)).unwrap();
+        for value in [over, "/srv/a\\x20b:/usr/bin", "relative"] {
+            let problem = loaded(&with(property, value)).unwrap_err();
+            assert!(!problem.contains(value), "{property}={value}");
+        }
+    }
+    let linked = |p: &str| {
+        let mut process = running();
+        process.executable = PathBuf::from(p);
+        process.program = PathBuf::from(p);
+        [process.clone(), process]
+    };
+    let mount = with("TemporaryFileSystem", "/releases");
+    passes([&mount; 2], &linked("/store/norn")).unwrap();
+    assert!(passes([&mount; 2], &linked("/releases/norn")).is_err());
+}
+
+#[test]
+fn an_unreadable_program_and_a_reloading_type_say_what_is_missing() {
+    let denied = std::io::ErrorKind::PermissionDenied.into();
+    assert_eq!(
+        unreadable_program(&denied),
+        "needs root: can't read the running program"
+    );
+    let ended = std::io::ErrorKind::NotFound.into();
+    assert_eq!(unreadable_program(&ended), "main process unavailable");
+    assert_eq!(
+        loaded(&with("Type", "notify-reload")).unwrap_err(),
+        "cell.service: Type=notify-reload is not supported"
+    );
+    loaded(&with("Group", "cell")).unwrap();
 }
 
 #[test]
