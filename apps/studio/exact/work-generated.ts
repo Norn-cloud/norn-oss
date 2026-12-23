@@ -5,7 +5,7 @@ import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
-import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
+import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type StepStamp, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
