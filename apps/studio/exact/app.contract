@@ -183,6 +183,21 @@ component App
     judged = ""
   task followAgreement when presenceKnown and agreed and judged != ""
     after(1, forgetLoss)
+  state judgedAccess = ""
+  state away = false
+  state asked = false
+  state slow = false
+  state stuck = false
+  derive accessChange = identity.access + ">" + presence.access
+  action renewAccount
+    judgedAccess = accessChange
+    away = true
+    asked = true
+    slow = false
+    stuck = false
+    refresh identity
+  task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
+    after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
     every(15000, askAccount)
@@ -194,10 +209,40 @@ component App
     slept = false
     if standing == "out"
       refresh identity
-    else if guarded
+    else if guarded and !away
       askAccount()
   task wake when awake and slept
     after(1, wakeAccount)
+  derive returned = away and awake and !slept
+  derive vouched = asked and presenceKnown and agreed and presence.access == identity.access
+  derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
+  action goAway
+    away = true
+    asked = false
+    slow = false
+    stuck = false
+  task leave when !awake and guarded and !away
+    after(20000, goAway)
+  action askReturn
+    asked = true
+    judgedAccess = ""
+    askAccount()
+  task greet when returned and guarded and !asked
+    after(1, askReturn)
+  task greetAgain when returned and guarded and asked and failed(presence)
+    after(1000, askAccount)
+  action comeBack
+    away = false
+  task welcome when returned and (vouched or replaced)
+    after(1, comeBack)
+  action tellSlow
+    slow = true
+  task slowReturn when returned and !slow
+    after(600, tellSlow)
+  action tellStuck
+    stuck = true
+  task stuckReturn when returned and !stuck
+    after(failed(presence) ? 1 : 15000, tellStuck)
   action markMounted
     mounted = true
   task firstPaint when identityShown and !mounted
@@ -728,7 +773,13 @@ component App
     send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
-      display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      display="flex" flex-direction="column" position="relative" visibility=(away ? "hidden" : "visible") color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      if returned and slow
+        row position="absolute" inset=0 align-items="center" justify-content="center" gap="space.lg" visibility="visible" testId="account-checking"
+          text t("Checking your account…") role="status" font="type.row" color="ink.primary"
+          if stuck
+            button class=PillAction press=askReturn testId="account-checking-again"
+              text t("Try again")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)

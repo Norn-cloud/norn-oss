@@ -269,7 +269,7 @@ component PillSwitch
     scrollIntoView(`${tid}-tab-${id}`, block="nearest", inline="center", behavior="smooth")
   view
     column min-width=0 max-width="100%" width=(fill ? "100%" : "fit-content") flex-shrink=1 resize=roomed
-      column min-width=0 max-width="100%" height=(listed ? "0px" : "auto") visibility=(listed ? "hidden" : "visible") overflow-x=(strip ? "auto" : "hidden") overflow-y="hidden" scrollbar-width="none" scroll-snap-type=(held ? "x mandatory" : "none") border-radius="radius.segmentTrack" pointerdown=loosen pointermove=loosen
+      column min-width=0 max-width="100%" height=(listed ? "0px" : "auto") visibility=(listed ? "hidden" : "inherit") overflow-x=(strip ? "auto" : "hidden") overflow-y="hidden" scrollbar-width="none" scroll-snap-type=(held ? "x mandatory" : "none") border-radius="radius.segmentTrack" pointerdown=loosen pointermove=loosen
         if tabs
           row class=PillTrack role="tablist" aria-label=label testId=tid background-color=track min-width="max-content" width=(fill ? "100%" : "max-content") resize=sized
             for o in items key=o.id

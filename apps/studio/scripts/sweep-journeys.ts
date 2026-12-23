@@ -103,6 +103,56 @@ export async function checkOpenTabs(context:BrowserContext) {
   await Promise.all([cleared(first,20000),cleared(second,20000)])
 }
 
+export async function checkReturn(context:BrowserContext) {
+  const page = await context.newPage(), queue = page.getByTestId("work-more").filter({visible:true}), notice = page.getByTestId("account-checking")
+  page.setDefaultTimeout(12000)
+  let roles:"same"|"fewer"|"offline" = "same", hold = 0
+  await page.route("**/api/me",async route => {
+    if (roles === "offline") return route.abort()
+    const response = await route.fetch(), body = await response.json()
+    if (hold) await new Promise(done => setTimeout(done,hold))
+    await route.fulfill({response,json:roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
+  })
+  const turn = (state:"hidden"|"visible") => page.evaluate(state => {
+    Object.defineProperty(document,"visibilityState",{configurable:true,get:() => state})
+    document.dispatchEvent(new Event("visibilitychange",{bubbles:true}))
+  },state)
+  const away = async (then:typeof roles,wait:number) => {
+    await turn("hidden")
+    await page.waitForTimeout(21000)
+    assert.equal(await queue.count(),0,"The page stays readable while nobody looks at it")
+    roles = then
+    hold = wait
+    await turn("visible")
+  }
+  await enterWork(page)
+  await page.goto(sample+"/apps/receivables")
+  await queue.waitFor()
+  await away("same",2000)
+  assert.equal(await queue.count(),0,"The page came back before the account was checked")
+  await notice.waitFor({timeout:1500})
+  await queue.waitFor()
+  assert.equal(await notice.count(),0)
+  await away("offline",0)
+  await page.getByTestId("account-checking-again").waitFor()
+  assert.equal(await queue.count(),0,"The page came back without an answer")
+  roles = "same"
+  await page.getByTestId("account-checking-again").click()
+  await queue.waitFor()
+  await away("fewer",1000)
+  const seen = await page.evaluate(() => new Promise<boolean>(done => {
+    const end = Date.now()+6000
+    let shown = false
+    const look = () => {
+      shown ||= [...document.querySelectorAll('[data-testid="work-list"],[data-testid="work-scroll"]')].some(item => item.checkVisibility({visibilityProperty:true}))
+      if (Date.now() > end) done(shown)
+      else requestAnimationFrame(look)
+    }
+    look()
+  }))
+  assert(!seen,"A person whose role was taken away saw the old page again")
+}
+
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-more")).filter({visible:true}).first().waitFor()
