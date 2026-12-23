@@ -409,6 +409,30 @@ export async function workNames(pin: string, _shown: string) {
   return { ready: true }
 }
 
+export const quietNews = { ready: false, page: "", stamp: "", mark: "", whole: true, wait: 0 }
+
+export const newsAsked = "changes:"
+
+export async function workChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string) {
+  const ended = { ...quietNews, mark: heard }, over = (status: number) => status === 401 || status === 403 || status === 409
+  const me = await send("/api/me", readOptions)
+  if (over(me.status)) return ended
+  if (!me.ok) throw Error("Workspace unavailable")
+  const active = workSession(await me.json(), adapters)
+  if (active.pin !== pin) return ended
+  const response = await send("/api/work/changed?since=" + encodeURIComponent(heard),
+    { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+  if (over(response.status)) return ended
+  if (response.status === 429 || response.status === 503) {
+    const asked = Number(response.headers.get("retry-after"))
+    return { ...quietNews, ready: true, mark: heard, whole: true, wait: 1000 * (asked >= 5 && asked <= 300 ? asked : 15) }
+  }
+  const answer: unknown = response.ok ? await response.json() : null
+  if (!record(answer) || answer.format !== "norn-work-changed/1" || typeof answer.mark !== "string" || !answer.mark || answer.mark.length > 128 || typeof answer.whole !== "boolean")
+    throw Error("No news")
+  return { ...quietNews, ready: true, mark: answer.mark, whole: answer.whole, wait: 0 }
+}
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})

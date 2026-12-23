@@ -59,6 +59,7 @@ component StockList
     choose: action
     opened: action
     recheck: action
+    changed: string
   resource writing = exactPage() as shape Writing
   state search = ""
   state category = ""
@@ -81,6 +82,12 @@ component StockList
   action catchUp
     seen = turn
     refresh base
+  state known = changed
+  action hearChange
+    known = changed
+    refresh base
+  task followNews when changed != known and ready and current(base)
+    after(1, hearChange)
   task follow when turn != seen
     after(1, catchUp)
   derive held = view.stock.filter(i => i.shelves.filter(s => s.id == chosen).length > 0)

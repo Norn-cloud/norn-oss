@@ -315,6 +315,8 @@ component CounterPage
     record: string
     visit: action
     recheck: action
+    live: bool
+    changed: string
   resource writing = exactPage() as shape Writing
   resource attention = exactPage() as shape CounterAttention
   state wants: CounterWant[] = []
@@ -349,7 +351,8 @@ component CounterPage
   derive ready = base.state == "ready" and view.state == "ready"
   derive busy = !ready or pending(acted)
   derive watching = ready and ((view.part == "sale" and view.sale.approval == "waiting") or (view.part == "held" and view.sales.filter(s => s.approval == "waiting").length > 0))
-  derive still = busy or (!current(base) and !watching)
+  state quiet = ""
+  derive still = busy or (!current(base) and !watching and quiet != key)
   derive locked = view.part == "sale" and (stage == "pay" or view.sale.approval == "waiting" or view.sale.approval == "approved")
   derive paid = view.part == "sale" and view.sale.stage == "paid"
   action clearOutcome
@@ -384,6 +387,7 @@ component CounterPage
     basket = false
     stage = ""
   action again
+    quiet = ""
     clearOutcome()
     recheck()
     refresh base
@@ -392,6 +396,7 @@ component CounterPage
   task followFailure when failed(base) or outcome == "unsaved" or outcome == "stale"
     after(300, askRelease)
   action run(kind: string, target: string)
+    quiet = ""
     clearOutcome()
     place = page
     later = ""
@@ -405,6 +410,7 @@ component CounterPage
         run(kind, target)
   action save
     if !pending(saved)
+      quiet = ""
       place = page
       send saved = actPlanning(key, pin, base.facts, PlanningAsk(budget=[], schedule=[], counter=[ask]), "save", "")
   action saveRest
@@ -420,7 +426,7 @@ component CounterPage
       basket = false
   task followPage when true key=page
     change(turnPage)
-  task watch when watching and attention.visibilityState != "hidden" and !pending(acted) and !pending(saved)
+  task watch when watching and !live and attention.visibilityState != "hidden" and !pending(acted) and !pending(saved)
     every(2000, check)
   task rest when due and !pending(saved)
     after(1, saveRest)
@@ -460,6 +466,13 @@ component CounterPage
       again()
   action check
     refresh base
+  state known = changed
+  action hearChange
+    known = changed
+    quiet = key
+    refresh base
+  task followNews when changed != known and ready and current(base) and !pending(acted) and !pending(saved) and !due and later == "" and view.unsaved == 0 and stage != "pay" and doubt == ""
+    after(1, hearChange)
   action seek(value: string)
     seeking = value
   action look
@@ -621,7 +634,7 @@ component CounterPage
                       row gap="space.sm" align-items="center"
                         image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
                         text t("Add more items")
-                  CounterBasket(view=view, ask=ask, still=(busy or (stage == "pay" and !current(base))), paying=(pending(acted) and stage == "pay"), doubt=(doubt != ""), stage=stage, over=over, show=show, percent=write, explain=explain, method=pay, receive=receive, set=set, perform=perform)
+                  CounterBasket(view=view, ask=ask, still=(busy or (stage == "pay" and !current(base) and quiet != key)), paying=(pending(acted) and stage == "pay"), doubt=(doubt != ""), stage=stage, over=over, show=show, percent=write, explain=explain, method=pay, receive=receive, set=set, perform=perform)
       else
         scroll flex=1 min-height=0 min-width=0
           column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="60rem" margin-inline="auto" box-sizing="border-box"

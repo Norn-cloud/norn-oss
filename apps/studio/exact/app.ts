@@ -12,7 +12,7 @@ import { loadPlan } from "./budget.ts"
 import { actPlanning, previewPlanning } from "./planning.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workReturn } from "./work-session.ts"
+import { newsAsked, workChanges, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -397,6 +397,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "workNews" && typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith(newsAsked)) return workChanges(workSend,adapters,args[0],args[1].slice(newsAsked.length))
   if (name === "workNews") return workNews(workSend,adapters,...args as [string,string,string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
