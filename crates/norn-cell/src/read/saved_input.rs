@@ -214,7 +214,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(markings);
         };
         let written = match &receipt {
-            Some(receipt) => self.written_marks(world, receipt)?,
+            Some(receipt) => self.written_marks(receipt)?,
             None => None,
         };
         let traced = policy.as_deref().filter(|_| written.is_some());
