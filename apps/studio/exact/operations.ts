@@ -33,10 +33,7 @@ export function mountedWork(send: Send): Send {
   }
 }
 
-export const trySample = (send: Send, id: unknown) => enterSample(send, id, false)
-export const openSample = (send: Send, id: unknown) => enterSample(send, id, true)
-
-async function enterSample(send: Send, id: unknown, opening: boolean) {
+export async function trySample(send: Send, id: unknown, opening = false) {
   if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
   const response = await send("/api/demo/actors/" + id + (opening ? "?opening=1" : ""), {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",

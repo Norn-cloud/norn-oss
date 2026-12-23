@@ -198,7 +198,7 @@ component AccountEntry
   mutation started as shape SessionResult
   action choose(id: string)
     if sample and !pending(started)
-      send started = trySample(id)
+      send started = trySample(id, false)
   action signInHere
     if !sample and url != ""
       openURL(url)
@@ -211,7 +211,7 @@ component AccountEntry
   derive opening = sample and direct and opener != "" and !failed(started)
   action openDirectly
     if opening and !pending(started)
-      send started = openSample(opener)
+      send started = trySample(opener, true)
   task open when opening and !ready and !pending(started)
     after(1, openDirectly)
   view
