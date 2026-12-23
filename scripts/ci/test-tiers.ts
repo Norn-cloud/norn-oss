@@ -743,8 +743,15 @@ function resolveExternalModFile(
   currentFile: string,
   isRootOrModRs: boolean,
   decl: ParsedRustModDecl,
+  modPrefix: readonly string[],
 ): string | null {
   const dir = dirname(currentFile)
+  const inlineMods = decl.modPath.split("::").slice(modPrefix.length, -1)
+  if (inlineMods.length > 0) {
+    const inlineDir = resolve(isRootOrModRs ? dir : currentFile.replace(/\.rs$/, ""), ...inlineMods)
+    const files = decl.explicitPath === null ? [`${decl.name}.rs`, `${decl.name}/mod.rs`] : [decl.explicitPath]
+    return files.map(file => resolve(inlineDir, file)).find(isRegularFile) ?? null
+  }
   if (decl.explicitPath !== null) {
     const candidate = resolve(dir, decl.explicitPath)
     if (isRegularFile(candidate)) return candidate
@@ -945,7 +952,7 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           }
 
           for (const extMod of parsed.externalMods) {
-            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod)
+            const resolved = resolveExternalModFile(item.filePath, item.isRootOrModRs, extMod, item.modPrefix)
             if (!resolved) continue
             const modParts = extMod.modPath ? extMod.modPath.split("::") : []
             const isModRs = resolved.endsWith("/mod.rs") || resolved.endsWith("\\mod.rs")

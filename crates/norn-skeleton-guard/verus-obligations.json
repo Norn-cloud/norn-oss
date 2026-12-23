@@ -169,6 +169,16 @@
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),",
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
+  "crates/norn-cell/src/timer_hold_core.rs": {
+    "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",
+    "may_track": "r => ensures\n    r == (adds ==> action && !quantity),",
+    "must_match": "r => ensures\n    r == (found.is_some() && found != Some(0i64)),",
+    "proof:only_a_later_commit_releases": "proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)\n        requires head < u64::MAX, covers_own_commit(head, commits, seen),\n        ensures\n            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),",
+    "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
+    "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",
+    "spaced": "r => ensures\n    r >= wanted,\n    match last {\n        None => r == wanted,\n        Some(at) => {\n            &&& at as int + gap as int <= u64::MAX as int ==> r as int >= at as int + gap as int\n            &&& r == wanted || r as int <= at as int + gap as int\n        },\n    },",
+    "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
+  },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
     "admit": "r => ensures\n    r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),",
@@ -450,16 +460,21 @@
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
-    "@specification": "66c2a9dde83511126cc027376d89bd6ba1ec421626f6085b9219b883942591e4",
+    "@specification": "138b9e0200c91ac4df5bfb477a37154c5f02682fc72b5064fdac455964b4ff66",
+    "agreed_time": "r => ensures\n    r <= first,\n    r <= second,\n    r == first || r == second,",
+    "alarm_after_firing": "r => ensures\n    match next { Some(at) => r != None && r->0 <= at, None => true },\n    match requested { Some(at) => r != None && r->0 <= at, None => true },\n    match stored { Some(at) => r != None && r->0 <= at, None => true },\n    r == next || r == requested || r == stored,",
     "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
     "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",
     "double_backoff": "r => ensures\n    r <= cap,\n    delay <= cap ==> r >= delay,\n    if (delay as int + delay as int) < cap as int {\n        r as int == delay as int + delay as int\n    } else {\n        r == cap\n    },",
     "earliest": "r => ensures first_wake(left, right, r),",
     "effective_now": "r => ensures\n    r as int == effective_now_spec(sample, floor),\n    r >= sample,\n    r >= floor,",
     "eligible": "r => ensures\n    r == (due <= sample || due <= floor),",
+    "jumped_ahead": "r => ensures\n    r == (wall as int > expected as int + allowed as int),",
     "proof:deadline_never_wraps_or_precedes_floor": "proof fn deadline_never_wraps_or_precedes_floor(\n        sample: u64,\n        floor: u64,\n        delay: u64,\n        now: u64,\n        result: Option<u64>,\n    )\n        requires\n            now as int == effective_now_spec(sample, floor),\n            deadline_spec(sample, floor, delay, result),\n        ensures\n            now >= floor && now >= sample,\n            match result {\n                Some(due) => due >= now && due - now == delay,\n                None => delay > u64::MAX - now,\n            },",
     "retry_attempt": "r => ensures\n    r >= 1,\n    match previous {\n        None => r == 1,\n        Some((generation, count)) => {\n            if generation != incarnation { r == 1 }\n            else if count == u32::MAX { r == u32::MAX }\n            else { r as int == count as int + 1 }\n        },\n    },",
     "retry_deadline": "r => ensures\n    r >= due,\n    match retry {\n        None => r == due,\n        Some((generation, at)) => {\n            if generation == incarnation {\n                r >= at && (r == due || r == at)\n            } else {\n                r == due\n            }\n        },\n    },",
+    "steady_now": "r => ensures\n    r >= wall,\n    r >= anchor,\n    r == wall || r as int <= anchor as int + elapsed as int / 2,\n    r == u64::MAX || r as int >= anchor as int + elapsed as int / 2,",
+    "timer_wake": "r => ensures\n    check_every == None ==> r == next,\n    match next { Some(due) => r != None && r->0 <= due, None => true },\n    match check_every {\n        Some(every) => r != None && r->0 as int <= now as int + every as int,\n        None => true,\n    },\n    r == None ==> next == None && check_every == None,",
     "wake_after_turn": "r => ensures\n    more ==> r == Some(now),\n    !more ==> first_wake(pending, scrub, r),"
   },
   "crates/norn-kernel/src/version_check.rs": {

@@ -45,6 +45,7 @@ pub mod routes;
 pub mod runtime;
 pub mod science_routes;
 pub mod scope;
+pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;
 

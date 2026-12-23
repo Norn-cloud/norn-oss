@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use http::StatusCode;
-use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
+use norn_cell::timer_hold::{HoldPauses, TimerFailure, TimerHold, TimerOutlook};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -27,13 +28,46 @@ use crate::refusal::Refusal;
 pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
 pub const STUCK_RETRY_MS: u64 = 5_000;
 pub const MAX_STUCK_RETRY_MS: u64 = 60_000;
-const MAX_DUE_PER_TURN: usize = 64;
+pub(crate) const MAX_DUE_PER_TURN: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const HOLD_PAUSES: HoldPauses = HoldPauses {
+    first_ms: STUCK_RETRY_MS,
+    after_change_ms: MAX_STUCK_RETRY_MS,
+    quiet_ms: 6 * 60 * 60 * 1_000,
+};
+const HELD_APART_MS: u64 = 1_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DueWork {
     pub timers: usize,
     pub failed: Vec<(String, Refusal)>,
     pub next: Option<u64>,
+    pub notices: Vec<(String, TimerNotice)>,
+    pub committed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerNotice {
+    Delayed,
+    Refused,
+}
+
+type Retained = Result<Arc<RetainedActions>, Refusal>;
+
+enum Firing {
+    Delivered,
+    Held { first: bool, refusal: Refusal },
+}
+
+enum Unfired {
+    NotPermitted,
+    Unavailable(Box<Refusal>),
+}
+
+impl From<Refusal> for Unfired {
+    fn from(refusal: Refusal) -> Self {
+        Self::Unavailable(Box::new(refusal))
+    }
 }
 
 #[derive(Deserialize)]
@@ -104,6 +138,21 @@ pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
         .cloned()
 }
 
+pub(crate) fn artifacts_declare_timers(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts
+        .iter()
+        .filter(|envelope| envelope.kind() == ArtifactKind::Action)
+        .any(|envelope| {
+            envelope
+                .payload
+                .to_json_value()
+                .decode::<ActionRoot>()
+                .ok()
+                .and_then(|action| v2_declaration(&action))
+                .is_some_and(|decl| !decl.timers.is_empty())
+        })
+}
+
 fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
     let raw = action.extensions.as_ref()?.get(V2_EXTENSION)?;
     let value = serde_json::to_value(raw).ok()?;
@@ -113,98 +162,235 @@ fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
 }
 
 pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal> {
+    outlook(host).map(|found| found.next)
+}
+
+pub(crate) fn outlook<E: SqlEngine>(host: &DevHost<E>) -> Result<TimerOutlook, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
     cell.owner()
         .read()
-        .next_eligible_action_timer()
+        .next_eligible_action_timer(HELD_APART_MS)
         .map_err(Refusal::host)
 }
 
-pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueWork, Refusal> {
+#[cfg(not(target_arch = "wasm32"))]
+fn with_retained<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<(crate::host::CellGuard<'_, E>, Retained), Refusal> {
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = super::v2::native::installed(&mut mount, &cell, None);
+    Ok((cell, retained))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_retained<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<(crate::host::CellGuard<'_, E>, Retained), Refusal> {
+    let cell = host.cell()?;
+    let retained = load_retained_actions(&cell).map(Arc::new);
+    Ok((cell, retained))
+}
+
+pub(crate) struct OverdueRecords {
+    pub(crate) action: String,
+    pub(crate) records: Vec<(String, String)>,
+    pub(crate) due: u64,
+    pub(crate) held: bool,
+}
+
+pub(crate) fn overdue<E: SqlEngine>(
+    host: &DevHost<E>,
+    now: u64,
+    limit: usize,
+) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
+    let (cell, retained) = with_retained(host)?;
+    let mut found = cell
+        .owner()
+        .read()
+        .overdue_action_timers(now, limit.saturating_add(1))
+        .map_err(Refusal::host)?;
+    drop(cell);
+    if found.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let partial = found.len() > limit;
+    found.truncate(limit);
+    let retained = retained?;
+    let records = found
+        .into_iter()
+        .filter_map(|found| {
+            let action = found.timer.pointer("/payload/action")?.as_str()?;
+            let ids = found.timer.pointer("/payload/ids")?;
+            let (_artifact, target) = retained.actions.get(action)?;
+            let records = timed_records(target, &v2_contract(target)?, |name| {
+                ids.get(name).and_then(RuntimeValue::as_str)
+            });
+            Some(OverdueRecords {
+                action: action.to_owned(),
+                records,
+                due: found.due,
+                held: found.held,
+            })
+        })
+        .collect();
+    Ok((records, partial))
+}
+
+fn timed_records<'a>(
+    action: &ActionRoot,
+    contract: &ActionContractV2,
+    id: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<(String, String)> {
+    let linked = link_derived_bindings(action);
+    contract
+        .bindings
+        .iter()
+        .filter(|binding| binding.mode != BindingMode::Produce && !linked.contains(&binding.name))
+        .filter_map(|binding| {
+            Some((
+                binding.object_type.as_str().to_owned(),
+                id(&binding.name)?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+pub fn run_due<E: SqlEngine>(
+    host: &DevHost<E>,
+    now: LogicalTime,
+    budget: usize,
+) -> Result<DueWork, Refusal> {
     let _epoch = host.definition_read()?;
-    let mut cell = host.cell()?;
+    let (mut cell, retained) = with_retained(host)?;
     cell.advance_to(now);
     let effective = cell.now();
-    let mut work = DueWork {
-        timers: 0,
-        failed: Vec::new(),
-        next: None,
-    };
+    let mut work = DueWork::default();
     let due_rows = cell
         .owner()
         .read()
-        .eligible_due_action_timers(effective.as_millis(), MAX_DUE_PER_TURN.saturating_add(1))
+        .eligible_due_action_timers(
+            effective.as_millis(),
+            budget.saturating_add(1),
+            HELD_APART_MS,
+        )
         .map_err(Refusal::host)?;
-    let (take, more) =
-        norn_kernel::timer_schedule::dispatch_window(due_rows.len(), MAX_DUE_PER_TURN);
+    let (take, more) = norn_kernel::timer_schedule::dispatch_window(due_rows.len(), budget);
     for pending in due_rows.into_iter().take(take) {
-        let item = due_retry::timer_item(&pending.timer.timer_id);
-        let due = match decode_due_timer(&pending) {
-            Ok(due) => due,
-            Err(refusal) => {
-                let _retry = cell
-                    .owner()
-                    .record_due_failure(
-                        &item,
-                        pending.commit_seq,
-                        now.as_millis(),
-                        effective.as_millis(),
-                        (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
-                    )
-                    .map_err(Refusal::host)?;
-                work.failed.push((pending.timer.timer_id, refusal));
-                continue;
-            }
-        };
-        if due.timer.payload.get("type").and_then(RuntimeValue::as_str)
-            != Some(ACTION_TIMER_PAYLOAD_TYPE)
-        {
-            continue;
-        }
-        match deliver(host, &mut cell, &due, effective) {
-            Ok(()) => {
-                cell.owner().clear_due_retry(&item).map_err(Refusal::host)?;
-                work.timers = work.timers.saturating_add(1);
-            }
-            Err(refusal) => {
-                let _retry = cell
-                    .owner()
-                    .record_due_failure(
-                        &item,
-                        due.incarnation.0,
-                        now.as_millis(),
-                        effective.as_millis(),
-                        (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
-                    )
-                    .map_err(Refusal::host)?;
-                work.failed.push((due.timer.id.0, refusal));
-            }
-        }
+        fire(
+            host,
+            &mut cell,
+            (&pending, &retained),
+            (now, effective),
+            &mut work,
+        )?;
     }
-    cell.owner().prune_timer_retries().map_err(Refusal::host)?;
+    if take == 0 {
+        cell.owner().match_action_timers().map_err(Refusal::host)?;
+    }
     let pending = cell
         .owner()
         .read()
-        .next_eligible_action_timer()
-        .map_err(Refusal::host)?;
+        .next_eligible_action_timer(HELD_APART_MS)
+        .map_err(Refusal::host)?
+        .next;
     work.next =
         norn_kernel::timer_schedule::wake_after_turn(effective.as_millis(), more, pending, None);
     Ok(work)
 }
 
-pub(crate) fn deliver<E: SqlEngine>(
+fn fire<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
-    due: &DueTimer<RuntimeObject>,
-    now: LogicalTime,
+    (pending, retained): (&norn_cell::PendingTimer, &Retained),
+    (now, effective): (LogicalTime, LogicalTime),
+    work: &mut DueWork,
 ) -> Result<(), Refusal> {
+    let timer_id = &pending.timer.timer_id;
+    let action = || {
+        pending
+            .timer
+            .timer
+            .pointer("/payload/action")
+            .and_then(RuntimeValue::as_str)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    let head = head(cell)?;
+    let refusal = match decode_due_timer(pending)
+        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head)))
+    {
+        Ok(Firing::Delivered) => {
+            work.timers = work.timers.saturating_add(1);
+            work.committed = true;
+            return Ok(());
+        }
+        Ok(Firing::Held { first, refusal }) => {
+            if first {
+                work.committed = true;
+                work.notices.push((action(), TimerNotice::Refused));
+            }
+            work.failed.push((timer_id.clone(), refusal));
+            return Ok(());
+        }
+        Err(refusal) => refusal,
+    };
+    let Some(retry) = cell
+        .owner()
+        .record_timer_failure(
+            timer_id,
+            pending.commit_seq,
+            &TimerFailure {
+                head,
+                sample: now.as_millis(),
+                now: effective.as_millis(),
+                pauses: (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
+                fault: is_technical(&refusal),
+            },
+        )
+        .map_err(Refusal::host)?
+    else {
+        return Ok(());
+    };
+    if retry.attempts == 1 {
+        work.notices.push((action(), TimerNotice::Delayed));
+    }
+    work.failed.push((timer_id.clone(), refusal));
+    Ok(())
+}
+
+const fn is_technical(refusal: &Refusal) -> bool {
+    refusal.status >= StatusCode::INTERNAL_SERVER_ERROR.as_u16()
+}
+
+fn head<E: SqlEngine>(cell: &ActionCell<E>) -> Result<u64, Refusal> {
+    cell.owner().read().head_commit_seq().map_err(Refusal::host)
+}
+
+fn deliver<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut ActionCell<E>,
+    (due, retained): (&DueTimer<RuntimeObject>, &Retained),
+    (now, head): (LogicalTime, u64),
+) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
     }
     let delivery = Delivery::read(cell, due)?;
-    host.authorizer
-        .with_timer_principal(&mut || dispatch(host, cell, &delivery, due, now))
+    let retained = retained.as_ref().map_err(Clone::clone)?;
+    let mut outcome = None;
+    host.authorizer.with_timer_principal(&mut || {
+        outcome = Some(dispatch(
+            host,
+            cell,
+            (&delivery, retained),
+            due,
+            (now, head),
+        ));
+        Ok(())
+    })?;
+    outcome.ok_or_else(|| Refusal::host("the timer principal is unavailable"))?
 }
 
 fn decode_due_timer(pending: &norn_cell::PendingTimer) -> Result<DueTimer<RuntimeObject>, Refusal> {
@@ -357,6 +543,20 @@ fn read_instance_pin<'a>(
 }
 
 impl RetainedActions {
+    fn check_installed<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
+        let installed = cell
+            .owner()
+            .read()
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        if installed.is_none_or(|(version, receipt)| {
+            version != self.version || receipt != self.receipt_sha256
+        }) {
+            return Err(Refusal::host("definitions changed during a timer turn"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
         if let Some(reason) = host.authorizer.authority_failure() {
             return Err(Refusal::host(format!("action authority failed: {reason}")));
@@ -418,43 +618,91 @@ pub(super) fn load_retained_actions<E: SqlEngine>(
 fn dispatch<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
-    delivery: &Delivery<'_>,
+    (delivery, retained): (&Delivery<'_>, &RetainedActions),
     due: &DueTimer<RuntimeObject>,
-    now: LogicalTime,
-) -> Result<(), Refusal> {
-    let retained = load_retained_actions(cell)?;
+    (now, head): (LogicalTime, u64),
+) -> Result<Firing, Refusal> {
+    retained.check_installed(cell)?;
     retained.check_authority(host)?;
+    let orphaned = |cell: &mut ActionCell<E>| {
+        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)
+    };
     let Some((_, source_action)) = retained.actions.get(delivery.source) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if verify_source_timer(source_action, delivery).is_err() {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     }
     let Some((artifact, action)) = retained.actions.get(delivery.action) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if review_mapped(action) {
-        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target");
+        return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
+            .map(|()| Firing::Delivered);
     }
     let Some(contract) = v2_contract(action) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if verify_target_binding(&contract, delivery).is_err() {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     }
-    host.authorizer.authorize(&AccessRequest {
+    let permitted = host.authorizer.authorize(&AccessRequest {
         scope: host.scope(),
         actor: Some(TIMER_PRINCIPAL),
         operation: Operation::CallAction(delivery.action.to_owned()),
-    })?;
-    let kernel_call = build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
-    commit_timer_delivery(
-        host,
-        cell,
-        (delivery, due),
-        &retained,
-        (action, &contract, &kernel_call),
-    )
+    });
+    let fired = if permitted.is_err() {
+        Err(Unfired::NotPermitted)
+    } else {
+        let kernel_call =
+            build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
+        commit_timer_delivery(
+            host,
+            cell,
+            (delivery, due),
+            retained,
+            (action, &contract, &kernel_call),
+        )
+    };
+    let Err(unfired) = fired else {
+        return Ok(Firing::Delivered);
+    };
+    if bound_record_is_gone(cell, action, &contract, delivery)? {
+        return consume_terminal_timer(cell, retained, delivery, due, "timer.instance_missing")
+            .map(|()| Firing::Delivered);
+    }
+    let first = match unfired {
+        Unfired::Unavailable(refusal) => return Err(*refusal),
+        Unfired::NotPermitted => hold_timer(
+            cell,
+            retained,
+            due,
+            &TimerHold {
+                action: delivery.action,
+                code: crate::refusal::codes::AUTHZ_DENIED,
+                head,
+                now: now.as_millis(),
+                pauses: HOLD_PAUSES,
+            },
+        )?,
+    };
+    Ok(Firing::Held {
+        first,
+        refusal: not_permitted(),
+    })
+}
+
+fn hold_timer<E: SqlEngine>(
+    cell: &mut ActionCell<E>,
+    retained: &RetainedActions,
+    due: &DueTimer<RuntimeObject>,
+    hold: &TimerHold<'_>,
+) -> Result<bool, Refusal> {
+    cell.with_definitions_version(retained.version, |cell| {
+        cell.hold_timer(due, hold)
+            .map_err(|error| Refusal::from_commit_host_error(&error))
+    })
+    .map_err(Refusal::host)?
 }
 
 fn consume_orphaned_timer<E: SqlEngine>(
@@ -474,11 +722,7 @@ fn consume_terminal_timer<E: SqlEngine>(
     code: &str,
 ) -> Result<(), Refusal> {
     cell.with_definitions_version(retained.version, |cell| {
-        let head = cell
-            .owner()
-            .read()
-            .head_commit_seq()
-            .map_err(Refusal::host)?;
+        let head = head(cell)?;
         cell.commit_timer_refusal(due, head, delivery.action, code)
             .map(|_receipt| ())
             .map_err(|error| Refusal::from_commit_host_error(&error))
@@ -624,7 +868,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     retained: &RetainedActions,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
-) -> Result<(), Refusal> {
+) -> Result<(), Unfired> {
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
@@ -633,28 +877,25 @@ fn commit_timer_delivery<E: SqlEngine>(
         Some(&retained.policy),
     );
     cell.with_definitions_version(retained.version, |cell| {
-        let head = cell
-            .owner()
-            .read()
-            .head_commit_seq()
-            .map_err(Refusal::host)?;
+        let head = head(cell)?;
         if let Some(pin) = &delivery.instance_pin
             && let Some(code) = check_instance_pin(
                 cell,
                 (action, contract, kernel_call),
                 &authority,
                 (delivery, due, pin),
-            )?
+            )
+            .map_err(pin_unfired)?
         {
             return cell
                 .commit_timer_refusal(due, head, delivery.action, code)
                 .map(|_receipt| ())
-                .map_err(|error| Refusal::from_commit_host_error(&error));
+                .map_err(|error| Refusal::from_commit_host_error(&error).into());
         }
         match commit_action(cell, &catalog, kernel_call, &authority) {
             Ok(ActionOutcome::Committed { .. }) => Ok(()),
             Ok(ActionOutcome::Replayed { .. }) => {
-                Err(Refusal::host("timer call key already committed"))
+                Err(Refusal::host("timer call key already committed").into())
             }
             Err(ActionRefusal::V2Domain {
                 category: RefusalCategory::Precondition | RefusalCategory::Conflict,
@@ -662,11 +903,69 @@ fn commit_timer_delivery<E: SqlEngine>(
             }) if is_terminal_timer_refusal(&refusal) => cell
                 .commit_timer_refusal(due, head, delivery.action, &refusal.code)
                 .map(|_receipt| ())
-                .map_err(|error| Refusal::from_commit_host_error(&error)),
-            Err(error) => Err(action_refusal_to_host(error)),
+                .map_err(|error| Refusal::from_commit_host_error(&error).into()),
+            Err(error) => Err(unfired(error)),
         }
     })
     .map_err(Refusal::host)?
+}
+
+fn not_permitted() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        crate::refusal::codes::AUTHZ_DENIED,
+        "the action timer is not authorized",
+        "the installed rules, roles or records do not permit this timed action",
+    )
+}
+
+fn pin_unfired(refusal: Refusal) -> Unfired {
+    if matches!(
+        refusal.code.as_str(),
+        crate::refusal::codes::AUTHZ_DENIED | crate::refusal::codes::OBJECT_NOT_FOUND
+    ) {
+        Unfired::NotPermitted
+    } else {
+        refusal.into()
+    }
+}
+
+fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
+    match error {
+        ActionRefusal::PermissionDenied { .. }
+        | ActionRefusal::TargetNotFound
+        | ActionRefusal::V2Domain {
+            category: RefusalCategory::Permission | RefusalCategory::Visibility,
+            ..
+        } => Unfired::NotPermitted,
+        ActionRefusal::MissingScope { .. }
+        | ActionRefusal::UnsupportedEffect { .. }
+        | ActionRefusal::InvalidInput { .. }
+        | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::ApprovedIntentChanged
+        | ActionRefusal::IdempotencyConflict { .. }
+        | ActionRefusal::ReceiptRefused { .. }
+        | ActionRefusal::V2Refused { .. }
+        | ActionRefusal::V2Domain { .. }
+        | ActionRefusal::Decision(_) => action_refusal_to_host(error).into(),
+    }
+}
+
+fn bound_record_is_gone<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    action: &ActionRoot,
+    contract: &ActionContractV2,
+    delivery: &Delivery<'_>,
+) -> Result<bool, Refusal> {
+    let ids = |name: &str| delivery.ids.get(name).and_then(RuntimeValue::as_str);
+    for (object_type, id) in timed_records(action, contract, ids) {
+        let key = FactKey::new(object_type, id);
+        if !cell.load(&key).map_err(Refusal::host)?.exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn check_instance_pin<E: SqlEngine>(
@@ -1339,11 +1638,21 @@ mod tests {
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
         let just_before = expected_due.checked_sub(1).ok_or("underflow")?;
-        let early = run_due(&host, LogicalTime::from_millis(just_before)).map_err(refused)?;
+        let early = run_due(
+            &host,
+            LogicalTime::from_millis(just_before),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!((early.timers, early.next), (0, Some(expected_due)));
         assert_pass_status(&host, "p1", "active")?;
 
-        let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
+        let work = run_due(
+            &host,
+            LogicalTime::from_millis(expected_due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(
             work.failed.is_empty(),
             "{timezone}/{valid_through}: {:?}",
@@ -1351,9 +1660,13 @@ mod tests {
         );
         assert_eq!((work.timers, work.next), (1, None));
         assert_eq!(
-            run_due(&host, LogicalTime::from_millis(expected_due))
-                .map_err(refused)?
-                .timers,
+            run_due(
+                &host,
+                LogicalTime::from_millis(expected_due),
+                MAX_DUE_PER_TURN
+            )
+            .map_err(refused)?
+            .timers,
             0
         );
         assert_pass_status(&host, "p1", "expired")
@@ -1453,7 +1766,8 @@ mod tests {
         setup_stale_day_passes(&host, t0, day1_due)?;
 
         let before_day1 = host.verified_head().map_err(refused)?;
-        let work1 = run_due(&host, LogicalTime::from_millis(day1_due)).map_err(refused)?;
+        let work1 = run_due(&host, LogicalTime::from_millis(day1_due), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(work1.failed.is_empty(), "{:?}", work1.failed);
         assert_eq!((work1.timers, work1.next), (4, Some(day2_due)));
 
@@ -1480,7 +1794,8 @@ mod tests {
         assert!(codes.contains(&"timer.deadline_superseded"), "{codes:?}");
 
         let host = test_host(reopened, Floor)?;
-        let work2 = run_due(&host, LogicalTime::from_millis(day2_due)).map_err(refused)?;
+        let work2 = run_due(&host, LogicalTime::from_millis(day2_due), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(work2.failed.is_empty(), "{:?}", work2.failed);
         assert_eq!((work2.timers, work2.next), (2, None));
         for id in ["p_new", "p_renewed"] {
@@ -1518,7 +1833,8 @@ mod tests {
         )
         .map_err(refused)?;
 
-        let denied = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let denied =
+            run_due(&host, LogicalTime::from_millis(due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert_eq!(
             (denied.timers, denied.failed.len(), denied.next),
             (
@@ -1533,6 +1849,7 @@ mod tests {
         let retried = run_due(
             &host,
             LogicalTime::from_millis(due.checked_add(STUCK_RETRY_MS).ok_or("overflow")?),
+            MAX_DUE_PER_TURN,
         )
         .map_err(refused)?;
         assert!(retried.failed.is_empty(), "{:?}", retried.failed);
@@ -1674,7 +1991,12 @@ mod tests {
         .map_err(refused)?;
 
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
-        let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
+        let work = run_due(
+            &host,
+            LogicalTime::from_millis(expected_due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
         assert_pass_status(&host, "p_starve", "expired")?;
@@ -1714,8 +2036,12 @@ mod tests {
             )
         })
         .map_err(refused)?;
-        let allowed_work =
-            run_due(&allowed_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let allowed_work = run_due(
+            &allowed_host,
+            LogicalTime::from_millis(due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(allowed_work.failed.is_empty(), "{:?}", allowed_work.failed);
         assert_eq!((allowed_work.timers, allowed_work.next), (1, None));
         assert_pass_status(&allowed_host, "p_allow", "expired")?;
@@ -1744,7 +2070,12 @@ mod tests {
             )
         })
         .map_err(refused)?;
-        let denied_work = run_due(&denied_host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let denied_work = run_due(
+            &denied_host,
+            LogicalTime::from_millis(due),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!(
             (
                 denied_work.timers,
@@ -1787,7 +2118,8 @@ mod tests {
             issued_at.checked_add(1_000).ok_or("overflow")?,
         )?;
 
-        let work = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        let work =
+            run_due(&host, LogicalTime::from_millis(utc_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
         assert_pass_status(&host, "p_tz", "expired")
@@ -1832,7 +2164,8 @@ mod tests {
         .map_err(refused)?;
 
         let before_utc = host.verified_head().map_err(refused)?;
-        let work_utc = run_due(&host, LogicalTime::from_millis(utc_due)).map_err(refused)?;
+        let work_utc =
+            run_due(&host, LogicalTime::from_millis(utc_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work_utc.failed.is_empty(), "{:?}", work_utc.failed);
         assert_eq!((work_utc.timers, work_utc.next), (1, Some(ny_due)));
         assert_pass_status(&host, "p_same", "active")?;
@@ -1849,7 +2182,8 @@ mod tests {
             .collect();
         assert_eq!(refused_codes, vec!["timer.deadline_superseded"]);
 
-        let work_ny = run_due(&host, LogicalTime::from_millis(ny_due)).map_err(refused)?;
+        let work_ny =
+            run_due(&host, LogicalTime::from_millis(ny_due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work_ny.failed.is_empty(), "{:?}", work_ny.failed);
         assert_eq!((work_ny.timers, work_ny.next), (1, None));
         assert_pass_status(&host, "p_same", "expired")
@@ -1885,7 +2219,8 @@ mod tests {
         )
         .map_err(refused)?;
 
-        let work = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
+        let work =
+            run_due(&host, LogicalTime::from_millis(due), MAX_DUE_PER_TURN).map_err(refused)?;
         assert!(work.failed.is_empty(), "{:?}", work.failed);
         assert_eq!((work.timers, work.next), (1, None));
 
@@ -1929,24 +2264,18 @@ mod tests {
             .map_err(refused)?
             .advance_to(LogicalTime::from_millis(effective));
 
-        let failed = run_due(&host, LogicalTime::from_millis(rolled_back)).map_err(refused)?;
+        let failed = run_due(
+            &host,
+            LogicalTime::from_millis(rolled_back),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert_eq!(
             (failed.timers, failed.failed.len(), failed.next),
             (0, 1, Some(expected_retry))
         );
-        let retries = host
-            .cell()
-            .map_err(refused)?
-            .owner()
-            .read()
-            .due_retries("timer/")?;
-        assert_eq!(retries.len(), 1, "{retries:?}");
-        for retry in retries.values() {
-            assert!(retry.eligible_at >= effective, "{retry:?}");
-            assert_eq!(retry.eligible_at, expected_retry);
-        }
-
-        let before_retry = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let before_retry = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert_eq!(
             (
                 before_retry.timers,
@@ -1957,7 +2286,12 @@ mod tests {
         );
 
         deny_timer.store(false, Ordering::Release);
-        let retried = run_due(&host, LogicalTime::from_millis(expected_retry)).map_err(refused)?;
+        let retried = run_due(
+            &host,
+            LogicalTime::from_millis(expected_retry),
+            MAX_DUE_PER_TURN,
+        )
+        .map_err(refused)?;
         assert!(retried.failed.is_empty(), "{:?}", retried.failed);
         assert_eq!((retried.timers, retried.next), (1, None));
         assert_pass_status(&host, "p_rollback", "expired")
@@ -2003,14 +2337,16 @@ mod tests {
         .map_err(refused)?;
 
         let effective = day1_due.checked_add(1_000).ok_or("overflow")?;
-        let first = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let first = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(first.failed.is_empty(), "{:?}", first.failed);
         assert_eq!(
             (first.timers, first.next),
             (MAX_DUE_PER_TURN, Some(effective))
         );
 
-        let second = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        let second = run_due(&host, LogicalTime::from_millis(effective), MAX_DUE_PER_TURN)
+            .map_err(refused)?;
         assert!(second.failed.is_empty(), "{:?}", second.failed);
         assert_eq!((second.timers, second.next), (2, Some(day2_due)));
 
@@ -2020,4 +2356,6 @@ mod tests {
         }
         assert_pass_status(&host, "p_later", "active")
     }
+
+    mod laws;
 }
