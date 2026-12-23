@@ -115,6 +115,7 @@ component App
   state choosing = false persist window
   state rechecking = false
   state watching = false
+  state question = 0
   state judged = ""
   state overheard = false
   state followed = ""
@@ -128,7 +129,7 @@ component App
   derive standing = identity.signedOut ? "out" : identity.pin != "" ? "in" : ""
   derive settled = noticed >= 0 and !noticePending and current(identity) and !pending(identity) and !failed(identity) and !changing
   derive guarded = settled and standing == "in" and mounted
-  resource presence = profile(tabSelection, "") when watching and guarded as shape Profile else empty()
+  resource presence = profile(tabSelection, `?${question}`) when watching and guarded as shape Profile else empty()
   derive presenceKnown = watching and guarded and current(presence) and !pending(presence) and !failed(presence)
   derive presenceMark = presence.signedOut ? "out" : presence.pin + presence.workspacePin
   derive agreed = presenceMark == identity.pin + identity.workspacePin
@@ -145,6 +146,9 @@ component App
       refresh presence
     else
       watching = true
+  action askAnew
+    question = question + 1
+    watching = true
   action hearNotice
     noticed = sessionNotice
     overheard = true
@@ -188,22 +192,22 @@ component App
   state judgedAccess = ""
   state away = false
   state beat = 0
-  state turn = 0
-  state since = 0
-  state lastAt = 0
-  state seenRestores = 0
   state slow = false
   state stuck = false
+  state patience = 1000
+  state posed = false
+  state lastAt = 0
+  state seenRestores = 0
   derive accessChange = identity.access + ">" + presence.access
   action renewAccount
     judgedAccess = accessChange
     if !away
       showModal("account-cover")
       away = true
-      turn = 1
-      since = 1
+      posed = true
       slow = false
       stuck = false
+      patience = 1000
     refresh identity
   task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
     after(1, renewAccount)
@@ -224,14 +228,7 @@ component App
     after(1, hearRefusal)
   action notePulse
     if lastAt != 0 and (pulse.asked - lastAt > 23000 or pulse.asked < lastAt)
-      showModal("account-cover")
-      away = true
-      turn = pulse.beat
-      since = pulse.asked
-      slow = false
-      stuck = false
-      judgedAccess = ""
-      askAccount()
+      goAway()
     lastAt = pulse.asked
   task followPulse when pulsing and awake and !away and pulse.asked != lastAt
     after(1, notePulse)
@@ -243,48 +240,54 @@ component App
     slept = false
     if standing == "out"
       refresh identity
-    else if guarded and !away and window.restores != seenRestores
-      goAway()
     else if guarded and !away
       beat = beat + 1
-      askAccount()
-    seenRestores = window.restores
+      askAnew()
   task wake when awake and slept
     after(1, wakeAccount)
+  action noteRestore
+    seenRestores = window.restores
+    goAway()
+  task restored when guarded and window.restores != seenRestores
+    after(1, noteRestore)
   derive returned = away and awake and !slept
-  derive vouched = since != 0 and presenceKnown and agreed and presence.access == identity.access and presence.asked >= since
+  derive vouched = posed and presenceKnown and agreed and presence.access == identity.access
   derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
   action goAway
     showModal("account-cover")
     away = true
-    turn = 0
-    since = 0
+    posed = false
     slow = false
     stuck = false
   task leave when !awake and guarded and !away
     after(20000, goAway)
-  action measure
+  action forgetQuestion
+    posed = false
+    slow = false
+    stuck = false
+  task leaveAgain when !awake and away and posed
+    after(1, forgetQuestion)
+  action greetAccount
     close("account-cover")
     showModal("account-cover")
-    beat = beat + 1
-    turn = beat + 1
-  task greet when returned and guarded and turn == 0
-    after(1, measure)
+    posed = true
+    askReturn()
+  task greet when returned and guarded and !posed
+    after(1, greetAccount)
   action askReturn
     judgedAccess = ""
     stuck = false
+    patience = 1000
+    askAnew()
+  action askLater
+    patience = patience < 8000 ? patience * 2 : 8000
     askAccount()
-  action judgeReturn
-    lastAt = pulse.asked
-    since = pulse.asked
-    judgedAccess = ""
-    askAccount()
-  task judgeTurn when returned and pulsing and turn != 0 and since == 0 and pulse.beat >= turn
-    after(1, judgeReturn)
-  task greetAgain when returned and guarded and since != 0 and !pending(presence) and (failed(presence) or presence.asked < since)
-    after(1000, askAccount)
+  task greetAgain when returned and guarded and posed and !pending(presence) and failed(presence)
+    after(patience, askLater)
   action comeBack
     away = false
+    lastAt = 0
+    beat = beat + 1
     close("account-cover")
   action keepCover
     if away
@@ -297,7 +300,7 @@ component App
     after(600, tellSlow)
   action tellStuck
     stuck = true
-  derive unreached = since != 0 and failed(presence) and !pending(presence)
+  derive unreached = posed and failed(presence) and !pending(presence)
   task stuckReturn when returned and !stuck key=unreached
     after(unreached ? 1 : 15000, tellStuck)
   action markMounted
@@ -834,6 +837,8 @@ component App
             if stuck
               button class=PillAction press=askReturn testId="account-checking-again"
                 text t("Try again")
+              button class=PillAction press=restartSession testId="account-checking-reload"
+                text t("Reload")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)

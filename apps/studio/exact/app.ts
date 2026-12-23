@@ -294,20 +294,20 @@ const tab = createWorkspaceTab(heeded, studioOrigin,
 const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
 
 export async function session(persisted = "", locale = "en") {
-  const asked = Date.now(), empty = { ...signedOff, asked }
-  if (preview) return empty
+  if (preview) return signedOff
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
-      if (!tab.recovery()) return { ...profile, asked }
+      const once = tab.capture(), limit = locale ? 30_000 : 10_000
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal: AbortSignal.timeout(limit) }), operationsOrigin, studioOrigin, locale)
+      if (!tab.recovery()) return profile
     }
   } catch (error) {
     if (!tab.recovery()) throw error
   }
   const recovery = tab.recovery()!
   const signedOut = recovery.reason === "UNAUTHORIZED"
-  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+  return { ...signedOff, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
@@ -438,6 +438,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }
+    if (typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith("?")) return session(args[0], "")
     return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
