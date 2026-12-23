@@ -70,6 +70,8 @@ define_cell_error! {
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
     #[error("action.write.unique_conflict")]
     UniqueConflict,
+    #[error("action.write.table_rule")]
+    TableRuleRefused,
     #[error("`{owner}.{property}` needs a value")] MissingValue { owner: String, property: String },
     #[error("`{owner}.{property}` expects {expected}")] ValueType { owner: String, property: String, expected: &'static str },
     #[error("`{object_type}` declares no transition `{transition}` of lifecycle `{lifecycle}`")] UnknownTransition { object_type: String, lifecycle: String, transition: String },
@@ -115,7 +117,21 @@ impl CellError {
         ) {
             return Self::UniqueConflict;
         }
-        self
+        let stored = matches!(&self, Self::Engine(_));
+        #[cfg(feature = "native")]
+        let stored = stored || matches!(&self, Self::Sqlite(_));
+        let said = if stored {
+            self.to_string()
+        } else {
+            return self;
+        };
+        if said.contains("UNIQUE constraint failed") {
+            Self::UniqueConflict
+        } else if said.contains(" constraint failed") {
+            Self::TableRuleRefused
+        } else {
+            self
+        }
     }
 
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {
@@ -166,7 +182,7 @@ mod tests {
         };
         assert!(matches!(
             CellError::from(constraint).unique_key_conflict(),
-            CellError::Sqlite(_)
+            CellError::TableRuleRefused
         ));
         Ok(())
     }

@@ -27,6 +27,8 @@ mod restore;
 mod saved_input;
 #[path = "../tests/sql_engine.rs"]
 mod sql_engine;
+#[path = "../tests/table_rules.rs"]
+mod table_rules;
 #[path = "../tests/transparency.rs"]
 mod transparency;
 #[path = "../tests/value_commitments.rs"]
