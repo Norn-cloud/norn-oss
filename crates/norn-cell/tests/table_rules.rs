@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
-use norn_cell::test_door::TestCommit as _;
+use norn_cell::engine::{
+    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine as _, SqlValue,
+};
+use norn_cell::test_door::{TestCommit as _, as_earlier_engine};
 use norn_cell::{CellError, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions};
 use norn_ir::RuntimeValue;
 use serde_json::{Map, Value, from_value, json};
@@ -271,7 +273,18 @@ fn assert_follows(path: &Path, yard: &Yard, strict: bool) -> Outcome<()> {
     );
     for (name, wanted) in &wanted {
         let held = held.get(name).ok_or("the same tables")?;
-        assert_eq!(held.indexes, wanted.indexes, "{name}");
+        if strict {
+            assert_eq!(held.indexes, wanted.indexes, "{name}");
+        } else {
+            let unique = |shape: &Shape| -> BTreeSet<String> {
+                let rules = shape.indexes.iter();
+                rules
+                    .filter(|(_, sql)| sql.starts_with("CREATE UNIQUE "))
+                    .map(|(index, _)| index.clone())
+                    .collect()
+            };
+            assert!(unique(held).is_subset(&unique(wanted)), "{name}");
+        }
         assert_eq!(held.references, wanted.references, "{name}");
         for (column, (kind, required, key, default)) in &wanted.columns {
             let (held_kind, held_required, held_key, held_default) =
@@ -430,6 +443,103 @@ fn after_any_accepted_changes_the_tables_equal_ones_built_from_the_final_definit
                 life.save(&tc)?;
                 assert_follows(&path, &life.yard, true)?;
             }
+            Ok(())
+        };
+        let ended = run();
+        assert!(ended.is_ok(), "{ended:?}");
+    });
+}
+
+fn layout(path: &Path) -> Outcome<Vec<Vec<SqlValue>>> {
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    Ok(engine.query("PRAGMA schema_version", &[])?)
+}
+
+fn age(tc: &TestCase, path: &Path) -> Outcome<(Yard, u64, u64, BTreeSet<String>)> {
+    as_earlier_engine(|| {
+        let mut life = Life::begin(path, yard(tc))?;
+        for _ in 0..draw(tc, 1_usize..5) {
+            let next = yard(tc);
+            life.at = life.at.saturating_add(1);
+            let (model, input) = next.definitions(life.at)?;
+            let installed = life
+                .store
+                .install_definitions(model, input, Some(life.version), SCOPE);
+            if let Ok(installed) = installed {
+                life.version = installed.version;
+                life.yard = next;
+            }
+            life.at = life.at.saturating_add(1);
+            let id = format!("crate-{}", life.at);
+            let values = from_value(Value::Object(life.yard.record(tc)))?;
+            let batch = writes_links_batch(
+                SCOPE,
+                life.at,
+                vec![put_row(CHILD, id.as_str(), values)],
+                Vec::new(),
+            );
+            if life.store.commit(&batch).is_ok() {
+                life.live.insert(id);
+            }
+        }
+        Ok((life.yard, life.version, life.at, life.live))
+    })
+}
+
+#[test]
+fn opening_a_store_of_an_earlier_engine_repairs_its_tables_once_and_loses_nothing() {
+    assert_hegel(96, |tc| {
+        let run = || -> Outcome<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("yard.db");
+            let (yard, version, at, live) = age(&tc, &path)?;
+            let (model, _) = yard.definitions(at)?;
+            let options = StoreOptions::default;
+            let records = |store: &HostStore| {
+                store
+                    .read()
+                    .list_after(MAIN_WORLD, CHILD, None, 100)
+                    .map(|listed| {
+                        listed
+                            .into_iter()
+                            .map(|record| (record.id, record.version, record.values))
+                            .collect::<Vec<_>>()
+                    })
+            };
+            let before =
+                as_earlier_engine(|| records(&HostStore::open(&path, model.clone(), options())?))?;
+            assert_eq!(before.len(), live.len());
+
+            let switch = FaultSwitch::default();
+            switch.arm(EngineFault {
+                kind: EngineFaultKind::Io,
+                transaction: 0,
+                at_statement: draw(&tc, 0_u32..120),
+            });
+            let faulty = FaultEngine::new(NativeEngine::open(&path, options())?, switch);
+            let interrupted = HostStore::from_engine(faulty, model.clone());
+            assert!(interrupted.is_err());
+
+            let mut store = HostStore::open(&path, model.clone(), options())?;
+            assert_eq!(records(&store)?, before);
+            drop(store);
+            assert_follows(&path, &yard, false)?;
+            let repaired = layout(&path)?;
+            store = HostStore::open(&path, model.clone(), options())?;
+            assert_eq!(layout(&path)?, repaired);
+            let mut life = Life {
+                store,
+                yard: yard.clone(),
+                at,
+                version,
+                live,
+            };
+            life.save(&tc)?;
+            let after = records(&life.store)?;
+            drop(life);
+            let earlier =
+                as_earlier_engine(|| records(&HostStore::open(&path, model.clone(), options())?))?;
+            assert_eq!(earlier, after);
             Ok(())
         };
         let ended = run();

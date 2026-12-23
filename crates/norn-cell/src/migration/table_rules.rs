@@ -50,6 +50,16 @@ pub(crate) fn repeated_value(error: CellError) -> CellError {
     }
 }
 
+#[cfg(test)]
+fn earlier_engine() -> bool {
+    crate::test_door::installs_as_earlier_engine()
+}
+
+#[cfg(not(test))]
+const fn earlier_engine() -> bool {
+    false
+}
+
 fn stored_form(statement: &str) -> String {
     statement.replacen(GUARD, "", 1)
 }
@@ -164,6 +174,9 @@ pub(crate) fn has_column<E: SqlEngine>(
     table: &str,
     column: &str,
 ) -> Result<bool, CellError> {
+    if earlier_engine() {
+        return Ok(false);
+    }
     Ok(stored_columns(engine, table)?
         .iter()
         .any(|held| held.name == column))
@@ -345,6 +358,9 @@ pub(crate) fn follow_definitions<E: SqlEngine>(
     previous: Option<&Model>,
     model: &Model,
 ) -> Result<(), CellError> {
+    if earlier_engine() {
+        return Ok(());
+    }
     let declared = declared_tables(model);
     let mut before = previous.map(|_| BTreeMap::new());
     let mut changed = Vec::new();
@@ -388,6 +404,9 @@ pub(crate) fn refuse_repeats<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
 ) -> Result<(), CellError> {
+    if earlier_engine() {
+        return Ok(());
+    }
     let stored = stored_schema(engine)?;
     for table in declared_tables(candidate) {
         for unique in table.indexes.iter().filter(|index| is_unique(index)) {
@@ -474,21 +493,11 @@ fn derived_rows(
     Ok(Some(format!("({})", rows.physical_key(key)?)))
 }
 
-pub(crate) fn add_link_columns<E: SqlEngine>(
-    engine: &E,
-    previous: &Model,
-    candidate: &Model,
-) -> Result<(), CellError> {
-    for link in &candidate.schema().link_tables {
-        let Some(before) = previous
-            .schema()
-            .link_table(link.source.as_str(), link.link.as_str())
-        else {
-            continue;
-        };
-        if before.columns == link.columns && before.has_overflow == link.has_overflow {
-            continue;
-        }
+pub(crate) fn add_link_columns<E: SqlEngine>(engine: &E, model: &Model) -> Result<(), CellError> {
+    if earlier_engine() {
+        return Ok(());
+    }
+    for link in &model.schema().link_tables {
         let overflow = link
             .has_overflow
             .then_some((OVERFLOW_COLUMN, ValueEncoding::Text));
@@ -515,6 +524,9 @@ pub(crate) fn refuse_link_columns<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
 ) -> Result<(), CellError> {
+    if earlier_engine() {
+        return Ok(());
+    }
     for before in &previous.schema().link_tables {
         let name = format!("{}.{}", before.source.as_str(), before.link.as_str());
         let Some(after) = candidate
@@ -575,6 +587,9 @@ pub(crate) fn fill_derived_keys<E: SqlEngine>(
     candidate: &Model,
     keep_first: bool,
 ) -> Result<(), CellError> {
+    if earlier_engine() {
+        return Ok(());
+    }
     for owner in &candidate.schema().object_tables {
         if owner.subtype_keys.is_empty() || !table_has_rows(engine, &owner.table)? {
             continue;
