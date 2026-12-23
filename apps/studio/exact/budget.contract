@@ -85,7 +85,7 @@ component BudgetPage
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[])) as shape PlanningView else empty()
+  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[], roster=[])) as shape PlanningView else empty()
   derive plan = answered.budget
   mutation acted as shape PlanningResult then settle
   derive busy = pending(acted)
@@ -119,7 +119,7 @@ component BudgetPage
   action perform(id: string)
     if steady
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[]), id, id == "note" ? note : "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "")
   action settle
     match acted
       case some(r)

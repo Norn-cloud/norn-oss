@@ -1,6 +1,7 @@
 import highs from "highs"
 import { breaks, placeGroup, score, type AssignCell, type AssignProblem } from "../exact/assign-plan.ts"
 import { previewSchedule } from "../exact/assign.ts"
+import { previewRoster } from "../exact/roster.ts"
 import { personMark } from "../exact/identity.ts"
 import { scheduleView, type ScheduleBlockInput } from "../exact/schedule.ts"
 import { readProblem } from "./assign-service.ts"
@@ -100,13 +101,18 @@ function checkProblem(p: AssignProblem) {
   for (const bad of [{ ...p, places: [] }, { ...p, base: [{ person: 9, place: 0 }] }, { ...p, extra: 1 }, { ...p, rest: -1 }, { ...p, people: [...p.people, p.people[0]] }]) must(refuses(() => read(bad)), "An unsound problem is refused", bad)
 }
 
+const calendar = Array.from({ length: 70 }, (_, day) => new Date(Date.UTC(2026, 11, 21 - 7 * 7 + day)).toISOString().slice(0, 10))
 const words = { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift", purpose: "Cost a week" }
 function checkScreen(p: AssignProblem) {
   const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
   const ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]
   const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places: p.places, rides: [], proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "user:a", at: "2026-12-22T10:00:00Z", ...more })
-  const book = { site: { id: "main", name: "Main", rest: p.rest, nightShift: 2, weekend: [...p.weekend], lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 107 })), offs: p.offs },
-    weeks: [week("w0", "2026-12-21", 100, { published: p.base }), week("w1", "2026-12-28", 107, { stage, rides, proposal: held }), week("w2", "2027-01-04", 114)], people, wishes: p.wishes, pay: [], currency: "", seesPay: false, can: ["send", "publish", "giveBack"], actor, names: {} }
+  const book = { site: { id: "main", name: "Main", calendar, rest: p.rest, nightShift: 2, weekend: [...p.weekend], lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 56 })), offs: p.offs },
+    weeks: [week("w0", "2026-12-21", 49, { published: p.base }), week("w1", "2026-12-28", 56, { stage, rides, proposal: held }), week("w2", "2027-01-04", 63)], people, wishes: p.wishes, pay: [], currency: "", seesPay: false, can: ["send", "publish", "giveBack"], actor, names: {} }
+  const opened = book.weeks.filter(() => pick(2)), number = pick(10), roster = previewRoster(JSON.stringify({ ...book, weeks: opened }), { week: String(number), source: ["", "empty", "w0", "w1", "w2"][pick(5)]!, locale: "en" })
+  must(roster.weeks.length === 10 - opened.length && roster.weeks.every(item => !opened.some(week => week.firstDay === Number(item.id) * 7)) && roster.weeks.some(item => item.id === roster.week), "Only a week that isn’t open yet can be opened", { opened, roster })
+  must(roster.source === "empty" ? roster.total === 0 : opened.some(week => week.id === roster.source), "Places come from an open week or from nowhere", { opened, roster })
+  must(roster.lines.reduce((sum, line) => sum + line.counts.reduce((all, count) => all + Number(count), 0), 0) === roster.total, "The table of places counts every place once", roster)
   const plan = previewSchedule(JSON.stringify(book), { week: "w1", chosen: "", cells: stage === "open" ? held.map(cell => cell.person + "." + cell.place).join(" ") : "", out, most: -1, answer: "", reason: "", from: "", days: 7, words, locale: "en" })
   const stranded = p.places.some(place => place.ends - place.day * 1440 > 1350 && !rides.some(ride => ride.day === place.day && ride.shift === place.shift)), facts = { book, plan }
   must(plan.shown.cost === "" && plan.current.cost === "" && !plan.paid && !plan.seesPay && !plan.model, "A person who can’t see pay sees no cost", facts)

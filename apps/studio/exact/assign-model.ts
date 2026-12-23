@@ -6,7 +6,9 @@ const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)
 const Text = Schema.Union([Label, Schema.Record(Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/)), Label)])
 
 const steps = ["send", "publish", "giveBack"] as const
-export type AssignStep = typeof steps[number]
+const setups = ["openWeek"] as const
+export type SetupStep = typeof setups[number]
+export type AssignStep = typeof steps[number] | SetupStep
 
 export const AssignSpecSchema = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,37}$/)),
@@ -15,7 +17,7 @@ export const AssignSpecSchema = Schema.Struct({
   actions: Schema.Struct({ send: Name, publish: Name, giveBack: Name }),
 })
 export type AssignSpec = typeof AssignSpecSchema.Type
-export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; decides: string; seesPay: boolean }
+export type GeneratedAssign = Omit<AssignSpec, "label" | "actions"> & { actions: AssignSpec["actions"] & { [step in SetupStep]?: string }; label: string; domain: string; can: AssignStep[]; decides: string; seesPay: boolean }
 
 const shapes = {
   site: { name: "text", calendar: "list", shifts: "list", skill_names: "list", rest: "int", night_shift: "int", weekend: "list", late_from: "int", night_more: "int", overtime_more: "int", most: "list", nights: "list", skills: "list", away: "list", offs: "list" },
@@ -26,6 +28,17 @@ const shapes = {
 } as const
 const pins = { send: ["after", "before", "site", "week"], publish: ["after", "before", "site", "week"], giveBack: ["week"] } as const
 const inputs = { send: ["cells", "earliest", "gap_reason", "gaps", "latest", "revision"], publish: ["revision"], giveBack: ["reason"] } as const
+const setupShapes = {
+  openWeek: { bindings: { site: "pin", week: "produce" }, inputs: ["code", "ends", "monday", "number", "places", "rides", "starts"] },
+} as const satisfies Record<SetupStep, { bindings: Partial<Record<"site" | "week", "pin" | "produce">>; inputs: readonly string[] }>
+
+function setupActions(spec: AssignSpec, actions: readonly GeneratedAction[]) {
+  return Object.fromEntries(setups.flatMap(step => {
+    const { bindings, inputs } = setupShapes[step], wanted = Object.entries(bindings).map(([name, mode]) => [name, mode, spec[name as "site" | "week"]].join(" ")).sort().join()
+    const found = actions.filter(action => action.bindings.map(binding => [binding.name, binding.mode, binding.objectType].join(" ")).sort().join() === wanted && action.input.map(input => input.key).sort().join() === inputs.join())
+    return found.length === 1 ? [[step, found[0]!.id]] : []
+  })) as { [step in SetupStep]?: string }
+}
 
 export function projectAssign(spec: AssignSpec, objects: ReadonlyMap<string, GeneratedObject>, actions: readonly GeneratedAction[], label: string): GeneratedAssign {
   const broken = (part: string) => Error("The schedule " + spec.id + " needs " + part)
@@ -38,10 +51,11 @@ export function projectAssign(spec: AssignSpec, objects: ReadonlyMap<string, Gen
     if (!action || action.bindings.some(binding => binding.mode !== "pin") || action.bindings.map(binding => binding.name).sort().join() !== pins[step].join() ||
       action.input.map(input => input.key).sort().join() !== inputs[step].join()) throw broken("an action for " + step)
   }
-  return { ...spec, label, domain: spec.week.split(".")[0]!, can: [...steps], decides: "", seesPay: false }
+  const setup = setupActions(spec, actions)
+  return { ...spec, actions: { ...spec.actions, ...setup }, label, domain: spec.week.split(".")[0]!, can: [...steps, ...setups.filter(step => setup[step])], decides: "", seesPay: false }
 }
 
 export const readableAssigns = (items: readonly GeneratedAssign[], reads: ReadonlySet<string>, actions: readonly GeneratedAction[], objects: readonly GeneratedObject[]) =>
   items.filter(item => [item.site, item.week, item.person, item.wish, item.pay].every(object => reads.has(object)))
-    .map(item => ({ ...item, can: steps.filter(step => actions.some(action => action.id === item.actions[step])), decides: actions.find(action => action.id === item.actions.publish)?.label ?? "",
+    .map(item => ({ ...item, can: [...steps, ...setups].filter(step => actions.some(action => action.id === item.actions[step])), decides: actions.find(action => action.id === item.actions.publish)?.label ?? "",
       seesPay: objects.find(object => object.type === item.pay)?.fields.some(field => field.key === "hourly_minor" && field.revealable === true) === true }))
