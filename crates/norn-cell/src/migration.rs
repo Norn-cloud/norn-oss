@@ -690,7 +690,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             engine.execute_batch(create)?;
         }
     }
-    table_rules::add_link_columns(engine, previous, candidate)?;
+    table_rules::add_link_columns(engine, candidate)?;
     for stmt in candidate
         .schema()
         .object_tables

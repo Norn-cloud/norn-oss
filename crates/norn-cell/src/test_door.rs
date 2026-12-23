@@ -67,9 +67,25 @@ pub(crate) struct BatchStatements {
 }
 
 thread_local! {
+    static EARLIER_ENGINE: Cell<bool> = const { Cell::new(false) };
     static BUDGETS: Cell<BatchBudgets> = Cell::new(BatchBudgets::default());
     static FALLBACKS: Cell<BatchFallbacks> = Cell::new(BatchFallbacks::default());
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
+}
+
+pub(crate) fn installs_as_earlier_engine() -> bool {
+    EARLIER_ENGINE.with(Cell::get)
+}
+
+pub(crate) fn as_earlier_engine<T>(install: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EARLIER_ENGINE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(EARLIER_ENGINE.with(|c| c.replace(true)));
+    install()
 }
 
 pub(crate) fn batch_budgets() -> BatchBudgets {
