@@ -341,7 +341,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
         if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
       }
     }
-    for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + "). Existing records may still contain this field.")
+    for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + ").")
     const rolesBefore=new Map(before.model.roles.map(role => [role.key,role]))
     const rolesNext=new Map(app.model.roles.map(role => [role.key,role]))
     for (const role of app.model.roles) {
