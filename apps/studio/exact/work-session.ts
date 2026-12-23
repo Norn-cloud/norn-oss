@@ -536,12 +536,15 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       shared?.set(type,pages)
       reading++
       if (group) group.reading++
-      const data = await pages.finally(() => {
+      let data: Awaited<ReturnType<typeof readRows>>
+      try { data = await pages }
+      finally {
         reading--
-        if (!group || --group.reading) return
-        group.confirmed ??= currentSession(send, adapters, expected)
-        group.confirmed.catch(() => {})
-      })
+        if (group && !--group.reading) {
+          group.confirmed ??= currentSession(send, adapters, expected)
+          group.confirmed.catch(() => {})
+        }
+      }
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {
