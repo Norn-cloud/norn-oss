@@ -177,7 +177,7 @@ export const messages = {
   "{money} more than now": "أكثر من الآن بمقدار {money}",
   "{name} already works at that time on {day}.": "يعمل {name} بالفعل في ذلك الوقت يوم {day}.",
   "{name} is not available on {day}.": "{name} غير متاح يوم {day}.",
-  "{name} is not trained for {skill}.": "لا يملك {name} تدريب {skill}.",
+  "{name} is not trained for {skill}.": "ليس لدى {name} تدريب {skill}.",
   "{name} would have too little rest next to the week before or after.": "ستكون راحة {name} أقل من اللازم عند حدود الأسبوع السابق أو التالي.",
   "{name} would have {hours} hours of rest between {otherDay} {otherShift} and {day} {shift}. The rule is {limit}.": "ستكون راحة {name} {hours} ساعة بين {otherDay} {otherShift} و{day} {shift}. القاعدة هي {limit}.",
   "{name} would work {hours} hours this week. The limit is {limit}.": "سيعمل {name} {hours} ساعة هذا الأسبوع. الحد هو {limit}.",
