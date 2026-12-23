@@ -1464,7 +1464,6 @@ export const messages = {
   "Nothing here": "لا شيء هنا",
   "Remaining": "المتبقي",
   "Over by": "زيادة قدرها",
-  "At the limit": "عند الحد تمامًا",
   "More than expected by": "أكثر من المتوقع بمقدار",
   "Less than expected by": "أقل من المتوقع بمقدار",
   "Matches what was expected": "مطابق للمتوقع",

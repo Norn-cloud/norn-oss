@@ -3,7 +3,8 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { formatNumber, localDate, localDayOf } from "./record-model.ts"
+import { clockTime, formatNumber, localDate, localDayOf } from "./record-model.ts"
+import type { HistoryRow } from "./record-surface.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 6, events: 3, lines: 5, more: 45 } as const
 
@@ -37,7 +38,7 @@ const signs: readonly [RegExp, string][] = [[/event|history|log$|step/i, "histor
 export const signOf = (...names: string[]) => names.flatMap(name => signs.find(([pattern]) => pattern.test(name))?.[1] ?? [])[0] ?? ""
 
 const meanings: readonly [RegExp, string][] = [
-  [/(^|_)(address|site|place|location|country|city)(_|$)/, "globe"], [/(^|_)(account|bank|iban)(_|$)/, "spaces"], [/(^|_)(email|mail)(_|$)/, "mail"],
+  [/(^|_)(branch|outlet|shop)(_|$)/, "branch"], [/(^|_)(address|site|place|location|country|city)(_|$)/, "globe"], [/(^|_)(account|bank|iban)(_|$)/, "spaces"], [/(^|_)(email|mail)(_|$)/, "mail"],
   [/(^|_)(supplier|vendor|customer|buyer|company|owner)(_|$)/, "people"], [/(^|_)(product|item|sku|parcel)(_|$)/, "package"],
   [/(^|_)(shift|due|deadline|expires)(_|$)/, "timer"], [/(^|_)(report|invoice|receipt|document|slip)(_|$)/, "document"], [/(^|_)(reason|note|comment)(_|$)/, "compose"],
 ]
@@ -111,6 +112,26 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
 
+export function recordedEvents(events: readonly TraceEvent[], traces: readonly Trace[], history: readonly HistoryRow[], property: string, state: string, word: string, person: (id: string) => string): TraceEvent[] {
+  const traceOf = (event: TraceEvent) => traces[Number(event.id.slice(0, event.id.indexOf(":")))]!
+  const changedAll = (entry: HistoryRow, keys: readonly string[]) => keys.every(key => !key || !!entry.changed?.includes(key))
+  const timed = events.map(event => {
+    const { join, by, at, to } = traceOf(event)
+    if (join.length || event.at.includes("T")) return event
+    const entry = history.find(item => !item.source && changedAll(item, [by, at, to ? property : ""]))
+    const same = !!entry && (event.at ? [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at) : entry.version > 1)
+    return same ? { ...event, at: entry.recordedAt } : event
+  })
+  const entry = property ? history.find(item => changedAll(item, [property])) : undefined
+  if (!entry || entry.version === 1 || entry.source) return timed
+  const told = timed.map(event => {
+    if (event.to !== state) return event
+    const { join, by, at } = traceOf(event)
+    return (join.length ? !event.at.includes("T") || Date.parse(event.at) >= Date.parse(entry.recordedAt) - 60000 : changedAll(entry, [by, at])) ? event : { ...event, to: "" }
+  })
+  return told.some(event => event.to === state) ? told : [{ id: traces.length + ":v" + entry.version, title: word, by: entry.by ? person(entry.by) : "", at: entry.recordedAt, to: state }, ...told]
+}
+
 export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string): DetailStep[] {
   const route = walked(object.path, state), at = route.indexOf(state)
   if (at < 0) return []
@@ -119,7 +140,7 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
   return route.map((id, i) => {
     const reached = i <= at ? events.filter(item => item.to === id) : [], event = reached.find(item => item.at.includes("T")) ?? reached[0]
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
-      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(localDayOf(event.at), locale).replaceAll(" ", "\u00a0") : "" }
+      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? (event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale)).replaceAll(" ", "\u00a0") : "" }
   })
 }
 

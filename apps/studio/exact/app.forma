@@ -164,6 +164,7 @@ icons
   icon.bean = icon(svg "lucide-bean.svg")
   icon.book = icon(svg "lucide-book-open.svg")
   icon.bookmark = icon(svg "lucide-bookmark.svg")
+  icon.branch = icon(svg "lucide-store.svg")
   icon.calendar = icon(svg "lucide-calendar-days.svg")
   icon.chart = icon(svg "lucide-chart-no-axes-column.svg")
   icon.checkmark = icon(svg "lucide-check.svg")

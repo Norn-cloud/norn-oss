@@ -6,7 +6,7 @@ import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { recordVersions } from "./record-versions.ts"
-import { activityFrom, historyRows, type ActivityEntry, type RecordTransition } from "./record-surface.ts"
+import { activityFrom, historyRows, type ActivityEntry, type HistoryRow, type RecordTransition } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
@@ -185,17 +185,18 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string, guarded: boolean): Promise<{ activity: ActivityEntry[]; activityState: string; activityMore: boolean }> {
+async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string, guarded: boolean): Promise<{ history: HistoryRow[]; activity: ActivityEntry[]; activityState: string; activityMore: boolean }> {
   let state = "unavailable"
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
     if (response.ok) {
       const doc: unknown = JSON.parse(await response.text())
-      return { activity: activityFrom(historyRows(doc, type, id), [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
+      const history = historyRows(doc, type, id)
+      return { history, activity: activityFrom(history, [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
     } else if (response.status === 404 && guarded) state = "protected"
     else if (response.status === 403) state = "denied"
   } catch {}
-  return { activity: [], activityState: state, activityMore: false }
+  return { history: [], activity: [], activityState: state, activityMore: false }
 }
 
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
@@ -346,9 +347,9 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
-  const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
+  const { history: entries, ...activity } = !selected?.activity ? { history: [], activity: [], activityState: "", activityMore: false } : incomplete ? { history: [], activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
-  const layers = selected?.layers ? [await selected.layers()] : []
+  const layers = selected?.layers ? [await selected.layers(entries)] : []
   const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle

@@ -5,7 +5,7 @@ import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -210,7 +210,7 @@ export type WorkItem = {
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
-  layers?: () => Promise<DetailLayers>
+  layers?: (history: readonly HistoryRow[]) => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]
 }
