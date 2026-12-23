@@ -7,6 +7,7 @@ shape SamplePerson
   id: string
   name: string
   note: string
+  noteArabic: string
   mark: string
   opens: bool
 
@@ -202,6 +203,7 @@ component AccountEntry
     people: SamplePerson[]
     url: string
     direct: bool
+  resource writing = exactPage() as shape Writing
   mutation started as shape SessionResult
   action choose(id: string)
     if sample and !pending(started)
@@ -236,7 +238,7 @@ component AccountEntry
               column gap=8
                 text t("Choose a person") font="type.stat" role="heading" aria-level=1
                 text t("Change person from the organization menu to try another part of the workflow.") font="type.row" color="ink.muted"
-              EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
+              EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=(writing.dir == "rtl" and person.noteArabic != "" ? person.noteArabic : personNote(person.note)), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
               if failed(started)
                 text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
             else

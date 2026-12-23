@@ -10,16 +10,16 @@ import { MembershipSchema, type Membership } from "./workspace-membership.ts"
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/))
 const labelText = /^\S(?:[^\r\n]{0,78}\S)?$/
 const Label = Schema.String.check(Schema.isPattern(labelText))
-const ArabicName = Schema.String.check(Schema.isPattern(labelText, { message: "Write the Arabic company name in up to 80 characters, with no space at either end, or leave \"ar\" out." }))
-const CompanyName = Schema.Union([Label, Schema.Struct({ en: Label, ar: Schema.optionalKey(ArabicName) })])
+const spoken = (what: string) => Schema.Union([Label, Schema.Struct({ en: Label, ar: Schema.optionalKey(Schema.String.check(Schema.isPattern(labelText, { message: `Write the Arabic ${what} in up to 80 characters, with no space at either end, or leave "ar" out.` }))) })])
+const CompanyName = spoken("company name"), PersonNote = spoken("note about this person")
 const Duty = Schema.Literals(["author", "publisher", "manager"])
 const Workspace = Schema.Struct({
   format: Schema.Literal("norn-workspace/1"), id: Name, name: CompanyName,
   packs: Schema.optionalKey(Schema.Array(Schema.String)), opens: Schema.optionalKey(Name), membership: Schema.optionalKey(MembershipSchema),
-  people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
+  people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(PersonNote), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; names?: Record<string, string>; opens?: string; membership?: Membership; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; names?: Record<string, string>; opens?: string; membership?: Membership; people: readonly { id: string; name: string; note?: typeof PersonNote.Type; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -98,7 +98,7 @@ type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | 
 export function openWorkspace({ id: workspace, name: title, names, people, sourcePaths, opens, membership }: WorkspaceFolder, { assets, seedRoles, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
-    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
+    identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, ...typeof note === "object" ? { note: note.en, ...note.ar ? { noteArabic: note.ar } : {} } : { note: note ?? (studio?.includes("author") ? "build" : "") }, workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
     workspaces: [{ id: workspace, name: title, ...names ? { names } : {}, environmentId: "local", practice: true, sourcePaths, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])), ...seedRoles ? { seedRoles } : {}, ...membership ? { membership } : {},
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }
