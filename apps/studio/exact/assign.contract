@@ -201,7 +201,7 @@ component SchedulePage
   derive making = pending(solved)
   derive busy = pending(acted) or making or pending(moved)
   derive ready = base.state == "ready" and plan.state == "ready"
-  derive steady = ready and current(base) and !busy
+  derive steady = ready and current(base) and current(answered) and !busy
   action clearOutcome
     outcome = ""
     receipt = ""
@@ -220,7 +220,7 @@ component SchedulePage
       clearOutcome()
     asked = plan.week
   action forget
-    keep(ScheduleDraft(week=plan.week, cells="", past=[], out=out, most=most, reason=reason))
+    keep(ScheduleDraft(draft, cells="", past=[]))
     hush()
     clearOutcome()
   action show(id: string)
@@ -235,26 +235,26 @@ component SchedulePage
       chosen = id
       forget()
   action take(next: string)
-    keep(ScheduleDraft(week=plan.week, cells=next, past=[], out=[], most=most, reason=reason))
+    keep(ScheduleDraft(draft, cells=next, past=[], out=[]))
     hush()
   action undo
     match past.at(-1)
       case some(last)
-        keep(ScheduleDraft(week=plan.week, cells=last, past=past.slice(0, past.length - 1), out=out, most=most, reason=reason))
+        keep(ScheduleDraft(draft, cells=last, past=past.slice(0, past.length - 1)))
       case none
-        keep(ScheduleDraft(week=plan.week, cells="", past=[], out=out, most=most, reason=reason))
+        keep(ScheduleDraft(draft, cells="", past=[]))
     hush()
   action slideMost(value: number)
-    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=out, most=(value >= plan.reach ? -1 : value), reason=reason))
+    keep(ScheduleDraft(draft, most=(value >= plan.reach ? -1 : value)))
   action settled
     trouble = ""
   action toggleCounted
     counted = !counted
   action leaveOut(id: string)
-    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=(out.includes(id) ? out.filter(x => x != id) : out.concat([id])), most=most, reason=reason))
+    keep(ScheduleDraft(draft, out=(out.includes(id) ? out.filter(x => x != id) : out.concat([id]))))
     trouble = ""
   action write(value: string)
-    keep(ScheduleDraft(week=plan.week, cells=cells, past=past, out=out, most=most, reason=value))
+    keep(ScheduleDraft(draft, reason=value))
   action again
     if outcome == "unknown" and attempt != ""
       send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), step, "again", attempt)
@@ -313,7 +313,7 @@ component SchedulePage
       case some(r)
         if r.status == "allowed"
           let was = draftOf(drafts, asked)
-          keep(ScheduleDraft(week=asked, cells=r.cells, past=was.past.concat([was.cells]).slice(-400), out=was.out, most=was.most, reason=was.reason))
+          keep(ScheduleDraft(was, cells=r.cells, past=was.past.concat([was.cells]).slice(-400)))
           stopped = ""
           said = ""
         else
