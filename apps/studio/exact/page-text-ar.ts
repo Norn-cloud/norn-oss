@@ -353,6 +353,7 @@ export const messages = {
   "Values generated from field types": "قيم مولّدة من أنواع الحقول",
   "Check the connection and reload.": "تحقّق من الاتصال وأعد التحميل.",
   "{details} (minor units)": "{details} (بالوحدات الصغرى)",
+  "The pages of this app couldn’t be loaded. Trying again.": "تعذّر تحميل صفحات هذا التطبيق. تجري إعادة المحاولة.",
   "Account changed. Reload to continue.": "تغيّر الحساب. أعد التحميل للمتابعة.",
   "A Studio session is required.": "يلزم تسجيل الدخول إلى Studio.",
   "Your session or workspace changed. Reload to continue.": "تغيّرت جلستك أو مساحة العمل. أعد التحميل للمتابعة.",

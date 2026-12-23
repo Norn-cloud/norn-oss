@@ -294,19 +294,33 @@ const tab = createWorkspaceTab(heeded, studioOrigin,
 const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
 
 const accountOf = (profile: { pin: string; workspacePin: string }) => profile.pin + profile.workspacePin
-let entered = { account: "", access: "" }, renewing = false
+let entered = { account: "", access: "" }, due = false, checks = 0, reads = 0
 
 export async function session(persisted = "", locale = "en") {
   if (preview) return signedOff
+  return locale ? enter(persisted, locale) : check(persisted)
+}
+
+async function check(persisted: string) {
+  const turn = ++checks, profile = await readSession(persisted, "")
+  if (turn === checks) due = accountOf(profile) === entered.account && profile.access !== entered.access
+  return profile
+}
+
+async function enter(persisted: string, locale: string) {
+  const turn = ++reads, renewing = due
   for (;;) {
     try {
-      const profile = await readSession(persisted, locale), account = accountOf(profile)
-      if (locale) entered = { account, access: profile.access }
-      renewing = !locale && account === entered.account && profile.access !== entered.access
+      const profile = await readSession(persisted, locale)
+      if (turn === reads) {
+        due = false
+        if (!profile.unread) entered = { account: accountOf(profile), access: profile.access }
+      }
       return profile
     } catch (error) {
-      if (!locale || !renewing) throw error
+      if (!renewing || turn !== reads) throw error
       await new Promise(done => setTimeout(done, 5_000))
+      if (turn !== reads) throw error
     }
   }
 }
@@ -316,7 +330,7 @@ async function readSession(persisted: string, locale: string) {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const once = tab.capture(), signal = AbortSignal.timeout(locale ? 30_000 : 15_000)
-      const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale)
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal }), operationsOrigin, studioOrigin, locale, entered.account)
       if (!tab.recovery()) return profile
     }
   } catch (error) {

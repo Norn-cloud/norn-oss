@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", access: "", inactive: false, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", access: "", inactive: false, unread: false, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -122,14 +122,16 @@ async function mountedAccess(send: Send, expected: string) {
   }
 }
 
-async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
+async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string, known: boolean) {
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin, access:rolesOf(data) }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
   if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],designer) }
+  let unread = false
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(error => {
-    if (error instanceof ModelUnread) throw error
+    unread = error instanceof ModelUnread
+    if (unread && known) throw error
     return workSession(data,adapters)
   })
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => {
@@ -145,7 +147,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
-  return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
+  return { ...entry, ...navigation, unread, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 
@@ -171,7 +173,7 @@ function steady(once: Send): Send {
   }
 }
 
-export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en") {
+export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en", entered = "") {
   const send = steady(once)
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
@@ -179,13 +181,13 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
-  const owner = sessionOwner(profile.pin)
+  const owner = sessionOwner(profile.pin), known = entered !== "" && entered === profile.pin + workspacePin
   const entry = { ...profile, ...ordinary, access: rolesOf(data), owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
   const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
   if (profile.signedOut || !locale && !mounted) return entry
   if (!locale) return { ...entry, access: await mountedAccess(send, scope(data)) }
-  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
+  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale,known)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
@@ -196,8 +198,8 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
   if (managed.data.standing === "inactive") return { ...entry, inactive: true }
-  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
-  if (!apps.designer && !apps.workApps.length) return entry
+  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale,known)
+  if (!apps.unread && !apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
