@@ -680,7 +680,7 @@ component WorkSpace
     misses = misses + 1
   task lookSlowly when heard != "" and !failed(news) and sight.visibilityState != "hidden"
     every(30000, lookAnyway)
-  state counted = changed
+  state counted = ""
   action countChange
     let first = counted == ""
     counted = changed
