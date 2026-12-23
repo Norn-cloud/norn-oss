@@ -1335,6 +1335,7 @@ export const messages = {
   "Change person": "تغيير الشخص",
   "Staff pages": "صفحات الموظفين",
   "The rules changed. Check again.": "تغيّرت القواعد. افحص مرة أخرى.",
+  "The rules changed. This is checked against the new ones.": "تغيّرت القواعد. جرى الفحص وفق القواعد الجديدة.",
   "No history to show for this record.": "لا يوجد سجل نشاط لعرضه لهذا السجل.",
   "The history of this record is protected.": "سجل النشاط الخاص بهذا السجل محمي.",
   "The records changed. Check again.": "تغيّرت السجلات. افحص مرة أخرى.",

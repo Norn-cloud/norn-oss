@@ -763,7 +763,7 @@ component WorkSpace
               padding-top="env(safe-area-inset-top)"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(person=person, noteTyped=noteTyped, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -813,6 +813,7 @@ shape InboxGroup
 
 component WorkInbox
   props
+    person: string
     pin: string
     compact: bool
     visit: action
@@ -838,6 +839,12 @@ component WorkInbox
   derive currentRow = selected != "" ? selected : firstRow
   derive idle = !compact and current(inboxes) and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
   state typedOn = ""
+  state heldFor = ""
+  derive shown = current(inboxes) or (heldFor == person and !failed(inboxes))
+  action holdPlace
+    heldFor = person
+  task keepPlace when current(inboxes) key=person
+    change(holdPlace)
   action typeOn(place: string)
     typedOn = place
   action tellTyped
@@ -910,7 +917,7 @@ component WorkInbox
         if !idle and (!compact or reviewing == "")
           column class=WorkDirectory
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
-              if !current(inboxes)
+              if !shown
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
               else
                 column padding="0 0 16px"
@@ -918,7 +925,7 @@ component WorkInbox
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
         if !compact and !idle
           view class=WorkDivider aria-hidden=true
-        if current(inboxes)
+        if shown
           match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
             case some(target)
               scroll flex=1 min-width=0 min-height=0
@@ -928,7 +935,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkRecord(person=person, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, renewed=followRecord, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1528,7 +1535,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
+            WorkRecord(person=person, page=app.id, title=app.title, pin=pin, recordId=activeId, term=around.term, start=around.start, filter=around.filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, renewed=reread, visit=visit, resume=opening, resumed=opened, typeOn=typeOn, shelf=shelf, shelve=shelve, explain=explain)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1876,6 +1883,7 @@ component WorkSummary
 
 component WorkRecord
   props
+    person: string
     page: string
     title: string
     pin: string
@@ -1907,6 +1915,13 @@ component WorkRecord
   state chosenLang = ""
   state chosenBasis = ""
   state chosenPin = ""
+  state heldFor = ""
+  derive place = person + "|" + page + "|" + recordId
+  derive held = heldFor == place and !failed(info)
+  action holdPlace
+    heldFor = place
+  task keepPlace when current(info) and info.available key=place
+    change(holdPlace)
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
@@ -1951,7 +1966,7 @@ component WorkRecord
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
-      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
+      draft = own.concat(chosenLang == writing.lang and (chosenPin == pin or own.length > 0) and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
@@ -2050,7 +2065,7 @@ component WorkRecord
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
           WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
-        else if !current(info)
+        else if !current(info) and !held
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
           match first(info.detail)
@@ -2262,6 +2277,8 @@ component WorkSteps
   state seenLang = ""
   state renewing = false
   state doubtful = false
+  state pressed = ""
+  state followedRules = false
   mutation asked as shape HeldDraft then renew
   mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
@@ -2274,7 +2291,7 @@ component WorkSteps
   derive busy = checking or submitting
   derive unsent = match applied { case some(r) => !step.reveal and !["confirmed", "replayed", "updating", "partial", "accepted", "stale", "unknown", "expired"].includes(r.status), case none => false }
   derive held = draftOf == basis + ":" + step.id ? draft : []
-  derive lost = draftOf == basis + ":" + step.id and answerOf(draft, "@unsure", "") != "" ? draft.filter(a => a.key == "@unsure" or (!["", "@record", "@ready", "@rules"].includes(a.key) and !a.key.startsWith("@from-") and step.inputs.filter(f => f.key == a.key).length == 0)) : []
+  derive lost = draftOf == basis + ":" + step.id and answerOf(draft, "@unsure", "") != "" ? draft.filter(a => a.key == "@unsure" or (!["", "@record", "@ready", "@rules", "@recheck"].includes(a.key) and !a.key.startsWith("@from-") and step.inputs.filter(f => f.key == a.key).length == 0)) : []
   derive attempt = lost.filter(a => a.key == "@unsure")
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
@@ -2285,6 +2302,7 @@ component WorkSteps
   derive renewed = match applied { case some(r) => r.items, case none => [] }
   derive freshly = match prepared { case some(r) => r.items, case none => [] }
   derive items = renewed.length > 0 ? renewed : freshly.length > 0 ? freshly : step.items
+  derive judged = followedRules and !failed(prepared) and (match prepared { case some(r) => !["unchecked", "offline", "failed", "expired", "stale", "unknown"].includes(r.status), case none => false })
   derive replay = match prepared { case some(r) => r.status == "replay", case none => false }
   derive final = finalStep(step.effects)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
@@ -2308,12 +2326,14 @@ component WorkSteps
     gate = ""
     tried = false
     renewing = false
+    followedRules = false
   action remember(notes: WorkFormAnswer[])
     keep(basis + ":" + step.id, (step.inputs.length > 0 ? keptAnswers(step.inputs, answers, held) : [WorkFormAnswer(key="", value=entry)]).concat(lost).concat(notes))
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
     entry = value
+    followedRules = false
     prepared = none
     applied = none
     keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)].concat(attempt))
@@ -2322,6 +2342,7 @@ component WorkSteps
   action editField(key: string, value: string)
     let next = answered(answers, step.inputs, key, value)
     answers = next
+    followedRules = false
     prepared = none
     applied = none
     keep(basis + ":" + step.id, keptAnswers(step.inputs, next, held).concat(attempt))
@@ -2368,7 +2389,7 @@ component WorkSteps
     applied = none
     if found == "updated"
       renewing = true
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=(step.inputs.length > 0 ? keptAnswers(step.inputs, answers, held) : []).concat(lost), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=(step.inputs.length > 0 ? keptAnswers(step.inputs, answers, held) : []).concat(lost).concat(pressed == "check" and attempt.length == 0 ? [WorkFormAnswer(key="@recheck", value="once")] : []), locale=writing.lang))
     else if found == "expired"
       pauseForSignIn()
     else if found == "changed"
@@ -2400,6 +2421,7 @@ component WorkSteps
     else if match prepared { case some(r) => r.status == "stale", case none => false }
       send asked = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
     else if match prepared { case some(r) => r.proof != "", case none => false }
+      pressed = ""
       remember([WorkFormAnswer(key="@ready", value="checked")])
       focus("work-form")
       scrollIntoView("work-form", block="nearest")
@@ -2420,10 +2442,21 @@ component WorkSteps
     else if !busy and chosenAt == stamp
       gate = ""
       applied = none
+      pressed = "check"
+      followedRules = false
       remember([])
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(lost), locale=writing.lang), stamp)
+  action checkRules
+    remember([WorkFormAnswer(key="@rules", value="changed")])
+    if needs.length == 0 and !busy and chosenAt == stamp
+      pressed = "rules"
+      followedRules = true
+      send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
+  task recheckRules when draftOf == basis + ":" + step.id and answerOf(draft, "@recheck", "") != "" and chosenAt == stamp and !busy and !ended key=stamp
+    after(1, checkRules)
   action confirm
     if !busy and ready and chosenAt == stamp
+      pressed = "confirm"
       send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))).concat(attempt), locale=writing.lang), proof)
   action disclose
     if !busy and chosenAt == stamp
@@ -2543,6 +2576,10 @@ component WorkSteps
             ReviewDecision(choices=step.choices, selected=entry, suggested="", busy=busy, choose=edit, contextId=(stamp + ":" + step.id))
         else
           input id="work-entry" class=WorkInput value=entry input=edit aria-label=step.field disabled=busy testId="step-entry"
+      if judged and !busy and !ended
+        row gap="space.md" align-items="center" role="status" testId="work-rules-followed"
+          view class=Dot background-color="viz.amber" aria-hidden=true
+          text t("The rules changed. This is checked against the new ones.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
       if checking
         row gap="space.md" align-items="center" role="status" testId="work-step-status"
           view class=Dot background-color="viz.neutral" aria-hidden=true

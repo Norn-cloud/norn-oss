@@ -217,6 +217,14 @@ component App
     refresh identity
   task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
     after(1, renewAccount)
+  state renewed = ""
+  derive onRecords = usingApps and (installedPage == "@inbox" or identity.workApps.filter(app => app.id == installedPage and ["", "plan", "budget"].includes(app.view)).length > 0)
+  derive typedHere = typedPage != "" and typedPage == installedPage
+  action renewRelease
+    renewed = presence.workPin
+    refresh identity
+  task followRelease when presenceKnown and agreed and presence.access == identity.access and !away and onRecords and !typedHere and presence.workPin != "" and presence.workPin != identity.workPin and presence.workPin != renewed
+    after(1, renewRelease)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded and !pending(presence)
     every(5000, askAccount)
