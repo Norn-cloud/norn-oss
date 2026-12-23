@@ -395,7 +395,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const assigned = session?.organization && workspaceById.get(session.organization.id)
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
       const standing = session ? await enter(workspace, session, modelRead || (gateway && request.method === "GET")) : "active"
-      if (standing === "inactive" && profile && session) return json({ user: session.user, organization: session.organization, environmentId: session.environmentId,
+      const organization = session?.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} }
+      if (standing === "inactive" && profile && session) return json({ user: session.user, organization, environmentId: session.environmentId,
         sessionPin: session.pin, practice: workspace?.practice ?? false, operations: true, accessRecord: workspace?.membership?.record ?? "", roles: [], standing })
       if (standing !== "active") return turnedAway(standing)
       const runtime = workspace && runtimes.get(workspace.id)
@@ -482,7 +483,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         }
         return json({
           user: session.user,
-          organization: session.organization && { ...session.organization, ...workspace?.names ? { names: workspace.names } : {} },
+          organization,
           environmentId: session.environmentId,
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),
