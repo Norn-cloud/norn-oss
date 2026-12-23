@@ -268,16 +268,17 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
   for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
+  const named=(source:string)=>text([...draft.objects,...live.objects].find(object=>object.source===source)?.name ?? source)
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
     const title=text(object.name)
     const names=draft.apps.filter(page=>page.source===object.source).map(page=>text(page.title))
     const prior=before?.independentOf, separation=object.independentOf
     if (prior && prior.source!==separation?.source)
-      add("Remove the separation reason for "+object.source+".Record and "+prior.source+".Record.")
+      add(told("Remove the separation reason for {first} and {second}.",{first:title,second:named(prior.source)}))
     if (!before) add("New kind of record: " + title + ".")
     if (separation && (separation.source!==prior?.source || separation.reason!==prior.reason))
-      add("Keep "+object.source+".Record separate from "+separation.source+".Record · "+text(separation.reason,240))
+      add(told("Keep {first} separate from {second}: {reason}",{first:title,second:named(separation.source),reason:text(separation.reason,240)}))
     if (!before) {
       if (object.history) add("Record history will be saved for " + title + ".")
       for (const rule of object.model.rules) if (rule.off) add(told("Rule {name} in {object} is off and left out of this release.",{name:text(rule.label,48),object:title}))
@@ -290,7 +291,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     for (const role of rolesOf(app)) if (before.bindings[role.key]!==app.bindings[role.key]) {
       const duty=draft.duties.find(d=>d.id===app.bindings[role.key])
       const prior=live.duties.find(d=>d.id===before.bindings[role.key])
-      add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned") + " (" + app.bindings[role.key] + ")")
+      add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned"))
     }
     if ((before.nativeLabel ?? "")!==(app.nativeLabel ?? "")) add("Change the record name of "+title+" from "+text(before.nativeLabel ?? "none")+" to "+text(app.nativeLabel ?? "none")+".")
     const start=changes.length
