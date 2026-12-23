@@ -1,7 +1,8 @@
 import type { AppDesign, AppField, AppRule, Comparison, RecordModel } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
 import { checkModel, enforcedRules, isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
-import { rowApplies, ruleRow, type PastRecord, type PastReport, type RuleRow } from "../exact/rule-table.ts"
+import { rowApplies, ruleBench, ruleRow, typedRecord, usedMeasures, type PastRecord, type PastReport, type RuleRow } from "../exact/rule-table.ts"
+import { compared, fieldMeasures } from "../exact/formula.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { Person } from "./studio-project.ts"
 import { controls } from "./studio-scenario.ts"
@@ -44,12 +45,12 @@ function history(events: CellRow[]) {
   return steps
 }
 
-export async function tryPastRecords(app: AppDesign, people: Person[], source: PastSource, stamp: string, fill: (action: string, values: Record<string, string>, who: Record<string, string>) => string[]): Promise<PastReport> {
+export async function tryPastRecords(app: AppDesign, people: Person[], source: PastSource, stamp: string, fill: (action: string, values: Record<string, string>, who: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
   const rows = enforcedRules(app.model).map(ruleRow), earlier = comparable(app, enforcedRules(source.model))
   const before = earlier?.model.rules.map(ruleRow) ?? [], every = [...rows, ...before]
   const actions = ["create", "edit", ...app.model.steps.map(step => step.key)].filter(action => every.some(row => rowApplies(row, action)))
   const tests: Comparison[] = [...every.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...app.model.steps.filter(step => actions.includes(step.key)).flatMap(step => step.when ?? [])]
-  const read = new Set(tests.map(test => test.field))
+  const read = new Set(tests.flatMap(compared))
   const personal = every.some(row => row.person), unclear = new Set(source.unclear)
   const needed = ["reference", ...(personal ? ["created_by", "updated_by"] : [])]
   let missing = 0, broken = source.broken
@@ -89,7 +90,8 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     const code = found[index * actions.length + at] ?? "", key = code.startsWith(prefix) ? code.slice(prefix.length) : ""
     return known.some(row => row.key === key) ? key : ""
   })
-  const factsOf = (rule: RuleRow, values: Record<string, string>) => app.model.fields.filter(field => rule.parts.some(part => part.field === field.key)).map(field => ({ field: field.key, value: values[field.key]! }))
+  const measures = fieldMeasures(app.model.fields), bench = ruleBench(measures)
+  const factsOf = (rule: RuleRow, values: Record<string, string>) => usedMeasures([rule]).map(field => ({ field, value: String(bench.read(typedRecord(measures, values), field) ?? "") }))
   const person = (id: string) => people.find(item => item.id === id.replace(/^user:/, ""))
   const name = (id: string) => person(id)?.name ?? id.replace(/^user:/, "")
   const counts = new Map(rows.map(row => [row.key, { key: row.key, refused: 0, checked: 0, waiting: 0, elsewhere: 0 }]))
@@ -103,6 +105,7 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     const now = stopped.some(Boolean), then = published.some(Boolean), change = earlier && now && !then ? "added" : ""
     const who = Object.fromEntries([["create", String(row.values.created_by)], ...[...steps.get(String(row.values.reference)) ?? []].map(([action, step]) => [action, step.actor] as const)].map(([action, id]) => [action!, person(id!)?.id ?? ""]))
     const named = { id: String(row.values.reference), title: String(row.values.label ?? row.values.reference) }
+    watch?.(row, now, change || (then && !now ? "freed" : ""))
     if (change) added++
     if (now) refused++
     let first = true

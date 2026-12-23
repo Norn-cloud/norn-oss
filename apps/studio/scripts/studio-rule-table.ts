@@ -66,7 +66,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
   const sheet: RuleSheet = {
     rows, fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, source: false, origins: [], locked: [],
     paths: actions.slice(1).map(action => ({ action: action.id, steps: pathFor(app, action.id) })),
-    complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
+    complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })),
     saved: (app.examples ?? []).map(test => ({ id: "case/" + test.key, values: caseInputs(test.steps) })),
   }

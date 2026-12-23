@@ -59,6 +59,10 @@ none("A reason for leaving out part of a page has no Arabic.", reasons.length < 
   "This change would leave part of a page without what it shows. " + reason + ". Undo your last change, or ask the person who maintains the model.",
 ]).filter(text => /[A-Za-z]/.test(arabicText(text, noWords).replaceAll("shop.order", ""))))
 
+const notice = Object.keys(panelMessages).filter(key => /^[^.]*“\{[a-z]+\}”[^.]*\.?$/.test(key))
+none("A sentence loses its Arabic when a quoted name or message has more than one sentence.", notice.filter(key =>
+  arabicText(key.replace(/“\{[a-z]+\}”/g, "“Too much. Ask first.”").replace(/\{count\}/g, "2").replace(/\{[a-z]+\}/g, "order"), noWords).startsWith(key.split(/[“{]/)[0] || "“")))
+
 const stages = ["draft", "pending", "approved"]
 const kind = (name: string, fields: Record<string, unknown>, links = {}) => ({ kind: "entity", payload: { extensions: { "norn.v2/1.0.0": { object: { name: "shop." + name, properties: fields, links, unique: [["ref"]] } } } } })
 const staged = [kind("Order", { ref: { type: { kind: "text" } }, stage: { type: { kind: "enum", values: stages } } }),
@@ -66,6 +70,10 @@ const staged = [kind("Order", { ref: { type: { kind: "text" } }, stage: { type: 
 const steps = localizeModel(projectModel(staged), Object.fromEntries(stages.map((stage, at) => ["enumValue:shop.Order.stage=" + stage, "مرحلة " + at])))
   .objects.find(object => object.type === "shop.StepEvent")
 none("A step does not use its record's Arabic stage names.", steps ? ["from_stage", "to_stage"].flatMap(key => stages.filter((stage, at) => steps.fields.find(field => field.key === key)?.values[stage] !== "مرحلة " + at).map(stage => key + "=" + stage)) : ["No steps"])
+
+const script = (file: string) => readFileSync(join(import.meta.dir, file), "utf8")
+const answers = [...script("studio-form-errors.ts").matchAll(/^  \w+: "(Not published\. [^"]+)",$/gm), ...script("studio-store.ts").matchAll(/new Outdated\("([^"]+)"\)/g)].map(match => match[1]!)
+none("An answer to publishing or checking has no Arabic.", answers.length < 6 ? ["Only " + answers.length + " answers found"] : answers.filter(text => /[A-Za-z]/.test(arabicText(text, noWords))))
 
 const studio = await sampleStudio()
 try {
