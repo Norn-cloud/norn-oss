@@ -2144,6 +2144,80 @@ mod confidential_outcome {
         assert_eq!(named(&reserved, Some("sam")), Value::Null);
     }
 
+    #[hegel::test(crate::hegel_cases(16))]
+    fn a_change_names_its_action_only_when_everything_written_with_it_is_readable(
+        tc: hegel::TestCase,
+    ) {
+        let flag = || hegel::generators::booleans();
+        let (beside, about, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
+        let ty = norn_kernel::ACTION_CALL_TYPE;
+        let vault = |key: &str, label: i64| {
+            put_row(
+                "treasury.Vault",
+                key,
+                [("label", label.into()), ("balance", 70_i64.into())],
+            )
+        };
+        let ledger = put_row("treasury.Ledger", "l2", [("note", "aside".into())]);
+        let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+        let first = store
+            .read()
+            .object(norn_cell::MAIN_WORLD, ty, "treasury.disburse/r3")
+            .unwrap()
+            .unwrap();
+        let mut call = norn_kernel::ActionCallRecord::from_values(&first.values).unwrap();
+        "kim".clone_into(&mut call.actor);
+        call.object =
+            norn_kernel::FactKey::new("treasury.Vault", if about { "other" } else { "till" });
+        let recorded = norn_cell::FactWriteRow::Put {
+            object_type: ty.to_owned(),
+            key: "treasury.disburse/kim".to_owned(),
+            values: call.to_values(),
+        };
+        let (aside, kind, key) = if beside {
+            (vault("other", 9), "treasury.Vault", "other")
+        } else {
+            (ledger, "treasury.Ledger", "l2")
+        };
+        store
+            .commit(&writes(
+                "org_demo/dev".into(),
+                2 * DAY_MS,
+                vec![vault("till", 3), aside, recorded],
+            ))
+            .unwrap();
+        if deleted {
+            let gone = norn_cell::FactWriteRow::Delete {
+                object_type: kind.to_owned(),
+                key: key.to_owned(),
+            };
+            store
+                .commit(&writes("org_demo/dev".into(), 3 * DAY_MS, vec![gone]))
+                .unwrap();
+        }
+        let host = dev_host(store, demo_scope(), Reserved).unwrap();
+        let change = activity(&host, "auditor", &till()).unwrap()["entries"][0]["change"].clone();
+        let hidden = beside || about;
+        let expected = if hidden {
+            json!([])
+        } else {
+            json!([{"actionId": "treasury.disburse", "actor": "kim"}])
+        };
+        assert_eq!(change["actions"], expected);
+        let word = if hidden { "unclear" } else { "recorded" };
+        assert_eq!(change["attribution"], word);
+        for (actor, action_id) in [(Some("kim"), None), (None, Some("treasury.disburse"))] {
+            let asked = ActivityParams {
+                actor: actor.map(str::to_owned),
+                action_id: action_id.map(str::to_owned),
+                from: Some((2 * DAY_MS).to_string()),
+                ..till()
+            };
+            let found = activity(&host, "auditor", &asked).unwrap();
+            assert_eq!(found["entries"].as_array().unwrap().is_empty(), hidden);
+        }
+    }
+
     #[hegel::test(crate::hegel_cases(24))]
     fn a_partial_history_is_a_function_of_the_visible_changes(tc: hegel::TestCase) {
         let days = || crate::ints::<u64>(0, 58);
