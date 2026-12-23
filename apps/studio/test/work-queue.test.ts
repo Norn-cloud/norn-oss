@@ -222,8 +222,8 @@ test("an ended session asks for sign-in, and only a lost read says the records a
   expect((await prepareStep(answer(503),programs,...input)).status).toBe("failed")
   const gate = async (send: Send) => (await workReturn(send,pin,"","","","",{ value:"", answers:[] })).gate
   expect(await gate(answer(401))).toBe("expired")
-  expect(await gate(answer(503))).toBe("")
-  expect(await gate(async () => { throw new TypeError("offline") })).toBe("")
+  expect(await gate(answer(503))).toBe("offline")
+  expect(await gate(async () => { throw new TypeError("offline") })).toBe("offline")
   expect(await gate(async () => Response.json(me))).toBe("")
   expect(await gate(async () => Response.json({ ...me,sessionPin:"changed" }))).toBe("updated")
   expect(await gate(async () => Response.json({ ...me,organization:null,principal:undefined }))).toBe("expired")
