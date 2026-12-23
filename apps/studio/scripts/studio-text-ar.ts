@@ -1210,6 +1210,7 @@ export const messages = {
   "Add role": "إضافة الدور",
   "Used in": "مستخدم في",
   "No app uses this role yet.": "لا يستخدم أي تطبيق هذا الدور بعد.",
+  "This role is set in the source. You can’t change what it allows or delete it here.": "هذا الدور محدد في المصدر. لا يمكنك هنا تغيير ما يسمح به ولا حذفه.",
   "None chosen": "لم يُختر شيء",
   "Through the group {group}": "عن طريق المجموعة {group}",
   "Take this role from {name}": "سحب هذا الدور من {name}",

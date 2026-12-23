@@ -1,19 +1,19 @@
 import { roleChoice } from "./studio-access-map.ts"
 import type { Group } from "../exact/blueprint.ts"
 import { safeName, checkBlueprint } from "./studio-project.ts"
-import { choice, entry, fieldValue, stableKey, type Active, type Form } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, type Context, type Form } from "./studio-form.ts"
 
-const assertCanAssign = ({editor}: Active) => {
+const assertCanAssign = ({editor}: Context) => {
   if (!editor.assign) throw Error("Access management permission required.")
 }
-const groupList = (ctx: Active) => ctx.project.groups ?? []
+const groupList = (ctx: Context) => ctx.project.groups ?? []
 const groupKey = (label: string, key: string) => key || stableKey(label)
 
-function identity(ctx: Active, id: string) {
+function identity(ctx: Context, id: string) {
   return ctx.people.find(person => person.id === id)?.name ?? "Former member"
 }
 
-function effective(project: Active["project"]) {
+function effective(project: Context["project"]) {
   const found = new Set<string>()
   const rows: {user:string;duty:string}[] = []
   const add = (user:string,duty:string) => {
@@ -25,7 +25,7 @@ function effective(project: Active["project"]) {
   return rows
 }
 
-function effect(before: Active["project"], after: Active["project"], ctx: Active) {
+function effect(before: Context["project"], after: Context["project"], ctx: Context) {
   const id = (item:{user:string;duty:string}) => JSON.stringify([item.user,item.duty])
   const old = new Set(effective(before).map(id)), current = new Set(effective(after).map(id))
   const added=effective(after).filter(item=>!old.has(id(item))), removed=effective(before).filter(item=>!current.has(id(item)))
@@ -38,9 +38,9 @@ function effect(before: Active["project"], after: Active["project"], ctx: Active
   ]
 }
 
-function candidate(ctx: Active, groups: Group[]) { return {...ctx.project,groups} }
+function candidate(ctx: Context, groups: Group[]) { return {...ctx.project,groups} }
 
-function cloneGroups(ctx: Active) {
+function cloneGroups(ctx: Context) {
   return groupList(ctx).map(group=>({...group,members:group.members.slice(),duties:group.duties.slice()}))
 }
 
@@ -50,7 +50,7 @@ function saveLabel(groups: Group[], key: string, value: string) {
   target.label=safeName(value,"group name")
 }
 
-export function groups(f: Form, ctx: Active) {
+export function groups(f: Form, ctx: Context) {
   const {project,people,editor}=ctx
   const existing=groupList(ctx)
   const key=f.list("Groups","Give a reusable people set company-wide roles.","Groups",[

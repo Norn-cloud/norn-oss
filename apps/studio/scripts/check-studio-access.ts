@@ -7,6 +7,7 @@ import { access } from "./studio-access-page.ts"
 import { modelRoles } from "./studio-access.ts"
 import { createFinancePolicyReader } from "./studio-finance.ts"
 import { form, type Active } from "./studio-form.ts"
+import { sourceAccess } from "./source-access.ts"
 import { bindNewObject, dutyOf, projectOf } from "./studio-ontology.ts"
 import { makeDesign } from "./studio-project.ts"
 
@@ -98,6 +99,27 @@ assert(project.assignments.some(grant=>grant.user==="u3" && grant.duty===reviewe
 const cash = makeDesign("cash-count","Cash count","Finance","")
 const till = projectOf([cash],[{user:"u1",duty:dutyOf(cash,"cashier")}])
 assert.throws(()=>togglePerson(till,till,directory,"u1","supervisor"),/different people/)
+
+function companyPage(sample: Blueprint) {
+  const compiled = JSON.parse(compileProject(studio,{id:"local",environmentId:"dev"} as Parameters<typeof compileProject>[1],sample,directory).artifacts)
+  const source = sourceAccess(compiled,[]).objects, bare: Blueprint = {...sample,objects:[],apps:[]}
+  const page = form(panel("","access"))
+  access(page,{dir:studio,project:bare,people:directory,editor:{id:"u1",publish:true,assign:true},financePolicy:readPolicy,source},bare)
+  const shown = page.panel.access![0]!
+  assert.deepEqual(shown.columns.map(column=>[column.id,column.here]),sample.duties.map(duty=>[duty.id,true]),"a company without an app shows every role")
+  const cells = new Map(shown.groups.flatMap(group=>group.rows).flatMap(row=>row.cells.map(item=>[row.id.split("/").at(-1)+"/"+item.column,item] as const)))
+  let compared = 0
+  for (const action of accessObjects(sample,readPolicy).flatMap(item=>item.actions).filter(item=>!item.read)) for (const {id} of sample.duties) {
+    const item = cells.get(action.id+"/"+id)
+    assert(item,"the page leaves out "+action.id)
+    assert.equal(item.state!=="none",action.holders.has(id),"the page and the source disagree about "+action.id+" for "+id)
+    assert.equal(item.locked,"fixed")
+    assert.throws(()=>toggleAccess(bare,directory,item.id),/changed/)
+    compared++
+  }
+  assert(compared>0)
+}
+companyPage(projectOf([requests,reviews]))
 
 type Policy = {policyId:string;grants:Record<string,string[]>}
 function matchesInstalled(sample: Blueprint,label: string) {
