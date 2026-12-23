@@ -12,8 +12,8 @@ export type BudgetStep = typeof steps[number]
 export const BudgetSpecSchema = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,37}$/)),
   label: Text,
-  lines: Schema.Struct({ object: Name, line: Field, label: Field, position: Field, income: Field, month: Field, currency: Field, budget: Field, closed: Field, actual: Field }),
-  versions: Schema.Struct({ object: Name, name: Field, position: Field, stage: Field, locked: Field, by: Field, at: Field, revision: Schema.optionalKey(Field) }),
+  lines: Schema.Struct({ object: Name, line: Field, label: Field, label_ar: Schema.optionalKey(Field), position: Field, income: Field, month: Field, currency: Field, budget: Field, closed: Field, actual: Field }),
+  versions: Schema.Struct({ object: Name, name: Field, name_ar: Schema.optionalKey(Field), position: Field, stage: Field, locked: Field, by: Field, at: Field, revision: Schema.optionalKey(Field) }),
   assumptions: Schema.Struct({ object: Name, version: Field, line: Field, currency: Field, base: Field, change: Field, low: Field, high: Field, forecast: Field }),
   notes: Schema.Struct({ object: Name, version: Field, text: Field, by: Field, at: Field }),
   actions: Schema.Struct({ set: Name, lock: Name, unlock: Name, send: Name, approve: Name, giveBack: Name, note: Name }),
@@ -41,6 +41,10 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
   }
   const { revision } = spec.versions, counted = revision === undefined ? undefined : objects.get(spec.versions.object)?.fields.find(item => item.key === revision)
   if (revision !== undefined && (!counted || counted.marking || counted.type.kind !== "int")) throw broken("versions.revision as int")
+  for (const [part, key] of [["lines", spec.lines.label_ar], ["versions", spec.versions.name_ar]] as const) {
+    const field = objects.get(spec[part].object)?.fields.find(item => item.key === key)
+    if (key !== undefined && (!field || field.marking || field.type.kind !== "text")) throw broken(part + " in Arabic as text")
+  }
   let assumption = "", version = "", note = ""
   for (const step of steps) {
     const action = actions.find(item => item.id === spec.actions[step])

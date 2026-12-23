@@ -183,7 +183,7 @@ function shownCells(ask: Ask, week: Week, p: AssignProblem, result: AssignResult
   return made ?? [...(week.published.length || week.stage === "published" ? week.published : week.proposal)]
 }
 
-const arabic = (locale: string) => /^ar(-|$)/i.test(locale)
+export const arabic = (locale: string) => /^ar(-|$)/i.test(locale)
 const hoursText = (minutes: number) => String(Math.round(minutes / 6) / 10)
 const clock = (minute: number) => String(Math.floor(minute % 1440 / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0")
 
