@@ -1,4 +1,5 @@
 import type { Blueprint } from "../exact/blueprint.ts"
+import type { DraftType } from "../exact/studio-schema.ts"
 import { fieldMeasures } from "../exact/formula.ts"
 import { projectModel } from "../exact/generated-model.ts"
 import { recordAccess } from "../exact/records.ts"
@@ -83,6 +84,8 @@ export function releaseStory(live: Blueprint, project: Blueprint, modules: reado
   }
 }
 
+const inside = (type: DraftType): DraftType => type.kind === "option" ? type.inner : type
+
 function modelText(live: Blueprint, project: Blueprint): string[] {
   const before = new Map((live.domains ?? []).map(domain => [domain.namespace, domain])), after = new Map((project.domains ?? []).map(domain => [domain.namespace, domain]))
   const named = (id: string) => { const domain = after.get(id) ?? before.get(id)!; return domain.name || spaced(domain.namespace) }
@@ -103,7 +106,10 @@ function modelText(live: Blueprint, project: Blueprint): string[] {
         for (const field of earlier) if (!fields.some(item => item.name === field.name)) told.push("The field " + spaced(field.name) + " is removed from " + title + " in " + named(id) + ".")
         for (const field of fields) {
           const prior = earlier.find(item => item.name === field.name)
-          if (!isDeepStrictEqual(prior, field)) told.push("The field " + spaced(field.name) + (prior ? " changes on " : " is new on ") + title + " in " + named(id) + ".")
+          const open = field.type.kind === "option", wasOpen = prior?.type.kind === "option"
+          if (!prior) told.push(open ? "New optional field on " + title + ": " + spaced(field.name) + "." : "New required field on " + title + ": " + spaced(field.name) + ".")
+          else if (open !== wasOpen && isDeepStrictEqual({ ...prior, type: inside(prior.type) }, { ...field, type: inside(field.type) })) told.push(spaced(field.name) + (open ? " becomes optional on " : " becomes required on ") + title + ".")
+          else if (!isDeepStrictEqual(prior, field)) told.push("The field " + spaced(field.name) + " changes on " + title + " in " + named(id) + ".")
         }
       }
       return [...told, ...(other || !told.length ? ["Other parts of the model " + named(id) + " change. They are listed under Technical details."] : [])]

@@ -30,7 +30,7 @@ import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
 import { isModelHome, type ModelReader, type Published } from "./studio-models.ts"
 import { limitsFor } from "./value-limits.ts"
-import { Unpublished } from "./studio-form-errors.ts"
+import { Stopped, Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 import { told } from "./studio-told.ts"
@@ -389,6 +389,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       try { return await work() }
       catch (error) {
         if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+        if (speak && error instanceof Stopped && error.open) error.open.label = refusalText(error.open.label,words())
         throw error
       }
     }

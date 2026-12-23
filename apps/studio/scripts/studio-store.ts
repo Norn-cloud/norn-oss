@@ -23,13 +23,13 @@ import { differences, listedChanges, personChanges, releaseStory, ruleEffects, t
 import type { AccessGap, PageChange, ReleaseDifference, ReleaseStory } from "../exact/release-review.ts"
 import type { OpenPage } from "./applet-files.ts"
 import { readSourceRules } from "./source-rules.ts"
-import { Unpublished } from "./studio-form-errors.ts"
+import { Stopped, Unpublished } from "./studio-form-errors.ts"
 import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, Unmovable, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileBeside, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { labelChanges } from "./record-labels.ts"
-import { fieldNames, fieldShapes, fieldStops, lastingText, newFields, stopText, storedText, type FieldShapes } from "./studio-field-stops.ts"
+import { fieldNames, fieldPlace, fieldShapes, fieldStops, lastingText, newFields, stopText, storedText, type FieldShapes } from "./studio-field-stops.ts"
 import { assignedDuties, checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 import { told } from "./studio-told.ts"
 
@@ -325,16 +325,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     }
     const [stop] = fieldStops(old,now,past)
     const names = fieldNames([project,live.blueprint],[...next,...installed])
-    if (stop) throw Error(stopText(stop,names))
-    return fieldStops(now,old,[old]).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && !field.required))))
+    if (stop) throw new Stopped(stopText(stop,names),fieldPlace(project,stop.type,stop.fields,names))
+    return fieldStops(now,old,[old]).map(change => lastingText(change,names,project.objects.some(object => change.type.startsWith(object.source+".") && object.model.fields.some(field => change.fields.includes(field.key) && (!field.required || field.kind==="date")))))
   }
   async function planned(native:NativeRequest,installed:InstalledCatalog["artifacts"],compiled:Compilation,project:Blueprint,impactContext:string,count?:ImpactSession["visibleCount"],signal?:AbortSignal) {
     try { return await native("plan",compiled.artifacts,live.nativeVersion,{impactContext},signal) }
     catch (error) {
       if (!(error instanceof Unmovable) || !count) throw error
       const next = JSON.parse(compiled.artifacts), names = fieldNames([project,live.blueprint],[...next,...installed])
-      const text = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const found = await count(live.blueprint,type); return found===undefined ? undefined : found>0 })
-      throw text ? Error(text,{cause:error}) : error
+      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
+      throw found ? new Stopped(found.text,fieldPlace(project,found.type,found.fields,names),error) : error
     }
   }
   async function recover() {

@@ -50,7 +50,7 @@ for (const [before, after, filled, wanted] of [
   [held, bare, undefined, "“Phone” can’t be removed while “Note” has records."],
   [held, held, true, undefined],
 ] as const) {
-  const found = await storedText(before, after, names, async () => filled)
+  const found = (await storedText(before, after, names, async () => filled))?.text
   if (found !== wanted) throw Error("The engine’s refusal was answered with “" + found + "” instead of “" + wanted + "”.")
 }
 console.log("Field changes follow the store: " + passed + " releases let through, " + [...seen].map(([kind, count]) => count + " " + kind).join(", ") + " stopped.")
