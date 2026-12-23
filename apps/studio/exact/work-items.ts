@@ -191,6 +191,7 @@ export type WorkItem = {
   owner: string
   reason: string
   waiting?: string
+  waitingWhy?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>

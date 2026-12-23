@@ -5,7 +5,7 @@ import { workTints, type WorkPage } from "./studio-boundary.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type InputEvidence, type Need, type RuleReads, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type InputEvidence, type Need, type RuleReads, type ApartPlace, type Place, type Written } from "./generated-inputs.ts"
 import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
@@ -96,7 +96,7 @@ export type GeneratedAction = {
   effectSummary: string
   timers: GeneratedTimer[]
   separation: string[]
-  apart: Place[]
+  apart: ApartPlace[]
   mine: Place[]
   roles: string[]
   desk: string
