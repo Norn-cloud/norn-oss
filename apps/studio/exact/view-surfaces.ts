@@ -1,6 +1,6 @@
 import { viewWidget, type ViewWidget } from "./view-widgets.ts"
 import { mixedCurrencies } from "./view-sources.ts"
-import { formatDate, formatMoney, formatNumber, signedText } from "./record-model.ts"
+import { formatDate, formatMoney, formatNumber, localDayOf, signedText } from "./record-model.ts"
 
 type Field = {
   id: string; label: string; type: string; value: string; display: string; missing: boolean; technical: boolean
@@ -122,7 +122,7 @@ function schedule(rows: readonly Row[], widget: Extract<ViewWidget, { start: str
   }
   const lanes = new Map<string, Group>()
   for (const item of items) {
-    const id = widget.kind === "calendar" ? new Date(item.from).toISOString().slice(0, 10) : widget.group ? shown(item.group) : ""
+    const id = widget.kind === "calendar" ? localDayOf(item.start!.value) : widget.group ? shown(item.group) : ""
     const label = widget.kind === "calendar" ? formatDate(id) : id || title
     const lane = lanes.get(id) ?? { id: id || "all", label, entries: [] }
     lane.entries.push(entry(item))

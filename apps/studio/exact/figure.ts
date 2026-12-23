@@ -1,5 +1,5 @@
 import { chartData, chartTones, seriesTones, type ChartSeries } from "./chart.ts"
-import { localDate, localInstant } from "./record-model.ts"
+import { localDate, localDayOf, localInstant } from "./record-model.ts"
 
 export type Reading = number | null
 export type Show = (value: number) => string
@@ -86,14 +86,14 @@ export function dateLine(input: { dates: readonly DateInput[]; now: string; loca
   distinct(input.dates.map(date => date.id))
   const dated = input.dates.filter((date): date is DateInput & { at: string } => date.at !== null)
     .map(date => ({ ...date, tone: tone(date.tone, "indigo"), time: instant(date.at) })).sort((a, b) => a.time - b.time)
-  const today = input.now.slice(0, 10), moment = dated.every(date => dayOnly.test(date.at)) ? today : input.now, now = instant(moment)
+  const today = localDayOf(input.now), moment = dated.every(date => dayOnly.test(date.at)) ? today : input.now, now = instant(moment)
   const shown = (at: string) => dayOnly.test(at) ? localDate(at, input.locale) : localInstant(at, input.locale)
   if (dated.length < 2) return { ready: false, now: "", nowAt: 0, next: 0, stops: [] }
   const low = Math.min(now, dated[0]!.time), high = Math.max(now, dated[dated.length - 1]!.time)
   const at = (time: number) => high === low ? 50 : round((time - low) / (high - low) * 100)
   const places = dated.map(date => at(date.time)), edges = [0, ...places.slice(1).map((x, i) => round((x + places[i]!) / 2)), 100]
   const stops = dated.map((date, i): DateStop => ({ id: date.id, label: date.label, shown: shown(date.at), tone: date.tone, x: places[i]!, from: edges[i]!, width: round(edges[i + 1]! - edges[i]!),
-    place: date.at.slice(0, 10) === today ? "today" : date.time < now ? "past" : "ahead" }))
+    place: localDayOf(date.at) === today ? "today" : date.time < now ? "past" : "ahead" }))
   const chosen = stops.findIndex(stop => stop.id === input.focus), next = chosen < 0 ? stops.findIndex(stop => stop.place !== "past") : chosen
   return { ready: true, now: shown(moment), nowAt: at(now), next: next < 0 ? stops.length - 1 : next, stops }
 }

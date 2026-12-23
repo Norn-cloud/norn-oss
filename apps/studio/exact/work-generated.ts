@@ -370,7 +370,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
-  const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
+  const incoming = linesOf(model, object, row, held, localDayOf(context.clock?.asOf ?? new Date().toISOString()), locale)
   return { icon: goodsOf(object, row) || iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: !locked && shown.visual ? figureField(object, measure) : "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
     lines: incoming.lines,
