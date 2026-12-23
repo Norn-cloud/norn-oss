@@ -99,14 +99,14 @@ test("web-only server operations and typed argument positions fail closed", () =
     expect(() => assertHostBinding(projection,"checkReport",check,preview,host)).toThrow("Norn denied")
     expect(() => assertHostBinding(projection,"saveReport",submit,preview,host)).toThrow("Norn denied")
   }
-  const selection = ["", "", "member", "ar"]
+  const selection = ["", "", "member", "ar", "show"]
   expect(assertHostBinding(projection,"installedViews",selection,false,"web").effect).toBe("read")
   expect(assertHostBinding(projection,"reviewLookup",[[],""],false,"web").effect).toBe("local")
   expect(() => assertHostBinding(projection,"reviewLookup",[[],""],false,"native")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"reviewLookup",[[],false],false,"web")).toThrow("Norn denied")
   for (const [preview, host] of [[true,"web"], [false,"native"]] as const)
     expect(() => assertHostBinding(projection,"installedViews",selection,preview,host)).toThrow("Norn denied")
-  for (const args of [["","","ar"], ["","",false,"ar"], ["","","member","other","ar"]])
+  for (const args of [["","","ar","show"], ["","",false,"ar","show"], ["","","member","other","ar","show"]])
     expect(() => assertHostBinding(projection,"installedViews",args,false,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"connectorChange",["connect","id","name","account","scope"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"compose",["Board","true",false],true,"web")).toThrow("Norn denied")
