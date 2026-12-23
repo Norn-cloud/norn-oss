@@ -232,7 +232,8 @@ const settledWith = (edit: SourceRule, source: SourceTest) => [edit.source, edit
 const signs = { gt: "is above", ge: "is at least", lt: "is below", le: "is at most", eq: "is", ne: "is not", present: "has a value", empty: "is empty" } as const
 export function testWords(test: SourceTest) {
   const named = (key: string) => formulaWords(parseFormula(key), words)
-  return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : /^-?\d+(\.\d+)?$/.test(item.value) ? formatNumber(item.value) : item.value].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
+  const sign = (item: SourceTest["conditions"][number]) => signs[item.other || item.value || (item.operator !== "eq" && item.operator !== "ne") ? item.operator : item.operator === "eq" ? "empty" : "present"]
+  return test.off ? "off" : test.conditions.map(item => [named(item.field), sign(item), item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : /^-?\d+(\.\d+)?$/.test(item.value) ? formatNumber(item.value) : item.value].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
 
 export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[]): string[] {

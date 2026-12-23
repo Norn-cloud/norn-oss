@@ -43,7 +43,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const bench = ruleBench(sheet.measures), measured = (key: string) => bench.measure(key)
   const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : amountText(field, value)
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
-  const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
+  const written = (field: RuleField, part: RulePart) => !part.other && !part.value && (part.operator === "eq" || part.operator === "ne") ? say(signs[part.operator === "eq" ? "empty" : "present"]) : say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : comma)
   const listed = (rows: string[]) => rows.map(key => place.get(key)).filter(Boolean).join(comma)
   const finding = (item: RuleFinding) => {
