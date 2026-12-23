@@ -70,6 +70,7 @@ pub struct DefinitionsChangeRequest {
     #[doc = " purpose: it takes away the last action that changes them. A type"]
     #[doc = " that keeps such an action is refused."]
     #[serde(default)]
+    #[schema(value_type = Vec<String>)]
     pub confirm_read_only: std::collections::BTreeSet<String>,
 }
 

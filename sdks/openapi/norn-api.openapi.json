@@ -2771,6 +2771,13 @@
             },
             "description": "The pack's artifact envelopes; none in a reserved namespace (core., std.). Each one is added, or replaces the active artifact of its id."
           },
+          "confirmReadOnly": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Object types whose stored records this change makes read-only on\npurpose: it takes away the last action that changes them. A type\nthat keeps such an action is refused."
+          },
           "expectedSnapshot": {
             "type": [
               "string",
