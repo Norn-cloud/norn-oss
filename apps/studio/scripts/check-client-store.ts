@@ -71,13 +71,15 @@ function checkSends() {
 
 function checkReach() {
   const folder = join(import.meta.dir, "../exact"), given = "(globalThis as { BroadcastChannel?:"
-  const outside = new Set(["window", "document", "navigator", "location", "history", "localStorage", "sessionStorage", "self", "globalThis"])
+  const inside = new Set("undefined NaN Infinity Object Array String Number Boolean BigInt Math Date JSON Intl RegExp Map Set WeakMap WeakSet Promise Reflect Error TypeError RangeError Uint8Array Int32Array encodeURIComponent decodeURIComponent TextEncoder TextDecoder URL Headers Response AbortSignal fetch setTimeout crypto exactHost".split(" "))
   const files = readdirSync(folder).filter(name => name.endsWith(".ts") && !name.includes(".test.")).map(name => join(folder, name))
   const program = ts.createProgram(files, { noLib: true, types: [], allowImportingTsExtensions: true, noEmit: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler }), names = program.getTypeChecker()
   for (const file of files) {
     const source = program.getSourceFile(file)!
     const look = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && outside.has(node.text) && !ts.isPropertyAssignment(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+      if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node))) return
+      const named = (node.parent as { name?: ts.Node } | undefined)?.name === node || (node.parent as { propertyName?: ts.Node } | undefined)?.propertyName === node
+      if (ts.isIdentifier(node) && !inside.has(node.text) && (!named || ts.isShorthandPropertyAssignment(node.parent))
         && !names.getSymbolAtLocation(node)?.declarations?.length && !source.text.startsWith(given, node.getStart(source) - 1))
         fault(`${basename(file)}:${source.getLineAndCharacterOfPosition(node.pos).line + 1}: ${node.text} is out of reach of this code in the app`)
       ts.forEachChild(node, look)
@@ -111,7 +113,7 @@ async function run(seed: number, steps: number) {
   const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
   const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
   const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean; first?: number | undefined }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
-  let vouched = -Infinity, back = -Infinity, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
+  let vouched = -Infinity, vouchedBy = 0, back = 0, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
     wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
   const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
@@ -185,6 +187,7 @@ async function run(seed: number, steps: number) {
     if (me && response.ok) {
       confirmed = clock
       vouched = Math.max(vouched, began)
+      vouchedBy = Math.max(vouchedBy, order)
     }
     return response
   }
@@ -268,7 +271,7 @@ async function run(seed: number, steps: number) {
         inspect(owner, record, from, shown)
         if (shown.held && !shown.away && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
         if (shown.held && !shown.away) {
-          if (vouched < back) say("a kept answer was shown after a return, before the account answered")
+          if (vouchedBy < back) say("a kept answer was shown after a return, before the account answered")
           if (pick(2)) {
             moving = 1
             target = "/data/" + record
@@ -311,7 +314,7 @@ async function run(seed: number, steps: number) {
     else if (event === 52) all.push(other("/data/" + record, { method: "POST" }).catch(() => {}))
     else if (event === 57 || event === 53) all.push(other("/data/" + record, {}).catch(() => {}))
     else if (event === 99) store.drop()
-    else if (event === 54) { back = clock; store.returned() }
+    else if (event === 54) { back = ++sends; store.returned() }
     else if (event < 60) all.push(store.reader(send, true)("/api/me", { headers: { "x-norn-session-projection": "1" } }).catch(() => {}))
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
@@ -407,7 +410,7 @@ async function checkReset() {
   let version = 5, clock = 0
   const store = createClientStore({ now: () => clock, wait: () => new Promise(() => {}) }), send = store.watch(async () => Response.json({}))
   const ask = { key: ["page"], owner: "a", load: async () => { await store.reader(send, true)("/api/me", {}); return { version, held: false } },
-    mark: (value: { version: number; held: boolean }, held: boolean) => ({ ...value, held }), versions: (value: { version: number }) => ({ row: value.version }) }
+    mark: (value: { version: number; held: boolean }, held: boolean, away: boolean) => ({ ...value, held, away }), versions: (value: { version: number }) => ({ row: value.version }) }
   await store.show(ask)
   version = 1
   clock = 10
@@ -441,7 +444,7 @@ async function checkMoved() {
       await read("/api/me", {})
       if (!ok) throw Error(status === 409 ? "moved" : "broken")
       return { version, held: false, behind: 0 }
-    }, mark: ({ version }: Page, held: boolean, _: boolean, behind: number) => ({ version, held, behind }), unsettled: (error: unknown) => error instanceof Error && error.message === "moved" })
+    }, mark: ({ version }: Page, held: boolean, away: boolean, behind: number) => ({ version, held, away, behind }), unsettled: (error: unknown) => error instanceof Error && error.message === "moved" })
     await store.show(ask("page"))
     await store.show(ask("other"))
     moving = true

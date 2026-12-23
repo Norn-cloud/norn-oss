@@ -7,6 +7,7 @@ import { pageWidgets, viewShape, viewSurfaces } from "../exact/view-surfaces.ts"
 import { ViewWidgetSchema, type ViewWidget } from "../exact/view-widgets.ts"
 import { viewPage } from "../exact/view-present.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
+import { shown } from "../exact/kept-reads.ts"
 import { contractShapes } from "../scripts/contract-shapes.ts"
 
 type Spec = [id: string, type: string, value: string | null, source?: string]
@@ -153,6 +154,6 @@ test("a money total never mixes currencies", async () => {
   const keys = (name: string) => Object.keys(declared.get(name)![0]!.fields).sort()
   expect(Object.keys(split.rows[0]!.fields[1]!).sort()).toEqual(keys("InstalledField"))
   expect(Object.keys(split.rows[0]!).sort()).toEqual(keys("InstalledRow"))
-  expect([...Object.keys(split), "held", "away"].sort()).toEqual(keys("InstalledPage"))
+  expect(Object.keys(shown(split, false, false, 0)).sort()).toEqual(keys("InstalledPage"))
   expect(split.surfaces[0]!.points.map(p => [p.label, p.value, p.share])).toEqual([["USD", 125, 100], ["EUR", 50, 100]])
 })

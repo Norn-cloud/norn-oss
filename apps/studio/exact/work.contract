@@ -1171,6 +1171,7 @@ component WorkBoard
     resumed()
   task findForm when current(board) and board.available and resume.step != "" and resume.page == app.id and resume.record == "" and selected == "" key=resume.step
     after(1, resumeForm)
+  derive carried = !board.available or (draftFor == person + "/" + app.id and draftBasis == board.basis)
   action carryForm
     let own = board.basis + ":" + setup
     if draftOf != "" and (draftFor != person + "/" + app.id or draftOf != draftBasis + ":" + setup)
@@ -1558,13 +1559,14 @@ component WorkBoard
                 if board.imports and (mode == "import" or autoImport)
                   ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel=t("Open queue"))
                 else if mode == "create"
-                  match first(board.offers.filter(o => o.id == setup))
-                    case some(step)
-                      WorkSteps(page=app.id, pin=pin, recordId="", fresh=!board.held, stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=clearMode, again=reread, shelf=shelf, shelve=shelve)
-                    case none
-                      text t("This action is no longer available.") font="type.row" role="alert"
-                      button class=WorkButton press=clearMode align-self="flex-start"
-                        text t("Back to queue")
+                  if carried
+                    match first(board.offers.filter(o => o.id == setup))
+                      case some(step)
+                        WorkSteps(page=app.id, pin=pin, recordId="", fresh=!board.held, stamp=board.stamp, basis=board.basis, step=step, days=board.days, draftOf=draftOf, draft=draft, keep=keep, done=done, quit=clearMode, again=reread, shelf=shelf, shelve=shelve)
+                      case none
+                        text t("This action is no longer available.") font="type.row" role="alert"
+                        button class=WorkButton press=clearMode align-self="flex-start"
+                          text t("Back to queue")
                 else
                   WorkBlocks(blocks=board.blocks.filter(b => b.kind != "field"))
                   if board.metrics.length > 0
@@ -2168,7 +2170,7 @@ component WorkRecord
                   if acting
                     match first(info.offers.filter(o => o.id == offer))
                       case some(step)
-                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                        WorkSteps(page=page, pin=pin, recordId=record.id, fresh=!info.held, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
                       case none
                         row gap=10 align-items="center" flex-wrap="wrap"
                           text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160

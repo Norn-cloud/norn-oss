@@ -1,3 +1,5 @@
+import type { Marked } from "./kept-reads.ts"
+
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 type Channel = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
 type Answer = { ok: boolean; status: number; tag: string; response(): Response }
@@ -11,7 +13,7 @@ export type Ask<T> = {
   key: readonly unknown[]
   owner: string
   load: () => Promise<T>
-  mark: (value: T, held: boolean, away: boolean, behind: number) => T
+  mark: (value: T, held: boolean, away: boolean, behind: number) => Marked<T>
   unsettled?: (error: unknown) => boolean
   keeps?: (value: T) => boolean
   versions?: (value: T) => Record<string, number>
@@ -105,7 +107,7 @@ export function createClientStore(options: StoreOptions = {}) {
   const entries = new Map<string, Entry>()
   const running = new Map<string, Run>()
   const owed = new Map<string, Run>()
-  let generation = 0, epoch = 0, order = 0, newest = "", vouched = -Infinity, back = -Infinity, doubted = 0, proven = 0
+  let generation = 0, epoch = 0, order = 0, newest = "", vouched = -Infinity, confirmed = 0, parted = 0, doubted = 0, proven = 0
   let loading: Pulse | undefined
 
   function clear() {
@@ -145,8 +147,9 @@ export function createClientStore(options: StoreOptions = {}) {
     for (const [key, { at, order, versions, behind }] of entries) if (!behind) entries.set(key, { value: undefined, at, order, versions, closed: true })
   }
   function returned() {
-    back = now()
+    parted = ++order
   }
+  const vouches = () => now() >= vouched && now() - vouched < vouching
   const doubtful = () => doubted > proven
   const mark = () => generation + ":" + epoch
 
@@ -155,7 +158,7 @@ export function createClientStore(options: StoreOptions = {}) {
       const write = !reading(init) && !harmless(path, init), leaving = write && leaves(path)
       const settle = () => leaving ? drop(true) : write ? wrote() : undefined
       settle()
-      const asked = now()
+      const asked = now(), begun = ++order
       try {
         const response = await transport(path, init)
         heard(response.headers.get(accountTag) ?? "")
@@ -167,7 +170,10 @@ export function createClientStore(options: StoreOptions = {}) {
         }
         else if (response.status === 409 && reading(init)) { if (await moved(response)) doubt(); else lost() }
         else if (response.status === 409) accounts.clear()
-        else if (response.ok && isAccount(path)) vouched = Math.max(vouched, asked)
+        else if (response.ok && isAccount(path) && begun > confirmed) {
+          vouched = asked
+          confirmed = begun
+        }
         if (response.ok) refused.delete(refusedAs(path))
         return response
       } finally { settle() }
@@ -350,11 +356,11 @@ export function createClientStore(options: StoreOptions = {}) {
     return run.promise
   }
 
-  function show<T>(ask: Ask<T>): T | Promise<T> {
+  function show<T>(ask: Ask<T>): Marked<T> | Promise<Marked<T>> {
     if (!ask.owner) return ask.load().then(value => ask.mark(value, false, false, 0))
     const key = JSON.stringify([ask.owner, ask.key]), held = alive(key), due = pendingRun(key)
     const old = held?.behind ? now() - held.behind.since - bearable : -1
-    const kept = now() - vouched < vouching && vouched >= back && !held?.overdue && old < 0 ? held : undefined
+    const kept = vouches() && confirmed > parted && !held?.overdue && old < 0 ? held : undefined
     const landed = async (run: Run) => {
       const { shown, painted } = run, at = mark()
       try {
@@ -362,7 +368,7 @@ export function createClientStore(options: StoreOptions = {}) {
         return ask.mark(await answered(key, run) as T, false, false, 0)
       } catch (error) {
         const known = entries.get(key), latest = known && !known.closed ? known : painted
-        if (!latest || latest.overdue || (!painted && vouched < back) || (known && known.order > latest.order) || !ask.unsettled?.(error) || at !== mark() || doubtful() || now() - vouched >= vouching || now() - latest.at >= lifetime) throw error
+        if (!latest || latest.overdue || (!painted && confirmed < parted) || (known && known.order > latest.order) || !ask.unsettled?.(error) || at !== mark() || doubtful() || !vouches() || now() - latest.at >= lifetime) throw error
         const since = latest.behind?.since ?? (shown || now()), left = since + bearable - now()
         if (left <= 0) throw error
         const wait = Math.min(pauses.find(pause => pause > (latest.behind?.wait ?? 0)) ?? pauses.at(-1)!, left)
@@ -389,7 +395,7 @@ export function createClientStore(options: StoreOptions = {}) {
     return ask.mark(kept.value as T, true, false, kept.behind ? 1 : 0)
   }
 
-  function ahead<T>(ask: Ask<T>): Promise<T> {
+  function ahead<T>(ask: Ask<T>): Promise<Marked<T>> {
     if (!ask.owner) return Promise.reject(Error("Missing owner"))
     const key = JSON.stringify([ask.owner, ask.key])
     alive(key)

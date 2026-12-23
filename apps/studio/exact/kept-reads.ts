@@ -20,3 +20,10 @@ export const plainSends = ["actBudget", "applyPlan", "recordImport", "inspectImp
 export type KeptRead = keyof typeof keptReads
 export const keptRead = (name: string) => Object.hasOwn(keptReads, name) ? keptReads[name as KeptRead] : undefined
 export const joins = (name: string) => Object.hasOwn(keptReads, name) || (joinedReads as readonly string[]).includes(name)
+
+export type Marked<T> = T extends readonly (infer Item)[] ? (Item & { held: boolean; away: boolean })[] : T & { held: boolean; away: boolean }
+
+export function shown<T>(value: T, held: boolean, away: boolean, behind: number): Marked<T> {
+  const marks = (item: object) => ({ ...item, held, away, ...("behind" in item ? { behind } : {}) })
+  return (Array.isArray(value) ? value.map(marks) : marks(value as object)) as Marked<T>
+}

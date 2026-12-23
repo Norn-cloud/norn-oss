@@ -32,7 +32,7 @@ import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { workOrigin } from "./value-origin-work.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createClientStore, openChannel, type Ask } from "./client-store.ts"
-import { joins, keptRead } from "./kept-reads.ts"
+import { joins, keptRead, shown } from "./kept-reads.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
@@ -285,7 +285,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
-let refusals = 0, returns = 0
+let refusals = 0, question = 0
 const heeded: Send = async (path, init) => {
   const response = await fetch(studioOrigin + sampleRoot + path, init)
   if (await turnedAway(response)) {
@@ -297,11 +297,6 @@ const heeded: Send = async (path, init) => {
 const tab = createWorkspaceTab(store.watch(heeded), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
 type Kept = Record<string, unknown> & { held?: boolean }
-
-function shown<T>(value: T, held: boolean, away: boolean, behind: number): T {
-  const marks = (item: Kept) => ({ ...item, held, away, ...("behind" in item ? { behind } : {}) })
-  return (Array.isArray(value) ? value.map(marks) : marks(value as Kept)) as T
-}
 
 const unsettled = (error: unknown) => error instanceof RecordsMoved
 
@@ -326,20 +321,20 @@ function shownVersions(value: unknown) {
 const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
 
 export async function session(persisted = "", locale = "en") {
-  const asked = Date.now(), empty = { ...signedOff, asked }
-  if (preview) return empty
+  if (preview) return signedOff
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
-      if (!tab.recovery()) return { ...profile, asked }
+      const once = tab.capture(), limit = locale ? 30_000 : 10_000
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal: AbortSignal.timeout(limit) }), operationsOrigin, studioOrigin, locale)
+      if (!tab.recovery()) return profile
     }
   } catch (error) {
     if (!tab.recovery()) throw error
   }
   const recovery = tab.recovery()!
   const signedOut = recovery.reason === "UNAUTHORIZED"
-  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+  return { ...signedOff, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
@@ -483,13 +478,14 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
-    if (typeof args[1] === "string" && args[1].startsWith("@")) {
-      const [beat, times] = args[1].slice(1).split("/").map(Number) as [number, number]
-      if (times !== returns) {
-        returns = times
+    if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, asked: Date.now(), beat: Number(args[1].slice(1)), refusals }
+    if (typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith("?")) {
+      const now = Number(args[1].slice(1))
+      if (now !== question) {
+        question = now
         store.returned()
       }
-      return { ...signedOff, asked: Date.now(), beat, refusals }
+      return session(args[0], "")
     }
     return session(...args as [string?, string?])
   }
