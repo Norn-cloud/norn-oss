@@ -167,7 +167,7 @@ export function previewCounter(text: string, raw: unknown): CounterView {
   const shown = book.goods.filter(asked), found = book.stock.filter(asked)
   const free = !chosen || chosen.stage === "open" && chosen.approval !== "waiting" && chosen.approval !== "approved", stock = new Map(book.goods.map(good => [good.code, good.here])), looked = new Map(book.goods.map(good => [good.code, good.look])), order = new Map(book.goods.map((good, at) => [good.code, at]))
   const given = ask.method === "card" ? total : ask.received.trim() ? minorUnits(ask.received.trim().replaceAll(",", ""), book.currency) : undefined, received = given === undefined || given === null ? null : Number(given)
-  const percent = percentOf(ask.percent), listed = book.part === "today" ? book.sales.filter(sale => day(sale.paid) === today) : book.sales
+  const percent = percentOf(ask.percent), when = (sale: Sale) => sale.paid || sale.opened, listed = (book.part === "today" ? book.sales.filter(sale => day(sale.paid) === today) : [...book.sales]).sort((a, b) => when(b).localeCompare(when(a)))
   const unit = 10 ** currencyDigits(book.currency), rounds = total ? [...new Set([total, ...[5, 10, 20, 50, 100].map(step => Math.ceil(total / (step * unit)) * step * unit)])].slice(0, 4) : []
   return {
     state: "ready", part: book.part, store: name(book.storeName, book.storeNameAr), found: book.part === "stock" ? found.length : shown.length, scanned: book.goods.find(good => good.barcode === ask.search.trim())?.code ?? "",
