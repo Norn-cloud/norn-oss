@@ -503,15 +503,19 @@ export async function workNews(send: Send, adapters: readonly WorkAdapter[], pin
 async function askChanges(send: Send, adapters: readonly WorkAdapter[], pin: string, heard: string): Promise<{ ready: boolean; held: boolean; mark: string; whole: boolean; wait: number; apart?: string[] }> {
   const ended = { ready: false, held: false, mark: heard, whole: true, wait: 0 }, over = (status: number) => status === 401 || status === 403
   const publishing = { ready: true, held: true, mark: heard, whole: true, wait: 400 }
-  const me = await send("/api/me", readOptions)
-  if (me.status === 409) return publishing
-  if (over(me.status)) return ended
-  if (!me.ok) throw Error("Workspace unavailable")
-  const active = workSession(await me.json(), adapters)
-  if (active.pin !== pin) return ended
+  const session = async () => {
+    const me = await send("/api/me", readOptions)
+    if (me.status === 409) return publishing
+    if (over(me.status)) return ended
+    if (!me.ok) throw Error("Workspace unavailable")
+    const active = workSession(await me.json(), adapters)
+    return active.pin === pin ? active : ended
+  }
+  const active = await session()
+  if ("ready" in active) return active
   const response = await send("/api/work/changed?since=" + encodeURIComponent(heard),
     { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
-  if (response.status === 409) return publishing
+  if (response.status === 409) return await session() === ended ? ended : publishing
   if (over(response.status)) return ended
   if (response.status === 429 || response.status === 503) {
     const asked = Number(response.headers.get("retry-after"))
