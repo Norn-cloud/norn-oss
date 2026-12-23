@@ -1,13 +1,14 @@
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
 import { amountText, atScale, exactValue, numeric, type Measure } from "../exact/formula.ts"
 import { isRecordDate } from "../exact/record-model.ts"
-import { checkedPart, reviewRows, rowApplies, ruleBench, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
+import { checkedPart, reviewRows, rowApplies, ruleBench, ruleMessage, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
-import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, sourceLabels, type SourceObject, type SourceRow } from "./source-rules.ts"
+import { followLimit } from "../exact/rule-message.ts"
+import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
-import { messageText } from "./studio-form-errors.ts"
-import { observeRules, type RuleProbe } from "./studio-trace.ts"
+import { spokenMessage } from "./studio-form-errors.ts"
+import { casesOf, observeRules, onceEach, type RuleProbe } from "./studio-trace.ts"
 import { told } from "./studio-told.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
@@ -23,16 +24,16 @@ const asked = (object: SourceObject) => object.fields.filter(field => !field.for
 const inForce = (rows: readonly RuleRow[]) => rows.filter(row => !row.off)
 const tested = (row: RuleRow) => ({ ...rowTest(row), label: row.label })
 
-function probeOf(object: SourceObject, rows: readonly RuleRow[]) {
+export function probeOf(object: SourceObject, rows: readonly RuleRow[], side = "") {
   const active = inForce(rows), groups = new Map<string, { id: string; rows: RuleRow[]; actions: string[] }>()
   for (const action of object.actions) {
     const own = active.filter(row => rowApplies(row, action.id)), same = own.map(row => row.key).join("\u0001")
     if (!own.length) continue
-    const group = groups.get(same) ?? { id: "check_" + groups.size, rows: own, actions: [] }
+    const group = groups.get(same) ?? { id: side + "check_" + groups.size, rows: own, actions: [] }
     group.actions.push(action.id)
     groups.set(same, group)
   }
-  const list = [...groups.values()], code = (row: RuleRow) => "r" + active.indexOf(row)
+  const list = [...groups.values()], code = (row: RuleRow) => side + "r" + active.indexOf(row)
   const probe: RuleProbe = { fields: asked(object), actions: list.map(group => ({ id: group.id, rules: group.rows.map(row => ({ code: code(row), condition: conditionSource(rowTest(row), object.fields, key => "ctx.input." + key) })) })) }
   return { probe, groups: list, keyOf: (answer: string) => active.find(row => "probe." + code(row) === answer)?.key ?? "" }
 }
@@ -47,7 +48,7 @@ function savedText(field: Measure, value: unknown): string | undefined {
 }
 
 export async function tryPast(object: SourceObject, live: SourceObject, source: SourcePast, stamp: string, app: string, fill: (action: string, values: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
-  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows), bench = ruleBench(object.fields)
+  const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows, "live_"), bench = ruleBench(object.fields)
   let missing = 0, broken = source.broken
   const known = source.rows.flatMap(row => {
     const values: Record<string, string> = {}
@@ -63,20 +64,20 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
     return [{ row, values }]
   }).sort((left, right) => String(right.row.values.updated_at).localeCompare(String(left.row.values.updated_at)))
   const records = known.slice(0, Math.floor(workload / Math.max(1, now.groups.length + then.groups.length)))
-  const ask = async ({ probe, groups, keyOf }: ReturnType<typeof probeOf>) => {
-    const codes = await observeRules(probe, records.flatMap(({ values }) => groups.map(group => ({ action: group.id, values }))))
-    return records.map((_, index) => groups.map((group, at) => {
-      const code = codes[index * groups.length + at]
-      return { group, code, key: code ? keyOf(code) : "" }
-    }))
-  }
   const same = JSON.stringify(inForce(rows).map(tested)) === JSON.stringify(inForce(live.rows).map(tested))
-  const [answers, before] = await Promise.all([ask(now), same ? undefined : ask(then)])
+  const sides = same ? [now] : [now, then], groups = sides.flatMap(side => side.groups.map(group => ({ group, keyOf: side.keyOf })))
+  const { read, same: caseOf } = casesOf([...inForce(rows), ...inForce(live.rows)].flatMap(row => row.parts), object.fields)
+  const probe: RuleProbe = { fields: now.probe.fields.filter(field => read.includes(field.key)), actions: sides.flatMap(side => side.probe.actions) }
+  const codes = await onceEach(records.flatMap(({ values }) => groups.map(({ group }) => ({ action: group.id, values }))), ({ action, values }) => action + caseOf(values), trials => observeRules(probe, trials))
+  const said = records.map((_, index) => groups.map(({ group, keyOf }, at) => {
+    const code = codes[index * groups.length + at]
+    return { group, code, key: code ? keyOf(code) : "" }
+  }))
   const counts = new Map(inForce(rows).map(row => [row.key, { key: row.key, refused: 0, checked: 0, waiting: 0, elsewhere: 0 }]))
   const shown: PastRecord[] = []
   let refused = 0, checked = 0, added = 0, freed = 0
   for (const [index, { row, values }] of records.entries()) {
-    const own = answers[index]!, old = before?.[index] ?? own
+    const own = said[index]!.slice(0, now.groups.length), old = same ? own : said[index]!.slice(now.groups.length)
     if ([...own, ...old].some(answer => answer.code === undefined)) continue
     checked++
     const hits = own.filter(answer => answer.key), gone = old.filter(answer => answer.key)
@@ -137,6 +138,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.heading("Rules")
   for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
+  f.field("edit.arabic", "Refusal message in Arabic")
   const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
   const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
   const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]!.id
@@ -155,7 +157,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
-    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
+    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, sourceArabic: _____, arabic: ______, ...row }) => row), messages: rows.map(ruleMessage), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
@@ -178,9 +180,10 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const others = (key: string) => own.filter(edit => edit.object !== id || edit.key !== key)
   const save = (row: RuleRow, source: SourceTest | null, message = "") => {
     const test = rowTest(row), next = editOf(row.key)?.next, before = published.rows.find(entry => entry.key === row.key)
-    const untouched = source && sameTest(test, source) && readSourceRules(modules).find(entry => entry.id === id)?.rows.find(entry => entry.key === row.key)?.label === row.label
+    const first = readSourceRules(modules).find(entry => entry.id === id)?.rows.find(entry => entry.key === row.key)
+    const said = first?.label === row.label && (first.arabic ?? "") === (row.arabic ?? ""), untouched = source && sameTest(test, source) && said
     if (!untouched) {
-      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...test, ...(source ? { source } : {}), ...(source && next && !sameTest(next, source) ? { next } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
+      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...(said ? {} : { arabic: row.arabic ?? "" }), ...test, ...(source ? { source } : {}), ...(source && next && !sameTest(next, source) ? { next } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
       applySourceRules(modules, [...others(row.key).filter(entry => entry.object === id && !rows.find(item => item.key === entry.key)?.clash), edit])
       const standing = live.find(entry => entry.object === id && entry.key === row.key)
       const alike = standing && !standing.next && sameTest(standing, edit) && standing.label === edit.label && (standing.source && source ? sameTest(standing.source, source) : !standing.source && !source)
@@ -198,7 +201,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     const part = condition(v), known = row.parts.findIndex(entry => entry.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: true, ...part })
     else row.parts[known] = { ...row.parts[known]!, ...part }
-    return row
+    return followLimit(target(v), row, fields)
   }))
   f.action("clear", "Remove condition", v => change(v, row => ({ ...row, parts: row.parts.filter(part => part.id !== v["edit.part"]) })), "quiet")
   f.action("set", "Save", v => change(v, row => {
@@ -208,17 +211,17 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
       case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes" }
       case "label":
-        return { ...row, label: sourceLabels(modules, id)[row.label] === value ? row.label : messageText(value) }
+        return { ...row, ...spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic")) }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
-    const label = messageText(fieldValue(v, "edit.label")), on = fieldValue(v, "edit.row"), base = stableKey(label)
+    const { label, arabic } = spokenMessage(fieldValue(v, "edit.label"), fieldValue(v, "edit.arabic")), on = fieldValue(v, "edit.row"), base = stableKey(label)
     if (!on.split("+").every(action => actions.some(entry => entry.id === action))) throw Error("Choose when this rule applies.")
     const taken = new Set([...rows, ...object.locked].map(entry => entry.key))
     let key = base
     for (let next = 2; taken.has(key); next++) key = base.slice(0, 21) + "_" + next
-    return { item: key, ...save({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: true, ...condition(v) }] }, null) }
+    return { item: key, ...save({ key, label, arabic, on, person: "", either: false, off: false, parts: [{ id: "new", need: true, ...condition(v) }] }, null) }
   })
   f.action("restore", "Go back to the original rule", v => {
     const row = target(v)

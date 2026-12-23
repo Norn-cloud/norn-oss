@@ -3,6 +3,8 @@ use Explanation from "./explain.contract"
 use ScheduleData from "./schedule.contract"
 
 shape BudgetChange
+  page: string
+  version: string
   line: string
   text: string
 
@@ -34,14 +36,19 @@ shape ScheduleWords
   counts: string
   purpose: string
 
+shape ScheduleDraft
+  week: string
+  cells: string
+  past: string[]
+  out: string[]
+  most: number
+  reason: string
+
 shape ScheduleAsk
   week: string
   chosen: string
-  cells: string
-  out: string[]
-  most: number
+  drafts: ScheduleDraft[]
   answer: string
-  reason: string
   from: string
   days: number
   words: ScheduleWords
@@ -141,7 +148,7 @@ shape BudgetView
   canApprove: bool
   canReturn: bool
   canNote: bool
-  sentByYou: bool
+  needsOther: bool
   why: Explanation
 
 shape ScheduleOption
@@ -159,6 +166,19 @@ shape ScheduleOption
   open: number
   chosen: bool
   edited: bool
+
+shape ScheduleUnplaced
+  id: string
+  name: string
+  person: string
+  fits: bool
+  way: string
+  changes: number
+  now: number
+  hours: string
+  contract: string
+  less: string
+  more: string
 
 shape ScheduleFigure
   id: string
@@ -261,7 +281,8 @@ shape SchedulePlan
   canSend: bool
   canPublish: bool
   canReturn: bool
-  sentByYou: bool
+  needsOther: bool
+  unplaced: ScheduleUnplaced[]
   seesPay: bool
   paid: bool
   planable: bool

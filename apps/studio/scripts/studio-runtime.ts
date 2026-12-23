@@ -10,7 +10,7 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { Outdated, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -23,23 +23,24 @@ import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { sourceObject } from "./studio-source-rules.ts"
 import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
 import { isArabic } from "../exact/area-text.ts"
-import { sentAs, openStudioStore, type PageProblems } from "./studio-store.ts"
+import { sentAs, openStudioStore, type OpenPages, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
 import { isModelHome, type ModelReader, type Published } from "./studio-models.ts"
 import { limitsFor } from "./value-limits.ts"
-import { Unpublished } from "./studio-form-errors.ts"
+import { Stopped, Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 import { told } from "./studio-told.ts"
 
 type Runtime = {
   pageProblems:PageProblems
+  openPages:OpenPages
   applets:(artifacts:unknown[]) => Published["applets"]
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; seedRoles:FirstRoles; publishWaitSeconds:number; tableRules:boolean
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -52,10 +53,16 @@ type Trial = Installation & {
 }
 
 export async function readCatalog(origin:string,target:Target,bearer:string):Promise<InstalledCatalog> {
-  const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
+  const data=await readVersion(origin,target,bearer)
+  if (!data) throw Error("Could not read the installed cell definitions.")
+  return data
+}
+async function readVersion(origin:string,target:Target,bearer:string,version?:number):Promise<InstalledCatalog|undefined> {
+  const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId,...(version===undefined ? {} : {version:String(version)})})
   const result=await fetch(origin + "/v1/definitions?" + query,{
     method:"GET",headers:{authorization:"Bearer "+bearer},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
   })
+  if (version!==undefined && result.status===404) return undefined
   if (!result.ok) throw Error("Could not read the installed cell definitions.")
   const data:InstalledCatalog=await result.json()
   admittedCatalog(data,target.id,target.environmentId)
@@ -69,11 +76,11 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw Error(told("The workspace did not answer in time. Your draft is saved. Try again.",{}),{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,pageProblems,applets}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,seedRoles,publishWaitSeconds,tableRules,pageProblems,openPages,applets}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources,pageProblems,openPages,seedRoles,version=>readVersion(origin,target,sign(null),version),tableRules)
   let defined:{digest:string;published:Published}|undefined
   async function publishedModel() {
     const {revision,digest}=store.active(), key=revision+"-"+digest
@@ -91,12 +98,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   let closing = false
 
   function native(cell: string, session: StudioSession | null): NativeRequest {
-    return async (op,artifacts,version,review) => {
+    return async (op,artifacts,version,review,halted) => {
       if (op === "apply" && (!Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(publishWaitSeconds * 1000),
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.any([AbortSignal.timeout(publishWaitSeconds * 1000),...(halted ? [halted] : [])]),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
@@ -104,7 +111,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (data.code === "defs.live_data_refused")
           throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
         if (data.code === "defs.migration_refused")
-          throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
+          throw new Unmovable()
         if (data.code === "defs.stale")
           throw new Outdated("The installed definitions, records or access changed. Review the draft again.")
         if (review)
@@ -321,6 +328,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       },
     }
   }
+  const release = () => {
+    const { revision, digest } = store.active()
+    return "live-" + revision + "-" + digest
+  }
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
     if (!member) return null
@@ -329,7 +340,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const person = test?.person ?? member
     const live = store.active()
     const {blueprint,pages} = test ?? live
-    const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
+    const revision = test ? "test-" + test.id : release()
     const roles = [...assignedRoles(blueprint,person.id),...seedRoles[person.id] ?? []]
     const assigned = assignedApps({blueprint,pages},person.id)
     const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count" && roles.includes(dutyOf(object,"supervisor")))
@@ -343,7 +354,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const viewPages=test ? [] : store.reportPages(roles)
     const members=people.map(member=>({...member,roles:assignedRoles(blueprint,member.id)}))
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
-      revision:release,testing:!!test,origin:test?.origin ?? origin }
+      revision,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)
@@ -363,6 +374,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       catch { throw Error("Invalid Studio action.") }
     }
     const input = isRecord(command?.input) ? command.input : {}
+    if (command) await store.quiet()
     const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
     const publishes = input.command === "publish"
     if (command && sent && (publishes || input.command === "published")) {
@@ -381,6 +393,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       try { return await work() }
       catch (error) {
         if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+        if (speak && error instanceof Stopped && error.open) error.open.label = refusalText(error.open.label,words())
         throw error
       }
     }
@@ -395,7 +408,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
-      const outcome = await view.submit(stamp,input)
+      const outcome = await view.submit(stamp,input), next = store.draft(editor.id)
+      if (!next.saved || test.person || closing) store.halt(editor.id)
+      else if (next.stamp!==stamp) store.ahead(editor,next.stamp,admitted,test.impact,test,current)
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)
@@ -412,10 +427,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   }
   async function close() {
     closing = true
+    store.halt()
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }
-  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked}
+  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked,release}
 }
 
 export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>

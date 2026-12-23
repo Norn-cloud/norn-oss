@@ -5,9 +5,11 @@ import { atScale, calculate, comparableMeasures, compareExact, exactText, exactV
 export type CellOperator = Comparison["operator"] | "empty"
 export type RulePart = { id: string; field: string; operator: CellOperator; value: string; need: boolean; other: boolean }
 export type RulePerson = "" | "creator" | "updater" | "both"
-export type RuleRow = { key: string; label: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
+export type RuleRow = { key: string; label: string; arabic?: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
 export type RulePeople = { creator: boolean; updater: boolean }
 export type RuleRecord = Record<string, string | number | boolean>
+export type RuleMessage = { row: string; english: string; arabic: string }
+export const ruleMessage = ({ key, label, arabic = "" }: Pick<RuleRow, "key" | "label" | "arabic">): RuleMessage => ({ row: key, english: label === arabic ? "" : label, arabic })
 export type RuleFinding = { key: string; kind: "never" | "covered" | "partial"; by: string[] }
 export type RuleExample = { action: string; record: RuleRecord; people: RulePeople }
 export type RuleReport = { complete: boolean; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
@@ -22,7 +24,7 @@ const person = (rule: AppRule): RulePerson => plain(rule) ? "" : rule.kind!.slic
 export function ruleRow(rule: AppRule): RuleRow {
   const needs: Comparison[] = plain(rule) ? [rule, ...rule.conditions ?? []] : []
   return {
-    key: rule.key, label: rule.label, on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any", off: !!rule.off,
+    key: rule.key, label: rule.label, ...(rule.arabic ? { arabic: rule.arabic } : {}), on: rule.on, person: person(rule), either: needs.length > 1 && rule.combine !== "any", off: !!rule.off,
     parts: [
       ...needs.map((item, i) => ({ id: "need" + i, field: item.field, operator: opposite[item.operator], value: item.value, need: true, other: !!item.other })),
       ...(rule.when ?? []).map((item, i) => ({ id: "when" + i, field: item.field, operator: item.operator, value: item.value, need: false, other: !!item.other })),
@@ -31,7 +33,7 @@ export function ruleRow(rule: AppRule): RuleRow {
 }
 
 export function rowRule(row: RuleRow): AppRule {
-  const { key, label, on } = row, own = { key, label, on, ...(row.off ? { off: true } : {}) }
+  const { key, label, arabic, on } = row, own = { key, label, ...(arabic ? { arabic } : {}), on, ...(row.off ? { off: true } : {}) }
   const written = (part: RulePart, turn: boolean): Comparison => {
     const operator = turn ? opposite[part.operator] : part.operator
     return { field: part.field, operator: operator as Comparison["operator"], value: operator === "present" ? "" : part.value, ...(part.other ? { other: true } : {}) }
@@ -93,7 +95,7 @@ export function partMatches(part: Pick<RulePart, "field" | "operator" | "value" 
   const { kind } = bench.measure(part.field), { operator } = part, value = bench.read(record, part.field)
   if (operator === "empty" || operator === "present") return kind === "text" && (typeof value === "string" && value.trim() !== "") === (operator === "present")
   const against = part.other ? bench.read(record, part.value) : part.value
-  if (value === undefined || against === undefined) return false
+  if (value === undefined || against === undefined || (kind === "date" && (value === "" || against === ""))) return false
   const left = numeric(kind) ? exactValue(value) : undefined, right = numeric(kind) ? exactValue(against) : undefined
   if (numeric(kind) && (!left || !right)) return false
   const order = left && right ? compareExact(left, right) : String(value) === String(against) ? 0 : String(value) < String(against) ? -1 : 1
@@ -190,7 +192,7 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
     let day = Date.UTC(2026, 0, 15)
     while (known.has(new Date(day).toISOString().slice(0, 10))) day += 86_400_000
     const beside = [...known].flatMap(value => [-86_400_000, 86_400_000].map(step => new Date(Date.parse(value) + step).toISOString().slice(0, 10)))
-    return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside])]
+    return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside]), ...(field.required ? [] : [""])]
   }
   if (field.values?.length) {
     const listed = field.values.map(value => value.id), other = listed.find(value => !known.has(value))
@@ -336,7 +338,8 @@ export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[]
 export type RuleField = Measure
 export type RuleOrigin = { row: string; state: "source" | "changed" | "clash" | "added"; person: string; at: string; source: RulePart[]; before: RulePart[] }
 export type RuleSheet = {
-  rows: RuleRow[]
+  rows: Omit<RuleRow, "arabic">[]
+  messages: RuleMessage[]
   fields: RuleField[]
   measures: RuleField[]
   source: boolean

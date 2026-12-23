@@ -3,11 +3,13 @@ import { isolate } from "../exact/area-text.ts"
 import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { LayoutPreview } from "../exact/layout-preview.ts"
 import type { GraphInput } from "../exact/graph.ts"
+import type { ReleaseStory } from "../exact/release-review.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { names } from "./studio-form.ts"
+import { starterModel } from "./model-source.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { sourceLabels } from "./source-rules.ts"
@@ -70,6 +72,13 @@ const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample =>
 
 const spoken = (text: string, visit: Visit) => visit(text, "named").replace(/^[\u2066-\u2068]([^\u2066-\u2069]*)\u2069$/, "$1")
 
+const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
+  const all = (texts: string[]) => texts.map(text => visit(text, "named"))
+  return { ...told, access: told.access.map(line => ({ ...line, values: Object.fromEntries(Object.entries(line.values).map(([key, text]) => [key, visit(text, "named")])) })),
+    unknown: all(told.unknown), changes: all(told.changes), gains: all(told.gains), losses: all(told.losses), concerns: all(told.concerns),
+    findings: told.findings.map(item => ({ ...item, action: visit(item.action, "named"), object: visit(item.object, "named") })) }
+}
+
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
@@ -81,6 +90,8 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
+    ...(panel.update ? { update: visit(panel.update, "named") } : {}),
+    ...(panel.story ? { story: story(panel.story, visit) } : {}),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     layouts: panel.layouts.map(layout => preview(layout, visit)),
     ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),
@@ -89,7 +100,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
-      rows: panel.sheet.rows.map(row => ({ ...row, label: spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
+      rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
@@ -107,6 +118,8 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
 }
 
 
+const given = Object.entries(starterModel()).flatMap(([key, items]) => (key === "roles" || key === "steps") && Array.isArray(items) ? items.map(item => item.label) : [])
+
 export function authored(project: Blueprint) {
   const found = new Set<string>()
   const collect = (value: unknown, key: string, domain: boolean) => {
@@ -119,6 +132,7 @@ export function authored(project: Blueprint) {
   }
   collect({ ...project, domains: [] }, "", false)
   collect(project.domains ?? [], "", true)
+  for (const name of given) found.delete(name)
   return found
 }
 

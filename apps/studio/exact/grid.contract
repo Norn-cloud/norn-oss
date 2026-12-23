@@ -314,6 +314,7 @@ component Grid
     label: string
     height: number
     selectable: bool
+    flush: bool
     emptyLabel: string
     act: action
     tid: string
@@ -597,7 +598,7 @@ component Grid
     lifted = ""
     place = -1
   view
-    column height=(tall ? "auto" : `${limit}px`) max-height=limit min-width=0 box-sizing="border-box" overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
+    column height=(tall ? "auto" : `${limit}px`) max-height=limit min-width=0 box-sizing="border-box" overflow="hidden" border-radius=(flush ? "0px" : "radius.panel") background-color="surface.island" border-width=(flush ? "0px" : "space.hair") border-bottom-width="space.hair" border-style="solid" border-color="line.border" testId=tid
       if selectable and count > 0
         row min-height="segment.compact" flex-shrink=0 gap="space.md" align-items="center" flex-wrap="wrap" padding="space.xs space.md space.xs space.lg" background-color="surface.selection" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=t("Bulk actions") testId=`${tid}-bulk`
           text counted(count, page.lang, t("1 selected"), t("2 selected"), t("selected (few)"), t("selected (many)"), t("selected")) font="type.row" font-weight=500 font-variant-numeric="tabular-nums" flex="1 1 auto" min-width=0 role="status"

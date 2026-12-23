@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
-import { calculate, comparableMeasures, compareExact, exactValue, fieldMeasures, measureOf, parseFormula } from "./formula.ts"
+import { calculate, comparableMeasures, compared, compareExact, exactValue, fieldMeasures, measureOf, parseFormula } from "./formula.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
 const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
@@ -110,6 +110,9 @@ export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
+
+const blanks = { text: "", int: 0, bool: false, date: null }
+export const storedValue = (field: AppField, value: unknown) => field.nullable && (value === null || (field.kind === "date" && value === "")) ? blanks[field.kind] : value
 
 export function fieldValue(field: AppField, value: unknown): string {
   if (field.kind === "bool") return value === true ? "true" : "false"
@@ -222,7 +225,7 @@ function appField(value: AppField, path: string): AppField {
   const key = name(value.key, `${path}.key`)
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
-  if (value.kind === "date" && value.required !== true) fail(`${path}.required`, "date fields must be required")
+  if (value.kind === "date" && value.required === !!value.nullable) throw Error(`${path}.required: an optional date is saved as no value`)
   return value
 }
 
@@ -255,17 +258,21 @@ export const plainComparison = (condition: Pick<Comparison, "field" | "operator"
   return field && !condition.other && supportsComparison(field.kind, condition.operator) ? field : undefined
 }
 
-export function comparisonHolds(values: Readonly<Record<string, unknown>>, fields: readonly AppField[], condition: Comparison) {
+export const datesIn = (condition: Comparison, fields: readonly AppField[]) => fields.filter(field => field.kind === "date" && field.nullable && compared(condition).includes(field.key))
+
+export function comparisonHolds(values: Readonly<Record<string, unknown>>, fields: readonly AppField[], condition: Comparison, undated = false) {
+  if (datesIn(condition, fields).some(field => storedValue(field, values[field.key]) === null)) return undated
   const field = plainComparison(condition, fields)
-  if (field) return conditionMatches(values[field.key], field, condition)
+  if (field) return conditionMatches(storedValue(field, values[field.key]), field, condition)
+  const own = (key: string) => { const field = fields.find(item => item.key === key); return field ? storedValue(field, values[key]) : values[key] }
   const read = (text: string) => {
     const tree = parseFormula(text)
-    return typeof tree === "string" ? values[tree] : calculate(tree, key => values[key])
+    return typeof tree === "string" ? own(tree) : calculate(tree, own)
   }
-  const own = read(condition.field), against = condition.other ? read(condition.value) : condition.value
-  if (own === undefined || own === null || against === undefined || against === null) return false
-  const left = fields.find(item => item.key === condition.field)?.kind === "date" ? undefined : exactValue(own), right = left && exactValue(against)
-  const order = left && right ? compareExact(left, right) : String(own) === String(against) ? 0 : String(own) < String(against) ? -1 : 1
+  const found = read(condition.field), against = condition.other ? read(condition.value) : condition.value
+  if (found === undefined || found === null || against === undefined || against === null) return false
+  const left = fields.find(item => item.key === condition.field)?.kind === "date" ? undefined : exactValue(found), right = left && exactValue(against)
+  const order = left && right ? compareExact(left, right) : String(found) === String(against) ? 0 : String(found) < String(against) ? -1 : 1
   return { eq: order === 0, ne: order !== 0, gt: order > 0, ge: order >= 0, lt: order < 0, le: order <= 0, present: false }[condition.operator]
 }
 

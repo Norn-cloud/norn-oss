@@ -1,7 +1,7 @@
 import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
 import { plainName } from "../exact/model-graph.ts"
 import { foundationValues } from "./foundation-values.ts"
-import type { Form, Result } from "./studio-form.ts"
+import { bool, yesNo, type Form, type Result } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
@@ -137,7 +137,7 @@ function typedValue(type: DraftType, value: string): string | number | boolean {
 }
 const defaultValue=(type:DraftType):string|number|boolean=>type.kind==="bool"?false:type.kind==="int"?0:type.kind==="decimal"?"0":type.kind==="enum"?type.values[0]??"":type.kind==="named"||type.kind==="option"?defaultValue(type.inner):""
 
-export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint, missing: () => Result = () => ({})): void {
+export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint, missing: () => Result = () => ({}), published = false): void {
   const [section, indexText, sub, ...rest] = parts
   const fields = owner?.fields ?? []
   if (section === "field") {
@@ -149,9 +149,12 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       f.heading(known < 0 ? "New field" : "Change field type", known < 0 ? "Add a typed field to this declaration." : given)
       if (known < 0) f.field("name", "Field name", given)
       f.select("kind", "Field type", kinds, basic)
+      const chosen = known < 0 && !given && owner && "unique" in owner
+      if (chosen) f.select("required", "Required", yesNo, bool(!published))
       if (allowed.length && allowed.length <= 100) f.note("Allowed values: " + allowed.map(plainName).join(", ") + ".")
       f.action("add", known < 0 ? "Add field" : "Save type", (v) => {
-        const type: DraftType = v.kind === "enum" && allowed.length ? { kind: "enum", values: [...allowed] } : scalar(v.kind!), next: DraftType = required ? { kind: "named", name: required, inner: type } : type
+        const type: DraftType = v.kind === "enum" && allowed.length ? { kind: "enum", values: [...allowed] } : scalar(v.kind!)
+        const next: DraftType = required ? { kind: "named", name: required, inner: type } : chosen && v.required === "no" && type.kind !== "option" ? { kind: "option", inner: type } : type
         if (known < 0) fields.push({ name: v.name!, type: next })
         else fields[known]!.type = next
         return { item: base + "/field/" + (known < 0 ? fields.length - 1 : known), message: known < 0 ? "Field added." : "Saved to your draft.", ...missing() }

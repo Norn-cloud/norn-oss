@@ -102,7 +102,7 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
       } else if (field.kind === "bool") {
         if (raw !== "true" && raw !== "false") fail(`Enter true or false for ${field.label}.`)
         input[key] = raw === "true"
-      } else {
+      } else if (!field.nullable || raw.trim()) {
         if (!isRecordDate(raw)) fail(`Enter a real YYYY-MM-DD date for ${field.label}.`)
         input[key] = raw
       }

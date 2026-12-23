@@ -21,25 +21,27 @@ fn toneInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad
 
 component BudgetSlide
   props
+    version: string
     slider: BudgetSlider
     editable: bool
     still: bool
     change: action
   state draft = ""
-  state drafting = false
+  state draftOf = ""
+  derive drafting = draftOf != "" and draftOf == version
   state held = false
   action slide(value: number)
-    drafting = false
-    change(slider.line, `${value / 100}`)
+    draftOf = ""
+    change(version, slider.line, `${value / 100}`)
   action hold
     held = true
   action write(value: string)
     draft = value
-    drafting = true
+    draftOf = version
   action commit
     if drafting
-      drafting = false
-      change(slider.line, draft)
+      draftOf = ""
+      change(version, slider.line, draft)
   view
     column gap="space.xs" min-width=0
       if editable or still
@@ -64,10 +66,10 @@ component BudgetPage
     compact: bool
     record: string
     visit: action
+    noteTyped: action
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
-  state version = ""
   state against = ""
   state line = ""
   state changes: BudgetChange[] = []
@@ -75,51 +77,61 @@ component BudgetPage
   state aboutLine = ""
   state aboutMonth = ""
   state from = ""
-  state note = ""
+  state notes: BudgetChange[] = []
+  state sentPage = ""
+  state sentVersion = ""
   state outcome = ""
   state step = ""
   state saved = 0
   state receipt = ""
   state message = ""
   state attempt = ""
+  derive typed = changes.concat(notes).filter(c => c.page == page).length > 0
+  action tellTyped
+    noteTyped(typed ? page : "")
+  task followTyped when true key=(page + ":" + (typed ? "typed" : ""))
+    change(tellTyped)
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
-  derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
+  derive ask = BudgetAsk(version=record, against=against, line=line, changes=changes.filter(c => c.page == page), words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[], roster=[])) as shape PlanningView else empty()
   derive plan = answered.budget
+  derive note = notes.filter(c => c.page == page and c.version == plan.version).map(c => c.text).join("")
+  derive told = sentPage == page and sentVersion == plan.version ? outcome : ""
   mutation acted as shape PlanningResult then settle
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
-  derive steady = open and current(base) and !busy
+  derive steady = open and current(base) and current(answered) and !busy
   action clearOutcome
     outcome = ""
     receipt = ""
     message = ""
   action show(id: string)
-    version = id
     against = against == id ? "" : against
-    changes = []
     clearOutcome()
+    visit(page, id)
   action compare(id: string)
     against = id == "@budget" ? "" : id
   action look(id: string)
     line = id
-  action change(id: string, text: string)
-    changes = changes.filter(c => c.line != id).concat([BudgetChange(line=id, text=text)])
+  action change(of: string, id: string, text: string)
+    changes = changes.filter(c => c.page != page or c.version != of or c.line != id).concat([BudgetChange(page=page, version=of, line=id, text=text)])
     clearOutcome()
   action undo
-    changes = []
+    changes = changes.filter(c => c.page != page or c.version != plan.version)
     clearOutcome()
   action write(value: string)
-    note = value
+    notes = notes.filter(c => c.page != page or c.version != plan.version).concat(value == "" ? [] : [BudgetChange(page=page, version=plan.version, line="", text=value)])
   action again
     clearOutcome()
     refresh base
   action perform(id: string)
     if steady
-      let same = step == id ? attempt : ""
+      let same = step == id and sentPage == page and sentVersion == plan.version ? attempt : ""
       step = id
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "", same)
+      sentPage = page
+      sentVersion = plan.version
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes.filter(c => c.page == page and c.version == plan.version), words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "", same)
   action settle
     match acted
       case some(r)
@@ -130,9 +142,9 @@ component BudgetPage
         attempt = r.attempt
         if r.status == "confirmed" or r.saved > 0
           if r.step == "set" and r.status == "confirmed"
-            changes = []
+            changes = changes.filter(c => c.page != sentPage or c.version != sentVersion)
           if r.step == "note"
-            note = ""
+            notes = notes.filter(c => c.page != sentPage or c.version != sentVersion)
           refresh base
       case none
         outcome = "unknown"
@@ -197,6 +209,8 @@ component BudgetPage
                 if plan.canReturn
                   button class=PillAction press=perform("giveBack") disabled=!steady testId="budget-return"
                     text t("Return to draft")
+                if plan.needsOther
+                  text t("Needs a different person. You worked on this plan.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" role="status" testId="budget-other-person"
                 if plan.canApprove
                   button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
                     text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
@@ -224,7 +238,7 @@ component BudgetPage
                   text t("What do you expect?") font="type.section" role="heading" aria-level=2
                   text (plan.open == 1 ? t("Change from the budget for the 1 month still to come") : t("Change from the budget for the {count} months still to come", count=plan.open)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 for s in plan.sliders key=s.line
-                  BudgetSlide(slider=s, editable=plan.canSet, still=plan.still, change=change)
+                  BudgetSlide(version=plan.version, slider=s, editable=plan.canSet, still=plan.still, change=change)
                 if plan.canSet or plan.still
                   view class=Rule
                 if plan.canSet
@@ -243,8 +257,6 @@ component BudgetPage
                     text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
                 else
                   text t("You can view this plan but not change it") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-viewonly"
-                if plan.sentByYou
-                  text t("You changed this plan last, so someone else must approve it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-same"
               row class=Panel gap="space.lg" align-items="center" flex-wrap="wrap" grid-row="1" grid-column="2" testId="budget-answer"
                 @media (max-width: 1039px)
                   grid-column="1"
@@ -291,7 +303,7 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" or against == plan.version ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
                     Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2
@@ -306,7 +318,7 @@ component BudgetPage
                         input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
-      if outcome != ""
-        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
+      if told != ""
+        ActionToast(status=told, title=(outcome == "stale" ? t("The plan changed") : ""), message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved.") : message), code="", receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

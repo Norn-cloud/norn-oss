@@ -1,14 +1,14 @@
 import * as Schema from "effect/Schema"
-import { breaks, inOrder, placeGroup, placeSeats, score, type AssignBreak, type AssignCell, type AssignFix, type AssignGroup, type AssignProblem, type AssignResult, type AssignScore } from "./assign-plan.ts"
+import { breaks, inOrder, placeGroup, placeSeats, score, unplaced, type AssignBreak, type AssignCell, type AssignFix, type AssignGroup, type AssignProblem, type AssignResult, type AssignScore } from "./assign-plan.ts"
 import type { AssignStep, GeneratedAssign } from "./assign-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
-import { apart, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { apart, localeText, Missing, openWork, refusalText, type OpenWork, type PlanBase } from "./decide.ts"
 import { personMark } from "./identity.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { localInstant, localShortDate } from "./record-model.ts"
 import { scheduleView, type ScheduleData } from "./schedule.ts"
 import { decodeStrict } from "./studio-schema.ts"
-import { currencyDigits, digest, isCurrency, money, type CellRow, type WorkAdapter } from "./work-items.ts"
+import { currencyDigits, digest, isCurrency, money, samePerson, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
 
 const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), Text = Schema.String
@@ -22,7 +22,7 @@ const Book = Schema.Struct({
   site: Schema.Struct({ id: Text, name: Text, calendar: Schema.Array(Text), rest: Whole, nightShift: Whole, weekend: Schema.Array(Whole), lateFrom: Whole, nightMore: Whole, overtimeMore: Whole, shifts: Schema.Array(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole })), skillNames: Schema.Array(Named),
     skills: Schema.Array(Schema.Struct({ person: Whole, skill: Whole })), away: Schema.Array(Schema.Struct({ person: Whole, day: Whole })), offs: Schema.Array(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole })) }),
   weeks: Schema.Array(Schema.Struct({ id: Text, monday: Text, firstDay: Whole, revision: Whole, stage: Text, places: Schema.Array(Place), rides: Schema.Array(Ride), proposal: Schema.Array(Cell), published: Schema.Array(Cell), gaps: Schema.Array(Whole),
-    gapReason: Text, returned: Text, by: Text, at: Text })),
+    gapReason: Text, returned: Text, by: Text, at: Text, worked: Schema.Boolean })),
   people: Schema.Array(Schema.Struct({ id: Text, number: Whole, name: Text, nameAr: Text, contract: Whole, most: Whole, nights: Whole })),
   wishes: Schema.Array(Schema.Struct({ person: Whole, want: Schema.Boolean, weekday: Schema.NullOr(Whole), shift: Schema.NullOr(Whole), strength: Whole })),
   pay: Schema.Array(Schema.Struct({ id: Text, version: Whole, number: Whole })), currency: Text, seesPay: Schema.Boolean,
@@ -37,26 +37,32 @@ class NotReady extends Missing {
   constructor(reason: string, readonly start: Start) { super(reason) }
 }
 
+const Draft = Schema.Struct({
+  week: Text.check(Schema.isMaxLength(200)), cells: Text.check(Schema.isMaxLength(4000)), past: Schema.Array(Text.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(400)),
+  out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })), reason: Text.check(Schema.isMaxLength(300)),
+})
 const AskSchema = Schema.Struct({
-  week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), cells: Text.check(Schema.isMaxLength(4000)),
-  out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })),
-  answer: Text.check(Schema.isMaxLength(900000)), reason: Text.check(Schema.isMaxLength(300)),
+  week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), drafts: Schema.Array(Draft).check(Schema.isMaxLength(40)),
+  answer: Text.check(Schema.isMaxLength(900000)),
   from: Text.check(Schema.isMaxLength(10)), days: Schema.Literals([1, 7, 14]),
   words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text, purpose: Text }), locale: localeText,
 })
-type Ask = typeof AskSchema.Type
+type Asked = typeof AskSchema.Type
+type Ask = Asked & typeof Draft.Type
+const inWeek = (asked: Asked, week: string): Ask => ({ ...asked, ...(asked.drafts.find(item => item.week === week) ?? { week, cells: "", past: [], out: [], most: -1, reason: "" }) })
 
 export type ScheduleOption = { id: string; standing: string; gap: string; cost: string; costMore: string; costLess: string; changes: number; refused: number; wishes: number; burden: number; overtime: string; open: number; chosen: boolean; edited: boolean }
 export type SchedulePhase = { option: string; aim: string; status: string; figures: { id: string; text: string }[] }
 export type ScheduleRule = { key: string; rule: string; name: string; day: string; shift: string; skill: string; otherDay: string; otherShift: string; hours: string; limit: string; busy: boolean; count: number }
 export type ScheduleFix = { kind: string; amount: number; proved: boolean; usable: boolean; cells: string; where: ScheduleRule[] }
+export type ScheduleUnplaced = { id: string; name: string; person: string; fits: boolean; way: string; changes: number; now: number; hours: string; contract: string; less: string; more: string }
 export type SchedulePlan = {
   state: "ready" | "missing"; week: string; weeks: { id: string; label: string }[]; dates: { day: string; week: string }[]; stage: string; by: string; when: string; returned: string; gapReason: string
   title: string; people: number; places: number; schedule: ScheduleData; current: ScheduleOption; shown: ScheduleOption; options: ScheduleOption[]
   outcome: string; proved: boolean; phases: SchedulePhase[]; variables: number; integers: number; rows: number; entries: number; families: { rule: string; rows: number }[]; seconds: string; solves: number; engine: string; method: string; model: string
   conflict: ScheduleRule[]; irreducible: boolean; fixes: ScheduleFix[]; tradeoff: ChartData; problems: ScheduleRule[]
   crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; nowBroken: number; timedOut: boolean; nightMore: number; overMore: number; weekend: string
-  canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean; canOpen: boolean; besideOpen: string; besideWeek: string
+  canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; needsOther: boolean; unplaced: ScheduleUnplaced[]; seesPay: boolean; paid: boolean; planable: boolean; canOpen: boolean; besideOpen: string; besideWeek: string
 }
 export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule; attempt: string }
 export type Answered = Partial<ScheduleResult> & { status: string }
@@ -102,7 +108,7 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
     site: { id: site.id, name: textOf(site, "name"), calendar: readList(Text, site.values.calendar), rest: wholeOf(site, "rest"), nightShift: wholeOf(site, "night_shift"), weekend: readList(Whole, site.values.weekend), lateFrom: wholeOf(site, "late_from"), nightMore: wholeOf(site, "night_more"), overtimeMore: wholeOf(site, "overtime_more"), shifts: readList(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole }), site.values.shifts), skillNames,
       skills: readList(Schema.Struct({ person: Whole, skill: Whole }), site.values.skills), away: readList(Schema.Struct({ person: Whole, day: Whole }), site.values.away), offs: readList(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole }), site.values.offs) },
     weeks: weeks!.rows.map(row => ({ id: row.id, monday: textOf(row, "monday"), firstDay: wholeOf(row, "first_day"), revision: wholeOf(row, "revision"), stage: textOf(row, "stage"), places: readList(Place, row.values.places), rides: readList(Ride, row.values.rides),
-      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, textOf(row, "stage") === "published" ? "published_by" : "sent_by"), at: textOf(row, textOf(row, "stage") === "published" ? "published_at" : "sent_at") }))
+      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, textOf(row, "stage") === "published" ? "published_by" : "sent_by"), at: textOf(row, textOf(row, "stage") === "published" ? "published_at" : "sent_at"), worked: plan.workers.some(key => samePerson(row.values[key], active.actor)) }))
       .sort((a, b) => a.firstDay - b.firstDay),
     people: people!.rows.map(row => ({ id: row.id, number: wholeOf(row, "number"), name: textOf(row, "name"), nameAr: textOf(row, "name_ar"), contract: wholeOf(row, "contract"), most: wholeOf(row, "most"), nights: wholeOf(row, "nights") })).sort((a, b) => a.number - b.number),
     wishes: wishes!.rows.filter(row => row.values.state === "confirmed").map(row => ({ person: wholeOf(row, "number"), want: row.values.wish === "want", weekday: maybe(row.values.weekday), shift: maybe(row.values.shift), strength: wholeOf(row, "strength") }))
@@ -246,7 +252,7 @@ export const blankSchedule = (): SchedulePlan => ({ state: "missing", week: "", 
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
   tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, nowBroken: 0, timedOut: false, nightMore: 0, overMore: 0, weekend: "",
-  canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, sentByYou: false, seesPay: false, paid: false, planable: false, canOpen: false, besideOpen: "", besideWeek: "" })
+  canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, needsOther: false, unplaced: [], seesPay: false, paid: false, planable: false, canOpen: false, besideOpen: "", besideWeek: "" })
 
 const percent = (gap: number) => gap === 0 ? "0%" : gap < 0.0001 ? "<0.01%" : (gap * 100).toFixed(2) + "%"
 const shiftTones = ["sky", "violet", "slate", "plum"] as const
@@ -281,9 +287,9 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
 }
 
 export function previewSchedule(text: string, raw: unknown): SchedulePlan {
-  const ask = decodeStrict(AskSchema, raw)
+  const asked = decodeStrict(AskSchema, raw)
   if (!text) return blankSchedule()
-  const book = readBook(text), week = pick(book, ask.week), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
+  const book = readBook(text), week = pick(book, asked.week), ask = inWeek(asked, week.id), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
   const { before, after } = neighbours(book, week), planable = !!before && !!after, beside = week.firstDay + (before ? 7 : -7)
   const cash = (minor: number) => apart(money(minor, book.currency || "USD"), ask.locale), cells = shownCells(ask, week, p, result), base = score(p, p.base), found = breaks(p, cells, week.stage === "sent" ? week.gaps : p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)))
   const own = (id: string, standing: string, gap: number | null, made: AssignScore, chosen: boolean, edited = false): ScheduleOption => {
@@ -294,10 +300,11 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const point = /^c(\d{1,2})$/.exec(ask.chosen), at = point ? result?.tradeoff.find(item => item.changes === Number(point[1])) : undefined
   const named = result?.options.find(item => item.id === ask.chosen), edited = ask.cells !== "" && week.stage !== "sent"
   const amount = (aim: string, value: number) => !Number.isFinite(value) ? "—" : aim === "cost" ? cash(Math.round(value)) : aim === "overtime" ? hoursText(value) : String(Math.round(value * 1000) / 1000)
-  const waiting = week.stage === "sent", mine = week.by === book.actor, can = (step: AssignStep) => book.can.includes(step), edit = can("send") && !waiting && planable
+  const waiting = week.stage === "sent", mine = week.worked || week.by === book.actor, can = (step: AssignStep) => book.can.includes(step), edit = can("send") && !waiting && planable
   const usable = (fix: AssignFix) => (fix.kind === "open" || fix.kind === "changes") && !fix.where.length
   const noBase = week.stage === "open" && !p.base.length, open = p.places.map((_, at) => at).filter(at => !p.base.some(cell => cell.place === at))
   const late = week.stage === "open" ? week.places[stranded(book, week)] : undefined
+  const compared = result && (named || at) && !edited && !waiting ? unplaced(p, result, cells) : []
   const scale = 10 ** currencyDigits(book.currency || "USD")
   return {
     state: "ready", week: week.id, weeks: book.weeks.map(item => ({ id: item.id, label: localShortDate(item.monday, ask.locale) })), dates: book.weeks.flatMap(item => weekDays.map(day => ({ day: dateAfter(item.monday, day), week: item.id }))), stage: week.stage, by: book.names[week.by] ?? "", when: week.at ? localInstant(week.at, ask.locale) : "", returned: week.stage === "open" ? week.returned : "", gapReason: waiting ? week.gapReason : "",
@@ -312,10 +319,12 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
       where: fix.kind === "open" ? fix.open.map(place => sayBreak({ rule: "every_place_counted", person: -1, place, other: -1, is: 0, limit: 0 }, p, say)) : fix.where.map(item => sayBreak(item, p, say)) })),
     tradeoff: chartData({ kind: "scatter", series: [{ id: "plan", label: ask.words.plan, tone: "indigo" }], axes: [{ label: ask.words.changes, format: { style: "number" }, whole: true }, { label: ask.words.cost, format: { style: "currency", currency: book.currency || "USD", digits: 0 } }],
       points: (result?.tradeoff ?? []).map(item => ({ id: "c" + item.changes, label: ask.words.plan, series: "plan", at: [item.changes, item.cost / scale] as const, shown: [String(item.changes), cash(item.cost)] as const, picked: item === at || (!edited && named?.score.changes === item.changes && named.score.cost === item.cost) })) }),
+    unplaced: compared.map(item => ({ id: String(item.person), name: say.person(item.person), person: say.person(item.person).split(" ")[0]!, fits: item.fits, way: item.way, changes: item.changes, now: item.now, hours: hoursText(item.minutes), contract: hoursText(item.contract),
+      less: item.saves !== null && item.saves > 0 ? cash(item.saves) : "", more: item.saves !== null && item.saves < 0 ? cash(-item.saves) : "" })),
     problems: found.filter(item => item.rule !== "every_place_counted").map(item => sayBreak(item, p, say)), crew: book.people.map(person => ({ id: String(person.number), name: say.person(person.number), out: ask.out.includes(String(person.number)) })),
     most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest), noRide: late ? say.day(late.day) + ", " + say.shift(late.shift) : "", nightMore: book.site.nightMore, overMore: book.site.overtimeMore, weekend: new Intl.ListFormat(ask.locale).format([...book.site.weekend].sort().map(say.day)), noBase, nowBroken: breaks(problemOf(book, week, [], -1, null), p.base, open).filter(item => item.rule !== "every_place_counted").length, timedOut: result?.timedOut ?? false,
     canMake: edit && !late && !noBase, canEdit: edit, canSend: edit && !late && cells.length > 0 && (named !== undefined || at !== undefined || edited) && ask.out.length === 0, canPublish: can("publish") && waiting && !mine, canReturn: can("giveBack") && waiting,
-    sentByYou: waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable, canOpen: can("openWeek"), besideOpen: planable || week.stage === "published" ? "" : localShortDate(dateAfter(week.monday, before ? 7 : -7), ask.locale),
+    needsOther: can("publish") && waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable, canOpen: can("openWeek"), besideOpen: planable || week.stage === "published" ? "" : localShortDate(dateAfter(week.monday, before ? 7 : -7), ask.locale),
     besideWeek: planable || week.stage === "published" || !can("openWeek") || book.site.calendar[beside] === undefined || beside > lastWeek * 7 ? "" : String(beside / 7),
   }
 }
@@ -323,11 +332,11 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
 const standingOf = (item: AssignResult["options"][number]) => item.standing === "found" && item.phases[0]!.status === "Optimal" ? "first" : item.standing
 const sameFacts = (book: Book, text: string) => JSON.stringify({ ...book, names: {} }) === JSON.stringify({ ...readBook(text), names: {} })
 
-async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, payOnly: boolean): Promise<Answered> {
+async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, payOnly: boolean): Promise<Answered> {
   try {
-    const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
+    const open = await openWork(send, adapters, pin, asked.locale), { plan, book } = await bookOf(open, page)
     if (!sameFacts(book, facts)) return { status: "stale", answer: "" }
-    const week = pick(book, ask.week), token = book.seesPay ? await openPay(open, plan, book, ask.words.purpose) : ""
+    const week = pick(book, asked.week), ask = inWeek(asked, week.id), token = book.seesPay ? await openPay(open, plan, book, ask.words.purpose) : ""
     const answer = (result: string) => JSON.stringify({ week: week.id, revision: week.revision, places: week.places.length, token, result } satisfies typeof Answer.Type)
     if (payOnly) return { status: "opened", answer: answer("") }
     if (!book.can.includes("send")) return { status: "denied", answer: "" }
@@ -346,8 +355,6 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
   }
 }
 
-export const spoken = async (open: OpenWork, code: string, locale: string) => (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(code, locale)))).find(Boolean) ?? ""
-
 const engineRule = (code: string, week: string) => {
   const prefix = week.replace(/\.([A-Z])/, (_, letter: string) => "." + letter.toLowerCase()) + "."
   return code.startsWith(prefix) ? code.slice(prefix.length) : code.slice(code.lastIndexOf(".") + 1)
@@ -356,14 +363,15 @@ const engineRule = (code: string, week: string) => {
 function sending(book: Book, week: Week, p: AssignProblem, cells: readonly AssignCell[], reason: string) {
   const { before, after } = neighbours(book, week), people = [...book.people].sort((a, b) => a.number - b.number).map(person => p.people.find(item => item.number === person.number)!)
   if (!before || !after) throw new Missing("weeks")
-  return { ids: { site: book.site.id, week: week.id, before: before.id, after: after.id }, input: { revision: week.revision, cells: inOrder(p.places, cells), gaps: p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)),
-    gap_reason: reason, earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
+  const gaps = p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at))
+  return { ids: { site: book.site.id, week: week.id, before: before.id, after: after.id }, input: { revision: week.revision, cells: inOrder(p.places, cells), gaps,
+    gap_reason: gaps.length ? reason : "", earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
 }
 
-async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, target: string): Promise<Answered> {
+async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, target: string): Promise<Answered> {
   const [block = "", to = "", start = ""] = target.split(" "), placeAt = Number(/^p(\d{1,2})$/.exec(block)?.[1] ?? NaN), answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, block, ...more })
   try {
-    const book = readBook(facts), week = pick(book, ask.week), { result } = readAnswer(ask.answer, week), p = problemOf(book, week, [], -1, null), say = speaker(book, week, ask.locale), cells = shownCells(ask, week, p, result)
+    const book = readBook(facts), week = pick(book, asked.week), ask = inWeek(asked, week.id), { result } = readAnswer(ask.answer, week), p = problemOf(book, week, [], -1, null), say = speaker(book, week, ask.locale), cells = shownCells(ask, week, p, result)
     const person = to === openRow ? null : Number(to)
     if (!p.places[placeAt] || (person !== null && !p.people.some(item => item.number === person))) throw Error("Invalid move")
     if (start.slice(0, 10) !== say.iso(p.places[placeAt]!.day)) return answered("elsewhere", { rule: { ...noRule(), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
@@ -377,7 +385,7 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
     if (/snapshot_moved|\.stale|\.changed$/.test(checked.code)) return answered("stale", { code: checked.code })
     const rule = engineRule(checked.code, plan.week), broken = breaks(p, judged).filter(item => item.rule === rule)
     const mine = broken.find(item => item.place === placeAt) ?? broken.find(item => item.person === person) ?? broken[0]
-    const message = await spoken(open, checked.code, ask.locale)
+    const message = await refusalText(open, adapters, plan.week, checked.code, ask.locale)
     return answered("refused", { code: checked.code, message, rule: message ? noRule() : mine ? sayBreak(mine, p, say) : { ...noRule(), rule, name: person === null ? "" : say.person(person), day: say.day(p.places[placeAt]!.day), shift: say.shift(p.places[placeAt]!.shift) } })
   } catch { return answered("failed") }
 }
@@ -386,27 +394,27 @@ const Lost = Schema.Struct({ token: Schema.String, action: Schema.String, ids: S
 export const lostKey = (ask: Omit<typeof Lost.Type, "token">) => digest([ask.action, ask.ids, ask.input, ask.at, ask.stage])
 export const readLost = (text: string) => text === "" ? null : decodeStrict(Lost, JSON.parse(text))
 
-export async function findLost(send: Send, adapters: readonly WorkAdapter[], pin: string, ask: { locale: string }, attempt: string): Promise<Answered> {
+export async function findLost(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, ask: { locale: string }, attempt: string): Promise<Answered> {
   try {
     const lost = readLost(attempt)
     if (!lost) return { status: "" }
     const open = await openWork(send, adapters, pin, ask.locale), input = lost.input as Parameters<typeof installedAction>[3]
     const known = await preflightAction(open.request, lost.action, lost.ids, input, lost.token)
     if (known.kind === "unknown") return { status: "unknown", attempt }
-    if (known.kind !== "ready" || !known.replay) return { status: "", attempt }
+    const moved = known.kind === "ready" && (known.replay || (await startNow(open, page)).start.weeks.some(week => week.id === lost.ids.week && week.stage !== lost.stage))
+    if (!moved) return { status: "", attempt }
     const result = await installedAction(open.request, lost.action, lost.ids, input, lost.token)
-    return result.kind === "committed" ? { status: "replayed", receipt: result.receipt } : { status: "unknown", attempt }
+    return result.kind === "committed" ? { status: "replayed", receipt: result.receipt } : { status: result.kind === "refused" ? "" : "unknown", attempt }
   } catch { return { status: "unknown", attempt } }
 }
 
-async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: "send" | "publish" | "giveBack", earlier: string): Promise<Answered> {
-  const reason = ask.reason.trim()
-  const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, ...more })
+async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, asked: Asked, known: "send" | "publish" | "giveBack", earlier: string): Promise<Answered> {
+  const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => earlier && (status === "stale" || status === "failed") ? { status: "unknown", ...more, attempt: earlier } : { status, ...more }
   let started = false, attempt = earlier
   try {
-    const open = await openWork(send, adapters, pin, ask.locale), { plan, book: live } = await bookOf(open, page)
+    const open = await openWork(send, adapters, pin, asked.locale), { plan, book: live } = await bookOf(open, page)
     if (!live.can.includes(known)) return answered("denied")
-    const book = readBook(facts), week = pick(book, ask.week), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
+    const book = readBook(facts), week = pick(book, asked.week), ask = inWeek(asked, week.id), reason = ask.reason.trim(), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
     const task: { ids: Record<string, string>; input: Parameters<typeof installedAction>[3] } = known === "send" ? { ids, input } : known === "publish" ? { ids, input: { revision: week.revision } } : { ids: { week: week.id }, input: { reason } }
     const about = { action: plan.actions[known], ...task, at: week.at, stage: week.stage }, lost = readLost(earlier), same = lost && await lostKey(lost) === await lostKey(about)
     if (!same && !sameFacts(live, facts)) return answered("stale")
@@ -419,7 +427,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (/snapshot_moved|\.stale|\.changed$/.test(result.code)) return answered("stale", { code: result.code })
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { code: result.code })
     const rule = engineRule(result.code, plan.week), broken = breaks(p, cells).find(item => item.rule === rule)
-    const message = await spoken(open, result.code, ask.locale)
+    const message = await refusalText(open, adapters, plan.week, result.code, ask.locale)
     return answered("refused", { code: result.code, message, rule: message ? noRule() : broken ? sayBreak(broken, p, speaker(book, week, ask.locale)) : { ...noRule(), rule } })
   } catch (error) {
     return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { attempt: started ? attempt : earlier })
@@ -428,6 +436,6 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
 
 export async function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string, attempt: string): Promise<ScheduleResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["solve", "pay", "move", "send", "publish", "giveBack"]), step)
-  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : target === "again" ? findLost(send, adapters, pin, ask, attempt) : actSchedule(send, adapters, page, pin, facts, ask, known, attempt))
+  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : target === "again" ? findLost(send, adapters, page, pin, ask, attempt) : actSchedule(send, adapters, page, pin, facts, ask, known, attempt))
   return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), attempt: "", ...answered }
 }

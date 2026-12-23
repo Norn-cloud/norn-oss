@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
+import { appIcon } from "../exact/blueprint.ts"
 import { fill } from "../exact/area-text.ts"
 import type { AccessLine } from "../exact/access-matrix.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
@@ -49,7 +50,7 @@ function labels(blueprint: Blueprint) {
 
 export function accessLines({ live, project }: Sides, people: readonly Person[], actor: string, { before, after }: Policies): AccessLine[] {
   const lines: AccessLine[] = []
-  const say = (text: string, values: Record<string, string> = {}, self = false) => { lines.push({ text, values, self }) }
+  const say = (text: string, values: Record<string, string> = {}, self = false, about: Pick<AccessLine, "who" | "role" | "holders"> = {}) => { lines.push({ text, values, self, ...about }) }
   const oldLabels = roleLabels(live), newLabels = roleLabels(project), names = new Map(people.map(person => [person.id, person.name]))
   const role = (id: string) => {
     const [name = "", ...places] = (newLabels.get(id) ?? oldLabels.get(id) ?? words(id)).split(" · ")
@@ -57,11 +58,12 @@ export function accessLines({ live, project }: Sides, people: readonly Person[],
   }
   const group = (key: string) => (project.groups?.find(item => item.key === key) ?? live.groups?.find(item => item.key === key))?.label ?? key
   const had = held(live), has = held(project)
+  const about = (id: string) => ({ role: id, holders: [...new Set([...has.values()].filter(item => item.duty === id).map(item => item.user))] })
   const tell = (item: Held, given: boolean) => {
     const self = item.user === actor, person = names.get(item.user) ?? "Former member"
     const values = { role: role(item.duty), ...(self ? {} : { person }), ...(item.group ? { group: group(item.group) } : {}) }
     say(item.group ? given ? self ? "You are giving yourself {role} through {group}." : "{person} is given {role} through {group}." : self ? "You are taking {role} from yourself through {group}." : "{role} is taken from {person} through {group}."
-      : given ? self ? "You are giving yourself {role}." : "{person} is given {role}." : self ? "You are taking {role} from yourself." : "{role} is taken from {person}.", values, self)
+      : given ? self ? "You are giving yourself {role}." : "{person} is given {role}." : self ? "You are taking {role} from yourself." : "{role} is taken from {person}.", values, self, { who: item.user })
   }
   const given = beyond(has, had), taken = beyond(had, has)
   for (const own of [true, false]) {
@@ -70,7 +72,7 @@ export function accessLines({ live, project }: Sides, people: readonly Person[],
   }
 
   const duties = keyed(live.duties, item => item.id), next = keyed(project.duties, item => item.id)
-  for (const duty of beyond(next, duties)) say("New role: {role}.", { role: role(duty.id) })
+  for (const duty of beyond(next, duties)) say("New role: {role}.", { role: role(duty.id) }, false, about(duty.id))
   for (const duty of beyond(duties, next)) say("Role removed: {role}.", { role: role(duty.id) })
   for (const [id, { label }] of next) { const old = duties.get(id); if (old && old.label !== label) say("Role {name} is now called {title}.", { name: old.label, title: label }) }
 
@@ -80,8 +82,8 @@ export function accessLines({ live, project }: Sides, people: readonly Person[],
   for (const [key, item] of new Map([...groups, ...nextGroups])) {
     const old = groups.get(key), now = nextGroups.get(key)
     if (old && now && old.label !== now.label) say("Group {name} is now called {title}.", { name: old.label, title: now.label })
-    for (const id of now?.members ?? []) if (!old?.members.includes(id)) say("{person} joins {group}.", { person: names.get(id) ?? "Former member", group: item.label })
-    for (const id of old?.members ?? []) if (now && !now.members.includes(id)) say("{person} leaves {group}.", { person: names.get(id) ?? "Former member", group: item.label })
+    for (const id of now?.members ?? []) if (!old?.members.includes(id)) say("{person} joins {group}.", { person: names.get(id) ?? "Former member", group: item.label }, false, { who: id })
+    for (const id of old?.members ?? []) if (now && !now.members.includes(id)) say("{person} leaves {group}.", { person: names.get(id) ?? "Former member", group: item.label }, false, { who: id })
     for (const id of now?.duties ?? []) if (!old?.duties.includes(id)) say("{group} gives {role}.", { group: item.label, role: role(id) })
     for (const id of old?.duties ?? []) if (now && !now.duties.includes(id)) say("{group} no longer gives {role}.", { group: item.label, role: role(id) })
   }
@@ -97,7 +99,7 @@ export function accessLines({ live, project }: Sides, people: readonly Person[],
   const could = rights(live, before, role), can = rights(project, after, role)
   const listed = (items: Right[], text: string) => {
     for (const same of Map.groupBy(items, item => JSON.stringify([item.role, item.object])).values())
-      say(text, { role: same[0]!.roleName, name: same[0]!.objectName, details: [...new Set(same.map(item => item.actionName))].join(", ") })
+      say(text, { role: same[0]!.roleName, name: same[0]!.objectName, details: [...new Set(same.map(item => item.actionName))].join(", ") }, false, about(same[0]!.role))
   }
   listed(beyond(can, could), "{role} can now do this in {name}: {details}")
   listed(beyond(could, can), "{role} can no longer do this in {name}: {details}")
@@ -213,7 +215,12 @@ function once(read: FinancePolicyReader): FinancePolicyReader {
   }
 }
 
-export function releaseChanges(sides: Sides, people: readonly Person[], actor: string, policies: Policies, listed: (sides: Sides) => unknown): ReleaseChanges {
+const settled = (blueprint: Blueprint): Blueprint => ({ ...blueprint, apps: blueprint.apps.map(({ titleField, summaryField, icon, ...app }) => ({
+  ...app, ...(titleField ? { titleField } : {}), ...(summaryField ? { summaryField } : {}), ...(icon && icon !== appIcon({ kind: blueprint.objects.find(object => object.source === app.source)?.kind ?? "records" }) ? { icon } : {}),
+})) })
+
+export function releaseChanges(given: Sides, people: readonly Person[], actor: string, policies: Policies, listed: (sides: Sides) => unknown): ReleaseChanges {
+  const sides = { live: settled(given.live), project: settled(given.project) }
   const read = { before: once(policies.before), after: once(policies.after) }, same = isDeepStrictEqual(sides.live.sourceRules ?? [], sides.project.sourceRules ?? [])
   const plain = ({ sourceRules, ...rest }: Blueprint): Blueprint => same || !sourceRules ? rest : { ...rest, sourceRules }
   const told = ({ live, project }: Sides) => {

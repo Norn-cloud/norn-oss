@@ -4,8 +4,10 @@ import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic, months } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { ChangeText, LimitText } from "./rule-limits.ts"
+import type { ChangeText, FoundLimit } from "./rule-limits.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+
+export const samePerson = (value: unknown, actor: string): boolean => Array.isArray(value) ? value.some(item => samePerson(item, actor)) : value === actor || value === actor.replace(/^user:/, "")
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -163,7 +165,7 @@ export type Offer = {
   commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
   supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
-  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
   fixes?: (code: string, values: Record<string, string>, input: Command["input"]) => string[]
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
@@ -186,6 +188,7 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone

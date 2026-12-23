@@ -23,7 +23,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     }
     const field=async(base:string,name:string,kind:string)=>(await run(base+"/field/+","add",{name,kind})).item
     const link=(base:string,name:string,target:string,cardinality:string)=>run(base+"/link/+","create",{name,target,cardinality})
-    const initial=await author.get("model","","")
+    const initial=await author.get("model","+","")
     assert.equal(initial.item,"+")
     await author.submit(initial,"save",{name:"Inventory",readerRoles:"company_leave_editor",pack:"app-leave",requires:"app-receivables"})
     await assert.rejects(author.submit(initial,"save",{namespace:"stale"}),/access changed/)
@@ -95,7 +95,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await makeObject("transport","Temporary")
     const missing=await link(parcel,"missing","transport.Temporary","one")
     await run("transport/object/Temporary","delete")
-    await assert.rejects(run("inventory","check"),/dangling link.*transport\.Temporary/i)
+    await assert.rejects(run("inventory","check"),/links to “Temporary”, which is not in this draft/)
     await run(missing.item,"remove")
     const packs=await author.get("ontology","+packs","")
     const leave=packs.starters?.find(pack=>pack.id==="+packs/app-leave")
@@ -137,13 +137,16 @@ export async function checkStudioTypedModel(withUnits=false) {
     const reopened=await login(host,"alex")
     assert.equal((await reopened.get("ontology",parcel,"")).release,"Release 1")
     await reopened.run("ontology",amount,"delete",{},"")
+    await assert.rejects(reopened.run("releases","@","review"),/“Amount” can’t be removed yet/)
+    await reopened.run("releases","@","discard",{discard:"confirm"})
+    await reopened.run("ontology",metadata,"delete",{},"")
     await reopened.run("releases","@","review")
     const removed=await reopened.get("releases","@")
     const recordImpact=removed.releaseGroups?.find(group=>group.label==="Existing records in affected types")
     for (const name of ["inventory.Parcel","inventory.ParcelLine"])
       assert(recordImpact?.rows.some(row=>row.label===name+" · 0 visible records in the current workspace."))
     assert(recordImpact?.rows.some(row=>row.label==="transport.Shipment · Record count unavailable for this account."))
-    assert(removed.releaseGroups?.some(group=>group.label==="Removed declarations" && group.rows.some(row=>row.label.includes("Parcel.amount"))))
+    assert(removed.releaseGroups?.some(group=>group.label==="Removed declarations" && group.rows.some(row=>row.label.includes("Parcel.metadata"))))
   } finally { await host?.close(); await rm(home,{recursive:true,force:true}) }
 }
 
