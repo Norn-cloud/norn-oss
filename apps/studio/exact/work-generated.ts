@@ -544,7 +544,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
-    const prior = row && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&
+    const prior = row && !(input.type.kind === "text" && /(^|_)reason$/.test(input.key)) && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&
       JSON.stringify(inner(f.type)) === JSON.stringify(inner(input.type))) ? row.values[input.key] : undefined
     const required = input.type.kind !== "option", kept = scalarText(prior)
     const members = memberOptions(people, input)
