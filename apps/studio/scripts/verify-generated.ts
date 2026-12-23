@@ -114,7 +114,7 @@ async function verify() {
       "Trying the same attempt again did not return its own receipt: " + JSON.stringify(again))
     journey.push("try again: the same attempt returned its original receipt and says it was already recorded")
     const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "2,600.00" })
-    assert(conflict.check.status === "invalid" && conflict.check.message === "A record with this number already exists. Use a different number.", "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    assert(conflict.check.status === "invalid" && conflict.check.message === "This number or name is already in use, or was used before. Enter a new one.", "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
     assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)
     journey.push("refusal: " + conflict.check.message)
 
