@@ -11,7 +11,6 @@ fn service(unit: &str, role: &str, port: u16) -> Value {
     })
 }
 
-/// A cell that needs a cache, and the source reader the cache may call.
 pub(in crate::local::serve) fn layout(cache_calls: &[&str]) -> Vec<Service> {
     let mut cell = service("cell", "business", 4040);
     cell["command"] = json!([

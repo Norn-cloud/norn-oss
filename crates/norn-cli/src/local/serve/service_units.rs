@@ -61,8 +61,7 @@ const EXTRA: &[&str] = &[
     "ExecReload",
 ];
 
-/// Units systemd adds to every system service. Any other unit outside the layout is refused.
-const STANDARD: &[&str] = &[
+const ADDED_BY_SYSTEMD: &[&str] = &[
     "system.slice",
     "sysinit.target",
     "basic.target",
@@ -70,10 +69,12 @@ const STANDARD: &[&str] = &[
 ];
 
 fn is_standard(name: &str) -> bool {
-    STANDARD.contains(&name) || name.ends_with(".mount")
+    ADDED_BY_SYSTEMD.contains(&name)
+        || Path::new(name)
+            .extension()
+            .is_some_and(|kind| kind == "mount")
 }
 
-/// What the kernel reports about a main process, next to the program its unit names.
 #[derive(Clone)]
 pub(super) struct Process {
     arguments: String,
@@ -82,10 +83,13 @@ pub(super) struct Process {
     started: u64,
 }
 
-/// The start time is field 22. The name in field 2 may contain spaces and brackets.
 fn start_time(stat: &str) -> Option<u64> {
-    let (_, fields) = stat.rsplit_once(')')?;
-    fields.split_ascii_whitespace().nth(19)?.parse().ok()
+    let (_pid_and_name, fields_from_state) = stat.rsplit_once(')')?;
+    fields_from_state
+        .split_ascii_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }
 
 pub(super) fn running_process(pid: u32, program: &str) -> Result<Process, &'static str> {
@@ -129,7 +133,6 @@ impl<'a> EffectiveUnit<'a> {
         self.values.get(key).copied().ok_or("missing property")
     }
 
-    /// Returns the start time of the main process, so a second pass notices a replaced one.
     fn match_settings(
         &self,
         s: &Service,

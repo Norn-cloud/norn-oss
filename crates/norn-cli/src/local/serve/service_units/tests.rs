@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use super::super::service_plan::{Service, tests::layout};
 use super::{EXTRA, Process, SELECT, compare, start_time};
 
-/// Recorded from `systemctl show` in systemd 255, with an invented service.
 const RECORDED: &str = "\
 Type=simple
 Restart=on-failure
@@ -55,8 +54,16 @@ NeedDaemonReload=no
 
 fn running() -> Process {
     Process {
-        arguments: "/usr/bin/norn\0serve\0--bind\0127.0.0.1:4040\0--data-dir\0/var/lib/cell\0"
-            .to_owned(),
+        arguments: [
+            "/usr/bin/norn",
+            "serve",
+            "--bind",
+            "127.0.0.1:4040",
+            "--data-dir",
+            "/var/lib/cell",
+            "",
+        ]
+        .join("\0"),
         executable: PathBuf::from("/usr/bin/norn"),
         program: PathBuf::from("/usr/bin/norn"),
         started: 1_470_656_108,
@@ -67,8 +74,7 @@ fn cell_only() -> Vec<Service> {
     layout(&[]).into_iter().take(1).collect()
 }
 
-/// Two passes over one unit, each with its own answer.
-fn passes(text: [&str; 2], process: [Process; 2]) -> Result<(), String> {
+fn passes(text: [&str; 2], process: &[Process; 2]) -> Result<(), String> {
     let (texts, processes) = (Cell::new(0_usize), Cell::new(0_usize));
     let next = |count: &Cell<usize>| count.replace(count.get().saturating_add(1)).min(1);
     compare(
@@ -91,7 +97,7 @@ fn passes(text: [&str; 2], process: [Process; 2]) -> Result<(), String> {
 }
 
 fn loaded(text: &str) -> Result<(), String> {
-    passes([text, text], [running(), running()])
+    passes([text, text], &[running(), running()])
 }
 
 fn with(property: &str, value: &str) -> String {
@@ -250,13 +256,13 @@ fn a_different_or_replaced_process_is_refused() {
         other(|p| p.arguments.push_str("--extra\0")),
     ];
     for process in refused {
-        assert!(passes([RECORDED; 2], [process.clone(), process.clone()]).is_err());
-        assert!(passes([RECORDED; 2], [running(), process]).is_err());
+        assert!(passes([RECORDED; 2], &[process.clone(), process.clone()]).is_err());
+        assert!(passes([RECORDED; 2], &[running(), process]).is_err());
     }
     let restarted = other(|p| p.started = 1_470_656_109);
-    assert!(passes([RECORDED; 2], [running(), restarted]).is_err());
+    assert!(passes([RECORDED; 2], &[running(), restarted]).is_err());
     let later = with("ActiveEnterTimestampMonotonic", "14706561098459");
-    assert!(passes([RECORDED, &later], [running(), running()]).is_err());
+    assert!(passes([RECORDED, &later], &[running(), running()]).is_err());
 }
 
 #[test]
