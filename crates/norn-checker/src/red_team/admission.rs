@@ -319,8 +319,16 @@ fn emit_settlement(
         artifact_id,
         Some("/payload/effectProgram".to_owned()),
         format!(
-            "External settlement transition `{}.{}` fired by `{}` lacks an `acceptReceipt` contract",
-            finding.object_type, finding.transition_id, finding.action_id
+            "External settlement transition `{}.{}` fired by `{}` lacks an `acceptReceipt` contract{}",
+            finding.object_type,
+            finding.transition_id,
+            finding.action_id,
+            finding
+                .stamp_problem
+                .as_ref()
+                .map_or_else(String::new, |problem| format!(
+                    ". It cannot count as a local cancellation: {problem}"
+                ))
         ),
     )
 }

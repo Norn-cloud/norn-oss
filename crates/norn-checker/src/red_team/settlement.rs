@@ -1,4 +1,5 @@
 mod cancellation;
+mod host_stamps;
 
 use std::collections::BTreeSet;
 
@@ -6,7 +7,8 @@ use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
 use norn_ir::{
-    ActionEffectProgram, LifecycleOutcome, Transition, TransitionMode, TransitionTrigger,
+    ActionEffectProgram, ArtifactEnvelope, Lifecycle, LifecycleOutcome, Transition, TransitionMode,
+    TransitionTrigger,
 };
 
 use super::{
@@ -23,7 +25,7 @@ fn is_external_fact_transition(tr: &Transition) -> bool {
     }
 }
 
-fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
+fn collect_external_settlement_facts(set: &ExtractedSet, artifacts: &[ArtifactEnvelope]) -> Facts {
     let mut facts = Facts::new();
     let mut seen_external = BTreeSet::<String>::new();
     for (type_name, ty) in &set.object_types {
@@ -100,59 +102,79 @@ fn collect_external_settlement_facts(set: &ExtractedSet) -> Facts {
                 );
             }
         } else if action.effect_program.is_none() {
-            collect_v2_settlement_facts(set, action, has_v2_commands, &mut facts);
+            collect_v2_settlement_facts(set, artifacts, action, has_v2_commands, &mut facts);
         }
     }
     facts
 }
 
-fn is_v2_settlement_transition(
-    set: &ExtractedSet,
-    action: &norn_ir::ActionRoot,
+fn lifecycle_transition<'a>(
+    set: &'a ExtractedSet,
     object_type: &str,
-    lc_prop: &str,
+    wanted: impl Fn(&Lifecycle) -> bool,
     tr_id: &str,
-    has_v2_commands: bool,
-) -> bool {
-    set.object_types
-        .get(object_type)
-        .and_then(|ty| {
-            effective_object_lifecycles(set, ty)
-                .into_iter()
-                .find(|lc| lc.property.as_str() == lc_prop)
-        })
-        .and_then(|lc| {
+) -> Option<(&'a Lifecycle, &'a Transition)> {
+    effective_object_lifecycles(set, set.object_types.get(object_type)?)
+        .into_iter()
+        .filter(|lc| wanted(lc))
+        .find_map(|lc| {
             lc.transitions
                 .iter()
                 .find(|tr| tr.id.as_str() == tr_id)
                 .map(|tr| (lc, tr))
         })
-        .is_some_and(|(lc, tr)| {
-            if matches!(tr.trigger, Some(TransitionTrigger::Timer { .. })) {
-                return false;
-            }
-            if !has_v2_commands
-                && !lc.endings.is_empty()
-                && set.entity_v2_extensions.contains_key(object_type)
-                && lc.terminal.contains(&tr.to)
-                && !cancellation::local_exit(set, action, object_type, lc, tr)
-            {
-                return true;
-            }
-            is_external_fact_transition(tr)
-                || (!has_v2_commands
-                    && (lc.immutable.contains(&tr.to)
-                        || lc.endings.iter().any(|e| {
-                            e.state == tr.to && matches!(e.outcome, LifecycleOutcome::Completed)
-                        })
-                        || (lc.immutable.is_empty()
-                            && lc.endings.is_empty()
-                            && lc.terminal.contains(&tr.to))))
-        })
+}
+
+fn stamp_problem(
+    set: &ExtractedSet,
+    artifacts: &[ArtifactEnvelope],
+    (action_id, object_type, tr_id): (&str, &str, &str),
+) -> Option<String> {
+    let action = set.actions.iter().find(|a| a.action_id == action_id)?;
+    let found = lifecycle_transition(set, object_type, |_| true, tr_id)?;
+    cancellation::local_exit(set, artifacts, action, object_type, found).err()?
+}
+
+fn is_v2_settlement_transition(
+    set: &ExtractedSet,
+    artifacts: &[ArtifactEnvelope],
+    action: &norn_ir::ActionRoot,
+    (object_type, lc_prop, tr_id): (&str, &str, &str),
+    has_v2_commands: bool,
+) -> bool {
+    lifecycle_transition(
+        set,
+        object_type,
+        |lc| lc.property.as_str() == lc_prop,
+        tr_id,
+    )
+    .is_some_and(|(lc, tr)| {
+        if matches!(tr.trigger, Some(TransitionTrigger::Timer { .. })) {
+            return false;
+        }
+        if !has_v2_commands
+            && !lc.endings.is_empty()
+            && set.entity_v2_extensions.contains_key(object_type)
+            && lc.terminal.contains(&tr.to)
+            && cancellation::local_exit(set, artifacts, action, object_type, (lc, tr)).is_err()
+        {
+            return true;
+        }
+        is_external_fact_transition(tr)
+            || (!has_v2_commands
+                && (lc.immutable.contains(&tr.to)
+                    || lc.endings.iter().any(|e| {
+                        e.state == tr.to && matches!(e.outcome, LifecycleOutcome::Completed)
+                    })
+                    || (lc.immutable.is_empty()
+                        && lc.endings.is_empty()
+                        && lc.terminal.contains(&tr.to))))
+    })
 }
 
 fn collect_v2_settlement_facts(
     set: &ExtractedSet,
+    artifacts: &[ArtifactEnvelope],
     action: &norn_ir::ActionRoot,
     has_v2_commands: bool,
     facts: &mut Facts,
@@ -165,8 +187,13 @@ fn collect_v2_settlement_facts(
         push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
     }
     for (object_type, lc_prop, tr_id) in transitions {
-        if is_v2_settlement_transition(set, action, &object_type, &lc_prop, &tr_id, has_v2_commands)
-        {
+        if is_v2_settlement_transition(
+            set,
+            artifacts,
+            action,
+            (&object_type, &lc_prop, &tr_id),
+            has_v2_commands,
+        ) {
             push_fact(
                 facts,
                 "fact_transition",
@@ -178,6 +205,7 @@ fn collect_v2_settlement_facts(
 
 pub(super) fn run_external_settlement_check(
     set: &ExtractedSet,
+    artifacts: &[ArtifactEnvelope],
     eval_errors: &mut Vec<String>,
 ) -> Vec<UnauthenticatedSettlementFinding> {
     let program = Program {
@@ -199,7 +227,7 @@ pub(super) fn run_external_settlement_check(
             ],
         }],
     };
-    let facts = collect_external_settlement_facts(set);
+    let facts = collect_external_settlement_facts(set, artifacts);
     let eval = match evaluate(&program, &facts, Budget::default(), ExecBudget::default()) {
         Ok(eval) => eval,
         Err(err) => {
@@ -218,6 +246,7 @@ pub(super) fn run_external_settlement_check(
                 action_id: as_str(a).to_owned(),
                 object_type: as_str(t).to_owned(),
                 transition_id: as_str(tr).to_owned(),
+                stamp_problem: stamp_problem(set, artifacts, (as_str(a), as_str(t), as_str(tr))),
             }),
             _ => None,
         })

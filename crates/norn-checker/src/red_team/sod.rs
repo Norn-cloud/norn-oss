@@ -1,3 +1,4 @@
+mod audit_stamp;
 mod classify;
 mod count;
 mod cycle_binding;
@@ -26,6 +27,7 @@ use super::{
     is_principal_identity_attr, pred, push_fact, s, v2_action_transitions, v2_json_array,
     v2_json_get, v2_json_str,
 };
+pub(super) use audit_stamp::{audit_stamp_props, writes_host_stamp};
 use classify::{LifecyclePaths, classify_finding, sensitive_states, trace_path};
 use emergency_stop::{EmergencyStopAnalysis, analyze_emergency_stops};
 use prior_approval::{DirectSodFacts, PriorApprovalAnalysis, analyze_prior_approvals};

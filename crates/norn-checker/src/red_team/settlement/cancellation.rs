@@ -4,13 +4,15 @@ use norn_ir::v2::core::{BinOp, Let, Literal, Op, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ActionRoot, JsonValue, Lifecycle, LifecycleOutcome, PropertyType, Transition, WriteChange,
+    ActionRoot, ArtifactEnvelope, JsonValue, Lifecycle, LifecycleOutcome, PropertyType, Transition,
+    WriteChange,
 };
 
 use super::super::{
     ExtractedSet, action_v2_commands, action_v2_decl, action_v2_ext, effective_object_properties,
     v2_json_array, v2_json_get, v2_json_str, v2_written_enum_state,
 };
+use super::host_stamps::{self, StampedWrites};
 
 const MAX_GUARD_LETS: usize = 256;
 const MAX_EVAL_DEPTH: usize = 64;
@@ -240,7 +242,7 @@ fn admitted_status_states(
     admitted
 }
 
-fn lineage_names<'a>(set: &'a ExtractedSet, kind: &'a str) -> BTreeSet<&'a str> {
+pub(super) fn lineage_names<'a>(set: &'a ExtractedSet, kind: &'a str) -> BTreeSet<&'a str> {
     let mut out = BTreeSet::new();
     let mut current = Some(kind);
     while let Some(name) = current {
@@ -619,10 +621,10 @@ fn lifecycle_allows_local_cancel(lc: &Lifecycle, tr: &Transition) -> bool {
 
 fn pure_cancel_write<'a>(
     action: &'a ActionRoot,
-    kind: &str,
-    lc: &Lifecycle,
+    kind: &'a str,
+    lc: &'a Lifecycle,
     tr: &Transition,
-) -> Option<(&'a JsonValue, &'a str)> {
+) -> Option<StampedWrites<'a>> {
     if action.effect_program.is_some()
         || !matches!(
             action.writes.as_slice(),
@@ -653,7 +655,10 @@ fn pure_cancel_write<'a>(
     if !no_side_effects {
         return None;
     }
-    let [write] = v2_json_array(decl, "writes") else {
+    let (statuses, writes): (Vec<_>, Vec<_>) = v2_json_array(decl, "writes")
+        .iter()
+        .partition(|write| v2_json_str(write, "property") == Some(lc.property.as_str()));
+    let [write] = statuses.as_slice() else {
         return None;
     };
     let target_name = v2_json_str(write, "binding")?;
@@ -676,34 +681,38 @@ fn pure_cancel_write<'a>(
             return None;
         }
     }
-    Some((decl, matched?))
+    Some(StampedWrites {
+        action_id: &action.action_id,
+        lifecycle: lc.property.as_str(),
+        decl,
+        binding: matched?,
+        kind,
+        writes,
+    })
 }
 
 pub(super) fn local_exit(
     set: &ExtractedSet,
+    artifacts: &[ArtifactEnvelope],
     action: &ActionRoot,
     kind: &str,
-    lc: &Lifecycle,
-    tr: &Transition,
-) -> bool {
+    (lc, tr): (&Lifecycle, &Transition),
+) -> Result<(), Option<String>> {
     if !lifecycle_allows_local_cancel(lc, tr) {
-        return false;
+        return Err(None);
     }
-    let Some((decl, binding_name)) = pure_cancel_write(action, kind, lc, tr) else {
-        return false;
-    };
-    let Some(all_states) = lifecycle_states(set, kind, lc) else {
-        return false;
-    };
-    let Some(graph) = post_dispatch_states(set, kind, lc, &all_states) else {
-        return false;
-    };
-    let Some(guard_states) =
-        admitted_status_states(decl, binding_name, kind, lc.property.as_str(), &all_states)
-    else {
-        return false;
-    };
-    graph
+    let stamped = pure_cancel_write(action, kind, lc, tr).ok_or(None)?;
+    let all_states = lifecycle_states(set, kind, lc).ok_or(None)?;
+    let graph = post_dispatch_states(set, kind, lc, &all_states).ok_or(None)?;
+    let guard_states = admitted_status_states(
+        stamped.decl,
+        stamped.binding,
+        kind,
+        lc.property.as_str(),
+        &all_states,
+    )
+    .ok_or(None)?;
+    let local = graph
         .edges
         .get(tr.to.as_str())
         .is_none_or(BTreeSet::is_empty)
@@ -715,5 +724,15 @@ pub(super) fn local_exit(
         && tr
             .from
             .iter()
-            .all(|s| !BTreeSet::contains(&graph.post_dispatch, s.as_str()))
+            .all(|s| !BTreeSet::contains(&graph.post_dispatch, s.as_str()));
+    if !local {
+        return Err(None);
+    }
+    if !stamped.writes.is_empty() && BTreeSet::contains(&guard_states, tr.to.as_str()) {
+        return Err(Some(format!(
+            "`{}` can run again on a record it has already stopped",
+            action.action_id
+        )));
+    }
+    host_stamps::check(set, artifacts, &stamped).map_err(Some)
 }

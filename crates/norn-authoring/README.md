@@ -318,6 +318,12 @@ of a pending proposal can remain available. Approval must stay closed.
 The checker evaluates the effects and reachable grants. An action's name
 does not establish that it is restrictive.
 
+A stop of a payment-like record may write who stopped it (`ctx.actor.id`) and
+when (`ctx.now` or `ctx.today`). Declare each such field on the record's own
+type as `T.option(...)`, a text with at least 256 bytes, and use its name for
+nothing else: no rule, law, view or screen may name it, and no other type may
+extend the record's type. The record's own page and its history show the value.
+
 Archive a published revision with `priorApproval`, naming the approval actions,
 immutable terms and stored integer `cycleField`. Each return to an unapproved
 state must strictly increment that field on the same binding. Every path back

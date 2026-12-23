@@ -1,0 +1,2097 @@
+[
+ {
+  "artifactId": "pay.Transfer.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "Transfer",
+  "namespace": "pay",
+  "payload": {
+   "entityVersion": "2.0",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "object": {
+      "implements": [
+       "finance.CashContainer"
+      ],
+      "lifecycle": {
+       "endings": [
+        {
+         "outcome": "completed",
+         "state": "settled"
+        },
+        {
+         "outcome": "cancelled",
+         "state": "rejected"
+        }
+       ],
+       "initial": "pending",
+       "states": [
+        "pending",
+        "dispatched",
+        "settled",
+        "rejected"
+       ]
+      },
+      "name": "pay.Transfer",
+      "properties": {
+       "note": {
+        "type": {
+         "kind": "text",
+         "maxBytes": 64
+        }
+       },
+       "receipt_digest": {
+        "type": {
+         "kind": "text",
+         "maxBytes": 128
+        }
+       },
+       "rejected_at": {
+        "type": {
+         "inner": {
+          "kind": "instant"
+         },
+         "kind": "option"
+        }
+       },
+       "rejected_by": {
+        "type": {
+         "inner": {
+          "kind": "text",
+          "maxBytes": 512
+         },
+         "kind": "option"
+        }
+       },
+       "row_id": {
+        "type": {
+         "kind": "text",
+         "maxBytes": 64
+        }
+       },
+       "status": {
+        "type": {
+         "kind": "enum",
+         "values": [
+          "dispatched",
+          "pending",
+          "rejected",
+          "settled"
+         ]
+        }
+       }
+      },
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "version": "1.0.0"
+     },
+     "views": [
+      {
+       "access": "pay.ops",
+       "defaultLimit": 10,
+       "from": "pay.Transfer",
+       "maxLimit": 20,
+       "orderBy": [
+        {
+         "column": "note",
+         "direction": "asc"
+        }
+       ],
+       "select": [
+        {
+         "name": "note",
+         "ty": {
+          "kind": "text",
+          "maxBytes": 64
+         },
+         "value": {
+          "kind": "field",
+          "path": {
+           "property": "note"
+          }
+         }
+        }
+       ],
+       "viewId": "pay.list"
+      }
+     ]
+    }
+   },
+   "objectType": {
+    "implements": [
+     "finance.CashContainer"
+    ],
+    "lifecycles": [
+     {
+      "endings": [
+       {
+        "outcome": "completed",
+        "state": "settled"
+       },
+       {
+        "outcome": "cancelled",
+        "state": "rejected"
+       }
+      ],
+      "initial": [
+       "pending"
+      ],
+      "property": "status",
+      "terminal": [
+       "rejected",
+       "settled"
+      ],
+      "transitions": [
+       {
+        "from": [
+         "pending"
+        ],
+        "id": "dispatch",
+        "to": "dispatched"
+       },
+       {
+        "from": [
+         "pending"
+        ],
+        "id": "reject",
+        "to": "rejected"
+       },
+       {
+        "from": [
+         "dispatched"
+        ],
+        "id": "settle",
+        "to": "settled"
+       }
+      ]
+     }
+    ],
+    "name": "pay.Transfer",
+    "properties": [
+     {
+      "id": "note",
+      "type": {
+       "kind": "text"
+      }
+     },
+     {
+      "id": "receipt_digest",
+      "type": {
+       "kind": "text"
+      }
+     },
+     {
+      "constraints": {
+       "nullable": true
+      },
+      "id": "rejected_at",
+      "type": {
+       "kind": "timestamp",
+       "timezone": "utc"
+      }
+     },
+     {
+      "constraints": {
+       "nullable": true
+      },
+      "id": "rejected_by",
+      "type": {
+       "kind": "text"
+      }
+     },
+     {
+      "id": "row_id",
+      "type": {
+       "kind": "text"
+      }
+     },
+     {
+      "id": "status",
+      "type": {
+       "kind": "enum",
+       "values": [
+        {
+         "value": "dispatched"
+        },
+        {
+         "value": "pending"
+        },
+        {
+         "value": "rejected"
+        },
+        {
+         "value": "settled"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.Leave.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "Leave",
+  "namespace": "pay",
+  "payload": {
+   "entityVersion": "2.0",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "object": {
+      "implements": [
+       "rea.Commitment"
+      ],
+      "links": {
+       "transfer": {
+        "cardinality": {
+         "from": "many",
+         "required": true,
+         "to": "one"
+        },
+        "target": "pay.Transfer"
+       }
+      },
+      "name": "pay.Leave",
+      "properties": {
+       "rejected_by": {
+        "type": {
+         "inner": {
+          "kind": "text",
+          "maxBytes": 512
+         },
+         "kind": "option"
+        }
+       }
+      },
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "version": "1.0.0"
+     }
+    }
+   },
+   "objectType": {
+    "implements": [
+     "rea.Commitment"
+    ],
+    "links": [
+     {
+      "cardinality": {
+       "from": "many",
+       "required": true,
+       "to": "one"
+      },
+      "id": "transfer",
+      "target": "pay.Transfer"
+     }
+    ],
+    "name": "pay.Leave",
+    "properties": [
+     {
+      "constraints": {
+       "nullable": true
+      },
+      "id": "rejected_by",
+      "type": {
+       "kind": "text"
+      }
+     }
+    ]
+   }
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.create.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "create",
+  "namespace": "pay",
+  "payload": {
+   "access": {
+    "artifactId": "pay.ops.policy",
+    "version": "1.0.0"
+   },
+   "actionId": "pay.create",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "action": {
+      "access": "pay.ops",
+      "contract": {
+       "actionId": "pay.create",
+       "actionVersion": "2",
+       "bindings": [
+        {
+         "mode": "produce",
+         "name": "transfer",
+         "objectType": "pay.Transfer"
+        }
+       ]
+      },
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "writes": [
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "status",
+        "rule": {
+         "output": {
+          "kind": "enum",
+          "values": [
+           "dispatched",
+           "pending",
+           "rejected",
+           "settled"
+          ]
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "pending"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "pending"
+              ]
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": []
+         },
+         "ruleId": "pay.create.write.transfer.status",
+         "ruleVersion": "3"
+        }
+       },
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "row_id",
+        "rule": {
+         "output": {
+          "kind": "text",
+          "maxBytes": 64
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "text",
+               "value": "r1"
+              }
+             },
+             "ty": {
+              "kind": "text",
+              "maxBytes": 2
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": []
+         },
+         "ruleId": "pay.create.write.transfer.row_id",
+         "ruleVersion": "3"
+        }
+       },
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "receipt_digest",
+        "rule": {
+         "output": {
+          "kind": "text",
+          "maxBytes": 128
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "text",
+               "value": "none"
+              }
+             },
+             "ty": {
+              "kind": "text",
+              "maxBytes": 4
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": []
+         },
+         "ruleId": "pay.create.write.transfer.receipt_digest",
+         "ruleVersion": "3"
+        }
+       },
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "note",
+        "rule": {
+         "output": {
+          "kind": "text",
+          "maxBytes": 64
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "text",
+               "value": "init"
+              }
+             },
+             "ty": {
+              "kind": "text",
+              "maxBytes": 4
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": []
+         },
+         "ruleId": "pay.create.write.transfer.note",
+         "ruleVersion": "3"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "idempotent": false,
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ids": {
+      "additionalProperties": false,
+      "properties": {
+       "transfer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "transfer"
+      ],
+      "type": "object"
+     },
+     "input": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+     }
+    },
+    "required": [
+     "ids"
+    ],
+    "type": "object"
+   },
+   "ledgered": true,
+   "outputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "scopeRequired": [
+    "orgId",
+    "environmentId"
+   ],
+   "writes": [
+    {
+     "change": "created",
+     "entityKind": "pay.Transfer"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.dispatch.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "dispatch",
+  "namespace": "pay",
+  "payload": {
+   "access": {
+    "artifactId": "pay.ops.policy",
+    "version": "1.0.0"
+   },
+   "actionId": "pay.dispatch",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "action": {
+      "access": "pay.ops",
+      "commands": [
+       {
+        "connector": "bank",
+        "doctype": "Transfer",
+        "fields": {
+         "transfer_id": "ids.transfer"
+        },
+        "operation": "create"
+       }
+      ],
+      "contract": {
+       "actionId": "pay.dispatch",
+       "actionVersion": "2",
+       "bindings": [
+        {
+         "mode": "pin",
+         "name": "transfer",
+         "objectType": "pay.Transfer"
+        }
+       ]
+      },
+      "preconditions": [
+       {
+        "refusal": "pay.bad_state",
+        "rule": {
+         "output": {
+          "kind": "bool"
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "read",
+              "path": {
+               "alias": "transfer",
+               "property": "status"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "dispatched",
+               "pending",
+               "rejected",
+               "settled"
+              ]
+             }
+            },
+            {
+             "id": 1,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "pending"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "pending"
+              ]
+             }
+            },
+            {
+             "id": 2,
+             "op": {
+              "fun": "ne",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+             },
+             "ty": {
+              "kind": "bool"
+             }
+            }
+           ],
+           "result": 2
+          },
+          "params": []
+         },
+         "ruleId": "pay.dispatch.refuse.bad_state",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ],
+      "refusals": [
+       "pay.bad_state"
+      ],
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "slice": [
+       {
+        "key": "triggerObject",
+        "name": "transfer",
+        "objectType": "pay.Transfer"
+       }
+      ],
+      "writes": [
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "status",
+        "rule": {
+         "output": {
+          "kind": "enum",
+          "values": [
+           "dispatched",
+           "pending",
+           "rejected",
+           "settled"
+          ]
+         },
+         "params": {},
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "dispatched"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "dispatched"
+              ]
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": []
+         },
+         "ruleId": "pay.dispatch.write.transfer.status",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "refusals": [
+      {
+       "category": "precondition",
+       "code": "pay.bad_state"
+      }
+     ]
+    }
+   },
+   "idempotent": false,
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ids": {
+      "additionalProperties": false,
+      "properties": {
+       "transfer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "transfer"
+      ],
+      "type": "object"
+     },
+     "input": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+     }
+    },
+    "required": [
+     "ids"
+    ],
+    "type": "object"
+   },
+   "ledgered": true,
+   "outputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "scopeRequired": [
+    "orgId",
+    "environmentId"
+   ],
+   "writes": [
+    {
+     "change": "modified",
+     "entityKind": "pay.Transfer"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.reject.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "reject",
+  "namespace": "pay",
+  "payload": {
+   "access": {
+    "artifactId": "pay.ops.policy",
+    "version": "1.0.0"
+   },
+   "actionId": "pay.reject",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "action": {
+      "access": "pay.ops",
+      "contract": {
+       "actionId": "pay.reject",
+       "actionVersion": "2",
+       "bindings": [
+        {
+         "mode": "pin",
+         "name": "transfer",
+         "objectType": "pay.Transfer"
+        }
+       ]
+      },
+      "inputSchema": {
+       "reason": {
+        "kind": "text",
+        "maxBytes": 64
+       }
+      },
+      "preconditions": [
+       {
+        "refusal": "pay.bad_state",
+        "rule": {
+         "output": {
+          "kind": "bool"
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          },
+          "__norn_now": {
+           "kind": "instant"
+          },
+          "reason": {
+           "kind": "text",
+           "maxBytes": 64
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "read",
+              "path": {
+               "alias": "transfer",
+               "property": "status"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "dispatched",
+               "pending",
+               "rejected",
+               "settled"
+              ]
+             }
+            },
+            {
+             "id": 1,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "pending"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "pending"
+              ]
+             }
+            },
+            {
+             "id": 2,
+             "op": {
+              "fun": "ne",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+             },
+             "ty": {
+              "kind": "bool"
+             }
+            }
+           ],
+           "result": 2
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           },
+           {
+            "name": "__norn_now",
+            "ty": {
+             "kind": "instant"
+            }
+           },
+           {
+            "name": "reason",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 64
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.reject.refuse.bad_state",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ],
+      "refusals": [
+       "pay.bad_state"
+      ],
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "slice": [
+       {
+        "key": "triggerObject",
+        "name": "transfer",
+        "objectType": "pay.Transfer"
+       }
+      ],
+      "systemParams": {
+       "__norn_actor_id": {
+        "kind": "text",
+        "maxBytes": 256
+       },
+       "__norn_now": {
+        "kind": "instant"
+       }
+      },
+      "writes": [
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "status",
+        "rule": {
+         "output": {
+          "kind": "enum",
+          "values": [
+           "dispatched",
+           "pending",
+           "rejected",
+           "settled"
+          ]
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          },
+          "__norn_now": {
+           "kind": "instant"
+          },
+          "reason": {
+           "kind": "text",
+           "maxBytes": 64
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "rejected"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "rejected"
+              ]
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           },
+           {
+            "name": "__norn_now",
+            "ty": {
+             "kind": "instant"
+            }
+           },
+           {
+            "name": "reason",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 64
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.reject.write.transfer.status",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       },
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "rejected_by",
+        "rule": {
+         "output": {
+          "inner": {
+           "kind": "text",
+           "maxBytes": 512
+          },
+          "kind": "option"
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          },
+          "__norn_now": {
+           "kind": "instant"
+          },
+          "reason": {
+           "kind": "text",
+           "maxBytes": 64
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "param",
+              "param": 0
+             },
+             "ty": {
+              "kind": "text",
+              "maxBytes": 256
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           },
+           {
+            "name": "__norn_now",
+            "ty": {
+             "kind": "instant"
+            }
+           },
+           {
+            "name": "reason",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 64
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.reject.write.transfer.rejected_by",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       },
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "rejected_at",
+        "rule": {
+         "output": {
+          "inner": {
+           "kind": "instant"
+          },
+          "kind": "option"
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          },
+          "__norn_now": {
+           "kind": "instant"
+          },
+          "reason": {
+           "kind": "text",
+           "maxBytes": 64
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "param",
+              "param": 1
+             },
+             "ty": {
+              "kind": "instant"
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           },
+           {
+            "name": "__norn_now",
+            "ty": {
+             "kind": "instant"
+            }
+           },
+           {
+            "name": "reason",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 64
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.reject.write.transfer.rejected_at",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "refusals": [
+      {
+       "category": "precondition",
+       "code": "pay.bad_state"
+      }
+     ]
+    }
+   },
+   "idempotent": false,
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ids": {
+      "additionalProperties": false,
+      "properties": {
+       "transfer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "transfer"
+      ],
+      "type": "object"
+     },
+     "input": {
+      "additionalProperties": false,
+      "properties": {
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reason"
+      ],
+      "type": "object"
+     }
+    },
+    "required": [
+     "ids",
+     "input"
+    ],
+    "type": "object"
+   },
+   "ledgered": true,
+   "outputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "scopeRequired": [
+    "orgId",
+    "environmentId"
+   ],
+   "writes": [
+    {
+     "change": "modified",
+     "entityKind": "pay.Transfer"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.settle.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "settle",
+  "namespace": "pay",
+  "payload": {
+   "access": {
+    "artifactId": "pay.ops.policy",
+    "version": "1.0.0"
+   },
+   "actionId": "pay.settle",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "action": {
+      "acceptReceipt": {
+       "binding": "transfer",
+       "digestProperty": "receipt_digest",
+       "manifestDigest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+       "referenceField": "provider_ref"
+      },
+      "access": "pay.ops",
+      "contract": {
+       "actionId": "pay.settle",
+       "actionVersion": "2",
+       "bindings": [
+        {
+         "mode": "pin",
+         "name": "transfer",
+         "objectType": "pay.Transfer"
+        }
+       ]
+      },
+      "inputSchema": {
+       "provider_ref": {
+        "kind": "text",
+        "maxBytes": 256
+       }
+      },
+      "preconditions": [
+       {
+        "refusal": "pay.bad_state",
+        "rule": {
+         "output": {
+          "kind": "bool"
+         },
+         "params": {
+          "provider_ref": {
+           "kind": "text",
+           "maxBytes": 256
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "read",
+              "path": {
+               "alias": "transfer",
+               "property": "status"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "dispatched",
+               "pending",
+               "rejected",
+               "settled"
+              ]
+             }
+            },
+            {
+             "id": 1,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "dispatched"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "dispatched"
+              ]
+             }
+            },
+            {
+             "id": 2,
+             "op": {
+              "fun": "ne",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+             },
+             "ty": {
+              "kind": "bool"
+             }
+            }
+           ],
+           "result": 2
+          },
+          "params": [
+           {
+            "name": "provider_ref",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.settle.refuse.bad_state",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ],
+      "refusals": [
+       "pay.bad_state"
+      ],
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "slice": [
+       {
+        "key": "triggerObject",
+        "name": "transfer",
+        "objectType": "pay.Transfer"
+       }
+      ],
+      "writes": [
+       {
+        "binding": "transfer",
+        "objectType": "pay.Transfer",
+        "property": "status",
+        "rule": {
+         "output": {
+          "kind": "enum",
+          "values": [
+           "dispatched",
+           "pending",
+           "rejected",
+           "settled"
+          ]
+         },
+         "params": {
+          "provider_ref": {
+           "kind": "text",
+           "maxBytes": 256
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "const",
+              "value": {
+               "kind": "enum",
+               "value": "settled"
+              }
+             },
+             "ty": {
+              "kind": "enum",
+              "values": [
+               "settled"
+              ]
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": [
+           {
+            "name": "provider_ref",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.settle.write.transfer.status",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "transfer",
+           "objectType": "pay.Transfer"
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "refusals": [
+      {
+       "category": "precondition",
+       "code": "pay.bad_state"
+      }
+     ]
+    }
+   },
+   "idempotent": false,
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ids": {
+      "additionalProperties": false,
+      "properties": {
+       "transfer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "transfer"
+      ],
+      "type": "object"
+     },
+     "input": {
+      "additionalProperties": false,
+      "properties": {
+       "provider_ref": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "provider_ref"
+      ],
+      "type": "object"
+     }
+    },
+    "required": [
+     "ids",
+     "input"
+    ],
+    "type": "object"
+   },
+   "ledgered": true,
+   "outputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "scopeRequired": [
+    "orgId",
+    "environmentId"
+   ],
+   "writes": [
+    {
+     "change": "modified",
+     "entityKind": "pay.Transfer"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.leave.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "leave",
+  "namespace": "pay",
+  "payload": {
+   "access": {
+    "artifactId": "pay.ops.policy",
+    "version": "1.0.0"
+   },
+   "actionId": "pay.leave",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "action": {
+      "access": "pay.ops",
+      "contract": {
+       "actionId": "pay.leave",
+       "actionVersion": "2",
+       "bindings": [
+        {
+         "mode": "pin",
+         "name": "leave",
+         "objectType": "pay.Leave"
+        }
+       ]
+      },
+      "preconditions": [
+       {
+        "refusal": "pay.bad_state",
+        "rule": {
+         "output": {
+          "kind": "bool"
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "read",
+              "path": {
+               "alias": "leave",
+               "property": "rejected_by"
+              }
+             },
+             "ty": {
+              "inner": {
+               "kind": "text",
+               "maxBytes": 512
+              },
+              "kind": "option"
+             }
+            },
+            {
+             "id": 1,
+             "op": {
+              "arg": 0,
+              "fun": "is-some",
+              "kind": "un"
+             },
+             "ty": {
+              "kind": "bool"
+             }
+            }
+           ],
+           "result": 1
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.leave.refuse.bad_state",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "leave",
+           "objectType": "pay.Leave"
+          }
+         ]
+        }
+       }
+      ],
+      "refusals": [
+       "pay.bad_state"
+      ],
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "slice": [
+       {
+        "key": "triggerObject",
+        "name": "leave",
+        "objectType": "pay.Leave"
+       }
+      ],
+      "systemParams": {
+       "__norn_actor_id": {
+        "kind": "text",
+        "maxBytes": 256
+       }
+      },
+      "writes": [
+       {
+        "binding": "leave",
+        "objectType": "pay.Leave",
+        "property": "rejected_by",
+        "rule": {
+         "output": {
+          "inner": {
+           "kind": "text",
+           "maxBytes": 512
+          },
+          "kind": "option"
+         },
+         "params": {
+          "__norn_actor_id": {
+           "kind": "text",
+           "maxBytes": 256
+          }
+         },
+         "program": {
+          "body": {
+           "lets": [
+            {
+             "id": 0,
+             "op": {
+              "kind": "param",
+              "param": 0
+             },
+             "ty": {
+              "kind": "text",
+              "maxBytes": 256
+             }
+            }
+           ],
+           "result": 0
+          },
+          "params": [
+           {
+            "name": "__norn_actor_id",
+            "ty": {
+             "kind": "text",
+             "maxBytes": 256
+            }
+           }
+          ]
+         },
+         "ruleId": "pay.leave.write.leave.rejected_by",
+         "ruleVersion": "3",
+         "slice": [
+          {
+           "key": "triggerObject",
+           "name": "leave",
+           "objectType": "pay.Leave"
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "refusals": [
+      {
+       "category": "precondition",
+       "code": "pay.bad_state"
+      }
+     ]
+    }
+   },
+   "idempotent": false,
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ids": {
+      "additionalProperties": false,
+      "properties": {
+       "leave": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "leave"
+      ],
+      "type": "object"
+     },
+     "input": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+     }
+    },
+    "required": [
+     "ids"
+    ],
+    "type": "object"
+   },
+   "ledgered": true,
+   "outputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "scopeRequired": [
+    "orgId",
+    "environmentId"
+   ],
+   "writes": [
+    {
+     "change": "modified",
+     "entityKind": "pay.Leave"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "pay.ops.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "draft",
+  "name": "ops",
+  "namespace": "pay",
+  "payload": {
+   "accessVersion": "0.1",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "access": {
+      "grants": {
+       "clerk": [
+        "pay.create"
+       ],
+       "desk": [
+        "pay.dispatch",
+        "pay.reject",
+        "pay.settle",
+        "pay.leave"
+       ]
+      },
+      "policyId": "pay.ops",
+      "separationOfDuties": [
+       {
+        "action": "pay.reject",
+        "binding": "transfer",
+        "kind": "emergencyStop",
+        "resourceType": "pay.Transfer"
+       }
+      ],
+      "version": "1.0.0"
+     },
+     "declared": true,
+     "domain": {
+      "access": "pay.ops",
+      "namespace": "pay",
+      "scope": [
+       "org",
+       "environment"
+      ],
+      "version": "1.0.0"
+     },
+     "refusals": [
+      {
+       "category": "precondition",
+       "code": "pay.bad_state"
+      }
+     ]
+    }
+   },
+   "policyId": "pay.ops",
+   "rules": [
+    {
+     "actions": [
+      "pay.create"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "clerk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Transfer",
+     "ruleId": "create",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "pay.dispatch"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Transfer",
+     "ruleId": "dispatch",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "pay.leave"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Leave",
+     "ruleId": "leave",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "pay.reject"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Transfer",
+     "ruleId": "reject",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "pay.settle"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Transfer",
+     "ruleId": "settle",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "norn.read"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "clerk",
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Transfer",
+     "ruleId": "read_Transfer",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    },
+    {
+     "actions": [
+      "norn.read"
+     ],
+     "allOf": [
+      {
+       "role": {
+        "anyOf": [
+         "desk"
+        ]
+       }
+      }
+     ],
+     "resourceType": "pay.Leave",
+     "ruleId": "read_Leave",
+     "scope": {
+      "dimensions": [
+       "org",
+       "environment"
+      ]
+     }
+    }
+   ],
+   "separationOfDuties": [
+    {
+     "action": "pay.reject",
+     "binding": "transfer",
+     "kind": "emergencyStop",
+     "resourceType": "pay.Transfer"
+    }
+   ]
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "1.0.0"
+ },
+ {
+  "artifactId": "finance.CashContainer.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "CashContainer",
+  "namespace": "finance",
+  "payload": {
+   "entityVersion": "2.0",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "synthesizedStub": true
+    }
+   },
+   "interface": {
+    "name": "finance.CashContainer"
+   }
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "0.1.0"
+ },
+ {
+  "artifactId": "rea.Commitment.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "Commitment",
+  "namespace": "rea",
+  "payload": {
+   "entityVersion": "2.0",
+   "extensions": {
+    "norn.v2/1.0.0": {
+     "synthesizedStub": true
+    }
+   },
+   "interface": {
+    "name": "rea.Commitment"
+   }
+  },
+  "provenance": {
+   "source": "authoring_sdk",
+   "sourcePath": "pay.ts"
+  },
+  "scope": {
+   "environmentId": "b",
+   "orgId": "a"
+  },
+  "version": "0.1.0"
+ }
+]

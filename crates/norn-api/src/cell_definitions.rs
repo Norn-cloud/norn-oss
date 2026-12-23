@@ -8,6 +8,7 @@ pub(crate) mod scenario;
 pub use refusals::live_law_refusal;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
@@ -19,7 +20,7 @@ use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
 use crate::host::{DevHost, reopen_model, serves_actions};
-use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
+use crate::kernel_set::{self, AcceptedSet, AdmittedSet, KernelRefusal};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
@@ -317,19 +318,10 @@ fn authorize_write<E: SqlEngine>(
 
 fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
-    after_artifacts: &[ArtifactEnvelope],
-    admitted: &AdmittedSet,
+    accepted: &AcceptedSet,
 ) -> Result<Vec<RefusalDiagnostic>, Refusal> {
-    let installed =
-        kernel_set::resolved_base_ids(&admitted.receipt, after_artifacts).map_err(Refusal::host)?;
-    let (base, project): (Vec<_>, Vec<_>) = after_artifacts
-        .iter()
-        .cloned()
-        .partition(|artifact| installed.contains(&artifact.artifact_id));
-    let verification =
-        kernel_set::scope_reports(&project, &base, &std::collections::BTreeSet::new());
-    let mut diagnostics = crate::provision::placed(&admitted.diagnostics, tenant);
-    diagnostics.extend(kernel_set::verification_advice(verification));
+    let mut diagnostics = crate::provision::placed(&accepted.admitted().diagnostics, tenant);
+    diagnostics.extend(accepted.advice().map_err(Refusal::host)?);
     Ok(diagnostics)
 }
 
@@ -342,7 +334,8 @@ fn candidate<E: SqlEngine>(
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, tenant) = submission(host.scope(), body)?;
     let active = active_set(host)?;
-    let admitted = admit_submission(&active, &tenant)?;
+    let accepted = admit_submission(host, &active, &tenant)?;
+    let admitted = accepted.admitted();
     let as_of = request
         .impact_context
         .as_ref()
@@ -360,7 +353,7 @@ fn candidate<E: SqlEngine>(
         (&admitted.receipt_sha256, &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory(), as_of)
+    let mut prepared = prepare_change(host, active, &accepted, &tenant, mode.advisory(), as_of)
         .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
@@ -383,11 +376,12 @@ fn candidate<E: SqlEngine>(
 fn prepare_change<E: SqlEngine>(
     host: &DevHost<E>,
     active: InstalledDefinitionSet,
-    admitted: AdmittedSet,
+    accepted: &AcceptedSet,
     tenant: &[ArtifactEnvelope],
     include_advisory: bool,
     as_of: Option<u64>,
 ) -> Result<Candidate, Refusal> {
+    let admitted = accepted.admitted();
     host.check_pack_seal(&active, &admitted.canonical_set)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
@@ -395,7 +389,7 @@ fn prepare_change<E: SqlEngine>(
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
-        admission_diagnostics(tenant, &after_artifacts, &admitted)?
+        admission_diagnostics(tenant, accepted)?
     } else {
         Vec::new()
     };
@@ -466,19 +460,23 @@ fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet,
     })
 }
 
-fn admit_submission(
+fn admit_submission<E: SqlEngine>(
+    host: &DevHost<E>,
     active: &InstalledDefinitionSet,
     tenant: &[ArtifactEnvelope],
-) -> Result<AdmittedSet, Refusal> {
-    kernel_set::admit_over(
-        &active.canonical_set,
-        active.admission_receipt.as_deref(),
-        tenant,
-    )
-    .map_err(|refusal| match refusal {
-        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
-        KernelRefusal::Invalid(detail) => unservable(detail),
-    })
+) -> Result<Arc<AcceptedSet>, Refusal> {
+    host.accepted_sets
+        .admit(
+            &active.canonical_set,
+            active.admission_receipt.as_deref(),
+            tenant,
+        )
+        .map_err(|refusal| match refusal {
+            KernelRefusal::Refused(findings) => {
+                refused(crate::provision::placed(&findings, tenant))
+            }
+            KernelRefusal::Invalid(detail) => unservable(detail),
+        })
 }
 
 fn check_upgrade(
@@ -523,14 +521,14 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 }
 
 fn install_input(
-    admitted: AdmittedSet,
+    admitted: &AdmittedSet,
     active: &InstalledDefinitionSet,
 ) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set,
+        canonical_set: admitted.canonical_set.clone(),
         registry: vec![],
-        receipt_sha256: admitted.receipt_sha256,
-        admission_receipt: Some(admitted.receipt),
+        receipt_sha256: admitted.receipt_sha256.clone(),
+        admission_receipt: Some(admitted.receipt.clone()),
         readmission: None,
         diff: serde_json::json!({}),
         installed_at: active.installed_at.saturating_add(1),
@@ -703,7 +701,8 @@ impl DefinitionInstall<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdmittedSet, ArtifactEnvelope, admission_diagnostics, check_body_size};
+    use super::{AdmittedSet, ArtifactEnvelope, check_body_size};
+    use crate::kernel_set::installed_advice;
     use crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES;
     use http::StatusCode;
     use serde_json::json;
@@ -725,7 +724,7 @@ mod tests {
             json!([{"target":"demo.New","reason":"Independently governed"}]),
         );
         let submitted = make("New", json!([]));
-        let after = [prior, submitted.clone()];
+        let after = [prior, submitted];
         let admit = |base: serde_json::Value| {
             let admitted = AdmittedSet {
                 canonical_set: String::new(),
@@ -734,7 +733,7 @@ mod tests {
                 receipt: json!({"artifactSet":{"base":base}}).to_string(),
                 receipt_sha256: String::new(),
             };
-            admission_diagnostics(std::slice::from_ref(&submitted), &after, &admitted)
+            installed_advice(&after, &admitted)
         };
         for invalid in [
             json!(null),

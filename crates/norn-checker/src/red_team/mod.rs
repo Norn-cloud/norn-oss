@@ -53,6 +53,7 @@ pub struct UnauthenticatedSettlementFinding {
     pub action_id: String,
     pub object_type: String,
     pub transition_id: String,
+    pub stamp_problem: Option<String>,
 }
 
 impl UnauthenticatedSettlementFinding {
@@ -711,7 +712,7 @@ fn analyze_with_contracts(
     let mut evaluation_errors = Vec::new();
     let scope_confinement = scope::run_scope_confinement(&set, &mut evaluation_errors);
     let unauthenticated_settlements =
-        settlement::run_external_settlement_check(&set, &mut evaluation_errors);
+        settlement::run_external_settlement_check(&set, artifacts, &mut evaluation_errors);
     let self_ratifiable_transitions =
         sod::run_sod_reachability(&set, &mut evaluation_errors, invalid_counts);
     let unconstrained_writes = Vec::new();
