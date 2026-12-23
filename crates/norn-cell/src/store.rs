@@ -2064,7 +2064,7 @@ impl<E: SqlEngine> HostStore<E> {
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
-                    Some(crate::engine_release::STORAGE_VERSION)
+                    Some(crate::engine_release::export_version(writer.link_order_needed))
                 }
             };
             self.conn.execute(

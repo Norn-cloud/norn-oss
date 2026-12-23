@@ -9,6 +9,7 @@
 use super::builders::{add_link, delete_row, links_batch, put_row, writes_batch};
 use super::common::export_all;
 use crate::hegel_support::{TestCase, cases, draw};
+use norn_cell::engine_release;
 use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types, with_earlier_link_order};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -418,7 +419,8 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
         } else {
             store.commit(&batch)
         };
-        if *earlier && outcome.is_err() {
+        let refused = *earlier && outcome.is_err();
+        if refused {
             assert_eq!((store.read().dump()?, store.verified_head()?), before);
             outcome = store.commit(&batch);
         }
@@ -449,6 +451,17 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
                 })
                 .collect();
             assert_eq!(recorded, expected);
+            if *earlier {
+                let record = store
+                    .export_record(store.export_commit_count()?)?
+                    .ok_or("the commit has no export record")?;
+                let storage = record.storage_version.as_option();
+                assert_eq!(storage, Some(engine_release::export_version(refused)));
+                assert_eq!(
+                    engine_release::admit_export(storage, engine_release::THIS_ENGINE).is_err(),
+                    refused
+                );
+            }
             live = next;
         } else {
             assert!(matches!(outcome, Err(CellError::LinkTaken { .. })));

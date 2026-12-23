@@ -8,6 +8,25 @@ pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
 pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
+pub const LINK_ORDER_VERSION: u32 = 15;
+const _: () = assert!(
+    STORAGE_VERSION != LINK_ORDER_VERSION,
+    "this number already marks export records whose link changes need the current order"
+);
+pub const EXPORT_READER: EngineVersion = EngineVersion {
+    storage: export_version(true),
+    upgrades_from: UPGRADES_FROM,
+};
+
+#[must_use]
+pub const fn export_version(link_order: bool) -> u32 {
+    if link_order && STORAGE_VERSION < LINK_ORDER_VERSION {
+        LINK_ORDER_VERSION
+    } else {
+        STORAGE_VERSION
+    }
+}
+
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
     Some(r) => r,
     None => "dev",

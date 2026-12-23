@@ -86,7 +86,7 @@ impl HostStore<NativeEngine> {
             crate::fork_evidence::verify_main_export_record(r)?;
             crate::engine_release::admit_export(
                 r.storage_version.as_option(),
-                crate::engine_release::THIS_ENGINE,
+                crate::engine_release::EXPORT_READER,
             )?;
         }
         if manifest.ddl_hash != model.ddl_hash() {
