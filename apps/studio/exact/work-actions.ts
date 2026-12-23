@@ -90,7 +90,7 @@ async function usedNumber(work: Workspace, offer: Offer, answers: Record<string,
     return rows.some(row => where.every(part => row.values[part.property] === part.value)) ? [field] : []
   }).map(read => read.catch(() => [])))
   const field = found.flat()[0]
-  return field === undefined ? undefined : response("invalid", "This number is already used. Choose another one.", "", "", "", { ...noProblem, cell: field })
+  return field === undefined ? undefined : response("invalid", "", "", "", "", { ...noProblem, rule: "used", cell: field })
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
