@@ -2099,8 +2099,15 @@ component WorkRecord
       scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
+  state asked = false
+  action rereadStep
+    asked = true
+    reread()
   action followStamp
     if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
+      if asked
+        focus("work-form")
+      asked = false
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
       draft = own.concat(chosenLang == writing.lang and (chosenPin == pin or own.length > 0) and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key=(chosenPin == pin ? "@record" : "@rules"), value="changed")] : [])
       draftOf = info.basis + ":" + offer
@@ -2134,6 +2141,7 @@ component WorkRecord
     tab = "history"
     scrollIntoView("work-top", block="start", behavior="instant")
   action keep(of: string, values: WorkFormAnswer[])
+    asked = false
     draftOf = of
     draft = values
     typeOn(of == "" ? "" : page + ":" + recordId)
@@ -2259,7 +2267,7 @@ component WorkRecord
                   if acting
                     match first(info.offers.filter(o => o.id == offer))
                       case some(step)
-                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
+                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=rereadStep, shelf=shelf, shelve=shelve, begin=begin)
                       case none
                         StepGone(page=page, pin=pin, recordId=record.id, sent=(draftOf == info.basis + ":" + offer ? answerOf(draft, "@unsure", "") : ""), step=offer, done=complete, close=cancel)
                   else
@@ -2271,7 +2279,7 @@ component WorkRecord
               else if acting
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve, begin=begin)
+                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=rereadStep, shelf=shelf, shelve=shelve, begin=begin)
                   case none
                     StepGone(page=page, pin=pin, recordId=record.id, sent=(draftOf == info.basis + ":" + offer ? answerOf(draft, "@unsure", "") : ""), step=offer, done=complete, close=cancel)
               if !quiet
@@ -2473,6 +2481,7 @@ component WorkSteps
   derive confirming = ready and !step.reveal
   resource tallied = checkStep("", "", "", "", sheetAsk(step.inputs, answers, held, writing.lang), "") as shape WorkResult
   derive sheets = tallied.sheets
+  derive counting = !failed(tallied) and sheets.length < step.inputs.filter(f => f.kind == "rows").length
   derive newer = sheets.filter(s => s.newer.length > 0)
   derive unread = newer.map(s => s.newer.map(v => v.state).join("")).includes("failed")
   derive missing = missingFields(step, answers)
@@ -2630,6 +2639,8 @@ component WorkSteps
   action check
     if needs.length > 0
       focus(match first(missing) { case some(f) => `step-${f.key}-trigger`, case none => "work-entry" })
+    else if failed(tallied)
+      refresh tallied
     else if !busy and unread
       again()
     else if !busy and chosenAt == stamp
@@ -2828,8 +2839,8 @@ component WorkSteps
             button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
               text (submitting ? t("Opening…") : t("Reveal for review"))
           else if !ended
-            button id="work-check" class=WorkPrimary press=proceed disabled=busy aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
-              text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : unedited ? t("Send again") : t("Check change"))
+            button id="work-check" class=WorkPrimary press=proceed disabled=(busy or counting) aria-describedby=(needs.length > 0 ? "work-missing" : "") testId="work-check"
+              text (checking or counting ? t("Checking…") : step.recovery ? t("Check receipt") : unedited ? t("Send again") : t("Check change"))
           button class=WorkButton press=leave disabled=busy testId="work-cancel"
             text t("Cancel")
           if needs.length > 0 and !ended and !busy
