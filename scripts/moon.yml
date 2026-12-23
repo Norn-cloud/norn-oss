@@ -38,6 +38,17 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  services:
+    command: "bun scripts/ci/service-check.ts"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "/scripts/ci/service-check.ts"
+    deps:
+      - "rust:native"
+      - "authoring:install"
+    options:
+      runFromWorkspaceRoot: true
   clients:
     command: "bun scripts/ci/clients.ts"
     inputs:
@@ -161,6 +172,7 @@ tasks:
       - "wasm:compare-checker"
       - "wasm:compare-cell"
       - "~:clients"
+      - "~:services"
       - "rust:clippy"
       - "guard:clippy"
       - "wasm:target"

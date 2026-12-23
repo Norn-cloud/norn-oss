@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use super::super::service_plan::{Service, tests::layout};
-use super::{EXTRA, Process, SELECT, compare, start_time, unreadable_program};
+use super::{EXTRA, Process, SELECT, any_root_id, compare, start_time, unreadable_process};
 
 const RECORDED: &str = "\
 Type=simple
@@ -74,6 +74,7 @@ fn running() -> Process {
         .join("\0"),
         executable: PathBuf::from("/usr/bin/norn"),
         executable_file: (8, 41),
+        as_root: false,
         program: PathBuf::from("/usr/bin/norn"),
         program_file: (8, 41),
         started: 1_470_656_108,
@@ -266,6 +267,7 @@ fn a_different_or_replaced_process_is_refused() {
     let refused = [
         other(|p| p.executable = PathBuf::from("/usr/bin/other")),
         other(|p| p.executable_file.0 = 9),
+        other(|p| p.as_root = true),
         other(|p| p.executable_file.1 = 42),
         other(|p| p.executable = PathBuf::from("/usr/bin/norn (deleted)")),
         other(|p| {
@@ -319,18 +321,37 @@ fn a_mount_is_refused_only_where_it_can_replace_the_program() {
 
 #[test]
 fn an_unreadable_program_and_a_reloading_type_say_what_is_missing() {
-    let denied = std::io::ErrorKind::PermissionDenied.into();
     assert_eq!(
-        unreadable_program(&denied),
+        unreadable_process(false),
         "needs root: can't read the running program"
     );
-    let ended = std::io::ErrorKind::NotFound.into();
-    assert_eq!(unreadable_program(&ended), "main process unavailable");
+    assert_eq!(unreadable_process(true), "main process unavailable");
+    let older = RECORDED.replace("ExtensionDirectories=\n", "");
+    assert_eq!(
+        loaded(&older).unwrap_err(),
+        "cell.service: systemd does not report ExtensionDirectories; systemd 251 or newer is required"
+    );
     assert_eq!(
         loaded(&with("Type", "notify-reload")).unwrap_err(),
         "cell.service: Type=notify-reload is not supported"
     );
     loaded(&with("Group", "cell")).unwrap();
+}
+
+#[test]
+fn a_root_id_is_found_in_any_of_the_four_places() {
+    let status = |ids: &str| format!("Name:\tcell\nUid:\t{ids}\nGid:\t0\t0\t0\t0\n");
+    assert_eq!(any_root_id(&status("992\t992\t992\t992")), Some(false));
+    for ids in [
+        "0\t992\t992\t992",
+        "992\t0\t992\t992",
+        "992\t992\t0\t992",
+        "992\t992\t992\t0",
+    ] {
+        assert_eq!(any_root_id(&status(ids)), Some(true), "{ids}");
+    }
+    assert_eq!(any_root_id(&status("992")), None);
+    assert_eq!(any_root_id("Name:\tcell\n"), None);
 }
 
 #[test]
