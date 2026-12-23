@@ -10,7 +10,7 @@ export class DraftRefusal extends Error {
 
 const reasons: Record<string, string> = {
   NAME: "Something in this draft uses a name that is missing or used twice.",
-  ACCESS: "Something in this draft gives access to an action or duty that does not exist.",
+  ACCESS: "Something in this draft gives access to an action or role that does not exist.",
   TYPE: "A condition compares values that do not match, such as text with a number.",
   LITERAL: "A definition has a setting or value that cannot be used there.",
   NUMERIC: "A number has limits or decimal places that do not work.",

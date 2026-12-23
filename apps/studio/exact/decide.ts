@@ -7,7 +7,7 @@ import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
 import { apart, localDate, localShortDate, readsRight } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
-import { currentWork, readRows, record, type Send } from "./work-session.ts"
+import { currentWork, readRows, readText, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
 
 export const localeText = Schema.String.check(Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/))
@@ -90,11 +90,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
   const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
     ...init, cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision } })
-  const get = async (path: string) => {
-    const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
-    return response.text()
-  }
+  const get = async (path: string) => readText(await request(path, {}), Error("Read unavailable"))
   return { active, send, request, get }
 }
 
@@ -311,7 +307,7 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     if (result.kind === "unknown") return answered("unknown")
     if (/snapshot_moved|decision\.stale/.test(result.code)) return answered("stale")
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied")
-    const refusal = open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)
+    const refusal = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
     return answered("refused", { code: result.code, message: refusal ?? (result.message || result.explanation) })
   } catch {
     return answered(started ? "unknown" : "failed")

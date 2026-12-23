@@ -1,0 +1,156 @@
+import { noWords as nothing, phraseBook, type Words } from "../exact/phrase.ts"
+import { isolate } from "../exact/area-text.ts"
+import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio-view.ts"
+import type { LayoutPreview } from "../exact/layout-preview.ts"
+import type { GraphInput } from "../exact/graph.ts"
+import type { FlowGraph } from "../exact/flow-graph.ts"
+import type { Blueprint } from "../exact/blueprint.ts"
+import { messages } from "./exact-strings.ts"
+import { stageLabel } from "../exact/record-model.ts"
+import { names } from "./studio-form.ts"
+import { projectFile, workModule } from "./work-sources.ts"
+import type { SourceModule } from "./source-modules.ts"
+import { sourceLabels } from "./source-rules.ts"
+import { messages as pageMessages } from "../exact/page-text-ar.ts"
+import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
+import { messages as panelMessages } from "./studio-text-ar.ts"
+
+export type Place = "ours" | "named"
+type Visit = (text: string, place: Place) => string
+
+const structural = new Set(["Domain", "Object", "Field", "Properties", "section", "Matched", "Changed"])
+const naming = new Set(["label", "name", "title", "plural", "app", "space", "key", "column", "keyColumn", "field", "text", "message", "reason", "description", "titles", "objectName"])
+const fixed = new Set(["status", "op", "kind"])
+const staged = new Set(["from", "to", "initial", "stage"])
+const inputKey = /^(?:try\.|in_|id_|out_|column\d|expect_|message[./]|bind\/|person\/)/
+
+const entries = (rows: Entry[], visit: Visit, detail: Place = "named") => rows.map(row => ({
+  ...row, label: visit(row.label, "named"), detail: row.tag === "Field" ? row.detail : visit(row.detail, detail),
+  tag: structural.has(row.tag) ? row.tag : visit(row.tag, "named"),
+}))
+
+const graphs = (graph: GraphInput, visit: Visit): GraphInput => ({
+  ...graph,
+  cards: graph.cards.map(card => ({
+    ...card, title: visit(card.title, "named"), lead: visit(card.lead, "named"), tag: visit(card.tag, "named"),
+    foot: visit(card.foot, "ours"), footValue: visit(card.footValue, "named"),
+    facts: card.facts.map(fact => ({ ...fact, label: visit(fact.label, "named"), value: visit(fact.value, "named"), note: visit(fact.note, "named") })),
+  })),
+  links: graph.links.map(link => ({ ...link, label: visit(link.label, "named") })),
+})
+
+const flows = (graph: FlowGraph, visit: Visit): FlowGraph => ({
+  ...graph, title: visit(graph.title, "named"), caption: visit(graph.caption, "ours"),
+  facts: graph.facts.map(fact => ({ label: visit(fact.label, "ours"), value: visit(fact.value, "named") })),
+  nodes: graph.nodes.map(node => ({ ...node, title: visit(node.title, "named"), detail: visit(node.detail, "named"), context: visit(node.context, "named") })),
+  edges: graph.edges.map(edge => ({ ...edge, label: visit(edge.label, "named") })),
+})
+
+const operator = / (?:equals|does not equal|is above|is at least|is below|is at most) | (?:has a value|must contain text)$/
+function clauses(text: string, visit: Visit) {
+  const parts = text.split(/ (and|or) /), whole: string[] = [], joins: string[] = []
+  if (!operator.test(text)) return visit(text, "named")
+  let held = ""
+  for (let index = 0; index < parts.length; index += 2) {
+    held += parts[index]
+    const join = parts[index + 1]
+    if (join && (!operator.test(held) || !operator.test(parts.slice(index + 2).join(" ")))) held += " " + join + " "
+    else { whole.push(visit(held, "named")); if (join) joins.push(join); held = "" }
+  }
+  return whole.map((part, index) => index ? visit(joins[index - 1]!, "ours") + " " + part : part).join(" ")
+}
+
+const preview = (layout: LayoutPreview, visit: Visit): LayoutPreview => ({
+  ...layout, subtitle: visit(layout.subtitle, "ours"),
+  blocks: layout.blocks.map(block => ({ ...block, label: visit(block.label, "named"), detail: visit(block.detail, "ours"), text: visit(block.text, "named"), location: visit(block.location, "ours") })),
+  quickAdds: layout.quickAdds.map(item => ({ ...item, label: visit(item.label, "ours") })),
+})
+const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample => ({ ...sample, line: visit(sample.line, "ours"), error: visit(sample.error, "ours") }))
+
+export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
+  return {
+    ...panel,
+    title: visit(panel.title, "named"), caption: visit(panel.caption, "ours"), group: visit(panel.group, "ours"),
+    rows: entries(panel.rows, visit, panel.section === "source" ? "ours" : "named"), heading: visit(panel.heading, "named"), description: visit(panel.description, "ours"),
+    fields: panel.fields.map(field => ({
+      ...field, label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
+      options: field.options.map(option => ({ ...option, label: visit(option.label, option.id === "" ? "ours" : "named") })),
+    })),
+    controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
+    notes: panel.notes.map(line => visit(line, "named")),
+    graphs: panel.graphs.map(graph => flows(graph, visit)),
+    layouts: panel.layouts.map(layout => preview(layout, visit)),
+    ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),
+    ...(panel.decisions ? { decisions: panel.decisions.map(row => ({ ...row, action: visit(row.action, "named"), scope: visit(row.scope, "ours"),
+      when: clauses(row.when, visit), requirement: clauses(row.requirement, visit), reason: visit(row.reason, "named") })) } : {}),
+    ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
+    ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
+    ...(panel.sheet ? { sheet: { ...panel.sheet,
+      fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
+      measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
+      actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
+    ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
+    ...(panel.releaseGroups ? { releaseGroups: panel.releaseGroups.map(group => ({
+      ...group, label: visit(group.label, "ours"), rows: group.rows.map(row => ({ ...row, label: visit(row.label, "named") })),
+    })) } : {}),
+  }
+}
+
+
+export function authored(project: Blueprint) {
+  const found = new Set<string>()
+  const collect = (value: unknown, key: string, domain: boolean) => {
+    if (typeof value === "string") {
+      if (naming.has(key)) found.add(value)
+      if (staged.has(key)) found.add(value).add(stageLabel(value))
+      if (domain && !fixed.has(key) && /^[A-Za-z][A-Za-z0-9_]*$/.test(value)) found.add(value).add(names(value))
+    } else if (Array.isArray(value)) for (const item of value) collect(item, key, domain)
+    else if (value && typeof value === "object") for (const [name, item] of Object.entries(value)) collect(item, name, domain)
+  }
+  collect({ ...project, domains: [] }, "", false)
+  collect(project.domains ?? [], "", true)
+  return found
+}
+
+const lexicon = /(?:objectType: "[A-Za-z.]+\.([A-Za-z]+)"|property: "([a-z_]+)") \}, label: \{ ar: "([^"]+)" \}/g
+const packs = new Map<string, Record<string, string>>()
+function packLabels(dir: string, kind: string) {
+  const known = packs.get(dir + kind)
+  if (known) return known
+  const labels: Record<string, string> = {}
+  for (const [, object, property, label] of projectFile(workModule(dir, kind).domainPath).matchAll(lexicon))
+    labels[names((object ?? property!).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase())] = label!
+  packs.set(dir + kind, labels)
+  return labels
+}
+
+export const panelWords = (project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words => ({
+  names: authored(project),
+  labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), sourceLabels(modules, object)),
+})
+
+const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
+export const arabicText = phraseBook(table)
+
+const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/
+const visitor = (words: Words): Visit => (text, place) => {
+  const said = arabicText(text, { ...words, ours: place === "ours" })
+  return edged.test(said) ? isolate(said) : said
+}
+
+export const panelText = (panel: StudioPanel, words: Words) => visitPanel(panel, visitor(words))
+
+export function outcomeText(outcome: Outcome, words: Words): Outcome {
+  const visit = visitor(words)
+  return {
+    ...outcome, message: visit(outcome.message, "ours"), lines: outcome.lines.map(line => visit(line, "named")), checks: entries(outcome.checks, visit), samples: mapped(outcome.samples, visit),
+    ...(outcome.trace ? { trace: outcome.trace.map(step => ({ ...step, rule: visit(step.rule, "named"), role: visit(step.role, "named") })) } : {}),
+  }
+}
+
+export function refusalText(message: string, words: Words = nothing) {
+  const path = /^[a-z]+(?:\[\d+\]|\.\w+)+: /.exec(message)
+  if (path) return isolate(path[0].slice(0, -2)) + ": " + arabicText(message.slice(path[0].length), words)
+  const place = / \[\d+–\d+\] /.exec(message)
+  return place ? arabicText(message.slice(0, place.index), words) + message.slice(place.index) : arabicText(message, words)
+}

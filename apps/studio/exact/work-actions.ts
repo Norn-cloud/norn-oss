@@ -13,7 +13,7 @@ import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -42,8 +42,8 @@ const generic: [RegExp, string, string][] = [
   [/^the request is invalid/i, "Check the values and try again.", "invalid"],
 ]
 
-function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
-  const domain = adapter?.refusalMessage?.(code)
+async function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, locale?: string) {
+  const domain = await adapter?.refusalMessage?.(code, locale)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
@@ -57,8 +57,8 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
-function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command) {
-  const answer = refused(result, adapter)
+async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
+  const answer = await refused(result, adapter, locale)
   const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
   return limit ? { ...answer, limit } : answer
 }
@@ -341,6 +341,22 @@ function daysIn({ from, to }: DayWindow, rows: readonly WorkItem[], work: Worksp
         : row.offers.some(offer => offer.id === change.step && permit(work, offer.action, "record")) ? change : { ...change, available: false, reason: "unavailable" } })) }
 }
 
+const lastRead = new Map<string, Awaited<ReturnType<typeof loadQueue>>>()
+
+export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
+  const key = JSON.stringify(args)
+  try {
+    const queue = await loadQueue(send, adapters, ...args)
+    lastRead.delete(key)
+    if (!queue.hideAfter) lastRead.set(key, queue)
+    for (const old of lastRead.keys()) if (lastRead.size > 8) lastRead.delete(old)
+    return queue
+  } catch (error) {
+    const queue = error instanceof RecordsMoved ? lastRead.get(key) : undefined
+    return queue ? { ...queue, incomplete: true } : unavailableQueue()
+  }
+}
+
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
   const [page, pin, id, term, offset, filter, locale = "en", versions = false, days] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
@@ -471,7 +487,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
@@ -504,7 +520,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     if (result.kind === "sent") return { ...sent(row ? "record" : "queue"), ...row ? { page: work.page.id, record: row.id } : {} }
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after

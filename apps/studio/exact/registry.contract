@@ -1012,8 +1012,9 @@ component PageRow
       background-color=(selected != page.id ? "transparent" : raised ? "fill.hover" : "rail.current") box-shadow=(selected == page.id and !raised ? "shadow.control" : "none")
       PageMark(page=page)
       text navTerm(page.label, page.owner) font=(selected == page.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
-      if count != ""
-        text count id=`count-${space}-${page.id}` aria-label=t("Needs your attention: {count}", count=count) title=t("Needs your attention: {count}", count=count) font="type.meta" font-variant-numeric="tabular-nums" color="space.caption" testId=`count-${space}-${page.id}`
+      row min-width="rail.icon" flex-shrink=0 justify-content="flex-end"
+        if count != ""
+          text count id=`count-${space}-${page.id}` aria-label=t("Needs your attention: {count}", count=count) title=t("Needs your attention: {count}", count=count) font="type.meta" font-variant-numeric="tabular-nums" color="space.caption" testId=`count-${space}-${page.id}`
 
 component RailHeading
   props
@@ -1176,7 +1177,7 @@ component SpaceRail
   derive matches = query == "" ? [] : foundPages(pins, items).filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
   derive tile = tileWidth(slots.map(app => appName(app)))
   derive count = destinations.length + matches.length
-  derive aimed = min(query == "" ? step - 1 : step, count - 1)
+  derive aimed = query != "" ? min(step, count - 1) : choosing ? min(step - 1, count - 1) : -1
   derive visible = matches.map(item => item.id).includes(selected)
   action find(value: string)
     step = 0

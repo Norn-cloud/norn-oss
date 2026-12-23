@@ -18,7 +18,7 @@ type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
 type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement }
 type Refusal = { name: string; code: string; label: string; status: string }
-type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; lexicon: Lexicon | undefined }
+type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
 type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
 const comparing = { gt: "gt", ge: "ge", lt: "lt", le: "le", eq: "eq", ne: "ne" } as const
@@ -72,7 +72,7 @@ function read(module: SourceModule): Reading | undefined {
   })
   if (domains.length !== 1) return undefined
   const { name: domain, namespace } = domains[0]!
-  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), lexicon: undefined }
+  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), said: [], lexicon: undefined }
   for (const [name, node] of constants) {
     const call = called(node, "Norn"), alone = call?.name === "lexicon" && call.args.length === 1, spec = call?.args[alone ? 0 : 1]
     if (!call || !spec || !ts.isObjectLiteralExpression(spec) || (!alone && path(call.args[0]!)?.join(".") !== domain)) continue
@@ -91,8 +91,10 @@ function read(module: SourceModule): Reading | undefined {
     for (const entry of listed.elements) {
       const item = bare(entry)
       if (!ts.isObjectLiteralExpression(item)) continue
-      const target = new Map(entries(member(item, "target")).map(([key, value]) => [key, text(value) ?? ""])), label = text(entries(member(item, "label")).find(([key]) => key === "en")?.[1])
+      const target = new Map(entries(member(item, "target")).map(([key, value]) => [key, text(value) ?? ""])), labels = entries(member(item, "label")), label = text(labels.find(([key]) => key === "en")?.[1]), arabic = text(labels.find(([key]) => key === "ar")?.[1])
       if (target.get("kind") === "refusal") lexicon.refusals.set(target.get("code") ?? "", entry)
+      const type = target.get("objectType") ?? "", named = target.get("property") ?? (type || target.get("actionId"))?.split(".").at(-1)
+      if (arabic) reading.said.push({ type, texts: [...label ? [label] : [], ...named && target.get("kind") !== "enumValue" ? [words(named)] : []], arabic })
       if (label) reading.words.set([target.get("kind"), target.get("objectType") ?? target.get("actionId") ?? target.get("code"), target.get("property")].filter(Boolean).join("/"), label)
     }
   }
@@ -316,6 +318,18 @@ function settled(fields: Measure[], rows: readonly RuleRow[], creating: readonly
 
 const creatingOf = (actions: readonly Action[]) => actions.filter(action => action.bindings.get(action.own)!.mode === "produces").map(action => action.id)
 const editable = (reading: Reading, type: string) => reading.actions.some(action => action.bindings.get(action.own)!.object === type && action.places.length > 0)
+
+const spoken = new Map<string, { source: string; said: Reading["said"] }>()
+export function sourceLabels(modules: readonly SourceModule[], object = ""): Record<string, string> {
+  const said = modules.flatMap(module => {
+    const known = spoken.get(module.path)
+    if (known?.source === module.source) return known.said
+    const found = read(module)?.said ?? []
+    spoken.set(module.path, { source: module.source, said: found })
+    return found
+  })
+  return Object.fromEntries([...said.filter(item => item.type !== object), ...said.filter(item => item.type === object)].flatMap(({ texts, arabic }) => texts.map(text => [text, arabic])))
+}
 
 export function readSourceRules(modules: readonly SourceModule[], edits: readonly SourceRule[] = []): SourceObject[] {
   return modules.flatMap(module => {

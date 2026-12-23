@@ -1,11 +1,12 @@
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
-import type { WorkEffect } from "./work-items.ts"
+import { workTints, type WorkPage } from "./studio-boundary.ts"
+import { isCurrency, type WorkEffect } from "./work-items.ts"
 import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type ActionEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
 import { lateOf, madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import type { ValueLimit } from "./value-limit.ts"
@@ -15,7 +16,7 @@ export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
 export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry"
-export type InputMoney = { input: string; binding: string; property: string }
+export type InputMoney = { input: string; binding: string; property: string; code?: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
 
@@ -59,6 +60,7 @@ export type GeneratedObject = {
   sign: string
   desk: string
   group: string
+  tint: WorkPage["accent"]
   consumption: string
   entry: { field: string; value: string } | null
   lifecycle: GeneratedLifecycle | null
@@ -491,7 +493,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
-      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
+      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", tint: workTints[0], consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [], late: null },
     })
@@ -616,6 +618,10 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
+  const appOf = (object: GeneratedObject) => object.group || object.domain
+  const placed = new Set([...grouped.flatMap(group => group.objects), ...domains.flatMap(domain => domain.objects)])
+  const tinted = [...new Set([...placed].flatMap(type => listed.filter(object => object.type === type).map(appOf)))]
+  for (const object of listed) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
   const places = appPlaces(spec ?? [], domains)
@@ -677,25 +683,27 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const told = word("input:" + id + "." + key) ?? (shown ? objects.get(shown.type)!.fields.find(field => field.key === shown.property)!.entryLabel : undefined)
     return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
       follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
-      money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
+      money: inputMoney(objects, bindings, found, places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
   })
   return inputs
 }
 
-function inputMoney(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], writes: readonly Written[],
+function inputMoney(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], found: ActionEvidence | undefined,
   places: readonly (Place & { type: string })[], from: { type: string; property: string } | null, schema: Record<string, unknown>): InputMoney | null {
   const named = bindings.find(binding => binding.objectType === from?.type)
   const all = places.length || !from || !named ? places : [{ binding: named.name, type: from.type, property: from.property }]
   for (const place of all) {
     const money = objects.get(place.type)!.fields.find(field => field.key === place.property)?.money
     if (!money || money.via) continue
-    const slot = writes.find(write => write.binding === place.binding && write.property === money.currency)?.slot
+    const slot = found?.writes.find(write => write.binding === place.binding && write.property === money.currency)?.slot
     if (slot?.kind === "input") return { input: slot.key, binding: "", property: "" }
     if (slot?.kind === "field") return { input: "", binding: slot.binding, property: slot.property }
     const binding = bindings.find(item => item.name === place.binding)!
     if (binding.mode !== "produce") return { input: "", binding: binding.name, property: money.currency }
     if (dict(schema[money.currency])) return { input: money.currency, binding: "", property: "" }
+    const code = found?.saved.find(item => item.binding === place.binding && item.property === money.currency)?.value
+    if (typeof code === "string" && isCurrency(code)) return { input: "", binding: "", property: "", code }
   }
   return null
 }
