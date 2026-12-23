@@ -491,7 +491,12 @@ mod tests {
             environment_id: "dev".into(),
         };
         let path = directory.path().join("cell.db");
-        Ok(CellRuntime::open_file(&path, scope, 1_000, &packs))
+        Ok(CellRuntime::open_file(
+            &path,
+            scope,
+            1_767_225_600_000,
+            &packs,
+        ))
     }
 
     fn installed_by_an_older_engine(directory: &tempfile::TempDir, pack: &[Value]) -> Test {

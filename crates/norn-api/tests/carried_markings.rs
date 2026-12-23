@@ -641,7 +641,10 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
     let own = answers(&documents(&plain, false, direct)?, secret, amount)?;
     let mut wrong: Vec<String> = own
         .iter()
-        .filter(|(question, _)| !DEFINING.iter().any(|path| question.0.contains(path)))
+        .filter(|((question, _), _)| {
+            question.contains(" live after ")
+                || !DEFINING.iter().any(|path| question.contains(path))
+        })
         .filter_map(|(question, answer)| {
             let given = carried.get(question);
             (given != Some(answer))
@@ -650,9 +653,14 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         .collect();
     assert_eq!(carried.len(), own.len());
     for role in ["operator", "visitor"] {
-        for paid in 0..=2 {
-            let value = secret.saturating_sub(amount.saturating_mul(paid));
-            let told = told(&carried, role, value);
+        let paid = (0..=2).map(|paid| secret.saturating_sub(amount.saturating_mul(paid)));
+        let written = direct.then(|| (format!("{role} live"), amount));
+        let asked = paid
+            .filter(|value| !direct || *value == secret)
+            .map(|value| (role.to_owned(), value))
+            .chain(written);
+        for (question, value) in asked {
+            let told = told(&carried, &question, value);
             wrong.extend(
                 told.iter()
                     .map(|question| format!("{question} tells {value}")),
@@ -677,7 +685,11 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         amount,
     )?;
     assert_ne!(told(&open, "operator", secret), Vec::<String>::new());
-    let paid = secret.saturating_sub(amount);
+    let paid = if direct {
+        amount
+    } else {
+        secret.saturating_sub(amount)
+    };
     for (followed, value) in [("operator live /v1", secret), ("operator live after", paid)] {
         assert_ne!(told(&open, followed, value), Vec::<String>::new());
     }
@@ -703,7 +715,7 @@ fn a_marking_answers_the_same_wherever_it_is_stated(tc: hegel::TestCase) {
         })
         .collect();
     let secret = tc.draw(crate::ints(700_i64, 999));
-    let amount = tc.draw(crate::ints(1_i64, 60));
+    let amount = tc.draw(crate::ints(101_i64, 160));
     let direct = tc.draw(gs::booleans());
     assert_eq!(
         check(&statements, direct, secret, amount).map_err(|error| error.to_string()),
