@@ -423,7 +423,7 @@ fn unanswered(answers: &Answers, asked: &[Question]) -> Vec<String> {
 
 type Answers = BTreeMap<(String, usize), (u16, Value)>;
 
-fn answers(documents: &[Value], secret: i64, amount: i64) -> Result<Answers, Failure> {
+fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<Answers, Failure> {
     let directory = tempfile::tempdir()?;
     let engine = || {
         NativeEngine::open(
@@ -473,7 +473,7 @@ fn answers(documents: &[Value], secret: i64, amount: i64) -> Result<Answers, Fai
     let mut answers = Answers::new();
     let steps = [questions(secret), calls(amount), questions(secret)];
     let others = on_every_route(&steps.concat());
-    let steps = [steps.concat(), others.clone(), questions(secret)];
+    let steps = [steps.concat(), others.clone(), questions(paid)];
     ask(&open(&[])?, "here", &steps.concat(), &mut answers)?;
     let missing: BTreeSet<_> = unanswered(&answers, &others)
         .into_iter()
@@ -503,7 +503,7 @@ fn answers(documents: &[Value], secret: i64, amount: i64) -> Result<Answers, Fai
         None,
     )
     .map_err(|error| format!("{error:?}"))?;
-    ask(&runtime, "restored", &questions(secret), &mut answers)?;
+    ask(&runtime, "restored", &questions(paid), &mut answers)?;
     Ok(answers)
 }
 
@@ -637,8 +637,13 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
     }
     assert!(admitted(&documents(&Statements::new(), true, direct)?)?);
     assert!(!admitted(&documents(statements, true, direct)?)?);
-    let carried = answers(&documents(statements, false, direct)?, secret, amount)?;
-    let own = answers(&documents(&plain, false, direct)?, secret, amount)?;
+    let paid = if direct {
+        amount
+    } else {
+        secret.saturating_sub(amount)
+    };
+    let carried = answers(&documents(statements, false, direct)?, secret, amount, paid)?;
+    let own = answers(&documents(&plain, false, direct)?, secret, amount, paid)?;
     let mut wrong: Vec<String> = own
         .iter()
         .filter(|((question, _), _)| {
@@ -653,12 +658,12 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         .collect();
     assert_eq!(carried.len(), own.len());
     for role in ["operator", "visitor"] {
-        let paid = (0..=2).map(|paid| secret.saturating_sub(amount.saturating_mul(paid)));
-        let written = direct.then(|| (format!("{role} live"), amount));
-        let asked = paid
+        let balances = (0..=2).map(|times| secret.saturating_sub(amount.saturating_mul(times)));
+        let written = ["GET", "live", "terminal"].map(|way| (format!("{role} {way}"), amount));
+        let asked = balances
             .filter(|value| !direct || *value == secret)
             .map(|value| (role.to_owned(), value))
-            .chain(written);
+            .chain(written.into_iter().filter(|_| direct));
         for (question, value) in asked {
             let told = told(&carried, &question, value);
             wrong.extend(
@@ -683,15 +688,16 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         &documents(&Statements::new(), false, direct)?,
         secret,
         amount,
+        paid,
     )?;
     assert_ne!(told(&open, "operator", secret), Vec::<String>::new());
-    let paid = if direct {
-        amount
-    } else {
-        secret.saturating_sub(amount)
-    };
-    for (followed, value) in [("operator live /v1", secret), ("operator live after", paid)] {
-        assert_ne!(told(&open, followed, value), Vec::<String>::new());
+    for (way, value) in [
+        ("operator live /v1", secret),
+        ("operator live after", paid),
+        ("operator GET", paid),
+        ("operator terminal", paid),
+    ] {
+        assert_ne!(told(&open, way, value), Vec::<String>::new(), "{way}");
     }
     Ok(())
 }

@@ -106,7 +106,7 @@ mod tests {
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
     use crate::principal::AttrValue;
-    use crate::runtime::{HttpRequest, LocalCellPacks};
+    use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
     use norn_checker::v2_ext::codes::DEFINITION_UNREADABLE;
@@ -494,7 +494,7 @@ mod tests {
         Ok(CellRuntime::open_file(
             &path,
             scope,
-            1_767_225_600_000,
+            DEFAULT_LOCAL_CLOCK_MS,
             &packs,
         ))
     }
@@ -502,13 +502,13 @@ mod tests {
     fn installed_by_an_older_engine(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
         let runtime = said(opened(directory, &[])?)?;
         let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
-        said(runtime.host.install_definitions_with(
-            None,
-            stored_as_admitted(pack)?,
-            Some(version),
-            |_| Ok(()),
-            &[],
-        ))?;
+        let mut input = stored_as_admitted(pack)?;
+        input.installed_at = runtime.clock_ms().saturating_add(1_000);
+        said(
+            runtime
+                .host
+                .install_definitions_with(None, input, Some(version), |_| Ok(()), &[]),
+        )?;
         Ok(())
     }
 
@@ -601,6 +601,7 @@ mod tests {
             assert_eq!(told.len(), count, "{told:?}");
         }
         let runtime = said(opened(&directory, &with_another)?)?;
+        let mut wrong = Vec::new();
         for (path, body) in &accepted {
             let (status, told) = asked(&runtime, "clerk", path, body)?;
             assert_eq!(status, 200, "{path} {told}");
@@ -627,13 +628,17 @@ mod tests {
                     fields.insert("idempotencyKey".to_owned(), json!("audit"));
                 }
                 let (status, told) = asked(&runtime, role, path, &body)?;
-                if role == "auditor" && path.starts_with("/v1/") {
-                    assert_ne!(status, 500, "{path} {told}");
+                let expected = if role == "auditor" && path.starts_with("/v1/") {
+                    status != 500
                 } else {
-                    assert_eq!(status, served, "{role} {path} {told}");
+                    status == served
+                };
+                if !expected {
+                    wrong.push(format!("{role} {path} {status} {told}"));
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         drop(runtime);
         let changed = opened(&directory, &depot("1.0.2", marked)?)?;
         assert_eq!(changed.is_err(), any);
