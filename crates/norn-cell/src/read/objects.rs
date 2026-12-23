@@ -328,16 +328,21 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             let v_sql = to_i64(version, "marking snapshot version")?;
             let requested = EvidenceKey { world, object_type, id, version: v_sql };
             let root = self.root_type(object_type)?;
+            let selected = if current {
+                "s.is_current = 1"
+            } else {
+                "s.is_current = 0 AND s.version = ?4"
+            };
             let headers = self.conn.query_ref(
                 &format!(
                     r#"SELECT {} FROM "{MARKING_SNAPSHOT}" AS s
-                       LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = s.world AND fv.root_type = ?6
+                       LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = s.world AND fv.root_type = ?5
                             AND fv.id = s.id AND fv.version = ?4
                        WHERE s.world = ?1 AND s.object_type = ?2 AND s.id = ?3
-                            AND s.is_current = ?5 AND (?5 = 1 OR s.version = ?4)
+                            AND {selected}
                        LIMIT 2"#, HEADER_COLUMNS.join(", ")
                 ),
-                params_ref![world, object_type, id, v_sql, i64::from(current), root],
+                params_ref![world, object_type, id, v_sql, root],
             )?;
             if headers.is_empty() {
                 if !self.unmarked_fact_exists(world, object_type, id, version, current)? {
