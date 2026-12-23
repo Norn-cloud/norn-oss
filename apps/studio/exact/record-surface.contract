@@ -141,6 +141,7 @@ shape ActivityEntry
   changed: string
   version: number
   by: string
+  withheld: bool
   at: string
   receipt: string
 
@@ -528,6 +529,8 @@ component RecordActivity
                 text activityTitle(entry) font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
               if activityDetail(entry) != ""
                 text activityDetail(entry) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              if entry.withheld
+                text t("Part of this change isn’t shared with you, so who made it isn’t shown.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`activity-withheld-${entry.id}`
               row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
                 if entry.by != ""
                   text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"

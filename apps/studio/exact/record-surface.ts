@@ -22,10 +22,10 @@ export type RelatedItem = { type: string; id: string; title: string; detail: str
 export type RelatedGroup = { id: string; label: string; items: RelatedItem[] }
 
 export type ActivityKind = "edit" | "approval" | "receipt" | "refusal" | "timer" | "import" | "created"
-export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; changed: string; version: number; by: string; at: string; receipt: string }
+export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; changed: string; version: number; by: string; withheld: boolean; at: string; receipt: string }
 export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; changed?: string[]; by?: string }
 export type ActivityReceipt = {
-  id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string
+  id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string; withheld?: boolean
   at: string; receipt: string; commit?: number
 }
 
@@ -191,17 +191,35 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
-      title: receipt?.title ?? title, detail, changed, version: row.version, by: receipt?.by ?? row.by ?? "", at: at(row.recordedAt), receipt: receipt?.receipt ?? "",
+      title: receipt?.title || title, detail, changed, version: row.version, by: receipt?.by ?? row.by ?? "", withheld: receipt?.withheld === true, at: at(row.recordedAt), receipt: receipt?.receipt ?? "",
     } }
   })
   receipts.forEach((receipt, index) => {
     if (joined.has(receipt)) return
     rows.push({ ms: instant(receipt.at), order: history.length + index, entry: {
       id: receipt.id ?? "r" + index, kind: receipt.kind ?? "receipt", title: receipt.title, detail: receipt.detail ?? "", changed: "", version: 0,
-      by: receipt.by ?? "", at: at(receipt.at), receipt: receipt.receipt,
+      by: receipt.by ?? "", withheld: receipt.withheld === true, at: at(receipt.at), receipt: receipt.receipt,
     } })
   })
   return rows.sort((a, b) => b.ms - a.ms || a.order - b.order).map(row => row.entry)
+}
+
+export function changeReceipts(doc: unknown, type: string, id: string, label: (action: string) => string, person: (actor: string) => string): ActivityReceipt[] {
+  if (!dict(doc) || !Array.isArray(doc.entries)) throw Error("Invalid activity")
+  const seen = new Set<unknown>()
+  return doc.entries.flatMap((entry: unknown): ActivityReceipt[] => {
+    if (!dict(entry) || entry.objectType !== type || entry.id !== id) throw Error("Invalid activity")
+    const change = entry.change
+    if (change === undefined || (dict(change) && seen.has(change.commit))) return []
+    if (!dict(change) || !Number.isSafeInteger(change.commit) || !Array.isArray(change.actions)) throw Error("Invalid activity")
+    seen.add(change.commit)
+    const calls = change.actions.map((call: unknown) => {
+      if (!dict(call) || typeof call.actionId !== "string" || typeof call.actor !== "string") throw Error("Invalid activity")
+      return { title: label(call.actionId), by: person(call.actor) }
+    })
+    return [{ title: [...new Set(calls.map(call => call.title))].filter(Boolean).join(" · "), by: [...new Set(calls.map(call => call.by))].join(", "),
+      withheld: change.attribution === "unclear", at: "", receipt: "", commit: Number(change.commit) }]
+  })
 }
 
 export function historyRows(doc: unknown, type: string, id: string): HistoryRow[] {

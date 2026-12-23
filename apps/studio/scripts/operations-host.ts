@@ -145,9 +145,9 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   return dir
 }
 
-type EngineRoute = "/v1/definitions" | "/v1/defs" | "/v1/labels" | `/v1/objects/{any}${string}` | `/v1/views/{${"any" | "name"}}${string}` | `/v2/actions/{name}${string}`
+type EngineRoute = "/v1/activity" | "/v1/definitions" | "/v1/defs" | "/v1/labels" | `/v1/objects/{any}${string}` | `/v1/views/{${"any" | "name"}}${string}` | `/v2/actions/{name}${string}`
 const engineRoutes: Record<"GET" | "POST", readonly EngineRoute[]> = {
-  GET: ["/v1/definitions", "/v1/defs", "/v1/labels", "/v1/objects/{any}", "/v1/objects/{any}/{any}", "/v1/objects/{any}/{any}/lineage", "/v1/views/{any}"],
+  GET: ["/v1/activity", "/v1/definitions", "/v1/defs", "/v1/labels", "/v1/objects/{any}", "/v1/objects/{any}/{any}", "/v1/objects/{any}/{any}/lineage", "/v1/views/{any}"],
   POST: ["/v2/actions/{name}", "/v2/actions/{name}/capability", "/v2/actions/{name}/accept-review", "/v2/actions/{name}/review", "/v2/actions/{name}/preflight",
     "/v2/actions/{name}/definitions", "/v2/actions/{name}/snapshot", "/v2/actions/{name}/apply-capacity", "/v1/views/{name}/decision",
     "/v1/objects/{any}/{any}:reveal", "/v1/objects/{any}/{any}/reveal"],
@@ -526,6 +526,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!allowedNativeRoute(request.method, endpoint) || (managed && !managed.modules.length && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
+        const about = endpoint === "/v1/activity" ? ["objectType","id"].map(name => url.searchParams.getAll(name)) : []
+        if (about.some(values => values.length !== 1 || !values[0])) return denied(400)
+        const readPath = about.length ? "/v1/objects/" + about.map(values => encodeURIComponent(values[0]!)).join("/") : endpoint
         const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
         const plans = planned && (!managed || managed.modules.length) ? await installedModel(workspace,session,currentRevision,cell.origin)
           .then(installed => installed ? member(installed).decisions : null) : []
@@ -541,7 +544,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
-        } else if (runtime && !plannedView && !managed?.allowed(endpoint)) return denied(403)
+        } else if (runtime && !plannedView && !managed?.allowed(readPath)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session

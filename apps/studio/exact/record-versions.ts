@@ -1,5 +1,5 @@
 import type { AppField } from "./blueprint.ts"
-import { historyRows, displayText, valueKind } from "./record-surface.ts"
+import { historyRows, displayText, valueKind, type ActivityReceipt } from "./record-surface.ts"
 import { stageLabel } from "./record-model.ts"
 import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
@@ -106,7 +106,7 @@ export function appSteps(events: readonly CellRow[], reference: string, revision
   })
 }
 
-export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>, list: WorkList, selected: WorkItem, locale: string): Promise<(RecordVersions & { state: string })[]> {
+export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>, list: WorkList, selected: WorkItem, locale: string, changes: readonly ActivityReceipt[] = []): Promise<(RecordVersions & { state: string })[]> {
   const nothing = (state: string) => [{ stops: [], days: [], partial: false, truncated: false, named: false, complete: false, state }]
   if (work.incomplete) return nothing("unavailable")
   const { id } = selected
@@ -127,5 +127,10 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   }
   const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
-  return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
+  const built = buildVersions(doc, type, id, selected.version, current, steps, locale), byCommit = new Map(changes.map(change => [change.commit, change]))
+  const stops = built.stops.map(stop => {
+    const change = stop.by ? undefined : byCommit.get(stop.commit)
+    return change ? { ...stop, by: change.by ?? "", step: stop.step || (stop.version === 1 ? "" : change.title) } : stop
+  })
+  return [{ ...built, stops, named: stops.every(stop => stop.by !== ""), state: "ready" }]
 }

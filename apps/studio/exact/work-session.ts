@@ -133,7 +133,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], schedules:[] as GeneratedAssign[], counters:[] as GeneratedCounter[], spaces:"", say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),actionNames:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], schedules:[] as GeneratedAssign[], counters:[] as GeneratedCounter[], spaces:"", say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -203,7 +203,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? shown.schedules.find(item => item.week === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, counters: shown.counters, spaces: shown.spaces, say }
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, counters: shown.counters, spaces: shown.spaces, say,
+    actionNames: new Map(shown.actions.map(action => [action.id, action.label])) }
 }
 
 export class RecordsMoved extends Error {}
@@ -525,6 +526,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     await resolveNames(events.rows)
     return events
   }
-  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete }, get naming() { return waiting.size > 0 },
+  const people = async (ids: readonly string[]) => {
+    await resolveNames([{ values: Object.fromEntries(ids.map(id => [id, id])) }])
+    return (id: string) => names.get(id) ?? id.replace(/^user:/, "")
+  }
+  return { active, page, adapter, context, check, request, people, timeline, detail, get incomplete() { return incomplete }, get naming() { return waiting.size > 0 },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }

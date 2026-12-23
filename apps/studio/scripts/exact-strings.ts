@@ -1320,6 +1320,7 @@ export const messages = {
   "Commit": "القيد",
   "Not available": "غير متاح",
   "Record versions": "إصدارات السجل",
+  "Part of this change isn’t shared with you, so who made it isn’t shown.": "جزء من هذا التغيير غير مُشارك معك، لذلك لا يظهر من أجراه.",
   "Who made this change isn’t shown here": "لا يظهر هنا من أجرى هذا التغيير",
   "Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.": "بعض حقول هذا السجل غير متاحة لك، لذلك لا يمكن عرض إصداراته. هذه هي الأيام التي تغيّر فيها حقل يمكنك رؤيته.",
   "No changes to show.": "لا تغييرات لعرضها.",
