@@ -36,7 +36,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
-      NORN_CI_BASE: ${{ format('{0}^', github.sha) }}
       NORN_CI_SCOPE: full
       NORN_CI_FEATURES_MODE: full
       NORN_TEST_TIER: all
@@ -66,6 +65,15 @@ jobs:
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Name the commit to compare with
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          base=$(bun scripts/ci/comparison-base.ts --parent-on-main)
+          echo "NORN_CI_BASE=$base" >> "$GITHUB_ENV"
+          echo "Compared with \`$base\`." >> "$GITHUB_STEP_SUMMARY"
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest@0.9.152,cargo-deny@0.22.2,wasm-bindgen@0.2.129,uv@0.13.10,mold@3.0.0

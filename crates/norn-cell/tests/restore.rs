@@ -6,10 +6,10 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, put_row};
+use super::builders::{add_link, delete_row, put_row, writes_batch};
 use super::common::export_all;
 use crate::hegel_support::{TestCase, cases, draw};
-use norn_cell::test_door::TestCommit as _;
+use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types};
 use std::collections::BTreeMap;
 
 use norn_cell::export::{
@@ -172,6 +172,60 @@ async fn check_legacy_restore(
     context[1] = json!("norn.cell.store/8");
     contexts[0] = context.to_string();
     assert_eq!(actual, expected);
+}
+
+#[hegel::test(cases(48))]
+fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+            {"name": "restore.Whole", "properties": [{"id": "name", "type": {"kind": "text"}}]},
+            {"name": "restore.Left", "extends": "restore.Whole", "properties": []},
+            {"name": "restore.Right", "extends": "restore.Whole", "properties": []},
+        ]))?;
+        let named = || BTreeMap::from([("name".to_owned(), Value::from("n"))]);
+        let names = ["restore.Whole", "restore.Left", "restore.Right"];
+        let model = Model::from_definitions(&types, &[])?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
+        store.bind("scope", "org_demo/dev")?;
+        store.commit(&writes_batch(
+            "org_demo/dev",
+            1,
+            vec![put_row(names[0], "first", named())],
+        ))?;
+        for time in 2..=draw(&tc, 3_u64..8) {
+            let name = names[draw(&tc, 0_usize..3)];
+            let row = if draw(&tc, 0_u8..3) == 0 {
+                put_row(name, "one", named())
+            } else {
+                delete_row(name, "one")
+            };
+            let earlier = draw(&tc, 0_u8..2) == 0;
+            with_earlier_deletion_types(earlier, || {
+                store.commit(&writes_batch("org_demo/dev", time, vec![row]))
+            })
+            .ok();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let dir = tempfile::tempdir()?;
+            let mut exporter = Exporter::local(&dir.path().join("export"))?;
+            export_all(&store, &mut exporter).await;
+            let report = super::common::restore_with_source_identity(
+                &mut exporter,
+                &dir.path().join("restored.sqlite"),
+                model,
+                "org_demo/dev",
+            )
+            .await?;
+            assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+            Ok(())
+        })
+    };
+    if let Err(error) = run() {
+        panic!("{error}");
+    }
 }
 
 fn check_restore(count: u64) {

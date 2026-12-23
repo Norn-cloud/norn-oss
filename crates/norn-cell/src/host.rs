@@ -1038,19 +1038,19 @@ where
             guard,
             &mut |_| Ok(()),
         ) {
-            Ok((CommitVersions { written, linked }, outcome)) => {
+            Ok((CommitVersions { linked, .. }, outcome)) => {
                 if !has_bookkeeping {
                     self.attached.clear();
                 }
                 let body = &outcome.receipt().body;
-                let (written, linked) = if matches!(outcome, CommitOutcome::Replayed(_)) {
-                    (written_versions(body), written_link_versions(body))
+                let linked = if matches!(outcome, CommitOutcome::Replayed(_)) {
+                    written_link_versions(body)
                 } else {
-                    (written, linked)
+                    linked
                 };
                 Ok(CommitReceipt {
                     seq: LedgerSeq(body.commit_seq),
-                    written,
+                    written: written_versions(body),
                     linked,
                 })
             }

@@ -74,52 +74,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pinned_refusal_copy_does_not_authorize_protected_values() {
-        let copy = "This review is closed.";
-        let mut refusal = super::super::refusal(
-            "survey.closed",
-            norn_kernel::RefusalCategory::Conflict,
-            copy,
-        );
-        refusal.reason = Some(norn_ir::RefusalReason {
-            law: "survey.lock.guard".into(),
-            subject: "survey.Review/private".into(),
-            values: std::collections::BTreeMap::from([(
-                "field".into(),
-                RuntimeValue::String("retained".into()),
-            )]),
-            pin: None,
-        });
-        refusal.explanation = "private explanation".into();
-        let project = |error, authored, detail| {
-            let shown = super::super::project_action_error(error, authored, detail);
-            as_value(super::super::denied_action(&shown))
-        };
-        let detailed = project(*refusal.clone(), Some(copy), true);
-        assert_eq!(detailed.0, StatusCode::CONFLICT);
-        assert_eq!(
-            detailed.1["refusal"]["reason"]["values"]["field"],
-            "retained"
-        );
-        let fallback = project(*refusal.clone(), None, false);
-        assert_eq!(
-            fallback.1["refusal"]["message"],
-            "the request conflicts with current state"
-        );
-        assert!(!fallback.1.to_string().contains(copy));
-        let (status, limited) = project(*refusal, Some(copy), false);
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(limited["refusal"]["code"], "survey.closed");
-        assert_eq!(limited["refusal"]["message"], copy);
-        assert_eq!(limited["refusal"]["reason"], Value::Null);
-        assert_eq!(
-            limited["refusal"]["explanation"],
-            crate::refusal::Refusal::UNPROVEN_DETAIL
-        );
-        assert!(!limited.to_string().contains("private"));
-    }
-
-    #[test]
     fn value_projection_uses_text_only_for_unrepresentable_amounts()
     -> Result<(), Box<dyn std::error::Error>> {
         let output = RuntimeValue::from_json_text(

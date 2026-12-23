@@ -54,12 +54,13 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
-/** Optional fields: `fields`, `resume`, `onStale`, `onRefused`. */
+/** Optional fields: `fields`, `resume`, `onStale`, `onRefused`, `onBehind`. */
 export interface LiveSubscribeOptions {
   readonly fields?: readonly string[]
   readonly resume?: LiveSnapshot
   readonly onStale?: () => void
   readonly onRefused?: (refusal: LiveRefusal) => void
+  readonly onBehind?: (since: number | null) => void
 }
 
 /** Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. */
@@ -98,6 +99,7 @@ interface Entry {
   held: LiveSnapshot | undefined
   last: LiveSnapshot | undefined
   refused: LiveRefusal | undefined
+  behind: number | null
 }
 
 export const LIVE_UNAVAILABLE: LiveRefusal = { code: "live.unavailable", message: "the live connection was lost; answers are no longer followed" }
@@ -185,6 +187,10 @@ export class LiveClient {
     return this.#entries.get(entryKey(path, sortedFields(fields)))?.refused
   }
 
+  behind(path: string, fields?: readonly string[]): number | null {
+    return this.#entries.get(entryKey(path, sortedFields(fields)))?.behind ?? null
+  }
+
   renew(token: string): void {
     if (this.#speaksChanges()) this.#send({ type: "renew", id: "renew", token })
   }
@@ -255,11 +261,12 @@ export class LiveClient {
     let entry = this.#entries.get(key)
     const isNew = entry === undefined
     if (!entry) {
-      entry = { id: `s${++this.#next}`, key, path, fields, subscribers: new Set(), held: options?.resume, last: undefined, refused: undefined }
+      entry = { id: `s${++this.#next}`, key, path, fields, subscribers: new Set(), held: options?.resume, last: undefined, refused: undefined, behind: null }
       this.#entries.set(key, entry)
     }
     const subscriber: Subscriber = { ...options, listener }
     entry.subscribers.add(subscriber)
+    if (entry.behind !== null) subscriber.onBehind?.(entry.behind)
     if (entry.refused) subscriber.onRefused?.(entry.refused)
     else if (this.#state === "unavailable") queueMicrotask(() => { if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(LIVE_UNAVAILABLE) })
     else if (isNew) this.#sendSubscribe(entry)
@@ -337,7 +344,16 @@ export class LiveClient {
     }, SILENT_MS / 3)
   }
 
+  #setBehind(entry: Entry, since: number | null) {
+    if (entry.behind === since) return
+    entry.behind = since
+    for (const subscriber of [...entry.subscribers]) {
+      if (entry.behind === since && entry.subscribers.has(subscriber)) subscriber.onBehind?.(since)
+    }
+  }
+
   #forgetSnapshots() {
+    for (const entry of this.#entries.values()) this.#setBehind(entry, null)
     const stale: Array<{ readonly entry: Entry; readonly subscriber: Subscriber }> = []
     for (const entry of this.#entries.values()) {
       if (!entry.last) continue
@@ -486,7 +502,7 @@ export class LiveClient {
     const waiting = typeof message.id === "string" ? this.#waiting.get(message.id) : undefined
     if (waiting !== undefined && typeof message.id === "string") {
       this.#waiting.delete(message.id)
-      return waiting(message.type === "caughtUp")
+      return waiting(message.type === "caughtUp" && [...this.#entries.values()].every(entry => entry.refused === undefined))
     }
     if (message.type === "current") {
       this.#point = point
@@ -499,6 +515,7 @@ export class LiveClient {
       if (id !== null && !entry) return
       const refusal: LiveRefusal = { code: message.code, message: message.message }
       if (entry) {
+        this.#setBehind(entry, null)
         const stale = entry.last !== undefined
         entry.last = undefined
         entry.held = undefined
@@ -513,6 +530,7 @@ export class LiveClient {
       return
     }
     const entry = typeof message.id === "string" ? this.#byId.get(message.id) : undefined
+    if (entry && message.type === "behind" && typeof message.since === "number") return this.#setBehind(entry, message.since)
     if (!entry || typeof message.digest !== "string") return
     if (message.type === "change") {
       const held = entry.held
@@ -533,6 +551,7 @@ export class LiveClient {
     entry.refused = undefined
     entry.held = snapshot
     entry.last = snapshot
+    this.#setBehind(entry, null)
     for (const subscriber of [...entry.subscribers]) {
       if (entry.last !== snapshot || entry.id !== id || this.#socket !== socket) break
       if (entry.subscribers.has(subscriber)) subscriber.listener(snapshot)

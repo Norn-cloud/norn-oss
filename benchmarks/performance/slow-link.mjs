@@ -107,6 +107,8 @@ async function measure({ port, headers }, { meter, cut }) {
   const waiting = new Map()
   const delays = []
   let shown
+  let shownAt
+  let wroteAt
   const client = new LiveClient({
     url: () => "ws://127.0.0.1:" + relayPort + "/v1/subscribe" + query,
     maxFailures: Infinity,
@@ -124,6 +126,7 @@ async function measure({ port, headers }, { meter, cut }) {
   const opened = new Promise((ok) => {
     client.subscribe(page, (snapshot) => {
       shown = snapshot
+      shownAt = performance.now()
       ok()
       for (const { values } of snapshot.exact.records) {
         const written = waiting.get(values.quantity)
@@ -147,7 +150,8 @@ async function measure({ port, headers }, { meter, cut }) {
     }
     if (write === (writes * 3) / 4) meter.open = true
     quantity += 1
-    waiting.set(String(quantity), performance.now())
+    wroteAt = performance.now()
+    waiting.set(String(quantity), wroteAt)
     await act("count", key(write % 50), quantity)
     await Bun.sleep(everyMs)
   }
@@ -157,7 +161,7 @@ async function measure({ port, headers }, { meter, cut }) {
     assert.ok(performance.now() - began < 60000, "the slow screen never caught up")
     await Bun.sleep(20)
   }
-  const settledMs = performance.now() - began
+  const settledMs = shownAt - wroteAt
   client.close()
   delays.sort((a, b) => a - b)
   return {

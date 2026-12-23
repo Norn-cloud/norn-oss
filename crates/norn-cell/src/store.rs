@@ -1971,6 +1971,9 @@ impl<E: SqlEngine> HostStore<E> {
                 },
                 extra_read_markings: traversed_link_markings,
             };
+            if let CommitOrigin::Retained(record) = origin {
+                writer.recorded = Some(&record.receipt.body.written);
+            }
             let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                 record.installed.commit_seq = commit_seq;
                 persist_definition_rows(&self.conn, version, commit_seq, &record, install.candidate_model.ddl_hash())?;

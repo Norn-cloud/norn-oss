@@ -3,7 +3,10 @@ use super::{
     TestHostIssuer, boot_durable_cell, boot_err, dispatch_serve, jwt_claims, make_request,
     prepare_data_dir, spawn_jwks_server,
 };
+use crate::authoring::{CheckArtifactsRequest, ExplicitScope, execute_check_artifacts};
+use crate::red_team::CheckPolicy;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 const LOOKUP: &str = "/v1/views/archive.located/lookup";
 const KEY: &str = r#"{"key":{"reference":"R2","region":"west"}}"#;
@@ -406,6 +409,47 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
         call("clerk", "/v2/actions/archive.insert", &insert(1), 200)?;
         let found = call("clerk", LOOKUP, KEY, 200)?;
         assert_eq!(found.pointer("/rows/0/reference"), Some(&json!("R2")));
+        Ok(())
+    })
+}
+
+#[test]
+fn installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold() -> Test {
+    run(|call| {
+        let installed = call("admin", "/v1/definitions", "", 200)?;
+        let project = TempWorkspace::new("upgrade-check")?;
+        project.write("norn.json", r#"{"foundation":true}"#)?;
+        let bare = TempWorkspace::new("upgrade-check-bare")?;
+        let artifacts = installed.get("artifacts").ok_or("no artifacts")?;
+        let check = |folder: &TempWorkspace, content: &Value, base: &[PathBuf]| -> Test<String> {
+            let file = folder.write("installed.json", &content.to_string())?;
+            let run = execute_check_artifacts(
+                &CheckArtifactsRequest {
+                    artifacts: &file,
+                    context: None,
+                    base,
+                    scope: ExplicitScope {
+                        org: Some("org_demo"),
+                        env: Some("dev"),
+                    },
+                    boundary_root: None,
+                },
+                CheckPolicy::default(),
+                None,
+            );
+            Ok(run.output.stdout + &run.output.stderr)
+        };
+        let expected = check(&bare, &installed, &[])?;
+        let report: Value = serde_json::from_str(&expected)?;
+        assert_eq!(report.get("admitted"), Some(&json!(true)), "{expected}");
+        assert!(!expected.contains(r#""severity":"error""#), "{expected}");
+        for folder in [&bare, &project] {
+            for base in [&[][..], &[PathBuf::from("foundation")]] {
+                assert_eq!(check(folder, &installed, base)?, expected);
+            }
+        }
+        assert_eq!(check(&bare, artifacts, &[])?, expected);
+        assert!(check(&project, artifacts, &[])?.contains("shadows_base"));
         Ok(())
     })
 }

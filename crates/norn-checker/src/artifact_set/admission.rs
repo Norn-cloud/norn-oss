@@ -94,6 +94,9 @@ fn run_phases_borrowed<T: Default>(
             }
             Err(resolution) => {
                 let mut post = set.markings();
+                post.retain(|finding| {
+                    !crate::policy_targets::may_come_from_a_missing_pack(finding)
+                });
                 post.extend(resolution.iter().cloned());
                 (false, Vec::new(), post, set.units())
             }

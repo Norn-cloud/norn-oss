@@ -99,15 +99,17 @@ impl Actor for CellActor {
     const CONCURRENT_HTTP_CALLBACKS: bool = true;
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
+        let resolver = resolver();
         let cell = CellThread::spawn(
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
             checkpoint_key(),
+            Arc::clone(&resolver),
         )?;
         Ok(Self {
             cell,
             alarm: Alarm::default(),
-            resolver: resolver(),
+            resolver,
         })
     }
 
