@@ -3,34 +3,38 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) closed spec fn wake_marker(next: Option<u64>, r: u64) -> bool {
-        &&& r <= 9_007_199_254_740_992
-        &&& next == None <==> r == 9_007_199_254_740_992
-        &&& match next {
-            Some(at) => at < 9_007_199_254_740_992 ==> r == at,
-            None => true,
-        }
+    pub(crate) closed spec fn covers_own_commit(head: u64, commits: bool, seen: u64) -> bool {
+        head < u64::MAX ==> seen as int == head as int + (if commits { 1int } else { 0int })
     }
 
-    proof fn stopped_is_never_read_as_a_time(a: Option<u64>, b: Option<u64>, r: u64)
-        requires wake_marker(a, r), wake_marker(b, r),
-        ensures a == None <==> b == None,
+    proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)
+        requires head < u64::MAX, covers_own_commit(head, commits, seen),
+        ensures
+            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),
     {}
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    wake_marker(next, r),
+    covers_own_commit(head, commits, r),
 ))]
-pub(crate) const fn stored_wake(next: Option<u64>) -> u64 {
-    match next {
-        Some(at) => {
-            if at < 9_007_199_254_740_992 {
-                at
-            } else {
-                9_007_199_254_740_991
-            }
-        }
-        None => 9_007_199_254_740_992,
+pub(crate) const fn seen_commit(head: u64, commits: bool) -> u64 {
+    if commits {
+        head.saturating_add(1)
+    } else {
+        head
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r <= 9_007_199_254_740_991,
+    r <= now,
+    now <= 9_007_199_254_740_991 ==> r == now,
+))]
+pub(crate) const fn stored_time(now: u64) -> u64 {
+    if now < 9_007_199_254_740_991 {
+        now
+    } else {
+        9_007_199_254_740_991
     }
 }
 

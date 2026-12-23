@@ -197,32 +197,6 @@ pub const fn wake_after_turn(
 
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    match r {
-        None => now == u64::MAX || now as int >= since as int + window as int,
-        Some(at) => {
-            &&& at > now
-            &&& at as int <= since as int + window as int
-            &&& pause > 0 ==> at as int <= now as int + pause as int
-        },
-    },
-))]
-pub const fn hold_retry(now: u64, since: u64, window: u64, pause: u64) -> Option<u64> {
-    let end = match since.checked_add(window) {
-        Some(at) => at,
-        None => u64::MAX,
-    };
-    if now >= end {
-        return None;
-    }
-    let step = if pause == 0 { 1 } else { pause };
-    match now.checked_add(step) {
-        Some(at) if at < end => Some(at),
-        None | Some(_) => Some(end),
-    }
-}
-
-#[must_use]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     check_every == None ==> r == next,
     match next { Some(due) => r != None && r->0 <= due, None => true },
     match check_every {
@@ -255,6 +229,27 @@ pub const fn alarm_after_firing(
     stored: Option<u64>,
 ) -> Option<u64> {
     earliest(earliest(next, requested), stored)
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (wall as int > expected as int + allowed as int),
+))]
+pub const fn jumped_ahead(wall: u64, expected: u64, allowed: u64) -> bool {
+    match expected.checked_add(allowed) {
+        Some(latest) => wall > latest,
+        None => false,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r <= first,
+    r <= second,
+    r == first || r == second,
+))]
+pub const fn agreed_time(first: u64, second: u64) -> u64 {
+    if first <= second { first } else { second }
 }
 
 #[must_use]

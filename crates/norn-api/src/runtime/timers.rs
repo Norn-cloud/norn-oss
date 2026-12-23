@@ -14,7 +14,7 @@ use crate::scope::ScopeQuery;
 
 pub(crate) const TIMERS_PATH: &str = "/v1/cell/timers";
 
-const STOPPED_NOTE: &str = "This timed action was refused and is no longer tried. It runs again once the rule, role or record that stops it is changed.";
+const REFUSED_NOTE: &str = "This timed action is not permitted. It is tried again after the next change in the store and at least every six hours, and runs once access is fixed.";
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -28,8 +28,8 @@ pub struct TimedAction {
     action: String,
     overdue: u64,
     oldest_due_ms: u64,
-    stopped: u64,
-    #[doc = " Present when `stopped` is not zero: what happened and what makes the action run again."]
+    refused: u64,
+    #[doc = " Present when `refused` is not zero: what happened and what makes the action run again."]
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<&'static str>,
 }
@@ -40,8 +40,8 @@ impl From<OverdueAction> for TimedAction {
             action: found.action,
             overdue: found.overdue,
             oldest_due_ms: found.oldest_due,
-            stopped: found.stopped,
-            note: (found.stopped > 0).then_some(STOPPED_NOTE),
+            refused: found.refused,
+            note: (found.refused > 0).then_some(REFUSED_NOTE),
         }
     }
 }
@@ -49,7 +49,7 @@ impl From<OverdueAction> for TimedAction {
 #[utoipa::path(get, path = "/v1/cell/timers", operation_id = "get_overdue_timers",
     params(ScopeQuery),
     responses(
-        (status = 200, description = "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. `stopped` counts those that were refused and are no longer tried.", body = TimedActions),
+        (status = 200, description = "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. `refused` counts those that wait because they are not permitted.", body = TimedActions),
         (status = 403, description = "Scope or authority denied", body = Refusal)
     )
 )]

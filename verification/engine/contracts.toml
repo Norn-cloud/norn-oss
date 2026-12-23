@@ -175,9 +175,10 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 [layers.external.callers]
 "crates/norn-cell/src/timer_hold_core.rs#may_change" = ["crates/norn-cell/src/timer_hold.rs::HostReader::change_hold"]
 "crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_hold"]
-"crates/norn-cell/src/timer_hold_core.rs#stored_wake" = ["crates/norn-cell/src/timer_hold.rs::HostReader::has_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::overdue_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry", "crates/norn-cell/src/timer_hold.rs::stopped"]
+"crates/norn-cell/src/timer_hold_core.rs#seen_commit" = ["crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
+"crates/norn-cell/src/timer_hold_core.rs#stored_time" = ["crates/norn-cell/src/timer_hold.rs::HostReader::overdue_action_timers", "crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry"]
 "crates/norn-kernel/src/timer_schedule.rs#alarm_after_firing" = ["crates/norn-cell-rivet/src/alarm.rs::settle"]
-"crates/norn-kernel/src/timer_schedule.rs#deadline" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure"]
+"crates/norn-kernel/src/timer_schedule.rs#deadline" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
 "crates/norn-kernel/src/timer_schedule.rs#dispatch_window" = ["crates/norn-api/src/actions/timers.rs::run_due"]
 "crates/norn-kernel/src/timer_schedule.rs#double_backoff" = ["crates/norn-api/src/timer_service.rs::CellRuntime::drive_timers", "crates/norn-cell/src/due_retry.rs::backoff"]
 "crates/norn-api/src/enterprise_effect.rs#consume_result" = ["crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver"]
@@ -186,10 +187,11 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-api/src/enterprise_effect.rs#release_replay" = ["crates/norn-api/src/runtime/drive/operation.rs::DriveHost::dispatch_release"]
 "crates/norn-kernel/src/timer_schedule.rs#earliest" = ["crates/norn-cell/src/due_retry.rs::HostReader::next_eligible_timer", "crates/norn-cell/src/host/helpers.rs::HostReader::next_eligible_action_timer"]
 "crates/norn-kernel/src/timer_schedule.rs#effective_now" = ["crates/norn-api/src/issue_routes.rs::report_issue", "crates/norn-cell/src/host.rs::SqliteCell::advance_to"]
-"crates/norn-kernel/src/timer_schedule.rs#hold_retry" = ["crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
+"crates/norn-kernel/src/timer_schedule.rs#agreed_time" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample", "crates/norn-cell-rivet/src/actor.rs::CellActor::wake_time"]
+"crates/norn-kernel/src/timer_schedule.rs#jumped_ahead" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample", "crates/norn-cell-rivet/src/actor.rs::CellActor::wake_time"]
 "crates/norn-kernel/src/timer_schedule.rs#retry_attempt" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
 "crates/norn-kernel/src/timer_schedule.rs#steady_now" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample"]
-"crates/norn-kernel/src/timer_schedule.rs#timer_wake" = ["crates/norn-api/src/timer_service.rs::CellRuntime::next_timer_wake"]
+"crates/norn-kernel/src/timer_schedule.rs#timer_wake" = ["crates/norn-api/src/timer_service.rs::CellRuntime::drive_timers", "crates/norn-api/src/timer_service.rs::CellRuntime::wake_by"]
 "crates/norn-kernel/src/timer_schedule.rs#wake_after_turn" = ["crates/norn-api/src/actions/timers.rs::run_due"]
 
 [layers.derived]
@@ -363,13 +365,13 @@ guard = "crate::timer_hold_core::same_firing"
 layer = "external"
 unit = "crates/norn-cell/src/timer_hold_core.rs"
 law = "timers"
-guard = "crate::timer_hold_core::stored_wake"
+guard = "crate::timer_hold_core::stored_time"
 
 [mediation."crates/norn-cell/src/timer_hold.rs::HostReader::pause_retry -> execute"]
 layer = "external"
 unit = "crates/norn-cell/src/timer_hold_core.rs"
 law = "timers"
-guard = "crate::timer_hold_core::stored_wake"
+guard = "crate::timer_hold_core::stored_time"
 
 [mediation."crates/norn-cell/src/system.rs::edit_marking_slot -> execute_ref"]
 layer = "durable"
@@ -630,7 +632,7 @@ entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
 [features.timed-actions]
 role = "Reader with the declared audit permission"
 when = "Timed actions are past their time and have not run"
-success = "Count the overdue timed actions by action, with the oldest due time and how many are no longer tried, and say in words what makes a stopped one run again"
+success = "Count the overdue timed actions by action, with the oldest due time and how many wait because they are not permitted, and say in words what makes them run"
 forbid = "Telling a reader without the audit permission that a timed action exists, is overdue or was refused, or returning a record, a timer identity, a refusal code or the next try to anyone"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "external"]

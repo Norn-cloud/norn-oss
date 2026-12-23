@@ -6,7 +6,9 @@ use anyhow::Result;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
+use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response};
 use serde::{Deserialize, Serialize};
@@ -129,13 +131,15 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+        let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
         self.alarm
-            .fire(&ctx, now, move |_delivery| async move {
-                this.deliver_due_timers(&wake_ctx).await
-            })
+            .fire(
+                &ctx,
+                i64::try_from(now).unwrap_or(i64::MAX),
+                move |_delivery| async move { this.deliver_due_timers(&wake_ctx, now).await },
+            )
             .await
     }
 }
@@ -159,26 +163,40 @@ impl CellActor {
         Ok(scope_from_actor_key(ctx.key()))
     }
 
-    async fn deliver_due_timers(&self, ctx: &Ctx<Self>) -> Result<Option<i64>> {
+    async fn wake_time(&self, ctx: &Ctx<Self>) -> Result<u64> {
+        let now = now_ms();
+        let expected = self.alarm.get(ctx).await?;
+        if expected
+            .and_then(|at| u64::try_from(at).ok())
+            .is_some_and(|at| jumped_ahead(now, at, CLOCK_JUMP_MS))
+        {
+            tokio::time::sleep(Duration::from_millis(ASK_AGAIN_MS)).await;
+            return Ok(agreed_time(now, now_ms()));
+        }
+        Ok(now)
+    }
+
+    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now: u64) -> Result<Option<i64>> {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
             return Ok(None);
         };
         let mut next = None;
         for _turn in 0..TURNS_PER_WAKE {
-            next = self.run_timer_turn(scope.clone()).await?;
-            if next.is_none_or(|at| at > now_ms()) {
+            next = self.run_timer_turn(scope.clone(), now).await?;
+            if next.is_none_or(|at| at > now) {
                 break;
             }
         }
         Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
     }
 
-    async fn run_timer_turn(&self, scope: CellScope) -> Result<Option<u64>> {
+    async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {
         self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
-                let runtime =
-                    runtime_on_slot(slot, scope, now_ms()).map_err(|refusal| refusal.code)?;
-                let work = runtime.run_timer_turn().map_err(|refusal| refusal.code)?;
+                let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
+                let work = runtime
+                    .run_timer_turn(now)
+                    .map_err(|refusal| refusal.code)?;
                 Ok(work.next)
             })
             .await

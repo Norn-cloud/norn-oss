@@ -151,11 +151,12 @@
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
-    "@specification": "55ccc61eec779a9d6bdd617259b2bb0876cbb0836171ea820128ade2307bb81a",
+    "@specification": "c0378d66f8c9e9abcabfc34da8225a6a7b9fdfd534e2515591bf7c91203b2aab",
     "may_change": "r => ensures\n    r == (pending || removes),",
-    "proof:stopped_is_never_read_as_a_time": "proof fn stopped_is_never_read_as_a_time(a: Option<u64>, b: Option<u64>, r: u64)\n        requires wake_marker(a, r), wake_marker(b, r),\n        ensures a == None <==> b == None,",
+    "proof:only_a_later_commit_releases": "proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)\n        requires head < u64::MAX, covers_own_commit(head, commits, seen),\n        ensures\n            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),",
     "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
-    "stored_wake": "r => ensures\n    wake_marker(next, r),"
+    "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",
+    "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
   },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
@@ -438,7 +439,8 @@
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
-    "@specification": "df9472893c0c4dfb063d0fa77c3279aa965a9338373ca3cad06cf3b5ae8b5bae",
+    "@specification": "138b9e0200c91ac4df5bfb477a37154c5f02682fc72b5064fdac455964b4ff66",
+    "agreed_time": "r => ensures\n    r <= first,\n    r <= second,\n    r == first || r == second,",
     "alarm_after_firing": "r => ensures\n    match next { Some(at) => r != None && r->0 <= at, None => true },\n    match requested { Some(at) => r != None && r->0 <= at, None => true },\n    match stored { Some(at) => r != None && r->0 <= at, None => true },\n    r == next || r == requested || r == stored,",
     "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
     "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",
@@ -446,7 +448,7 @@
     "earliest": "r => ensures first_wake(left, right, r),",
     "effective_now": "r => ensures\n    r as int == effective_now_spec(sample, floor),\n    r >= sample,\n    r >= floor,",
     "eligible": "r => ensures\n    r == (due <= sample || due <= floor),",
-    "hold_retry": "r => ensures\n    match r {\n        None => now == u64::MAX || now as int >= since as int + window as int,\n        Some(at) => {\n            &&& at > now\n            &&& at as int <= since as int + window as int\n            &&& pause > 0 ==> at as int <= now as int + pause as int\n        },\n    },",
+    "jumped_ahead": "r => ensures\n    r == (wall as int > expected as int + allowed as int),",
     "proof:deadline_never_wraps_or_precedes_floor": "proof fn deadline_never_wraps_or_precedes_floor(\n        sample: u64,\n        floor: u64,\n        delay: u64,\n        now: u64,\n        result: Option<u64>,\n    )\n        requires\n            now as int == effective_now_spec(sample, floor),\n            deadline_spec(sample, floor, delay, result),\n        ensures\n            now >= floor && now >= sample,\n            match result {\n                Some(due) => due >= now && due - now == delay,\n                None => delay > u64::MAX - now,\n            },",
     "retry_attempt": "r => ensures\n    r >= 1,\n    match previous {\n        None => r == 1,\n        Some((generation, count)) => {\n            if generation != incarnation { r == 1 }\n            else if count == u32::MAX { r == u32::MAX }\n            else { r as int == count as int + 1 }\n        },\n    },",
     "retry_deadline": "r => ensures\n    r >= due,\n    match retry {\n        None => r == due,\n        Some((generation, at)) => {\n            if generation == incarnation {\n                r >= at && (r == due || r == at)\n            } else {\n                r == due\n            }\n        },\n    },",

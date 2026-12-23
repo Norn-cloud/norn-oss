@@ -46,6 +46,7 @@ pub struct DriveHost {
     shutdown: Arc<tokio::sync::Notify>,
     _writer: File,
     clock: fn() -> Option<u64>,
+    idle_timers: bool,
 }
 
 fn denied() -> Refusal {
@@ -122,7 +123,6 @@ fn open_cell(
                 .map_err(Refusal::host)?
         };
     let cell = LocalCell::from_base_store(store, None, scope.clone(), now, None)?;
-    let _none = cell.refuse_timers()?;
     cell.initialize_cell()?;
     Ok(cell)
 }
@@ -180,6 +180,7 @@ impl DriveHost {
             .map_err(Refusal::host)?;
         writer.try_lock().map_err(Refusal::host)?;
         let cell = open_cell(db, &config, app, clock().ok_or_else(denied)?)?;
+        let idle_timers = cell.leave_timers_off()?;
         Ok(Self {
             cell,
             config,
@@ -188,7 +189,13 @@ impl DriveHost {
             shutdown: Arc::default(),
             _writer: writer,
             clock,
+            idle_timers,
         })
+    }
+
+    #[must_use]
+    pub const fn has_timers_it_does_not_run(&self) -> bool {
+        self.idle_timers
     }
 
     fn current_time(&self) -> Result<u64, Refusal> {

@@ -4,7 +4,7 @@ use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
 use norn_cell::store::Consumption;
-use norn_cell::timer_hold::{Held, HoldPauses, TimerHold};
+use norn_cell::timer_hold::{HoldPauses, TimerHold};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -13,12 +13,11 @@ use norn_ir::{
     ActionRoot, ArtifactEnvelope, ArtifactKind, RuntimeObject, RuntimeValue, SliceReadPolicy,
 };
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
-use norn_kernel::quantity::QuantityError;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
-    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionRefusal,
-    DecisionTurn, DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World,
-    commit_action, resolve_next_local_day_start_millis,
+    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionTurn,
+    DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World, commit_action,
+    resolve_next_local_day_start_millis,
 };
 use serde::Deserialize;
 
@@ -34,8 +33,8 @@ pub(crate) const MAX_DUE_PER_TURN: usize = 64;
 
 const HOLD_PAUSES: HoldPauses = HoldPauses {
     first_ms: STUCK_RETRY_MS,
-    longest_ms: 6 * 60 * 60 * 1_000,
-    window_ms: 7 * 24 * 60 * 60 * 1_000,
+    after_change_ms: MAX_STUCK_RETRY_MS,
+    quiet_ms: 6 * 60 * 60 * 1_000,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,23 +43,22 @@ pub struct DueWork {
     pub failed: Vec<(String, Refusal)>,
     pub next: Option<u64>,
     pub notices: Vec<(String, TimerNotice)>,
+    pub committed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerNotice {
     Delayed,
     Refused,
-    Stopped,
 }
 
 enum Firing {
     Delivered,
-    Held { held: Held, refusal: Refusal },
+    Held { first: bool, refusal: Refusal },
 }
 
 enum Unfired {
     NotPermitted,
-    Refused { code: String, refusal: Box<Refusal> },
     Unavailable(Box<Refusal>),
 }
 
@@ -189,7 +187,7 @@ pub fn run_due<E: SqlEngine>(
     for pending in due_rows.into_iter().take(take) {
         fire(host, &mut cell, &pending, (now, effective), &mut work)?;
     }
-    if take > 0 {
+    if take > 0 && !more {
         cell.owner().prune_timer_retries().map_err(Refusal::host)?;
         cell.owner().prune_timer_holds().map_err(Refusal::host)?;
     }
@@ -220,24 +218,25 @@ fn fire<E: SqlEngine>(
             .unwrap_or("unknown")
             .to_owned()
     };
-    let refusal =
-        match decode_due_timer(pending).and_then(|due| deliver(host, cell, &due, effective)) {
-            Ok(Firing::Delivered) => {
-                work.timers = work.timers.saturating_add(1);
-                return Ok(());
+    let head = head(cell)?;
+    let refusal = match decode_due_timer(pending)
+        .and_then(|due| deliver(host, cell, &due, (effective, head)))
+    {
+        Ok(Firing::Delivered) => {
+            work.timers = work.timers.saturating_add(1);
+            work.committed = true;
+            return Ok(());
+        }
+        Ok(Firing::Held { first, refusal }) => {
+            if first {
+                work.committed = true;
+                work.notices.push((action(), TimerNotice::Refused));
             }
-            Ok(Firing::Held { held, refusal }) => {
-                if held.first {
-                    work.notices.push((action(), TimerNotice::Refused));
-                }
-                if held.next.is_none() {
-                    work.notices.push((action(), TimerNotice::Stopped));
-                }
-                work.failed.push((timer_id.clone(), refusal));
-                return Ok(());
-            }
-            Err(refusal) => refusal,
-        };
+            work.failed.push((timer_id.clone(), refusal));
+            return Ok(());
+        }
+        Err(refusal) => refusal,
+    };
     let store = cell.owner();
     if !store
         .read()
@@ -259,7 +258,7 @@ fn fire<E: SqlEngine>(
         )
         .map_err(Refusal::host)?;
     store
-        .note_hold_seen(timer_id, pending.commit_seq)
+        .note_hold_seen(timer_id, pending.commit_seq, (head, retry.eligible_at))
         .map_err(Refusal::host)?;
     if retry.attempts == 1 {
         work.notices.push((action(), TimerNotice::Delayed));
@@ -268,11 +267,15 @@ fn fire<E: SqlEngine>(
     Ok(())
 }
 
+fn head<E: SqlEngine>(cell: &ActionCell<E>) -> Result<u64, Refusal> {
+    cell.owner().read().head_commit_seq().map_err(Refusal::host)
+}
+
 fn deliver<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
     due: &DueTimer<RuntimeObject>,
-    now: LogicalTime,
+    (now, head): (LogicalTime, u64),
 ) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
@@ -280,7 +283,7 @@ fn deliver<E: SqlEngine>(
     let delivery = Delivery::read(cell, due)?;
     let mut outcome = None;
     host.authorizer.with_timer_principal(&mut || {
-        outcome = Some(dispatch(host, cell, &delivery, due, now));
+        outcome = Some(dispatch(host, cell, &delivery, due, (now, head)));
         Ok(())
     })?;
     outcome.ok_or_else(|| Refusal::host("the timer principal is unavailable"))?
@@ -499,7 +502,7 @@ fn dispatch<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     delivery: &Delivery<'_>,
     due: &DueTimer<RuntimeObject>,
-    now: LogicalTime,
+    (now, head): (LogicalTime, u64),
 ) -> Result<Firing, Refusal> {
     let retained = load_retained_actions(cell)?;
     retained.check_authority(host)?;
@@ -543,52 +546,43 @@ fn dispatch<E: SqlEngine>(
             (action, &contract, &kernel_call),
         )
     };
-    let (code, refusal) = match fired {
-        Ok(()) => return Ok(Firing::Delivered),
-        Err(Unfired::Unavailable(refusal)) => return Err(*refusal),
-        Err(Unfired::NotPermitted) => (
-            crate::refusal::codes::AUTHZ_DENIED.to_owned(),
-            not_permitted(),
-        ),
-        Err(Unfired::Refused { code, refusal }) => (code, *refusal),
+    let Err(unfired) = fired else {
+        return Ok(Firing::Delivered);
     };
-    let held = hold_timer(cell, &retained, (delivery, due), &contract, (&code, now))?;
-    Ok(Firing::Held { held, refusal })
+    if bound_record_is_gone(cell, action, &contract, delivery)? {
+        return consume_terminal_timer(cell, &retained, delivery, due, "timer.instance_missing")
+            .map(|()| Firing::Delivered);
+    }
+    let first = match unfired {
+        Unfired::Unavailable(refusal) => return Err(*refusal),
+        Unfired::NotPermitted => hold_timer(
+            cell,
+            &retained,
+            due,
+            &TimerHold {
+                action: delivery.action,
+                code: crate::refusal::codes::AUTHZ_DENIED,
+                head,
+                now: now.as_millis(),
+                pauses: HOLD_PAUSES,
+            },
+        )?,
+    };
+    Ok(Firing::Held {
+        first,
+        refusal: not_permitted(),
+    })
 }
 
 fn hold_timer<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     retained: &RetainedActions,
-    (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
-    contract: &ActionContractV2,
-    (code, now): (&str, LogicalTime),
-) -> Result<Held, Refusal> {
-    let bound: Vec<FactKey> = contract
-        .bindings
-        .iter()
-        .filter_map(|binding| {
-            let id = delivery.ids.get(&binding.name)?.as_str()?;
-            Some(FactKey::new(binding.object_type.as_str(), id))
-        })
-        .collect();
+    due: &DueTimer<RuntimeObject>,
+    hold: &TimerHold<'_>,
+) -> Result<bool, Refusal> {
     cell.with_definitions_version(retained.version, |cell| {
-        let head = cell
-            .owner()
-            .read()
-            .head_commit_seq()
-            .map_err(Refusal::host)?;
-        cell.hold_timer(
-            due,
-            head,
-            &TimerHold {
-                action: delivery.action,
-                code,
-                bound: &bound,
-                now: now.as_millis(),
-                pauses: HOLD_PAUSES,
-            },
-        )
-        .map_err(|error| Refusal::from_commit_host_error(&error))
+        cell.hold_timer(due, hold)
+            .map_err(|error| Refusal::from_commit_host_error(&error))
     })
     .map_err(Refusal::host)?
 }
@@ -610,11 +604,7 @@ fn consume_terminal_timer<E: SqlEngine>(
     code: &str,
 ) -> Result<(), Refusal> {
     cell.with_definitions_version(retained.version, |cell| {
-        let head = cell
-            .owner()
-            .read()
-            .head_commit_seq()
-            .map_err(Refusal::host)?;
+        let head = head(cell)?;
         cell.commit_timer_refusal(due, head, delivery.action, code)
             .map(|_receipt| ())
             .map_err(|error| Refusal::from_commit_host_error(&error))
@@ -769,11 +759,7 @@ fn commit_timer_delivery<E: SqlEngine>(
         Some(&retained.policy),
     );
     cell.with_definitions_version(retained.version, |cell| {
-        let head = cell
-            .owner()
-            .read()
-            .head_commit_seq()
-            .map_err(Refusal::host)?;
+        let head = head(cell)?;
         if let Some(pin) = &delivery.instance_pin
             && let Some(code) = check_instance_pin(
                 cell,
@@ -827,40 +813,50 @@ fn pin_unfired(refusal: Refusal) -> Unfired {
 }
 
 fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
-    let code = match &error {
+    match error {
         ActionRefusal::PermissionDenied { .. }
         | ActionRefusal::TargetNotFound
         | ActionRefusal::V2Domain {
             category: RefusalCategory::Permission | RefusalCategory::Visibility,
             ..
-        } => return Unfired::NotPermitted,
-        ActionRefusal::Decision(DecisionRefusal::Host(
-            norn_cell::CellError::UniqueConflict
-            | norn_cell::CellError::Quantity(QuantityError::InsufficientAvailable { .. }),
-        )) => None,
-        ActionRefusal::V2Domain {
-            category: RefusalCategory::Internal | RefusalCategory::Limit,
-            ..
-        }
-        | ActionRefusal::StalePreconditionRead { .. }
-        | ActionRefusal::IdempotencyConflict { .. }
-        | ActionRefusal::Decision(_) => {
-            return action_refusal_to_host(error).into();
-        }
-        ActionRefusal::V2Domain { refusal, .. } => Some(refusal.code.clone()),
+        } => Unfired::NotPermitted,
         ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::InvalidInput { .. }
         | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::StalePreconditionRead { .. }
         | ActionRefusal::ApprovedIntentChanged
+        | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }
-        | ActionRefusal::V2Refused { .. } => Some(error.code().to_owned()),
-    };
-    let refusal = action_refusal_to_host(error);
-    Unfired::Refused {
-        code: code.unwrap_or_else(|| refusal.code.clone()),
-        refusal: Box::new(refusal),
+        | ActionRefusal::V2Refused { .. }
+        | ActionRefusal::V2Domain { .. }
+        | ActionRefusal::Decision(_) => action_refusal_to_host(error).into(),
     }
+}
+
+fn bound_record_is_gone<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    action: &ActionRoot,
+    contract: &ActionContractV2,
+    delivery: &Delivery<'_>,
+) -> Result<bool, Refusal> {
+    let linked = link_derived_bindings(action);
+    for binding in &contract.bindings {
+        if binding.mode == BindingMode::Produce || linked.contains(&binding.name) {
+            continue;
+        }
+        if let Some(id) = delivery
+            .ids
+            .get(&binding.name)
+            .and_then(RuntimeValue::as_str)
+        {
+            let key = FactKey::new(binding.object_type.as_str(), id);
+            if !cell.load(&key).map_err(Refusal::host)?.exists() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn check_instance_pin<E: SqlEngine>(

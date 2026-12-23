@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
-use norn_kernel::timer_schedule::{double_backoff, steady_now, timer_wake};
+use norn_kernel::LogicalTime;
+use norn_kernel::timer_schedule::{
+    agreed_time, double_backoff, jumped_ahead, steady_now, timer_wake,
+};
 
 use crate::actions::timers::{DueWork, TimerNotice, artifacts_declare_timers, run_due};
 use crate::kernel_set::retained_artifacts;
@@ -15,6 +18,8 @@ pub const SAFETY_CHECK_MS: u64 = 60 * 60 * 1_000;
 const FIRST_FAILURE_PAUSE_MS: u64 = 1_000;
 const LONGEST_FAILURE_PAUSE_MS: u64 = 60_000;
 const FAILURES_BEFORE_STOPPED: u32 = 3;
+pub const CLOCK_JUMP_MS: u64 = 60_000;
+pub const ASK_AGAIN_MS: u64 = 1_000;
 
 fn cannot_run_timers() -> Refusal {
     Refusal::new(
@@ -63,6 +68,7 @@ struct LoopState {
     rung: u64,
     stopping: bool,
     broken: bool,
+    off: bool,
 }
 
 #[must_use]
@@ -103,7 +109,14 @@ impl TimerLoop {
 
     #[must_use]
     pub fn status(&self) -> &'static str {
-        if self.state().broken { "stopped" } else { "ok" }
+        let state = self.state();
+        if state.off {
+            "off"
+        } else if state.broken {
+            "stopped"
+        } else {
+            "ok"
+        }
     }
 
     fn heard(&self) -> Option<u64> {
@@ -129,22 +142,37 @@ impl TimerLoop {
     }
 }
 
-struct SteadyClock {
+pub(crate) struct SteadyClock {
     anchor: u64,
     since: Instant,
 }
 
 impl SteadyClock {
-    fn starting_at(anchor: u64) -> Self {
+    pub(crate) fn starting_at(anchor: u64) -> Self {
         Self {
             anchor,
             since: Instant::now(),
         }
     }
 
-    fn sample(&mut self, wall: Option<u64>) -> u64 {
-        let elapsed = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let Some(wall) = wall else {
+    fn elapsed(&self) -> u64 {
+        u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn sample(&mut self, wall: &dyn Fn() -> Option<u64>) -> u64 {
+        let mut asked = wall();
+        if asked.is_some_and(|first| {
+            jumped_ahead(
+                first,
+                self.anchor.saturating_add(self.elapsed()),
+                CLOCK_JUMP_MS,
+            )
+        }) {
+            std::thread::sleep(Duration::from_millis(ASK_AGAIN_MS));
+            asked = asked.zip(wall()).map(|(a, b)| agreed_time(a, b));
+        }
+        let elapsed = self.elapsed();
+        let Some(wall) = asked else {
             return self.anchor.saturating_add(elapsed);
         };
         let now = steady_now(wall, self.anchor, elapsed);
@@ -167,10 +195,7 @@ impl TimerHooks<'_> {
             let what = match notice {
                 TimerNotice::Delayed => "could not run yet and is tried again",
                 TimerNotice::Refused => {
-                    "was refused; it runs again once the rule, role or record that stops it is changed"
-                }
-                TimerNotice::Stopped => {
-                    "is no longer tried; it runs again once the rule, role or record that stops it is changed"
+                    "is not permitted; it is tried again after the next change and at longer pauses"
                 }
             };
             (self.log)(&format!("timed action {action} {what}"));
@@ -185,6 +210,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             return Err(cannot_run_timers());
         }
         Ok(NoTimers(()))
+    }
+
+    pub fn leave_timers_off(&self) -> Result<bool, Refusal> {
+        self.timers().state().off = true;
+        self.needs_timers()
     }
 
     fn needs_timers(&self) -> Result<bool, Refusal> {
@@ -219,28 +249,35 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     pub(crate) fn timer_now(&self) -> Result<u64, Refusal> {
-        let floor = self.host().cell()?.now().as_millis();
-        Ok(self.clock_ms().max(floor))
+        self.not_before_store(self.clock_ms())
     }
 
     pub fn next_timer_wake(&self) -> Result<Option<u64>, Refusal> {
-        let next = self.next_due_timer()?;
-        let check_every = self.needs_timers()?.then_some(SAFETY_CHECK_MS);
-        Ok(timer_wake(self.timer_now()?, next, check_every))
+        self.wake_by(self.timer_now()?)
     }
 
-    pub fn run_timer_turn(&self) -> Result<DueWork, Refusal> {
-        let now = self.timer_now()?;
+    fn wake_by(&self, now: u64) -> Result<Option<u64>, Refusal> {
+        let next = self.next_due_timer()?;
+        Ok(timer_wake(now, next, next.map(|_due| SAFETY_CHECK_MS)))
+    }
+
+    fn not_before_store(&self, now: u64) -> Result<u64, Refusal> {
+        Ok(now.max(self.host().cell()?.now().as_millis()))
+    }
+
+    pub fn run_timer_turn(&self, now: u64) -> Result<DueWork, Refusal> {
+        let now = self.not_before_store(now)?;
         if self.next_due_timer()?.is_none_or(|due| due > now) {
             return Ok(DueWork {
-                next: self.next_timer_wake()?,
+                next: self.wake_by(now)?,
                 ..DueWork::default()
             });
         }
         self.host().let_waiting_requests_in();
-        let mut work = self.with_definitions(|host, clock| run_due(host, clock, 1))?;
+        let mut work =
+            self.with_definitions(|host, _clock| run_due(host, LogicalTime::from_millis(now), 1))?;
         if work.next.is_none_or(|next| next > now) {
-            work.next = self.next_timer_wake()?;
+            work.next = self.wake_by(now)?;
         }
         Ok(work)
     }
@@ -251,21 +288,29 @@ impl<E: SqlEngine> CellRuntime<E> {
         let mut failures = 0_u32;
         let mut failure_pause = FIRST_FAILURE_PAUSE_MS;
         while let Some(heard) = self.timers().heard() {
-            let _advanced = self.advance_clock_to(clock.sample((hooks.wall)()));
-            let turn =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_timer_turn()))
-                    .unwrap_or_else(|_panic| Err(Refusal::host("a timer turn panicked")));
+            let now = clock.sample(hooks.wall);
+            let _advanced = self.advance_clock_to(now);
+            let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<(DueWork, Option<u64>), Refusal> {
+                    let work = self.run_timer_turn(now)?;
+                    let now = self.not_before_store(now)?;
+                    let check_every = self.declares_timers()?.then_some(SAFETY_CHECK_MS);
+                    let pause = timer_wake(now, work.next, check_every)
+                        .map(|next| next.saturating_sub(now));
+                    Ok((work, pause))
+                },
+            ))
+            .unwrap_or_else(|_panic| Err(Refusal::host("a timer turn panicked")));
             let pause = match turn {
-                Ok(work) => {
+                Ok((work, pause)) => {
                     failures = 0;
                     failure_pause = FIRST_FAILURE_PAUSE_MS;
                     self.timers().report(false);
-                    if work.timers > 0 || !work.failed.is_empty() {
+                    if work.committed {
                         (hooks.committed)();
                     }
                     hooks.announce(&work.notices);
-                    let now = self.timer_now().unwrap_or_else(|_| self.clock_ms());
-                    work.next.map(|next| next.saturating_sub(now))
+                    pause
                 }
                 Err(refusal) => {
                     failures = failures.saturating_add(1);
