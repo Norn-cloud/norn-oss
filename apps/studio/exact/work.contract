@@ -702,7 +702,7 @@ component WorkSpace
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
   state opened = shelf
-  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) when opened != "" as shape HeldDraft else empty()
   state taken = false
   resource writing = exactPage() as shape Writing
   action manageTest
