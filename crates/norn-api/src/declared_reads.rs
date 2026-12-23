@@ -495,21 +495,6 @@ fn build_governance_layers(
             }
         }
     }
-    let roots: Vec<&str> = types
-        .iter()
-        .map(|ty| ty.name.as_str())
-        .filter(|root| {
-            reads
-                .caller_scoped_types
-                .iter()
-                .any(|scoped| model.is_a(scoped, root))
-        })
-        .collect();
-    reads.concealed_id_types = types
-        .iter()
-        .filter(|ty| roots.iter().any(|root| model.is_a(ty.name.as_str(), root)))
-        .map(|ty| ty.name.as_str().to_owned())
-        .collect();
     (reads, layers)
 }
 
@@ -518,7 +503,6 @@ pub struct DeclaredReads {
     descendants: BTreeMap<String, Vec<String>>,
     row_conditional_types: BTreeSet<String>,
     caller_scoped_types: BTreeSet<String>,
-    concealed_id_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
@@ -541,7 +525,6 @@ impl DeclaredReads {
             descendants: BTreeMap::new(),
             row_conditional_types: BTreeSet::new(),
             caller_scoped_types: BTreeSet::new(),
-            concealed_id_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
             generic_compiled: None,
@@ -626,11 +609,6 @@ impl DeclaredReads {
     #[must_use]
     pub fn is_caller_scoped(&self, object_type: &str) -> bool {
         self.caller_scoped_types.contains(object_type)
-    }
-
-    #[must_use]
-    pub fn conceals_ids(&self, object_type: &str) -> bool {
-        self.concealed_id_types.contains(object_type)
     }
 
     #[must_use]

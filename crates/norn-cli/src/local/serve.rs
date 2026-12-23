@@ -228,10 +228,12 @@ fn configure_auth(
             _ => None,
         }
     };
-    if token.is_some() && host.is_none() {
-        log(
-            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url",
-        );
+    if token.is_some() {
+        log(if host.is_none() {
+            "warning: --token-file is deprecated legacy service auth (non-approving); migrate to --oidc-issuer or --jwks-url"
+        } else {
+            "warning: this server accepts signed sign-ins and the shared token. Remove --token-file once no script uses that token"
+        });
     }
     (ServeAuth { token, host }).into_resolver()
 }
@@ -290,12 +292,12 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
-    for rule in cell.ignored_read_rules() {
+    for rule in cell.ignored_rules() {
         log(&format!(
-            "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"
+            "norn serve found an installed rule without effect: {rule}. Correct the policy and install it again; other definition changes are refused until then"
         ));
     }
-    for refusal in cell.access_refusals(resolver.static_token.is_some()) {
+    for refusal in cell.access_refusals(resolver.accepts_unverified_callers(cell.scope())) {
         log(&format!("warning: {refusal}"));
     }
     let listener = match TcpListener::bind(addr) {

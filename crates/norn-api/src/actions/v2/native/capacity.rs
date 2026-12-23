@@ -113,14 +113,6 @@ fn checked<E: SqlEngine>(
             "no committed capacity receipt matches this selection",
         ));
     }
-    {
-        let mount = host.hosted_v2.lock().map_err(Refusal::host)?;
-        if mount.pinned.is_some() {
-            return Err(Refusal::invalid(
-                "capacity submission requires a live host snapshot",
-            ));
-        }
-    }
     let snapshot = version_of(&host.cell()?.owner().read())?;
     let answer = crate::view_routes::query_decision(
         host,

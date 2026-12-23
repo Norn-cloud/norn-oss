@@ -1,14 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 pub use super::store_body::StoreBody;
 use super::{
-    EngineRefusal, EvaluateRequest, EvaluateResponse, ExportRequest, FrontierRequest,
-    FrontierResponse, LandRequest, LandResponse, LineageRequest, LineageResponse, Lowered,
-    MembersRequest, MembersResponse, PageRequest, PageResponse, ProfileRequest, ProfileResponse,
-    SettleRequest, Source, SyncRequest, TenantId,
+    EngineRefusal, EvaluateRequest, EvaluateResponse, FrontierRequest, FrontierResponse,
+    LandRequest, LandResponse, LineageRequest, LineageResponse, Lowered, MembersRequest,
+    MembersResponse, PageRequest, PageResponse, ProfileRequest, ProfileResponse, SettleRequest,
+    Source, SyncRequest, TenantId,
 };
 use crate::CellError;
 use crate::compute::Freshness;
@@ -156,5 +156,4 @@ pub trait AnalyticalEngine: Send + Sync {
     fn query_lineage(&self, request: &LineageRequest) -> EngineOutcome<LineageResponse>;
     fn query_page(&self, request: &PageRequest) -> EngineOutcome<PageResponse>;
     fn profile_objects(&self, request: &ProfileRequest) -> EngineOutcome<ProfileResponse>;
-    fn export_dataset(&self, request: &ExportRequest) -> EngineOutcome<PathBuf>;
 }

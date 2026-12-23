@@ -95,7 +95,7 @@ pub(crate) fn marking_catalog<'a>(
     catalog
 }
 
-fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
+pub(crate) fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
     if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.0.contains_key("markings"))
     {
         return Vec::new();
