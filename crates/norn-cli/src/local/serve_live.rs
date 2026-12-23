@@ -32,6 +32,7 @@ const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const PULSE: Duration = Duration::from_millis(PULSE_MS);
+const SIGNED_OUT: (u16, &str) = (4401, "token expired");
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 fn jwt_expires_at_ms(authorization: &str) -> Option<u64> {
@@ -423,6 +424,17 @@ impl Socket<'_> {
         }
     }
 
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
+        let runtime = self.runtime;
+        let held = self.caller.actor.as_ref().map(|actor| &actor.user_id);
+        let caller = (runtime.authenticate)(token)
+            .filter(|caller| caller.actor.as_ref().map(|actor| &actor.user_id) == held)?;
+        let actor = caller.actor.clone();
+        self.caller = caller;
+        let reads = &runtime.hub.reads;
+        Some(self.session.renew(reads, runtime.cell, actor))
+    }
+
     fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
         let packed = (self.changes && text.len() >= COMPRESS_FROM)
             .then(|| deflated(text.as_bytes()))
@@ -434,6 +446,36 @@ impl Socket<'_> {
         self.session
             .sent(payload.len())
             .map_or(Ok(()), |ask| write_ws_frame(stream, 0x1, ask.as_bytes()))
+    }
+}
+
+pub(super) trait Connection {
+    fn signed_in(&self) -> bool;
+    fn write(&mut self, text: &str) -> bool;
+    fn close(&mut self, code: u16, reason: &str);
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>>;
+}
+
+struct Open<'c, 'r> {
+    socket: &'c mut Socket<'r>,
+    stream: &'c mut TcpStream,
+}
+
+impl Connection for Open<'_, '_> {
+    fn signed_in(&self) -> bool {
+        !caller_expired(&self.socket.caller)
+    }
+
+    fn write(&mut self, text: &str) -> bool {
+        self.socket.write_text(self.stream, text).is_ok()
+    }
+
+    fn close(&mut self, code: u16, reason: &str) {
+        let _closed = write_ws_close(self.stream, code, reason);
+    }
+
+    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
+        self.socket.renew(token)
     }
 }
 
@@ -451,7 +493,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
             break;
         }
         if caller_expired(&socket.caller) {
-            let _closed = write_ws_close(stream, 4401, "token expired");
+            let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
             break;
         }
         let current_epoch = runtime.hub.reads.epoch();
@@ -482,7 +524,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 .or_else(|| Instant::now().checked_add(wait))
                 .filter(|_| socket.session.overdue(reads));
             seen_epoch = current_epoch;
-            if !send_live_messages(socket, stream, out) {
+            if !send_live_messages(&mut Open { socket, stream }, out) {
                 break;
             }
         }
@@ -600,7 +642,7 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
         return false;
     };
     if caller_expired(&socket.caller) {
-        let _closed = write_ws_close(stream, 4401, "token expired");
+        let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
         return false;
     }
     socket.advance_clock();
@@ -608,46 +650,30 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
     let out = socket
         .session
         .receive(&runtime.hub.reads, runtime.cell, message);
-    send_live_messages(socket, stream, out)
+    send_live_messages(&mut Open { socket, stream }, out)
 }
 
-fn send_live_messages(socket: &mut Socket<'_>, stream: &mut TcpStream, out: Vec<Outgoing>) -> bool {
+pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outgoing>) -> bool {
     for outgoing in out {
-        let sent = match outgoing {
-            Outgoing::Message(_) if caller_expired(&socket.caller) => {
-                let _closed = write_ws_close(stream, 4401, "token expired");
-                false
+        let (code, reason) = match outgoing {
+            Outgoing::Message(text) if connection.signed_in() => {
+                if connection.write(&text) {
+                    continue;
+                }
+                return false;
             }
-            Outgoing::Message(text) => socket.write_text(stream, &text).is_ok(),
-            Outgoing::Close { code, reason } => {
-                let _closed = write_ws_close(stream, code, reason);
-                false
-            }
-            Outgoing::Renew { token, .. } => renew(socket, stream, &token),
+            Outgoing::Message(_) => SIGNED_OUT,
+            Outgoing::Close { code, reason } => (code, reason),
+            Outgoing::Renew { token, .. } => match connection.renew(&token) {
+                Some(out) if send_live_messages(connection, out) => continue,
+                Some(_) => return false,
+                None => SIGNED_OUT,
+            },
         };
-        if !sent {
-            return false;
-        }
+        connection.close(code, reason);
+        return false;
     }
     true
-}
-
-fn renew(socket: &mut Socket<'_>, stream: &mut TcpStream, token: &str) -> bool {
-    let runtime = socket.runtime;
-    let same_person = |caller: &LiveCaller| {
-        let held = socket.caller.actor.as_ref().map(|actor| &actor.user_id);
-        caller.actor.as_ref().map(|actor| &actor.user_id) == held
-    };
-    let Some(caller) = (runtime.authenticate)(token).filter(same_person) else {
-        let _closed = write_ws_close(stream, 4401, "token expired");
-        return false;
-    };
-    let actor = caller.actor.clone();
-    socket.caller = caller;
-    let out = socket
-        .session
-        .renew(&runtime.hub.reads, runtime.cell, actor);
-    send_live_messages(socket, stream, out)
 }
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {
