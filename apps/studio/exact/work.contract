@@ -642,7 +642,7 @@ component WorkSpace
   action forgetAway
     away = HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[])
   task followAway when away.step != "" and sent.step == "" and page != awayPage key=page
-    change(forgetAway)
+    after(1, forgetAway)
   action begin(field: string, toPage: string, toStep: string, fromPage: string, record: string, step: string, value: string, answers: WorkFormAnswer[])
     away = HeldDraft(gate="", saved="", page=fromPage, record=record, step=step, value=value, answers=answers)
     awayField = field
