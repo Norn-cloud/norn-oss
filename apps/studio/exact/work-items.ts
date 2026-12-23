@@ -188,6 +188,7 @@ export type WorkItem = {
   amount: string
   amountLabel?: string
   coded?: boolean
+  code?: string
   amountDetailOnly?: boolean
   status: string
   tone: Tone
