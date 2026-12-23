@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use flate2::{Compress, Compression, FlushCompress, Status};
-use norn_api::HttpRequest;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS,
-    Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
+    MAX_PERSON_CONNECTIONS, Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::scope::CellScope;
+use norn_api::{CellRuntime, HttpRequest};
 use rivetkit::{WebSocket, WsMessage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -16,17 +17,20 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::actor::{CellActor, now_ms, parse_cell_header, runtime_on_slot};
+use crate::engine::RivetEngine;
 
 const COMPRESS_FROM: usize = 512;
 const MAX_SOCKETS: usize = 256;
 const MAX_WAITING_MESSAGES: usize = 64;
 const MAX_HELLO: usize = 64 * 1_024;
-const HELLO_WITHIN: Duration = Duration::from_secs(10);
+const SIGN_IN_WITHIN: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(50);
 const BETWEEN_TURNS: Duration = Duration::from_millis(1);
 const PULSE: Duration = Duration::from_millis(PULSE_MS);
 const EXPIRED: (u16, &str) = (4401, "token expired");
+const DENIED: (u16, &str) = (1008, "access denied");
 const TOO_MANY: (u16, &str) = (1013, "too many live readers");
+const TOO_LATE: (u16, &str) = (1013, "sign-in took too long");
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hello {
@@ -36,6 +40,7 @@ pub(crate) struct Hello {
 pub(crate) struct Live {
     reads: LiveReads,
     commits: watch::Sender<u64>,
+    doorway: Doorway<CancellationToken>,
     sockets: Arc<Semaphore>,
     people: Mutex<BTreeMap<String, Weak<Semaphore>>>,
 }
@@ -45,6 +50,7 @@ impl Default for Live {
         Self {
             reads: LiveReads::default(),
             commits: watch::Sender::new(0),
+            doorway: Doorway::default(),
             sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
             people: Mutex::default(),
         }
@@ -56,6 +62,19 @@ impl Live {
         if self.reads.committed_since(before, cell, writer) {
             self.commits
                 .send_modify(|count| *count = count.wrapping_add(1));
+        }
+    }
+
+    fn greet(self: &Arc<Self>) -> Stranger {
+        let turned_away = CancellationToken::new();
+        let (turn, longest) = self.doorway.enter(turned_away.clone());
+        if let Some(longest) = longest {
+            longest.cancel();
+        }
+        Stranger {
+            live: Arc::clone(self),
+            turn,
+            turned_away,
         }
     }
 
@@ -76,6 +95,18 @@ impl Live {
     }
 }
 
+struct Stranger {
+    live: Arc<Live>,
+    turn: u64,
+    turned_away: CancellationToken,
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        self.live.doorway.leave(self.turn);
+    }
+}
+
 struct Inbox {
     messages: mpsc::Receiver<String>,
     gone: CancellationToken,
@@ -88,9 +119,15 @@ impl Inbox {
         let gone = CancellationToken::new();
         let refused = Arc::new(OnceLock::new());
         let (stop, why) = (gone.clone(), Arc::clone(&refused));
+        let opening = AtomicBool::new(true);
         socket.configure_message_event_callback(Some(Arc::new(move |message, _index| {
+            let longest = if opening.swap(false, Ordering::AcqRel) {
+                MAX_HELLO
+            } else {
+                MAX_MESSAGE
+            };
             let refusal = match message {
-                WsMessage::Text(text) if text.len() <= MAX_HELLO => arrived
+                WsMessage::Text(text) if text.len() <= longest => arrived
                     .try_send(text)
                     .err()
                     .map(|_full| (1008, "too many waiting messages")),
@@ -113,6 +150,10 @@ impl Inbox {
             gone,
             refused,
         }
+    }
+
+    fn closed(&self) -> (u16, &'static str) {
+        self.refused.get().copied().unwrap_or((1000, "done"))
     }
 }
 
@@ -142,18 +183,11 @@ pub(crate) fn follow(
     scope: Option<CellScope>,
 ) {
     let inbox = Inbox::listen(&socket);
+    let stranger = live.greet();
     tokio::spawn(async move {
-        let (code, reason) = match live.admit() {
-            Some(permit) => {
-                let served = socket.clone();
-                let serving = tokio::spawn(async move {
-                    let _permit = permit;
-                    serve(actor, live, served, scope, inbox).await
-                });
-                serving.await.unwrap_or((1011, "internal error"))
-            }
-            None => TOO_MANY,
-        };
+        let served = socket.clone();
+        let serving = tokio::spawn(serve((actor, live), served, scope, inbox, stranger));
+        let (code, reason) = serving.await.unwrap_or((1011, "internal error"));
         if let Some(reason) = crate::live_delivery::failure(code, reason) {
             tracing::error!(reason, "a live connection stopped unexpectedly");
         }
@@ -161,38 +195,59 @@ pub(crate) fn follow(
     });
 }
 
+async fn sign_in(
+    cell: (Arc<CellActor>, Arc<Live>),
+    socket: WebSocket,
+    messages: &mut mpsc::Receiver<String>,
+) -> Result<Follower, (u16, &'static str)> {
+    let hello = messages.recv().await;
+    let Some(Hello { headers }) = hello.and_then(|text| serde_json::from_str(&text).ok()) else {
+        return Err((1002, "expected the opening message"));
+    };
+    let Ok(scope) = parse_cell_header(&headers) else {
+        return Err(DENIED);
+    };
+    let mut follower = Follower::new(cell, socket, scope, headers);
+    follower.sign_in().await?;
+    Ok(follower)
+}
+
 async fn serve(
-    actor: Arc<CellActor>,
-    live: Arc<Live>,
+    (actor, live): (Arc<CellActor>, Arc<Live>),
     socket: WebSocket,
     bound: Option<CellScope>,
     mut inbox: Inbox,
+    stranger: Stranger,
 ) -> (u16, &'static str) {
-    let hello = timeout(HELLO_WITHIN, inbox.messages.recv()).await;
-    let Some(Hello { headers }) = hello
-        .ok()
-        .flatten()
-        .and_then(|text| serde_json::from_str(&text).ok())
-    else {
-        return (1002, "expected the opening message");
+    let cell = (actor, Arc::clone(&live));
+    let signed_in = tokio::select! {
+        biased;
+        signed_in = timeout(SIGN_IN_WITHIN, sign_in(cell, socket, &mut inbox.messages)) => {
+            signed_in.unwrap_or(Err(TOO_LATE))
+        }
+        () = inbox.gone.cancelled() => Err(inbox.closed()),
+        () = stranger.turned_away.cancelled() => Err(TOO_MANY),
     };
-    let (Some(bound), Ok(scope)) = (bound, parse_cell_header(&headers)) else {
-        return (1008, "access denied");
+    let mut follower = match signed_in {
+        Ok(follower) => follower,
+        Err(closed) => return closed,
+    };
+    let Some(bound) = bound else {
+        return DENIED;
     };
     if !crate::live_delivery::same_cell(
-        &scope.org_id,
-        &scope.environment_id,
+        &follower.scope.org_id,
+        &follower.scope.environment_id,
         &bound.org_id,
         &bound.environment_id,
     ) {
-        return (1008, "access denied");
+        return DENIED;
     }
-    let mut commits = live.commits.subscribe();
-    let mut follower = Follower::new((actor, live), socket, scope, headers);
-    let _seat = match follower.seated().await {
-        Ok(seat) => seat,
-        Err(closed) => return closed,
+    drop(stranger);
+    let (Some(_permit), Ok(_seat)) = (live.admit(), follower.seat()) else {
+        return TOO_MANY;
     };
+    let mut commits = live.commits.subscribe();
     let mut pulse = interval(PULSE);
     pulse.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut held = VecDeque::new();
@@ -203,12 +258,11 @@ async fn serve(
         let turn = tokio::select! {
             biased;
             () = inbox.gone.cancelled() => {
-                return inbox.refused.get().copied().unwrap_or((1000, "done"));
+                return inbox.closed();
             }
             Some(text) = async { held.pop_front() }, if follower.keeps_up() => Turn::Message(text),
             message = inbox.messages.recv() => match message {
-                Some(text) if text.len() <= MAX_MESSAGE => Turn::Message(text),
-                Some(_) => return (1009, "message too large"),
+                Some(text) => Turn::Message(text),
                 None => return (1000, "done"),
             },
             _tick = pulse.tick() => Turn::Pulse,
@@ -281,15 +335,18 @@ impl Follower {
         }
     }
 
-    async fn seated(&mut self) -> Result<Option<OwnedSemaphorePermit>, (u16, &'static str)> {
+    async fn sign_in(&mut self) -> Result<(), (u16, &'static str)> {
         let caller = self.caller().await.ok_or(EXPIRED)?;
         self.person = caller.as_ref().map(|actor| actor.user_id.clone());
-        let person = self.person.as_deref();
-        let seat = person
-            .map(|person| self.live.seat(person).ok_or(TOO_MANY))
-            .transpose()?;
         self.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
-        Ok(seat)
+        Ok(())
+    }
+
+    fn seat(&self) -> Result<Option<OwnedSemaphorePermit>, (u16, &'static str)> {
+        let person = self.person.as_deref();
+        person
+            .map(|person| self.live.seat(person).ok_or(TOO_MANY))
+            .transpose()
     }
 
     fn keeps_up(&self) -> bool {
@@ -323,7 +380,11 @@ impl Follower {
             let mut session = self.session.take().ok_or((1011, "session lost"))?;
             let live = Arc::clone(&self.live);
             let scope = self.scope.clone();
-            let (session, out) = self
+            let outlet = Outlet {
+                socket: self.socket.clone(),
+                person: self.person.clone(),
+            };
+            let (session, renewed) = self
                 .actor
                 .cell
                 .call(move |slot| {
@@ -337,14 +398,15 @@ impl Follower {
                         Turn::Oldest => session.refresh_oldest(reads, runtime),
                         Turn::Pulse | Turn::Renew => session.pulse(reads, runtime),
                     });
-                    Some((session, out))
+                    let renewed = outlet.hand_over(runtime, &mut session, out, current.as_deref());
+                    Some((session, renewed))
                 })
                 .await
                 .ok()
                 .flatten()
                 .ok_or((1011, "cell unavailable"))?;
             self.session = Some(session);
-            let Some(token) = self.write_out(out, current.as_deref())? else {
+            let Some(token) = renewed? else {
                 return Ok(());
             };
             self.request
@@ -353,16 +415,25 @@ impl Follower {
             turn = Turn::Renew;
         }
     }
+}
 
-    fn write_out(
-        &mut self,
+struct Outlet {
+    socket: WebSocket,
+    person: Option<String>,
+}
+
+impl Outlet {
+    fn hand_over(
+        &self,
+        _held: &CellRuntime<RivetEngine>,
+        session: &mut LiveSession,
         out: Vec<Outgoing>,
         current: Option<&str>,
     ) -> Result<Option<String>, (u16, &'static str)> {
         let mut renewed = None;
         for outgoing in out {
             match outgoing {
-                Outgoing::Message(text) => self.write_text(text, current)?,
+                Outgoing::Message(text) => self.write_text(session, text, current)?,
                 Outgoing::Renew { token, .. } => renewed = Some(token),
                 Outgoing::Close { code, reason } => return Err((code, reason)),
             }
@@ -371,7 +442,8 @@ impl Follower {
     }
 
     fn write_text(
-        &mut self,
+        &self,
+        session: &mut LiveSession,
         text: String,
         current: Option<&str>,
     ) -> Result<(), (u16, &'static str)> {
@@ -384,12 +456,9 @@ impl Follower {
             WsMessage::Binary(packed) => packed.len(),
         };
         self.deliver(message, current)?;
-        self.session
-            .as_mut()
-            .and_then(|session| session.sent(bytes))
-            .map_or(Ok(()), |ask| {
-                self.deliver(WsMessage::Text(ask.to_owned()), current)
-            })
+        session.sent(bytes).map_or(Ok(()), |ask| {
+            self.deliver(WsMessage::Text(ask.to_owned()), current)
+        })
     }
 
     fn deliver(
