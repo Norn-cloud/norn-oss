@@ -532,10 +532,8 @@ pub fn reveal<E: SqlEngine>(
             .cell()?
             .owner()
             .model()
-            .effective_property_markings(&first.object_type)
-            .map_err(Refusal::host)?
-            .remove(&first.property)
-            .unwrap_or_default();
+            .stated_markings_of(&first.object_type, &first.property)
+            .map_err(Refusal::host)?;
         if !permitted(&first.markings) || !(declared.is_empty() || permitted(&declared)) {
             return Err(reveal_denied());
         }
