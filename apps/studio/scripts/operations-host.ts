@@ -499,7 +499,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
+            memberModel:true,
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, sourceModules:managed.modules, testing:managed.testing ? managed.person : null } : {}),
@@ -545,7 +545,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        const model=member(installed)
+        const model=ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places),areas())
         return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 
