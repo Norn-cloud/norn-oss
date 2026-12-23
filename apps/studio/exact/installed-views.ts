@@ -6,7 +6,7 @@ import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { currencyOf, mixedCurrencies, purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { pageWidgets } from "./view-surfaces.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
-import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
@@ -112,7 +112,7 @@ function unitOf(schema: Record<string, unknown>) {
 
 const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|category|priority|severity)$/
 
-function formatted(value: string, kind: string, schema: Record<string, unknown>, name: string, currency?: string) {
+function formatted(value: string, kind: string, schema: Record<string, unknown>, name: string, locale: string, currency?: string) {
   if (kind === "bool") return formatBoolean(value === "true")
   if (kind === "int") return formatNumber(value)
   if (kind === "decimal" || kind === "quantity") {
@@ -120,31 +120,31 @@ function formatted(value: string, kind: string, schema: Record<string, unknown>,
     if (unit) return formatNumber(value) + "\u00a0" + unit
     return kind === "decimal" && currency ? formatMoney(value, currency) : formatNumber(value)
   }
-  if (kind === "date") return formatDate(value)
-  if (kind === "instant") return formatInstant(value)
+  if (kind === "date") return localDate(value, locale)
+  if (kind === "instant") return localInstant(value, locale)
   return kind === "enum" || (kind === "text" && labelled.test(name)) ? humanize(value) : value
 }
 
-function nested(value: unknown, type: unknown, name: string, pointer: string, numbers: Numbers): string {
+function nested(value: unknown, type: unknown, name: string, pointer: string, numbers: Numbers, locale: string): string {
   if (!record(type) || typeof type.kind !== "string") throw Error("Unsupported view value")
-  if (type.kind === "option") return value === null ? "" : nested(value, type.inner, name, pointer, numbers)
+  if (type.kind === "option") return value === null ? "" : nested(value, type.inner, name, pointer, numbers, locale)
   if (type.kind === "json-ext") return exactJson(value, pointer, numbers)
   if (type.kind === "list" && Array.isArray(value) && (!Number.isSafeInteger(type.maxLen) || value.length <= Number(type.maxLen)))
-    return value.map((item, i) => nested(item, type.elem, name, pointer + "/" + i, numbers)).join(", ")
+    return value.map((item, i) => nested(item, type.elem, name, pointer + "/" + i, numbers, locale)).join(", ")
   const members = type.members
   if (type.kind === "record" && record(value) && record(members) &&
       Object.keys(value).length === Object.keys(members).length && Object.keys(members).every(key => Object.hasOwn(value, key)))
     return Object.entries(members).map(([key, inner]) =>
-      viewLabel(key) + ": " + nested(value[key], inner, key, pointer + "/" + member(key), numbers)).join("; ")
+      viewLabel(key) + ": " + nested(value[key], inner, key, pointer + "/" + member(key), numbers, locale)).join("; ")
   const raw = scalar(value, type.kind, numbers.get(pointer))
   if (raw === undefined) throw Error("Unsupported view value")
-  return formatted(raw, type.kind, type, name)
+  return formatted(raw, type.kind, type, name, locale)
 }
 
-function display(value: unknown, c: Column, pointer: string, numbers: Numbers) {
+function display(value: unknown, c: Column, pointer: string, numbers: Numbers, locale: string) {
   if (value === null && c.nullable) return { value: "", missing: true }
   if (compositeKinds.includes(c.kind))
-    return { value: exactJson(value, pointer, numbers), missing: false, text: nested(value, c.schema, c.name, pointer, numbers) }
+    return { value: exactJson(value, pointer, numbers), missing: false, text: nested(value, c.schema, c.name, pointer, numbers, locale) }
   const raw = scalar(value, c.kind, numbers.get(pointer))
   if (raw === undefined) throw Error("Unsupported view value")
   return { value: raw, missing: false }
@@ -157,7 +157,7 @@ function currencyColumn(c: Column, columns: Column[]) {
     (other.kind === "currency" || other.kind === "text" || other.kind === "enum"))?.name
 }
 
-function projection(text: string, view: View) {
+function projection(text: string, view: View, locale: string) {
   const { document: doc, numbers } = readDocument<unknown>(text, "live")
   if (!record(doc) || doc.viewId !== view.id || doc.limit !== view.limit ||
       !Number.isSafeInteger(doc.snapshotVersion) || Number(doc.snapshotVersion) < 0 ||
@@ -170,7 +170,7 @@ function projection(text: string, view: View) {
     const raw = view.columns.map(c => {
       if (!Object.hasOwn(row, c.name)) throw Error("Missing view field")
       return { id: c.name, label: c.label, type: c.kind, source: c.source,
-        ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers),
+        ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers, locale),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
     })
     const fields = raw.map(({ text, ...field }, index) => {
@@ -178,7 +178,7 @@ function projection(text: string, view: View) {
       const bound = currencies.get(field.id)
       const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
       const money = c.currency === null ? {} : { currency: raw.find(other => !other.missing && other.source.kind === "field" && other.source.field === c.currency)?.value ?? "" }
-      return { ...field, ...money, display: field.missing ? "" : money.currency === "" && c.source.kind !== "field" ? mixedCurrencies : text ?? formatted(field.value, c.kind, c.schema, c.name, code) }
+      return { ...field, ...money, display: field.missing ? "" : money.currency === "" && c.source.kind !== "field" ? mixedCurrencies : text ?? formatted(field.value, c.kind, c.schema, c.name, locale, code) }
     })
     return { id: String(i), fields }
   })
@@ -265,7 +265,7 @@ export async function installedWork(send:Transport, expected:string, dashboardSu
   return {catalog:true,saved,snapshot}
 }
 
-export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
+export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "", locale = "en") {
   if (id ? (!expected && !workspacePin) || !qualified(id) : !!expected) throw Error("Missing view selection")
   const selection: unknown = expected ? JSON.parse(expected) : [workspacePin]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
@@ -291,7 +291,7 @@ export async function installedViews(send: Transport, id: string, expected: stri
     if (error !== denied) throw error
     return null
   })
-  const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
+  const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view, locale)
   await recheck(defs,[id])
   return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, title: view.title,
     widgets: text === null ? [] : pageWidgets(profile(), id), ...result,

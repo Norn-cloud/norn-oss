@@ -354,11 +354,11 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
 export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   const locale = pageLocale(name,args)
-  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage, locale)
   return isArabic(locale) ? spokenAnswer(name,locale,found) : found
 }
 
-function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage, locale: string) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
@@ -522,7 +522,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return viewPage(send, args[0], args[1], args[2])
+    return viewPage(send, args[0], args[1], args[2], locale)
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])

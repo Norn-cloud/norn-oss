@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatNumber, localInstant, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -208,7 +208,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     history: [
       { label: "Created", value: actor(row.values.created_by) || "Unknown" },
       { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +
-        (typeof row.values.updated_at === "string" ? " · " + formatInstant(row.values.updated_at) : "") },
+        (typeof row.values.updated_at === "string" ? " · " + localInstant(row.values.updated_at, context.locale) : "") },
     ], offers,
   }
 }
