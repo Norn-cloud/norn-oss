@@ -8,7 +8,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -282,16 +282,24 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
+let refusals = 0
+const heeded: Send = async (path, init) => {
+  const response = await fetch(studioOrigin + sampleRoot + path, init)
+  if (await turnedAway(response)) refusals++
+  return response
+}
+const tab = createWorkspaceTab(heeded, studioOrigin,
   path => studioPath(operationsOrigin, path))
 
+const signedOff = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+
 export async function session(persisted = "", locale = "en") {
-  const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
-  if (preview) return empty
+  if (preview) return signedOff
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
+      const once = tab.capture(), limit = locale ? 30_000 : 10_000
+      const profile = await studioIdentity((path, init) => once(path, { ...init, signal: AbortSignal.timeout(limit) }), operationsOrigin, studioOrigin, locale)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
@@ -299,7 +307,7 @@ export async function session(persisted = "", locale = "en") {
   }
   const recovery = tab.recovery()!
   const signedOut = recovery.reason === "UNAUTHORIZED"
-  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+  return { ...signedOff, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
@@ -429,6 +437,8 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
+    if (typeof args[1] === "string" && args[1].startsWith("@")) return { ...signedOff, beat: Number(args[1].slice(1)), refusals }
+    if (typeof args[0] === "string" && typeof args[1] === "string" && args[1].startsWith("?")) return session(args[0], "")
     return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
