@@ -467,7 +467,7 @@ fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<
         for kept in [&mut store, &mut copy] {
             let (model, input) = definitions(&fields(Some(note("text"))), &interface, 1_000)?;
             let again = kept.install_definitions(model, input, Some(2), SCOPE);
-            assert_eq!(again.is_ok(), crowded, "{again:?}");
+            assert!(again.is_ok(), "{crowded}: {again:?}");
             assert_removed_value_stays_in_history(kept)?;
         }
         let dir = tempfile::tempdir()?;
