@@ -1012,8 +1012,9 @@ component PageRow
       background-color=(selected != page.id ? "transparent" : raised ? "fill.hover" : "rail.current") box-shadow=(selected == page.id and !raised ? "shadow.control" : "none")
       PageMark(page=page)
       text navTerm(page.label, page.owner) font=(selected == page.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
-      if count != ""
-        text count id=`count-${space}-${page.id}` aria-label=t("Needs your attention: {count}", count=count) title=t("Needs your attention: {count}", count=count) font="type.meta" font-variant-numeric="tabular-nums" color="space.caption" testId=`count-${space}-${page.id}`
+      row min-width="rail.icon" flex-shrink=0 justify-content="flex-end"
+        if count != ""
+          text count id=`count-${space}-${page.id}` aria-label=t("Needs your attention: {count}", count=count) title=t("Needs your attention: {count}", count=count) font="type.meta" font-variant-numeric="tabular-nums" color="space.caption" testId=`count-${space}-${page.id}`
 
 component RailHeading
   props
