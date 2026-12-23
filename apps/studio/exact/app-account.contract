@@ -147,7 +147,9 @@ component Preferences
             text t("@panel.appearance.title") font="type.strong"
           PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
-          text t("@panel.tint.title") font="type.strong"
+          row align-items="center" gap="space.md"
+            image glyph("palette") class=IconAction color="ink.muted" aria-hidden=true
+            text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
             for color in ["@panel.tint.options"] key=color
               button class=SettingChoice press=setAccent(color) aria-pressed=(accent == color) testId=`tint-${color}` flex-direction="column" height=58 min-width=0 gap=6 padding=4 background-color=(accent == color ? "surface.well" : "transparent")
