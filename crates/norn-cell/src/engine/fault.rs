@@ -9,6 +9,7 @@ pub enum EngineFaultKind {
     Crash,
     Io,
     Commit,
+    Pause,
     DiskFull { max_pages: u32 },
 }
 
@@ -17,6 +18,17 @@ pub struct EngineFault {
     pub kind: EngineFaultKind,
     pub transaction: u32,
     pub at_statement: u32,
+}
+
+pub const PAUSED: &str = "paused at ";
+pub const PAUSED_BEFORE_COMMIT: &str = "commit";
+
+pub fn await_kill(point: &str) -> ! {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _announced = writeln!(out, "{PAUSED}{point}").and_then(|()| out.flush());
+    let _parent_gone = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    std::process::abort()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -93,6 +105,7 @@ impl<S: SqlEngine> FaultEngine<S> {
             EngineFaultKind::Crash => "injected fault: host crashed".to_owned(),
             EngineFaultKind::Io => "injected fault: disk I/O error".to_owned(),
             EngineFaultKind::Commit => "injected fault: COMMIT failed".to_owned(),
+            EngineFaultKind::Pause => "injected fault: host paused".to_owned(),
             EngineFaultKind::DiskFull { max_pages } => {
                 format!("injected fault: disk full (max_page_count={max_pages})")
             }
@@ -181,6 +194,7 @@ impl<S: SqlEngine> FaultEngine<S> {
             match fault.kind {
                 EngineFaultKind::DiskFull { max_pages } => self.apply_disk_full(max_pages)?,
                 EngineFaultKind::Crash | EngineFaultKind::Io => return Err(self.fire(fault.kind)),
+                EngineFaultKind::Pause => await_kill(&idx.to_string()),
                 EngineFaultKind::Commit => {}
             }
         }
@@ -271,6 +285,7 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
                     body_ok = true;
                     Ok(v)
                 }
+                EngineFaultKind::Pause => await_kill(PAUSED_BEFORE_COMMIT),
                 EngineFaultKind::Crash | EngineFaultKind::Io => Err(self.fire(fault.kind).into()),
             },
         });

@@ -26,6 +26,9 @@ fn deleted_row_reads_refuse_link_mutations() {
 mod dpor_cell_interleavings;
 #[cfg(feature = "native")]
 mod extraction_review;
+#[cfg(all(unix, feature = "native"))]
+#[path = "killed_install.rs"]
+mod killed_install;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
