@@ -58,6 +58,7 @@ component StockList
     turn: number
     choose: action
     opened: action
+    recheck: action
   resource writing = exactPage() as shape Writing
   state search = ""
   state category = ""
@@ -71,7 +72,12 @@ component StockList
   derive view = answered.counter
   derive ready = base.state == "ready" and view.state == "ready"
   action again
+    recheck()
     refresh base
+  action askRelease
+    recheck()
+  task followFailure when failed(base)
+    after(300, askRelease)
   action catchUp
     seen = turn
     refresh base

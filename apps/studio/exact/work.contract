@@ -626,6 +626,7 @@ component WorkSpace
     visit: action
     switchSpace: action
     returnToList: action
+    recheck: action
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
@@ -709,9 +710,9 @@ component WorkSpace
                     else if app.view == "schedule"
                       SchedulePage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected)
                     else if app.view == "counter"
-                      CounterPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
+                      CounterPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
                     else if app.view == "stock"
-                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, shelf=shelf, shelve=shelve)
+                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else
@@ -1700,6 +1701,7 @@ component StockPage
     compact: bool
     record: string
     visit: action
+    recheck: action
     shelf: string
     shelve: action
   state detail = ""
@@ -1741,7 +1743,7 @@ component StockPage
         WorkNotice(message=aboutText(noticeAbout, noticeText(notice, noticeWas, noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=renew)
       row flex=1 min-width=0 min-height=0
         column width=(compact ? "100%" : "24rem") flex-shrink=0 min-width=0 min-height=0 display=(compact and record != "" ? "none" : "flex")
-          StockList(page=page, title=title, pin=pin, chosen=record, turn=turn, choose=choose, opened=opened)
+          StockList(page=page, title=title, pin=pin, chosen=record, turn=turn, choose=choose, opened=opened, recheck=recheck)
         if !compact
           view class=WorkDivider aria-hidden=true
         if record != "" and detail != ""

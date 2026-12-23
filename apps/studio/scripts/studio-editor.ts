@@ -22,6 +22,7 @@ import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
 import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
+import { readSourceRules } from "./source-rules.ts"
 import { sourceObject, sourceRuleTable, type SourceTable } from "./studio-source-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
@@ -285,7 +286,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp),id=>readSourceRules(imported).some(object=>object.id===id))
 
   if (["apps","releases","rules"].includes(section)) for (const reason of host.leftOut ?? [])
     f.note("Part of a page is left out because it does not fit the published rules. "+reason.replace(/^The applet /,"The page file ")+".")
