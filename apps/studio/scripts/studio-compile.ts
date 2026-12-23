@@ -5,6 +5,7 @@ import { resolveApps } from "./studio-ontology.ts"
 import { names, quantity } from "./studio-form.ts"
 import { markLabels } from "./studio-places.ts"
 import { nativeCli } from "./native-cli.ts"
+import { plainName } from "../exact/model-graph.ts"
 import { formulaWords, parseFormula } from "../exact/formula.ts"
 import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -225,7 +226,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
         if (artifactId.endsWith(".entity")) targets.add(artifactId.slice(0,-7))
       for (const domain of project.domains) for (const object of domain.objects)
         for (const link of object.links) if (!targets.has(link.target))
-          throw Error(domain.namespace+"."+object.name+"."+link.name+" · Dangling link to "+link.target+".")
+          throw Error(told("“{link}” on “{object}” links to “{target}”, which is not in this draft. Choose another object for the link, or remove it.",{link:plainName(link.name),object:plainName(object.name),target:plainName(link.target)}))
     }
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)

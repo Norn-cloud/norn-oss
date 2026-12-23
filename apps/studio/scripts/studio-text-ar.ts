@@ -2023,6 +2023,7 @@ export const messages = {
   "New record": "سجل جديد",
   "{name} created the {record}": "أنشأ {name} {record}",
   "The information label of “{field}” on “{object}” is published and cannot be removed. Put it back, or discard this draft.": "تصنيف المعلومات الخاص بـ«{field}» في «{object}» منشور ولا يمكن إزالته. أعِده، أو تجاهل هذه المسودة.",
+  "“{link}” on “{object}” links to “{target}”, which is not in this draft. Choose another object for the link, or remove it.": "الرابط «{link}» في «{object}» يشير إلى «{target}»، وهو غير موجود في هذه المسودة. اختر كائنًا آخر للرابط، أو أزل الرابط.",
   "The information label of “{object}” is published and cannot be removed. Put it back, or discard this draft.": "تصنيف المعلومات الخاص بـ«{object}» منشور ولا يمكن إزالته. أعِده، أو تجاهل هذه المسودة.",
   "Add instructions and record summaries to shape the page around the work people do.": "أضف تعليمات وملخصات للسجلات لتشكيل الصفحة حول عمل الأشخاص.",
   "In Pages, choose either company object to explain why its records must be separate.": "في «الصفحات»، اختر أحد كائنَي الشركة لتوضيح سبب فصل سجلاته.",
