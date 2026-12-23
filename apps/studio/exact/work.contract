@@ -264,6 +264,7 @@ shape WorkQueue
 
 shape NamesReady
   ready: bool
+  held: bool
   mark: string
   whole: bool
   wait: number
@@ -722,8 +723,11 @@ component WorkSpace
   derive answered = current(news) and !pending(news) and !failed(news)
   action checkAccess
     recheck()
+  state publishing = false
   action note
-    live = news.ready and news.whole and news.wait == 0
+    publishing = news.held
+    if !news.held
+      live = news.ready and news.whole and news.wait == 0
     noted = news.mark
     if !news.ready
       checkAccess()
@@ -739,18 +743,18 @@ component WorkSpace
   state looks = 0
   action look
     looks = looks + 1
-  task lookOften when awake and !live
+  task lookOften when awake and !live and !publishing
     every(2000, look)
   state rounds = 0
   action lookRound
     rounds = rounds + 1
-  task lookSlowly when awake and !live
+  task lookSlowly when awake and !live and !publishing
     every(10000, lookRound)
   state checks = 0
   action lookAnyway
     checks = checks + 1
     rounds = rounds + 1
-  task lookStill when awake and live
+  task lookStill when awake and live and !publishing
     every(30000, lookAnyway)
   action manageTest
     switchSpace("studio")
