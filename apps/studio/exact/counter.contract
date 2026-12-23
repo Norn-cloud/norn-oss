@@ -48,13 +48,14 @@ component CounterStepper
   props
     line: CounterLine
     still: bool
+    locked: bool
     set: action
   view
     row align-items="center" gap="space.xs" flex-shrink=0 role="group" aria-label=t("Quantity of {name}", name=line.name)
-      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, -1) disabled=still aria-label=(line.quantity == 1 ? t("Remove {name}", name=line.name) : t("One less {name}", name=line.name)) testId=`counter-less-${line.item}`
+      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, -1) disabled=(still or locked) opacity=(locked ? 0.4 : 1) box-shadow=(locked ? "none" : "shadow.control") cursor=(locked ? "default" : "pointer") aria-label=(line.quantity == 1 ? t("Remove {name}", name=line.name) : t("One less {name}", name=line.name)) testId=`counter-less-${line.item}`
         image glyph("minus") class=IconControl aria-hidden=true
       text `${line.quantity}` font="type.strong" min-width="1.5rem" text-align="center" font-variant-numeric="tabular-nums" direction="ltr" aria-live="polite" testId=`counter-quantity-${line.item}`
-      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, 1) disabled=(still or !line.more) aria-label=t("One more {name}", name=line.name) testId=`counter-more-${line.item}`
+      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, 1) disabled=(still or locked or !line.more) opacity=(locked or !line.more ? 0.4 : 1) box-shadow=(locked or !line.more ? "none" : "shadow.control") cursor=(locked or !line.more ? "default" : "pointer") aria-label=t("One more {name}", name=line.name) testId=`counter-more-${line.item}`
         image glyph("plus") class=IconControl aria-hidden=true
 
 component CounterSums
@@ -69,7 +70,7 @@ component CounterSums
           text sale.subtotal font="type.row" font-variant-numeric="tabular-nums"
         row justify-content="space-between" gap="space.md"
           text t("Discount {percent}%", percent=sale.discount) font="type.row" color="ink.muted"
-          text `−${sale.discountAmount}` font="type.row" font-variant-numeric="tabular-nums" testId="counter-discount-amount"
+          text sale.discountAmount font="type.row" font-variant-numeric="tabular-nums" testId="counter-discount-amount"
       row justify-content="space-between" align-items="baseline" gap="space.md"
         text t("Total") font="type.strong"
         text (exact ? sale.total : t("Checking…")) font="type.hero" font-variant-numeric="tabular-nums" aria-live="polite" testId="counter-total"
@@ -224,7 +225,7 @@ component CounterBasket
                 column flex=1 min-width=0 gap=0
                   text line.name font="type.strong" overflow-wrap="anywhere"
                   text line.amount font="type.row" color="ink.muted" font-variant-numeric="tabular-nums"
-                CounterStepper(line=line, still=(still or waiting or view.sale.approval == "approved"), set=set)
+                CounterStepper(line=line, still=still, locked=(waiting or view.sale.approval == "approved"), set=set)
         if view.sale.units > 0
           if waiting
             column gap="space.md" padding="space.lg" border-radius="radius.well" background-color="surface.well" min-width=0 role="status" testId="counter-waiting"

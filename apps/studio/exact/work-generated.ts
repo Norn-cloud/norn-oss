@@ -1,6 +1,6 @@
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localDayOf, localInstant, signedText, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -66,13 +66,13 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
-    return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
+    return signedText(minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency), locale)
   }
-  if (type.kind === "int" || type.kind === "decimal") return formatNumber(typeof value === "number" ? value : String(value))
+  if (type.kind === "int" || type.kind === "decimal") return signedText(formatNumber(typeof value === "number" ? value : String(value)), locale)
   if (type.kind === "quantity" && value && typeof value === "object") {
     const amount = (value as Record<string, unknown>).amount
     const unit = type.unit?.code ?? ""
-    return formatNumber(String(amount)) + (unit ? " " + unit : "")
+    return signedText(formatNumber(String(amount)) + (unit ? " " + unit : ""), locale)
   }
   if (type.kind === "date" && typeof value === "string") return localDate(value, locale)
   if (type.kind === "instant" && typeof value === "string") return localInstant(value, locale)
@@ -346,8 +346,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     if (row.revealable?.includes(field.key)) return field.revealable ? { ...base, text: "", kind: "protected", icon: "lock" } : null
     const link = linkOf(object, field.key), target = link && typed(link.target), page = link ? pageOf(model, link.target) : ""
     if (link && target && page && typeof raw === "string" && raw) {
-      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw
-      const copy = object.fields.find(other => other !== field && row.values[other.key] === text)
+      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there, locale) : raw, plain = there ? titleOf(target, there) : raw
+      const copy = object.fields.find(other => other !== field && row.values[other.key] === plain)
       if (copy) copies.set(copy.key, field)
       return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
     }
@@ -358,7 +358,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   }
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
-  const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
+  const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row, locale), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
   return { icon: iconOf(model, object), lead: main.text, leadLabel: main.label, ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
@@ -411,7 +411,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
     const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     const ahead = dates.filter(date => date.at > today)
     const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
-    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state, false),
+    return { id: item.id, title: titleOf(from, item, locale), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state, false),
       note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
   })
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
@@ -463,7 +463,7 @@ function choiceOptions(model: MemberModel, action: GeneratedAction, input: Gener
   const target = model.objects.find(item => item.type === choice.type)!
   const filled = action.input.filter(other => other !== input && other.choice?.type === choice.type && !other.choice.unique)
   return rows.filter(row => scalarText(row.values[choice.property])).slice(0, optionLimit).map(row => {
-    const id = scalarText(row.values[choice.property]), title = titleOf(target, row)
+    const id = scalarText(row.values[choice.property]), title = titleOf(target, row, scope.context.locale)
     return { id, label: title === id ? id : title + " · " + id, fills: filled.map(other => ({ key: other.key, value: scalarText(row.values[other.choice!.property]) })) }
   })
 }
@@ -686,7 +686,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
     const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
     const amount = paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
-    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
+    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row, scope.context.locale)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
     const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
     const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
@@ -874,7 +874,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         const target = model.objects.find(item => item.type === type)!
         return [type, known.get(type)!.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, context.locale ?? "en") }))]
       }))
-      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row) })))
+      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row, context.locale) })))
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}

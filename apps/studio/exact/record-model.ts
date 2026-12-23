@@ -22,6 +22,8 @@ export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
 const english = (locale: string) => /^en(-|$)/i.test(locale)
 const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
 
+export const signedText = (text: string, locale: string) => text.startsWith("−") && /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2066" + text + "\u2069" : text
+
 function localDay(value: string, locale: string): string {
   if (english(locale)) return formatDate(value)
   const day = new Date(value + "T00:00:00Z")

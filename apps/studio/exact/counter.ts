@@ -158,7 +158,7 @@ export function previewCounter(text: string, raw: unknown): CounterView {
   const saved = readBook(text), known = saved.sales.find(sale => sale.ref === saved.shown)?.version ?? 0, live = saved.part === "sale" ? ask.wants.filter(want => want.version === 0 || want.version > known) : []
   const book = bookAhead(saved, live), arabic = readsRight(ask.locale), cash = (minor: number) => apart(money(minor, book.currency), ask.locale), name = (en: string, ar: string) => arabic && ar ? ar : en
   const today = day(new Date().toISOString())
-  const say = (sale: Sale): CounterSale => ({ id: sale.id, ref: sale.ref, stage: sale.stage, units: sale.units, subtotal: cash(sale.subtotal), discount: sale.discount, discountAmount: cash(sale.discountAmount), total: cash(sale.total), asked: sale.asked, approval: sale.approval,
+  const say = (sale: Sale): CounterSale => ({ id: sale.id, ref: sale.ref, stage: sale.stage, units: sale.units, subtotal: cash(sale.subtotal), discount: sale.discount, discountAmount: cash(-sale.discountAmount), total: cash(sale.total), asked: sale.asked, approval: sale.approval,
     method: sale.method, received: cash(sale.received), change: cash(sale.change), refunded: sale.refunded ? cash(sale.refunded) : "", when: atStore(sale.paid || sale.opened, ask.locale), mine: sale.mine })
   const chosen = book.sales.find(sale => sale.ref === book.shown), total = chosen?.total ?? 0, words = plain(ask.search).split(/\s+/).filter(Boolean)
   const inBasket = new Map(chosen?.stage === "open" ? book.lines.map(line => [line.item, line.quantity] as const) : [])

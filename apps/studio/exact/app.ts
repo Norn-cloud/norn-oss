@@ -7,7 +7,7 @@ import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
+import { loadInbox, prepareStep, shownQueue, submitStep, workPulse, showProtected, queueInput } from "./work-actions.ts"
 import { loadPlan } from "./budget.ts"
 import { actPlanning, previewPlanning } from "./planning.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
@@ -388,6 +388,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "workPulse") return workPulse(workSend,adapters,...args as [string,string,string])
   if (name === "workQueue") return shownQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown]))
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])

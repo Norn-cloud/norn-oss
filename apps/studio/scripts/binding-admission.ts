@@ -45,6 +45,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"applyPlan",name:"applyPlan",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,u,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
+  {id:"workPulse",name:"workPulse",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"workNames",name:"workNames",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"workReturn",name:"workReturn",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web,covers:[]},
   {id:"showProtected",name:"showProtected",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal")},

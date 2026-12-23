@@ -328,6 +328,16 @@ export async function shownQueue(send: Send, adapters: readonly WorkAdapter[], .
   }
 }
 
+export async function workPulse(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) {
+  try {
+    const work = await openWork(send, adapters, page, pin, { locale })
+    const list = await work.adapter.load(work.context)
+    return { page, stamp: work.incomplete ? "" : await stamp(work, list) }
+  } catch {
+    return { page, stamp: "" }
+  }
+}
+
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
   const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")

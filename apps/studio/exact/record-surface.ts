@@ -1,4 +1,4 @@
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localInstant, signedText } from "./record-model.ts"
 import { isCurrency, money, timestamp } from "./work-items.ts"
 
 export type RecordValueKind = "text" | "number" | "money" | "date" | "instant" | "bool" | "enum" | "reference" | "json"
@@ -79,8 +79,8 @@ function numberText(value: unknown): string {
 
 export function displayText(kind: RecordValueKind, value: unknown, options: readonly FieldOption[] = [], locale = "en"): string {
   if (isBlank(value)) return ""
-  if (kind === "number") return numberText(value)
-  if (kind === "money") return moneyText(value)
+  if (kind === "number") return signedText(numberText(value), locale)
+  if (kind === "money") return signedText(moneyText(value), locale)
   if (kind === "date") return localDate(scalar(value), locale)
   if (kind === "instant") return /^en(-|$)/i.test(locale) ? timestamp(scalar(value)) : localInstant(scalar(value), locale)
   if (kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : scalar(value)

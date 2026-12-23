@@ -239,6 +239,13 @@ shape WorkQueue
 shape NamesReady
   ready: bool
 
+shape WorkPulse
+  page: string
+  stamp: string
+
+shape WorkAttention
+  visibilityState: string
+
 shape FileRow
   detail: string
   line: string
@@ -1012,7 +1019,8 @@ component WorkBoard
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
-  derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
+  state held = ""
+  derive firstId = board.rows.map(r => r.id).includes(held) ? held : match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
@@ -1063,6 +1071,24 @@ component WorkBoard
     refresh board
   action reread
     refresh board
+  resource attention = exactPage() as shape WorkAttention
+  state following = false
+  derive followable = current(board) and board.available and board.all <= 200 and mode != "create" and mode != "import"
+  resource pulse = workPulse(app.id, pin, writing.lang) when following and followable as shape WorkPulse else empty()
+  action beat
+    if !following
+      following = true
+    else if !pending(pulse)
+      refresh pulse
+  task follow when followable and attention.visibilityState != "hidden"
+    every(2000, beat)
+  action catchUp
+    if pulse.stamp != board.stamp
+      held = firstId
+      turn = turn + 1
+      refresh board
+  task followChange when followable and current(pulse) and pulse.page == app.id and pulse.stamp != "" key=pulse.stamp
+    change(catchUp)
   action afterImport(outcome: string)
     mode = "import"
     refresh board
@@ -1114,6 +1140,7 @@ component WorkBoard
     start = position
     openRecord(id)
   action list
+    held = ""
     if current(board)
       start = board.start
     clearMode()
