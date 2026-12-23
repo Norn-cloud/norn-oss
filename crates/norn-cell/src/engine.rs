@@ -484,6 +484,7 @@ mod native {
         pub(crate) fn configured(mut conn: Connection) -> Result<Self, CellError> {
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
             conn.set_prepared_statement_cache_capacity(512);
             let (user_sql, definitions, target) = (
                 Arc::new(AtomicBool::new(false)),
