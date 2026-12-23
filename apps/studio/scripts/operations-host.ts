@@ -11,7 +11,7 @@ import { shownApps } from "../exact/work-generated.ts"
 import { sourceView } from "./source-access.ts"
 import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
+import { eligiblePeople, localizeModel, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
@@ -420,8 +420,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         try {
           const result = await runtime.handle(session,url,bodyBytes,sameAccount,async () => {
             const installed = await installedModel(assigned!,session,currentRevision,managed.origin)
-            return installed && {source:sourceView(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en"),
-              seen:roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules))}
+            const locale = url.searchParams.get("locale") ?? "en"
+            return installed && {source:sourceView(installed.artifacts,installed.applets,locale),
+              seen:roles => shownApps(ownedModel(localizeModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),
+                memberLabels(installed.artifacts,roles,currentRevision,"",locale,installed.applets).labels),managed.modules))}
           })
           if (!await sameAccount()) return json({status:"stale"},409)
           return json(result)
