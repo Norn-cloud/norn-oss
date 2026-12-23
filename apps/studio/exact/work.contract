@@ -240,6 +240,9 @@ shape WorkNews
   ready: bool
   page: string
   stamp: string
+  mark: string
+  whole: bool
+  wait: number
 
 shape WorkAttention
   visibilityState: string
@@ -633,6 +636,44 @@ component WorkSpace
   state opened = shelf
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
+  resource sight = exactPage() as shape WorkAttention
+  state heard = ""
+  state misses = 0
+  state noted = ""
+  state live = false
+  derive changed = noted == "" and misses == 0 ? "" : noted + "/" + `${misses}`
+  derive awake = apps.length > 0 and sight.visibilityState != "hidden"
+  resource news = workNews(pin, "changes:" + heard, "", "") when awake as shape WorkNews else empty()
+  action hear
+    if news.ready and news.mark != heard
+      heard = news.mark
+    else
+      refresh news
+  action note
+    live = news.ready and news.whole and news.wait == 0
+    noted = news.mark
+    if !news.ready
+      recheck()
+  derive answered = current(news) and !pending(news) and !failed(news)
+  task noteChange when answered
+    after(1, note)
+  task listen when answered and news.wait == 0
+    after(news.ready ? 300 : 5000, hear)
+  action askAgain
+    misses = misses + 1
+    refresh news
+  task listenLater when answered and news.wait > 0
+    after(news.wait, askAgain)
+  action goQuiet
+    live = false
+  task loseTouch when failed(news) and live
+    after(1, goQuiet)
+  task reconnect when failed(news) and !pending(news)
+    after(15000, askAgain)
+  action lookAnyway
+    misses = misses + 1
+  task lookSlowly when awake
+    every(30000, lookAnyway)
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
   action pick(id: string)
     visit(id, "")
@@ -683,7 +724,7 @@ component WorkSpace
                     text (t("Testing as") + " " + testing + " · " + t("Separate data")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
+                WorkInbox(live=live, changed=changed, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -713,13 +754,13 @@ component WorkSpace
                     else if app.view == "schedule"
                       SchedulePage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected)
                     else if app.view == "counter"
-                      CounterPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
+                      CounterPage(live=live, changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck)
                     else if app.view == "stock"
-                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                      StockPage(changed=changed, page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, recheck=recheck, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                      WorkBoard(live=live, changed=changed, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
 
 shape InboxGroup
   id: string
@@ -738,6 +779,8 @@ shape InboxGroup
 
 component WorkInbox
   props
+    live: bool
+    changed: string
     pin: string
     compact: bool
     visit: action
@@ -791,8 +834,14 @@ component WorkInbox
       following = true
     else if !pending(pulse)
       refresh pulse
-  task follow when followable and attention.visibilityState != "hidden"
+  task follow when followable and !live and attention.visibilityState != "hidden"
     every(2000, beat)
+  state known = changed
+  action hearChange
+    known = changed
+    beat()
+  task followNews when changed != known and followable and !pending(pulse)
+    after(1, hearChange)
   state heard = ""
   action catchUp
     if pulse.stamp != heard
@@ -862,7 +911,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, turn=turn, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                    WorkRecord(changed=changed, page=group.id, title=group.title, pin=pin, recordId=currentRow, turn=turn, term="", start=0, filter="attention", compact=false, inbox=true, mark="", alone=false, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1004,6 +1053,8 @@ component SourceReview
 
 component WorkBoard
   props
+    live: bool
+    changed: string
     views: string
     person: string
     rememberView: action
@@ -1102,8 +1153,14 @@ component WorkBoard
       following = true
     else if !pending(pulse)
       refresh pulse
-  task follow when followable and attention.visibilityState != "hidden"
+  task follow when followable and !live and attention.visibilityState != "hidden"
     every(2000, beat)
+  state known = changed
+  action hearChange
+    known = changed
+    beat()
+  task followNews when changed != known and followable and !pending(pulse)
+    after(1, hearChange)
   action catchUp
     if pulse.stamp != board.stamp
       held = firstId
@@ -1369,7 +1426,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, turn=turn, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(changed=changed, page=app.id, title=app.title, pin=pin, recordId=activeId, turn=turn, term=term, start=start, filter=filter, compact=compact, inbox=false, mark="", alone=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1698,6 +1755,7 @@ component WorkSummary
 
 component StockPage
   props
+    changed: string
     page: string
     title: string
     pin: string
@@ -1752,11 +1810,11 @@ component StockPage
         WorkNotice(message=aboutText(noticeAbout, noticeText(notice, noticeWas, noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=renew)
       row flex=1 min-width=0 min-height=0
         column width=(compact ? "100%" : "24rem") flex-shrink=0 min-width=0 min-height=0 display=(compact and record != "" ? "none" : "flex")
-          StockList(page=page, title=title, pin=pin, chosen=record, turn=turn, choose=choose, opened=opened, recheck=recheck)
+          StockList(changed=changed, page=page, title=title, pin=pin, chosen=record, turn=turn, choose=choose, opened=opened, recheck=recheck)
         if !compact
           view class=WorkDivider aria-hidden=true
         if record != "" and detail != ""
-          WorkRecord(page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=keepDraft)
+          WorkRecord(changed=changed, page=detail, title=title, pin=pin, recordId=record, turn=turn, term="", start=0, filter="all", compact=compact, inbox=true, mark=mark, alone=true, openRecord=move, back=leave, done=done, visit=visit, resume=resume, resumed=resumed, shelf=shelf, shelve=keepDraft)
         else if !compact
           column flex=1 align-items="center" justify-content="center" padding="page.side" gap="space.md" min-width=0
             image glyph("package") font-size="size.iconHero" color="ink.muted" aria-hidden=true
@@ -1764,6 +1822,7 @@ component StockPage
 
 component WorkRecord
   props
+    changed: string
     page: string
     title: string
     pin: string
@@ -1848,11 +1907,18 @@ component WorkRecord
   action reread
     refresh info
     refresh past
+  state turned = turn
   action followTurn
-    if turn > 0
-      reread()
-  task followRefresh when true key=turn
-    change(followTurn)
+    turned = turn
+    reread()
+  task followRefresh when turn != turned and (offer == "" or chosenAt != info.stamp) and !importing
+    after(1, followTurn)
+  state known = changed
+  action hearChange
+    known = changed
+    reread()
+  task followNews when changed != known and current(info) and offer == "" and !importing and info.hideAfter == 0
+    after(100, hearChange)
   resource names = workNews(pin, info.stamp, "", "") when current(info) and info.naming as shape WorkNews else empty()
   action showNames
     refresh info
