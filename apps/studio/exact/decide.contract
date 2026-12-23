@@ -160,6 +160,7 @@ component PlanSlider
 
 component PlanCount
   props
+    owner: string
     label: string
     unit: string
     value: number
@@ -170,13 +171,14 @@ component PlanCount
     slide: action
     settle: action
   state draft = ""
-  state drafting = false
+  state draftOf = ""
+  derive drafting = draftOf != "" and draftOf == owner
   action write(text: string)
     draft = text
-    drafting = true
+    draftOf = owner
   action commit
     if drafting
-      drafting = false
+      draftOf = ""
       match first(counts.filter(n => `${n}` == draft and n >= low and n <= high))
         case some(n)
           slide(n)
@@ -200,6 +202,17 @@ component PlanFact
       Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, words=true, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
+shape PlanHeld
+  page: string
+  goal: string
+  budget: string
+  typed: string
+  weeks: number
+  change: number
+  locked: string[]
+  chosen: string
+  spent: number
+
 component DecidePage
   props
     page: string
@@ -210,21 +223,25 @@ component DecidePage
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
-  state goal = "@cost"
-  state budget = ""
-  state typed = ""
-  state weeks = 4
-  state change = 3
-  state locked: string[] = []
-  state chosen = ""
+  state sets: PlanHeld[] = []
+  derive own = match first(sets.filter(s => s.page == page)) { case some(s) => s, case none => PlanHeld(page=page, goal="@cost", budget="", typed="", weeks=4, change=3, locked=[], chosen="", spent=-1) }
+  derive goal = own.goal
+  derive budget = own.budget
+  derive typed = own.typed
+  derive weeks = own.weeks
+  derive change = own.change
+  derive locked = own.locked
+  derive chosen = own.chosen
+  derive spent = own.spent
   state asking = ""
   state from = ""
-  state spent = -1
+  state sentPage = ""
   state sliding = false
   state outcome = ""
   state receipt = ""
   state message = ""
   state attempt = ""
+  derive told = sentPage == page ? outcome : ""
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -237,47 +254,41 @@ component DecidePage
   derive best = match first(plan.options.filter(o => o.chosen)) { case some(o) => o, case none => PlanOption(id="", named=[], cost="", covered=0, worst=0, changes=0, changeCost="", current=true, chosen=false, fits=false, costMore="", costLess="", weeksMore=0, weeksLess=0, missMore=0, missLess=0, overBudget="", underWeeks=0) }
   derive now = match first(plan.options.filter(o => o.current)) { case some(o) => o, case none => best }
   derive today = match first(plan.days) { case some(d) => d, case none => PlanDay(id="", day="", date="", current=0, units=0, most=0, low=0, mid=0, high=0, serves=0, locked=false) }
+  action hold(next: PlanHeld)
+    sets = sets.filter(s => s.page != next.page).concat([next])
   action clearOutcome
     outcome = ""
     receipt = ""
     message = ""
   action aim(id: string)
-    goal = id
-    chosen = ""
+    hold(PlanHeld(own, goal=id, chosen=""))
     clearOutcome()
   action write(value: string)
-    typed = value
+    hold(PlanHeld(own, typed=value))
   action spend
     if typed != budget
-      budget = typed
-      spent = -1
-      chosen = ""
+      hold(PlanHeld(own, budget=typed, spent=-1, chosen=""))
       clearOutcome()
   action slideBudget(value: number)
     sliding = true
-    spent = value
-    typed = value >= plan.budgetHigh ? "" : `${value}`
-    budget = value >= plan.budgetHigh ? "" : `${value}`
-    chosen = ""
+    let text = value >= plan.budgetHigh ? "" : `${value}`
+    hold(PlanHeld(own, spent=value, typed=text, budget=text, chosen=""))
     clearOutcome()
   action slideWeeks(value: number)
     sliding = true
-    weeks = value
-    chosen = ""
+    hold(PlanHeld(own, weeks=value, chosen=""))
     clearOutcome()
   action slideChange(value: number)
     sliding = true
-    change = value
-    chosen = ""
+    hold(PlanHeld(own, change=value, chosen=""))
     clearOutcome()
   action settled
     sliding = false
   action lock(id: string)
-    locked = locked.includes(id) ? locked.filter(l => l != id) : locked.concat([id])
-    chosen = ""
+    hold(PlanHeld(own, locked=(locked.includes(id) ? locked.filter(l => l != id) : locked.concat([id])), chosen=""))
     clearOutcome()
   action choose(id: string)
-    chosen = id
+    hold(PlanHeld(own, chosen=id))
     clearOutcome()
   action ask_about(id: string)
     asking = id
@@ -298,23 +309,22 @@ component DecidePage
     after(1, arrive)
   action relax(fix: PlanFix)
     if fix.kind == "budget"
-      typed = fix.value
-      budget = fix.value
-      spent = -1
+      hold(PlanHeld(own, typed=fix.value, budget=fix.value, spent=-1, chosen=""))
     else if fix.kind == "weeks"
-      weeks = fix.count
+      hold(PlanHeld(own, weeks=fix.count, chosen=""))
     else if fix.kind == "unlock"
-      locked = []
+      hold(PlanHeld(own, locked=[], chosen=""))
     else
-      change = fix.count
-    chosen = ""
+      hold(PlanHeld(own, change=fix.count, chosen=""))
   action again
     clearOutcome()
-    chosen = ""
+    hold(PlanHeld(own, chosen=""))
     refresh base
   action apply
     if ready and fresh and !busy
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, attempt)
+      let same = sentPage == page ? attempt : ""
+      sentPage = page
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, same)
   action settle
     match applied
       case some(r)
@@ -323,7 +333,7 @@ component DecidePage
         message = r.message
         attempt = r.attempt
         if r.status == "confirmed"
-          chosen = ""
+          sets = sets.map(s => s.page == sentPage ? PlanHeld(s, chosen="") : s)
           refresh base
       case none
         outcome = "unknown"
@@ -366,13 +376,13 @@ component DecidePage
                   PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, still=false, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
                   if plan.budgetBad
                     text t("Enter an amount of 0 or more, like 5,000.") font="type.meta" color="ink.primary" role="alert"
-                  PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, low=1, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
+                  PlanCount(owner=page, label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, low=1, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
                   if weeks * 2 == plan.weeks
                     text t("Starts at half of the last {weeks} weeks. It is only a starting point: set what you need.", weeks=plan.weeks) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-weeks-why"
                 view class=Rule
                 column gap="space.md" min-width=0
                   text t("What may change?") font="type.section" role="heading" aria-level=2
-                  PlanCount(label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), low=0, high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
+                  PlanCount(owner=page, label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), low=0, high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
                 if plan.error != ""
                   view class=Rule
                   column gap="space.xs" min-width=0
@@ -500,7 +510,7 @@ component DecidePage
                             td padding="space.xs space.md" text-align="end" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                               button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width="segment.desktop" background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
                                 image glyph("lock") class=IconMicro aria-hidden=true
-      if outcome != "" or moved
-        ActionToast(status=(outcome == "" ? "stale" : outcome), title=(outcome == "" or outcome == "stale" ? t("The schedule changed") : ""), message=(outcome == "" ? t("The schedule or the visits changed while you were planning.") : outcome == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code="", receipt=receipt, busy=busy, closable=(outcome != ""), again=again, dismiss=clearOutcome, tid="decide-done")
+      if told != "" or moved
+        ActionToast(status=(told == "" ? "stale" : told), title=(told == "" or told == "stale" ? t("The schedule changed") : ""), message=(told == "" ? t("The schedule or the visits changed while you were planning.") : told == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code="", receipt=receipt, busy=busy, closable=(told != ""), again=again, dismiss=clearOutcome, tid="decide-done")
       if asking != "" and base.state == "ready"
         ExplainPanel(about=plan.why, captions=[], nested=false, pick=ignore, up=widen, visit=visit, shut=shut, tid="decide-why")
