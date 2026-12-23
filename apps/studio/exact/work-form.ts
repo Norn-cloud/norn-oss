@@ -20,13 +20,13 @@ export type IrType =
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
-export type FormSpec = { key: string; type: IrType; label?: string; options?: readonly WorkFieldOption[]; currency?: string }
+export type FormSpec = { key: string; type: IrType; label?: string; options?: readonly WorkFieldOption[]; currency?: string; read?: (raw: string, label: string) => JsonValue }
 
 export type FieldOptions = { label: string; value?: string; hint?: string; code?: string; unit?: string; choices?: WorkFieldOption[] }
 
-export type FieldProblem = { code: "enter" | "choose" | "shorten"; field: string; rule: string; low: string; high: string }
+export type FieldProblem = { code: "enter" | "choose" | "shorten" | "keep"; field: string; rule: string; low: string; high: string; row: string; cell: string }
 
-const verbs = { enter: "Enter", choose: "Choose", shorten: "Shorten" } as const
+const verbs = { enter: "Enter", choose: "Choose", shorten: "Shorten", keep: "Keep" } as const
 const rules: Record<string, (low: string, high: string) => string> = {
   "": () => "",
   number: () => " as a number",
@@ -59,7 +59,12 @@ export class FieldError extends Error {
 }
 
 export const fieldError = (code: FieldProblem["code"], field: string, rule = "", low = "", high = "") =>
-  new FieldError({ code, field, rule, low, high })
+  new FieldError({ code, field, rule, low, high, row: "", cell: "" })
+
+export function workedOut<T>(read: () => T): T {
+  try { return read() }
+  catch (error) { throw error instanceof FieldError ? new FieldError({ ...error.problem, code: "keep" }) : error }
+}
 
 const maxScale = 28
 const maxMantissa = 79228162514264337593543950335n
@@ -117,7 +122,7 @@ export function numeral(raw: string) {
   return /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text) ? text.replace(/,/g, "") : text
 }
 
-function mantissa(text: string, scale: number): bigint | undefined {
+export function mantissa(text: string, scale: number): bigint | undefined {
   const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text)
   if (!parts) return undefined
   const [, sign, whole = "0", fraction = ""] = parts
@@ -126,7 +131,7 @@ function mantissa(text: string, scale: number): bigint | undefined {
   return sign ? -size : size
 }
 
-function scaled(value: bigint, scale: number) {
+export function scaled(value: bigint, scale: number) {
   const size = value < 0n ? -value : value
   const digits = size.toString().padStart(scale + 1, "0")
   const whole = digits.slice(0, digits.length - scale), fraction = digits.slice(digits.length - scale)
@@ -139,6 +144,8 @@ function shown(value: bigint, scale: number) {
   const trimmed = fraction?.replace(/0+$/, "")
   return (text.startsWith("-") ? "-" : "") + grouped(whole) + (trimmed ? "." + trimmed : "")
 }
+
+export const shortest = (value: string) => shown(mantissa(value, value.split(".")[1]?.length ?? 0) ?? 0n, value.split(".")[1]?.length ?? 0)
 
 function decimal(raw: string, amount: { scale: number; lo?: string; hi?: string }, label: string, unit = "") {
   const scale = amount.scale
@@ -301,6 +308,8 @@ function scalar(type: IrType, raw: string, label: string, timeZone: string): Jso
   }
 }
 
+export const readValue = (type: IrType, raw: string, label: string) => scalar(type, raw, label, "UTC")
+
 function structured(type: IrType, value: unknown, label: string, timeZone: string): JsonValue {
   switch (type.kind) {
     case "option": return value === null || value === undefined ? null : structured(type.inner, value, label, timeZone)
@@ -355,12 +364,17 @@ export function formInput(spec: readonly FormSpec[], answers: Readonly<Record<st
   settings: { timeZone?: string } = {}): Record<string, JsonValue> {
   const timeZone = settings.timeZone ?? "UTC"
   const input: Record<string, JsonValue> = {}
-  for (const { key, type, label: given, options, currency } of spec) {
+  for (const { key, type, label: given, options, currency, read } of spec) {
     const label = given ?? humanize(key)
     const raw = Object.hasOwn(answers, key) ? answers[key]! : ""
     if (raw.trim() === "") {
       if (type.kind === "option") { input[key] = null; continue }
       throw type.kind === "bool" || type.kind === "enum" || options ? choose(label) : enter(label)
+    }
+    if (read) {
+      try { input[key] = read(raw, label) }
+      catch (error) { throw error instanceof FieldError && error.problem.cell ? new FieldError({ ...error.problem, cell: `${key}-${error.problem.cell}` }) : error }
+      continue
     }
     if (options && !options.some(option => option.id === raw)) throw choose(label)
     const whole = currency === undefined ? undefined : plain(type)
