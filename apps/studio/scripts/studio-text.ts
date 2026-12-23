@@ -91,7 +91,10 @@ const access = (page: AccessPage, visit: Visit): AccessPage => {
 }
 
 const area = "Finance"
+const example = "Sample"
+const tried = (key: string | undefined) => key?.startsWith("try.value.") === true
 const named = (panel: StudioPanel, field: { key: string }) => field.key === "label" ? panel.section === "roles" || panel.section === "workflow" : field.key === "space" || field.key === "firstField"
+const filled = (panel: StudioPanel, values: string[], visit: Visit) => values.map((value, at) => value === example && tried(panel.fields[at]?.key) ? visit(value, "named") : value)
 const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
   const all = (texts: string[]) => texts.map(text => visit(text, "named"))
   return { ...told, access: told.access.map(line => ({ ...line, values: Object.fromEntries(Object.entries(line.values).map(([key, text]) => [key, visit(text, "named")])) })),
@@ -105,7 +108,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     title: visit(panel.title, "named"), caption: visit(panel.caption, "ours"), group: visit(panel.group, "ours"),
     rows: entries(panel.rows, visit, panel.section === "source" ? "ours" : "named"), heading: visit(panel.heading, "named"), description: visit(panel.description, "ours"),
     fields: panel.fields.map(field => ({
-      ...field, ...(named(panel, field) ? { value: visit(field.value, "named") } : {}), label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
+      ...field, ...(named(panel, field) || field.value === example && tried(field.key) ? { value: visit(field.value, "named") } : {}), label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
       options: field.options.map(option => ({ ...option, label: visit(option.label, option.id === "" ? "ours" : "named") })),
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
@@ -123,6 +126,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.access ? { access: panel.access.map(page => access(page, visit)) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
+      samples: panel.sheet.samples.map(row => ({ ...row, refused: filled(panel, row.refused, visit), passed: filled(panel, row.passed, visit) })),
       rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
@@ -197,6 +201,7 @@ export const typedValues = (panel: StudioPanel, values: readonly string[], words
   const visit = visitor(words)
   return values.map((value, index) => {
     const field = panel.fields[index]
+    if (field && tried(field.key) && value === visit(example, "named")) return example
     if (!field || !named(panel, field)) return value
     return value === visit(field.value, "named") ? field.value : field.key === "space" && value === visit(area, "named") ? area : value
   })
