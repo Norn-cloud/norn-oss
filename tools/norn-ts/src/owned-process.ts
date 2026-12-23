@@ -2,13 +2,19 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 
 const supervisor = `
+server= ready= stopped=
+stop() { [ -z "$server" ] || [ -z "$ready" ] || [ -z "$stopped" ] || { stopped=; kill -TERM $server; }; }
+trap 'stopped=1; stop' TERM INT HUP
+trap 'ready=1; stop' USR1
 exec 3<&0
+set -- /bin/sh -c '[ "$PPID" = "$0" ] || exit 1; kill -USR1 "$0"; exec "$@"' $$ "$@"
 command -v setpriv >/dev/null 2>&1 && set -- setpriv --pdeathsig KILL "$@"
+[ -z "$stopped" ] || exit 143
 "$@" </dev/null 3<&- &
 server=$!
 exec >/dev/null 2>&1
-trap 'kill -TERM $server' TERM INT HUP
-( trap - TERM INT HUP; read -r _; kill -0 $$ && kill -KILL $server ) <&3 &
+stop
+( trap - TERM INT HUP USR1; read -r _; kill -0 $$ && kill -KILL $server ) <&3 &
 watch=$!
 exec 3<&-
 code=1
