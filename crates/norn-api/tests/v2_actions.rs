@@ -2159,7 +2159,7 @@ mod confidential_outcome {
                 [("label", label.into()), ("balance", 70_i64.into())],
             )
         };
-        let ledger = put_row("treasury.Ledger", "l2", [("note", "aside".into())]);
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "aside".into())]);
         let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
         if forked {
             let head = store.verified_head().unwrap();
@@ -2182,7 +2182,7 @@ mod confidential_outcome {
         let (aside, kind, key) = if beside {
             (vault("other", 9), "treasury.Vault", "other")
         } else {
-            (ledger, "treasury.Ledger", "l2")
+            (ledger, "treasury.Ledger", "l1")
         };
         store
             .commit(&writes(

@@ -60,7 +60,7 @@ export const note = Norn.action(store, {
 
 export const floor = Norn.access(store, {
   id: "floor",
-  grants: { kim: [stock, sell, move, note], sam: [stock, sell] },
+  grants: { kim: [stock, sell, move, note], sam: [stock, sell, note] },
   abac: {
     rules: [{ roles: ["sam"], reads: Sale, resource: { store_code: { principal: "stores", match: "in" } } }],
   },
