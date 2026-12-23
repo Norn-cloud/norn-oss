@@ -1,0 +1,218 @@
+use glyph, glyphDir, iconSource, counted, IconSmall, IconControl, IconAction, PrimaryAction, Writing from "./controls.contract"
+use StudioLink, StudioPress from "./intent.contract"
+use ReviewAlert, ReviewRow, ReviewSearch from "./review.contract"
+
+shape ModelEntry
+  id: string
+  label: string
+  icon: string
+  count: number
+
+shape ModelField
+  id: string
+  label: string
+  kind: string
+  note: string
+  locked: bool
+
+shape ModelAction
+  id: string
+  label: string
+  people: string
+
+shape ModelRule
+  id: string
+  label: string
+
+shape ModelLink
+  id: string
+  app: string
+  section: string
+  item: string
+
+shape ModelType
+  id: string
+  label: string
+  icon: string
+  locked: bool
+  fields: ModelField[]
+  actions: ModelAction[]
+  rules: ModelRule[]
+  links: ModelLink[]
+  pages: string[]
+
+shape ModelHome
+  models: ModelEntry[]
+  chosen: string
+  drafted: bool
+  types: ModelType[]
+  problem: string
+
+fn kindName(raw: string): string = raw == "text" ? t("Text") : raw == "int" ? t("Whole number") : raw == "bool" ? t("Yes or no") : raw == "date" ? t("Date") : raw == "enum" ? t("Choice") : raw == "decimal" ? t("Decimal number") : raw == "currency" ? t("Currency") : raw == "instant" ? t("Date and time") : raw == "duration" ? t("Duration") : raw == "option" ? t("Optional value") : raw == "named" ? t("Named type") : raw == "list" ? t("List") : raw == "record" ? t("Group of fields") : raw
+fn fieldKind(raw: string): string = raw == "money" ? t("Amount") : raw == "person" ? t("Person") : raw == "quantity" ? t("Quantity") : raw == "link" ? t("Linked record") : raw == "links" ? t("Linked records") : raw == "json-ext" ? t("Group of fields") : kindName(raw)
+fn modelName(model: ModelEntry): string = model.id == "company" ? t("Company objects") : model.label
+fn typesWord(n: number, lang: string): string = counted(n, lang, t("1 record type"), t("2 record types"), t("record types (few)"), t("record types (many)"), t("record types"))
+fn fieldsWord(n: number, lang: string): string = counted(n, lang, t("1 field"), t("2 fields"), t("fields (few)"), t("fields (many)"), t("fields"))
+fn actionsWord(n: number, lang: string): string = counted(n, lang, t("1 action"), t("2 actions"), t("actions (few)"), t("actions (many)"), t("actions"))
+fn rulesWord(n: number, lang: string): string = counted(n, lang, t("1 rule"), t("2 rules"), t("rules (few)"), t("rules (many)"), t("rules"))
+fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), item.actions.length > 0 ? actionsWord(item.actions.length, lang) : "", item.rules.length > 0 ? rulesWord(item.rules.length, lang) : ""].filter(part => part != "").join(" · ")
+fn linkName(id: string): string = id == "rules" ? t("Rules table") : id == "builder" ? t("Page builder") : t("Edit record type")
+fn linkIcon(id: string): string = id == "rules" ? "adjust" : id == "builder" ? "document" : "ontology"
+
+component ModelHeading
+  props
+    label: string
+    count: number
+  view
+    row align-items="baseline" gap="space.sm" role="heading" aria-level=4
+      text label font="type.strong"
+      text formatNumber(count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+
+component ModelTypeCard
+  props
+    item: ModelType
+    open: bool
+    lang: string
+    busy: bool
+    pages: string[]
+    toggle: action
+    go: action
+    records: action
+  state every = false
+  derive short = 6
+  derive rules = every ? item.rules : item.rules.slice(0, short)
+  derive page = match first(item.pages.filter(id => pages.includes(id))) { case some(id) => id, case none => "" }
+  action showEvery
+    every = !every
+  view
+    column flex-shrink=0 min-width=0 overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.hairline" testId=`model-type-${item.id}`
+      if item.locked
+        row align-items="center" gap="space.lg" padding="space.xl" min-width=0
+          image glyph("lock") class=IconAction color="ink.muted" aria-hidden=true
+          column flex=1 min-width=0 gap="space.xs"
+            text item.label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
+            text t("Your roles don’t open these records.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      else
+        button class=StudioLink press=toggle(item.id) aria-expanded=open padding="space.xl" gap="space.lg" border-radius=0 testId=`model-open-${item.id}`
+          image iconSource(glyph(item.icon)) class=IconAction color="ink.emerald" aria-hidden=true
+          column flex=1 min-width=0 gap="space.xs"
+            text item.label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
+            text typeFacts(item, lang) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          image glyph("dropdown") class=IconControl rotate=(open ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+        if open
+          column gap="space.xl" min-width=0 padding="0 1rem 1.1rem"
+            row gap="space.md" flex-wrap="wrap" align-items="center"
+              if page != ""
+                button class=StudioPress press=records(page) disabled=busy testId=`model-records-${item.id}`
+                  image glyph("list") class=IconSmall aria-hidden=true
+                  text t("Records")
+              for link in item.links key=link.id
+                button class=StudioPress press=go(link.app, link.section, link.item) disabled=busy testId=`model-${link.id}-${item.id}`
+                  image glyph(linkIcon(link.id)) class=IconSmall aria-hidden=true
+                  text linkName(link.id)
+            column gap="space.md" min-width=0
+              ModelHeading(label=t("Fields"), count=item.fields.length)
+              view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 15rem), 1fr))" column-gap="space.xl" min-width=0
+                for field in item.fields key=field.id
+                  row align-items="baseline" gap="space.md" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                    column flex=1 min-width=0 gap="space.xs"
+                      text field.label font="type.row" overflow-wrap="anywhere"
+                      if field.note != ""
+                        text field.note font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    if field.locked
+                      image glyph("lock") class=IconSmall color="ink.muted" align-self="center" aria-hidden=true
+                    text (field.locked ? t("Protected") : fieldKind(field.kind)) font="type.meta" color="ink.muted" text-align="end" max-width="50%" overflow-wrap="anywhere"
+            column gap="space.md" min-width=0
+              ModelHeading(label=t("Actions"), count=item.actions.length)
+              if item.actions.length == 0
+                text t("No actions yet") font="type.row" color="ink.muted"
+              view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 15rem), 1fr))" column-gap="space.xl" min-width=0
+                for step in item.actions key=step.id
+                  column gap="space.xs" min-width=0 padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                    text step.label font="type.row" overflow-wrap="anywhere"
+                    if step.people != ""
+                      text step.people font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            column gap="space.md" min-width=0
+              ModelHeading(label=t("Rules"), count=item.rules.length)
+              if item.rules.length == 0
+                text t("No rules yet") font="type.row" color="ink.muted"
+              column min-width=0
+                for rule in rules key=rule.id
+                  text rule.label font="type.row" padding-top="space.sm" padding-bottom="space.sm" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" overflow-wrap="anywhere"
+              if item.rules.length > short
+                button class=StudioLink press=showEvery aria-expanded=every align-self="flex-start" testId=`model-rules-all-${item.id}`
+                  text (every ? t("Show fewer") : t("Show all {count}", count=formatNumber(item.rules.length, "decimal"))) font="type.row"
+
+component ModelLibrary
+  props
+    home: ModelHome
+    opened: bool
+    compact: bool
+    busy: bool
+    pages: string[]
+    go: action
+    records: action
+    retry: action
+  resource writing = exactPage() as shape Writing
+  state query = ""
+  state picked = "@"
+  derive needle = query.trim().toLowerCase()
+  derive found = home.models.filter(model => modelName(model).toLowerCase().includes(needle))
+  derive listing = !compact or !opened
+  derive reading = !compact or opened
+  derive shown = picked == "" or home.types.map(item => item.id).includes(picked) ? picked : match first(home.types.filter(item => !item.locked)) { case some(item) => item.id, case none => "" }
+  action find(value: string)
+    query = value
+  action create
+    go("", "ontology", "+")
+  action pick(id: string)
+    picked = "@"
+    go("", "ontology", "@" + id)
+  action leave
+    go("", "ontology", "")
+  action toggle(id: string)
+    picked = shown == id ? "" : id
+  view
+    row flex=1 min-width=0 min-height=0 width="100%" align-items="stretch" testId="model-home"
+      if listing
+        column width=(compact ? "100%" : "17.5rem") flex-shrink=0 min-width=0 min-height=0 gap="space.lg" padding=(compact ? 0 : "1.1rem 0.9rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
+          row align-items="center" gap="space.md" min-width=0
+            text t("Models") font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
+            button class=PrimaryAction press=create disabled=busy testId="model-create" gap="space.sm" align-self="center"
+              image glyph("plus") class=IconSmall aria-hidden=true
+              text t("Create")
+          if home.models.length > 6
+            ReviewSearch(query=query, placeholder=t("Find a model"), label=t("Find a model"), update=find, busy=busy, tid="model-search")
+          if home.models.length > 0 and found.length == 0
+            text t("No matches") font="type.row" color="ink.muted" role="status"
+          column gap="space.xs" min-width=0
+            for model in found key=model.id
+              ReviewRow(itemId=model.id, title=modelName(model), subtitle=typesWord(model.count, writing.lang), icon=glyph(model.icon), tone="emerald", accent="emerald", complete=false, active=(!compact and model.id == home.chosen), busy=busy, select=pick, tid=`model-${model.id}`)
+          if compact and home.problem != ""
+            ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
+          if compact and home.problem == "" and home.models.length == 0
+            text t("No models yet. Create one to describe your records.") font="type.row" color="ink.muted" role="status" testId="model-empty"
+      if !compact
+        view width="space.hair" flex-shrink=0 background-color="line.hairline" aria-hidden=true
+      if reading
+        column flex=1 min-width=0 min-height=0 gap="space.xl" padding=(compact ? 0 : "1.4rem 1.6rem 2.2rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
+          if compact
+            button class=StudioLink press=leave disabled=busy align-self="flex-start" padding=0 testId="model-back-home"
+              image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
+              text t("All models") font="type.row" color="ink.muted"
+          if home.problem != ""
+            ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
+          match first(home.models.filter(model => model.id == home.chosen))
+            case some(model)
+              column gap="space.xs" min-width=0
+                text modelName(model) font="type.hero" role="heading" aria-level=2 overflow-wrap="anywhere"
+                text typesWord(model.count, writing.lang) font="type.row" color="ink.muted"
+              if home.types.length == 0
+                text t("No record types yet") font="type.row" color="ink.muted" role="status"
+              for item in home.types key=item.id
+                ModelTypeCard(item=item, open=(item.id == shown), lang=writing.lang, busy=busy, pages=pages, toggle=toggle, go=go, records=records)
+            case none
+              if home.problem == ""
+                column gap="space.md" align-items="flex-start" testId="model-empty"
+                  text t("No models yet") font="type.stat" role="status"
+                  text t("No models yet. Create one to describe your records.") font="type.row" color="ink.muted" overflow-wrap="anywhere"

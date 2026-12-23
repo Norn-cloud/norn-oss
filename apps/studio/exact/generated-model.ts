@@ -316,7 +316,7 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
   })
 }
 
-const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
+export const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
 
 function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Record<string, string>>][] {
   return spec.flatMap(item => [

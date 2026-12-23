@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { join, relative, resolve } from "node:path"
 import { openPerson } from "./workspace-person.ts"
 import { openWorkspace, readWorkspace, roleRecords, type WorkspaceFolder } from "./workspace-folder.ts"
 
 const usage = `Usage:
   bun scripts/workspace.ts serve <company folder> <built Studio> <data folder> <port> [browser address ...]
   bun scripts/workspace.ts check <company folder>
+  bun scripts/workspace.ts reset <company folder> <data folder>
   bun scripts/workspace.ts run <company folder> <command> <workspace address> [name=value ...]`
 type Program = { seedRoles?: Record<string, string[]>; seed?: (as: (person: string) => ReturnType<typeof openPerson>, now: Date) => Promise<string>; run?: (as: (person: string) => ReturnType<typeof openPerson>, given: Record<string, string>) => Promise<void> }
 const people = ({ id: workspace }: WorkspaceFolder, url: string) => (person: string) => openPerson(url, person, workspace)
@@ -29,11 +31,53 @@ async function run(folder: WorkspaceFolder, command: string, url: string, args: 
   await program.run(people(folder, url), given)
 }
 
+const kept = (data: string) => ({ home: join(data, "company"), seeded: join(data, "seeded"), filledBy: join(data, "folder") })
+
+function versionOf({ folders }: WorkspaceFolder) {
+  const digest = createHash("sha256")
+  for (const [at, folder] of folders.entries()) {
+    const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+      .map(entry => join(entry.parentPath, entry.name)).filter(file => !/(^|\/)(\.|node_modules\/)/.test(relative(folder, file))).sort()
+    for (const file of files) digest.update(`${at} ${relative(folder, file)} ${createHash("sha256").update(readFileSync(file)).digest("hex")}\n`)
+  }
+  return digest.digest("hex")
+}
+
+function inUse(data: string, home: string) {
+  return readdirSync("/proc").filter(id => /^\d+$/.test(id) && Number(id) !== process.pid).some(id => {
+    try {
+      const given = readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0"), cwd = readlinkSync(`/proc/${id}/cwd`)
+      const served = given.indexOf("serve"), cells = given.indexOf("--data-dir")
+      const same = (path: string | undefined) => { try { return !!path && realpathSync(resolve(cwd, path)) === data } catch { return false } }
+      return cells > 0 && !!given[cells + 1]?.startsWith(home + "/") || served > 0 && !!given[served - 1]?.endsWith("workspace.ts") && same(given[served + 3])
+    } catch { return false }
+  })
+}
+
+const ownMark = (file: string, mark: RegExp) => existsSync(file) && mark.test(readFileSync(file, "utf8"))
+
+function reset(folder: WorkspaceFolder, given: string) {
+  const refuse = (reason: string) => { console.error(reason + " Nothing was emptied."); process.exitCode = 1 }
+  if (!existsSync(given)) return refuse(`${given} does not exist.`)
+  const data = realpathSync(given), { home, seeded, filledBy } = kept(data)
+  if (!ownMark(filledBy, /^[0-9a-f]{64}\n$/) && !ownMark(seeded, /^\d{4}-\d\d-\d\dT[\d:.]+Z /)) return refuse(`${given} was not filled by this package.`)
+  if (inUse(data, home)) return refuse(`${folder.name} is still running on ${given}. Stop it first.`)
+  for (const path of [home, seeded, filledBy]) rmSync(path, { recursive: true, force: true })
+  console.log(`${folder.name} is empty. The next start fills it again.`)
+}
+
 async function serve(folder: WorkspaceFolder, assets: string, data: string, port: number, origins: string[]) {
   const { base } = JSON.parse(readFileSync(join(assets, "routes.json"), "utf8")) as { base?: string }
   const wait = process.env.NORN_PUBLISH_WAIT_SECONDS, publish = wait === undefined ? {} : { publishWaitSeconds: Number(wait) }
   mkdirSync(data, { recursive: true, mode: 0o700 })
-  const home = join(realpathSync(data), "company"), seeded = join(realpathSync(data), "seeded"), sample = join(folder.root, "sample/seed.ts")
+  const { home, seeded, filledBy } = kept(realpathSync(data)), sample = join(folder.root, "sample/seed.ts"), version = versionOf(folder)
+  const filled = existsSync(sample) ? existsSync(seeded) : existsSync(home)
+  if (filled && (!existsSync(filledBy) || readFileSync(filledBy, "utf8").trim() !== version)) {
+    console.error(`The data in ${data} was filled by another version of ${folder.name}. Nothing was started or changed. Run bin/reset to empty it and fill it again, or start the version that filled it.`)
+    process.exitCode = 1
+    return
+  }
+  if (!filled) writeFileSync(filledBy, version + "\n")
   let host: Awaited<ReturnType<typeof openWorkspace>> | undefined, stopping = false
   async function stop(code: number) {
     if (stopping) return
@@ -63,15 +107,15 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
 }
 
 const [mode, path, first, second, ...rest] = process.argv.slice(2)
-if (!path) throw Error(usage)
-if (mode === "check") {
+if (mode === "check" && path && !first) {
   const { named, said } = access(readWorkspace(path))
   if (named) console.log(said)
   else {
     console.error(said)
     process.exitCode = 1
   }
-} else if (!first || !second) throw Error(usage)
+} else if (mode === "reset" && path && first && !second) reset(readWorkspace(path), first)
+else if (!path || !first || !second) throw Error(usage)
 else if (mode === "run") await run(readWorkspace(path), first, second, rest).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1
