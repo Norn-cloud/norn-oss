@@ -2285,19 +2285,23 @@ mod confidential_outcome {
             object_type: &str,
             row: Option<&norn_cell::ObjectRecord>,
         ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-            let row = row.cloned().map(|mut row| {
-                if let Some(label) = row.values.get("label").and_then(RuntimeValue::as_i64) {
-                    row.id = format!("{}@{label}", row.id);
-                }
-                row
-            });
-            super::super::hosted_read::Mapping.access(
+            let mut request = super::super::hosted_read::Mapping.access(
                 scope,
                 actor,
                 capability,
                 object_type,
-                row.as_ref(),
-            )
+                row,
+            )?;
+            if let Some(label) = row
+                .and_then(|row| row.values.get("label"))
+                .and_then(RuntimeValue::as_i64)
+            {
+                request.resource_mut().attributes.insert(
+                    "label".to_owned(),
+                    norn_kernel::authz::AttrValue::Long(label),
+                );
+            }
+            Ok(request)
         }
     }
 
@@ -2307,7 +2311,8 @@ mod confidential_outcome {
             TreasuryAuthz.authorize(request)
         }
         fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-            if request.access.resource().id.ends_with("@9") {
+            let label = request.access.resource().attributes.get("label");
+            if label == Some(&norn_kernel::authz::AttrValue::Long(9)) {
                 return Err(read_denied());
             }
             TreasuryAuthz.read(request)
@@ -2453,7 +2458,7 @@ mod confidential_outcome {
         );
         let link = |present: bool| {
             let (object_type, link) = ("treasury.Vault".to_owned(), "ledger".to_owned());
-            let (source, target) = ("till".to_owned(), "l1".to_owned());
+            let (source, target) = ("other".to_owned(), "l1".to_owned());
             let target_type = Some("treasury.Ledger".to_owned());
             if present {
                 norn_cell::LinkChange::Add {
@@ -2499,7 +2504,7 @@ mod confidential_outcome {
         }
         if held {
             let (source, target) = if here {
-                ("till", "l1")
+                ("other", "l1")
             } else {
                 ("elsewhere", "l9")
             };
