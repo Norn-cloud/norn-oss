@@ -728,7 +728,8 @@ component App
   derive retainedPageLimit = 24
   action follow(url: string)
     peeking = false
-    nav = depth(nav) >= retainedPageLimit ? open(nav, url) : go(nav, url)
+    let under = top(nav).name == "workDetail" ? path("installedApp", top(nav).params.page) : top(nav).url
+    nav = go(depth(nav) >= retainedPageLimit ? open(nav, under) : nav, url)
   derive previousStudio = top(select(nav, "studio"))
   derive availableStudio = previousStudio.name != "studioPage" or studioPages.map(p => p.id).includes(previousStudio.params.page)
   action switchSpace(name: string)
