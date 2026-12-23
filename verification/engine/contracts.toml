@@ -212,7 +212,7 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 "crates/norn-cell-rivet/src/live_delivery.rs#names_one_cell" = ["crates/norn-cell-rivet/src/live_route.rs::relay"]
 "crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve"]
-"crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Follower::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
+"crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Outlet::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
 "crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/thread.rs::CellThread::call"]
 
 [layers.ui]
@@ -279,7 +279,7 @@ unit = "crates/norn-api/src/guest/admission.rs"
 law = "default-denial"
 guard = "crate::guest::admission::permits"
 
-[mediation."crates/norn-cell-rivet/src/live.rs::Follower::deliver -> send"]
+[mediation."crates/norn-cell-rivet/src/live.rs::Outlet::deliver -> send"]
 layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"

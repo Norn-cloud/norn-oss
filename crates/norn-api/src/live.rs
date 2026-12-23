@@ -13,8 +13,10 @@ use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
 use crate::uploads::sha256_hex;
 
 mod changes;
+mod doorway;
 
 use changes::{Document, between, quoted};
+pub use doorway::{Doorway, MAX_UNSIGNED};
 
 pub const SUBSCRIBE_PATH: &str = "/v1/subscribe";
 pub const CHANGES_PROTOCOL: &str = "norn.live.v2";

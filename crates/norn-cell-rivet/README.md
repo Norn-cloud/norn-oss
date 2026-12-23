@@ -62,11 +62,18 @@ A later refusal or manifest conflict can still prevent the batch from landing.
 
 `NORN_LIVE_UPDATES_ENABLED=true` accepts `GET /v1/subscribe` as a WebSocket
 with the `norn.live.v2` protocol. The switch is off by default and takes only
-true or false. Any other protocol gets `live.unsupported_protocol`. A cell
+true or false. Any other protocol gets `live.unsupported_protocol`. The opening
+request carries the caller's credentials in the same headers as every other
+request. A browser cannot set those headers on a WebSocket, so a page needs a
+gateway in front of the router that adds them.
+
+A connection has 5 seconds to be signed in. Up to 32 wait for that at a time;
+when another arrives, the one that has waited longest is closed. A cell then
 holds 256 connections and 16 per signed-in person; a further one is closed
 with code 1013. While the switch is off, the cell itself closes a connection
-with code 1008. An open connection keeps its cell awake. The router closes a
-connection when the browser or the cell has been silent for 90 seconds.
+with code 1008. An open connection keeps its cell awake. Every 20 seconds the
+router checks both sides and closes the connection when the browser or the
+cell has been silent for 90 seconds.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.

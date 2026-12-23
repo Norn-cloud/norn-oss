@@ -20,6 +20,7 @@ use crate::live::Hello;
 use crate::router::cell_name;
 
 const MAX_ANSWER: usize = 16 * 1_024 * 1_024;
+const OPEN_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(60);
 const CLOSE_WITHIN: Duration = Duration::from_secs(5);
 const PROBE_EVERY: Duration = Duration::from_secs(20);
@@ -80,8 +81,12 @@ pub(crate) async fn relay(
         return None;
     }
     let hello = serde_json::to_string(&Hello { headers }).ok()?;
-    let mut cell = cell.await?;
-    cell.send(Message::text(hello)).await.ok()?;
+    let opened = async {
+        let mut cell = cell.await?;
+        cell.send(Message::text(hello)).await.ok()?;
+        Some(cell)
+    };
+    let cell = timeout(OPEN_WITHIN, opened).await.ok()??;
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         if let Ok(upgraded) = upgrade.await {
