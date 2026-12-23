@@ -94,6 +94,7 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) link_read_markings: BTreeSet<String>,
     pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
+    pub(crate) recorded: Option<&'a [WrittenRow]>,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -117,6 +118,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_read_markings: BTreeSet::new(),
             link_context: crate::link_lineage::WriterLinkContext::default(),
             joined_markings: None,
+            recorded: None,
         }
     }
 
@@ -622,9 +624,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
-                    concrete = self
-                        .retained_snapshot_type(ty, key, current)?
-                        .unwrap_or_else(|| ty.to_owned());
+                    concrete = self.deleted_type(ty, key, current, version)?;
                     self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;
@@ -681,6 +681,40 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     fn existing(&self, object_type: &str, key: &str) -> Result<String, CellError> {
         self.live(object_type, key)?
             .ok_or_else(|| self.obj_missing(object_type, key))
+    }
+
+    fn deleted_type(
+        &self,
+        ty: &str,
+        key: &str,
+        current: u64,
+        version: u64,
+    ) -> Result<String, CellError> {
+        let earlier = || -> Result<String, CellError> {
+            Ok(self
+                .retained_snapshot_type(ty, key, current)?
+                .unwrap_or_else(|| ty.to_owned()))
+        };
+        #[cfg(test)]
+        if crate::test_door::earlier_deletion_types() {
+            return earlier();
+        }
+        if let Some(rows) = self.recorded {
+            let earlier = earlier()?;
+            if rows
+                .iter()
+                .any(|row| row.object_type == earlier && row.key == key && row.version == version)
+            {
+                return Ok(earlier);
+            }
+        }
+        if self.reader().ever_held_values(self.world, ty, key)?
+            && let Some(last) =
+                self.retained_snapshot_type(self.reader().root_type(ty)?, key, current)?
+        {
+            return Ok(last);
+        }
+        Ok(ty.to_owned())
     }
 
     fn retained_snapshot_type(

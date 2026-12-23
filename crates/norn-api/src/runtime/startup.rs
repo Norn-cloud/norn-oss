@@ -1,5 +1,5 @@
 use norn_cell::engine::SqlEngine;
-use norn_checker::policy_targets::codes::BUILT_IN_TARGET;
+use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
 use norn_checker::v2_ext::codes::MARKED_PARTS;
 use serde_json::value::RawValue;
 
@@ -18,7 +18,8 @@ fn may_keep_running(refusal: &Refusal) -> bool {
         .iter()
         .filter(|diagnostic| diagnostic.severity == "error")
         .peekable();
-    errors.peek().is_some() && errors.all(|diagnostic| diagnostic.code == BUILT_IN_TARGET)
+    errors.peek().is_some()
+        && errors.all(|diagnostic| WITHOUT_EFFECT.contains(&diagnostic.code.as_str()))
 }
 
 fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
@@ -79,8 +80,8 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
-    pub fn ignored_read_rules(&self) -> Vec<String> {
-        self.policy.ignored_reads()
+    pub fn ignored_rules(&self) -> Vec<String> {
+        self.policy.ignored_rules()
     }
 
     #[must_use]
@@ -109,7 +110,7 @@ impl<E: SqlEngine> CellRuntime<E> {
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use super::{BUILT_IN_TARGET, CellRuntime, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS};
+    use super::{CellRuntime, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS, WITHOUT_EFFECT};
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
@@ -197,9 +198,9 @@ mod tests {
         assert!(
             checked.receipt.admitted
                 || checked.diagnostics.iter().all(|finding| MARKED_PARTS
-                    .into_iter()
-                    .chain([BUILT_IN_TARGET])
-                    .any(|code| finding.code.as_str() == code))
+                    .iter()
+                    .chain(WITHOUT_EFFECT.iter())
+                    .any(|code| finding.code == *code))
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;
@@ -225,28 +226,63 @@ mod tests {
         })
     }
 
+    fn open_at(
+        path: &std::path::Path,
+        artifacts: &[Value],
+    ) -> Test<Result<CellRuntime<norn_cell::engine::NativeEngine>, super::Refusal>> {
+        let app_artifacts = raw(artifacts)?;
+        let packs = LocalCellPacks {
+            app_artifacts: &app_artifacts,
+            ..LocalCellPacks::default()
+        };
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        Ok(CellRuntime::open_file(path, scope, 1_000, &packs))
+    }
+
+    fn entity(id: &str, object: &Value) -> Value {
+        artifact(
+            id,
+            "entity",
+            "1.0.0",
+            &json!({"entityVersion": "2.0", "objectType": object}),
+        )
+    }
+
+    fn papers(rules: &[Value]) -> Vec<Value> {
+        vec![
+            entity(
+                "demo.Paper.entity",
+                &json!({"name": "demo.Paper", "properties": [
+                    {"id": "label", "type": {"kind": "text"}},
+                ]}),
+            ),
+            entity(
+                "demo.Letter.entity",
+                &json!({"name": "demo.Letter", "extends": "demo.Paper", "properties": []}),
+            ),
+            artifact(
+                "demo.desk.policy",
+                "policy",
+                "1.0.0",
+                &json!({"accessVersion": "0.1", "policyId": "demo.desk", "rules": rules}),
+            ),
+        ]
+    }
+
     #[test]
     fn an_installed_rule_on_a_built_in_type_is_ignored_and_reported_but_never_reinstalled() -> Test
     {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("cell.db");
-        let open = |artifacts: &[Value]| -> Test<Result<CellRuntime<_>, super::Refusal>> {
-            let app_artifacts = raw(artifacts)?;
-            let packs = LocalCellPacks {
-                app_artifacts: &app_artifacts,
-                ..LocalCellPacks::default()
-            };
-            let scope = CellScope {
-                org_id: "org_demo".into(),
-                environment_id: "dev".into(),
-            };
-            Ok(CellRuntime::open_file(&path, scope, 1_000, &packs))
-        };
+        let open = |artifacts: &[Value]| open_at(&path, artifacts);
         let good = [rule("item", "demo.Item")];
         let bad = [rule("item", "demo.Item"), rule("calls", "norn.ActionCall")];
 
         let runtime = open(&pack("1.0.0", &good))?.map_err(|refusal| refusal.explanation)?;
-        assert_eq!(runtime.ignored_read_rules(), [""; 0]);
+        assert_eq!(runtime.ignored_rules(), [""; 0]);
         let active = runtime
             .host
             .active_definitions()
@@ -270,7 +306,7 @@ mod tests {
         }))?;
         for startup in [Vec::new(), pack("1.0.0", &bad)] {
             let runtime = open(&startup)?.map_err(|refusal| refusal.explanation)?;
-            let ignored = runtime.ignored_read_rules();
+            let ignored = runtime.ignored_rules();
             assert_eq!(ignored.len(), 1);
             assert!(ignored.iter().all(|line| line.contains("norn.ActionCall")));
             let (owner, scope) = runtime.startup_owner();
@@ -311,12 +347,97 @@ mod tests {
             refused
                 .diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.code == BUILT_IN_TARGET)
+                .any(|diagnostic| diagnostic.code == "artifact_set.policy.built_in_target")
         );
 
         for startup in [pack("1.0.0", &good), Vec::new()] {
             let repaired = open(&startup)?.map_err(|refusal| refusal.explanation)?;
-            assert_eq!(repaired.ignored_read_rules(), [""; 0]);
+            assert_eq!(repaired.ignored_rules(), [""; 0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_nobody_declares_is_refused_when_new_and_only_reported_when_stored() -> Test {
+        let reader = |id: &str, resource: &str, role: &str| {
+            let mut read = rule(id, resource);
+            read["allOf"] = json!([{"role": {"anyOf": [role]}}]);
+            read
+        };
+        let letters = reader("letters", "demo.Letter", "clerk");
+        let limit = reader("limit", "demo.Paper", "chief");
+        let typo = reader("limit", "demo.Papre", "chief");
+        let mut call = rule("call", "demo.Letter");
+        call["actions"] = json!(["demo.gone"]);
+        for (bad, name) in [
+            (vec![letters.clone(), typo], "demo.Papre"),
+            (vec![letters.clone(), limit.clone(), call], "demo.gone"),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let open =
+                |file: &str, artifacts: &[Value]| open_at(&directory.path().join(file), artifacts);
+            let bad = papers(&bad);
+            let good = papers(&[letters.clone(), limit.clone()]);
+            let refused = open("new.db", &bad)?.err().ok_or("installed")?;
+            assert!(
+                refused
+                    .diagnostics
+                    .iter()
+                    .any(|finding| finding.message.contains(name))
+            );
+
+            let clerk = LocalActor::new("casey", vec!["clerk".to_owned()]);
+            let sees = |runtime: &CellRuntime<norn_cell::engine::NativeEngine>| {
+                let (_, scope) = runtime.startup_owner();
+                runtime
+                    .query_objects(
+                        &scope,
+                        Some(&clerk),
+                        "demo.Letter",
+                        &ObjectQueryParams::default(),
+                    )
+                    .is_ok()
+            };
+            let runtime = said(open("old.db", &good)?)?;
+            assert_eq!(runtime.ignored_rules(), [""; 0]);
+            assert!(!sees(&runtime));
+            let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+            runtime
+                .host
+                .install_definitions_with(
+                    None,
+                    stored_as_admitted(&bad)?,
+                    Some(version),
+                    |_| Ok(()),
+                    &[],
+                )
+                .map_err(|refusal| refusal.explanation)?;
+            drop(runtime);
+            for startup in [Vec::new(), bad] {
+                let runtime = said(open("old.db", &startup)?)?;
+                assert!(matches!(&runtime.ignored_rules()[..], [only] if only.contains(name)));
+            }
+
+            let runtime = said(open("old.db", &[])?)?;
+            let (_, scope) = runtime.startup_owner();
+            let owner = LocalActor::owner("casey").attested();
+            let apply = |artifacts: &[Value]| -> Test<_> {
+                let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+                let body = json!({"artifacts": artifacts, "expectedVersion": version}).to_string();
+                Ok(runtime.apply_definitions(&scope, Some(&owner), &body))
+            };
+            let other = [entity(
+                "demo.Note.entity",
+                &json!({"name": "demo.Note", "properties": [
+                    {"id": "label", "type": {"kind": "text"}},
+                ]}),
+            )];
+            let policy = good.last().cloned().ok_or("no policy")?;
+            assert!(apply(&other)?.is_err());
+            said(apply(&[policy])?)?;
+            assert_eq!(runtime.ignored_rules(), [""; 0]);
+            assert!(!sees(&runtime));
+            said(apply(&other)?)?;
         }
         Ok(())
     }

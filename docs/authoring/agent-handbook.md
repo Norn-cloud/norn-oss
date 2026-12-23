@@ -28,13 +28,13 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 ## Before a new engine version
 
-Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell, from a folder outside any `norn.json` project:
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell:
 
 ```sh
 norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
-The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+The file holds the app definitions and their foundation. The check uses that foundation, also inside a project with `foundation: true`. Pass the whole answer: a list of its artifacts alone does not say which of them are the foundation. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
 
 A type carries the markings of every type it extends, every interface it implements and their parents. A property also carries those of its shared property type. A marking counts wherever it is stated: in `objectType`, in the type's `norn.v2` form or in an extension. Reads, actions, views and the check before an install apply markings the same way.
 
@@ -56,10 +56,17 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 - An `abac` rule on an action that creates its primary record. Use `grants`.
 - A `confidentialOutcome` that names a marking no object or property carries.
 - A read rule on a built-in record type.
+- A rule or separation of duties entry that names an action or record type the definitions and their base do not declare. A cell that already holds one still starts and names it in its log, but refuses other definition changes until the policy is corrected.
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
-A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` or `claim.already_consumed` after a create should look for that code.
+
+The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
+
+A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules, and so does the log of a hosted cell that accepts a shared token.
+
+A server that accepts both signed tokens and a `--token-file` token refuses a header id without its kind. Send the id a signed token gives, `user:<id>` or `service:<id>`, so that one person has one id. The start log asks you to remove `--token-file` once no script uses that token.
 
 An access rule is checked against the record as it was before the action, so an action that changes a field the rule uses can move the record out of the caller's own reach. Add a `refuse` rule where that must not happen.
 

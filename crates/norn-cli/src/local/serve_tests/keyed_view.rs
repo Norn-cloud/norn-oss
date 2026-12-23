@@ -3,7 +3,10 @@ use super::{
     TestHostIssuer, boot_durable_cell, boot_err, dispatch_serve, jwt_claims, make_request,
     prepare_data_dir, spawn_jwks_server,
 };
+use crate::authoring::{CheckArtifactsRequest, ExplicitScope, execute_check_artifacts};
+use crate::red_team::CheckPolicy;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 const LOOKUP: &str = "/v1/views/archive.located/lookup";
 const KEY: &str = r#"{"key":{"reference":"R2","region":"west"}}"#;
@@ -411,6 +414,47 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
 }
 
 #[test]
+fn installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold() -> Test {
+    run(|call| {
+        let installed = call("admin", "/v1/definitions", "", 200)?;
+        let project = TempWorkspace::new("upgrade-check")?;
+        project.write("norn.json", r#"{"foundation":true}"#)?;
+        let bare = TempWorkspace::new("upgrade-check-bare")?;
+        let artifacts = installed.get("artifacts").ok_or("no artifacts")?;
+        let check = |folder: &TempWorkspace, content: &Value, base: &[PathBuf]| -> Test<String> {
+            let file = folder.write("installed.json", &content.to_string())?;
+            let run = execute_check_artifacts(
+                &CheckArtifactsRequest {
+                    artifacts: &file,
+                    context: None,
+                    base,
+                    scope: ExplicitScope {
+                        org: Some("org_demo"),
+                        env: Some("dev"),
+                    },
+                    boundary_root: None,
+                },
+                CheckPolicy::default(),
+                None,
+            );
+            Ok(run.output.stdout + &run.output.stderr)
+        };
+        let expected = check(&bare, &installed, &[])?;
+        let report: Value = serde_json::from_str(&expected)?;
+        assert_eq!(report.get("admitted"), Some(&json!(true)), "{expected}");
+        assert!(!expected.contains(r#""severity":"error""#), "{expected}");
+        for folder in [&bare, &project] {
+            for base in [&[][..], &[PathBuf::from("foundation")]] {
+                assert_eq!(check(folder, &installed, base)?, expected);
+            }
+        }
+        assert_eq!(check(&bare, artifacts, &[])?, expected);
+        assert!(check(&project, artifacts, &[])?.contains("shadows_base"));
+        Ok(())
+    })
+}
+
+#[test]
 fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
     run(|call| {
         let page = call("clerk", "/v1/activity", "", 200)?;
@@ -476,6 +520,114 @@ fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
             "",
             403,
         )?;
+        Ok(())
+    })
+}
+
+#[test]
+fn a_change_is_named_by_what_its_commit_left_and_by_what_is_there_now() -> Test {
+    let source = include_str!("../../../tests/fixtures/v2/shelf_sales.ts");
+    serve(source, &json!({"stores": ["harbour"]}), |call| {
+        let act = |role: &str, action: &str, ids: Value, input: Value| {
+            let key = format!("{action}{ids}{input}");
+            let body = json!({"ids": ids, "input": input, "idempotencyKey": key});
+            let path = format!("/v2/actions/store.{action}");
+            call(role, &path, Q_DEV, &body.to_string(), 200)
+        };
+        let sold = |actions: &Value| !actions.to_string().contains("store.stock");
+        let oldest = |kind: &str, id: &str| -> Test<Value> {
+            let query = format!("{Q_DEV}&objectType=store.{kind}&id={id}");
+            let page = call("sam", "/v1/activity", &query, "", 200)?;
+            let entries = page.pointer("/entries").and_then(Value::as_array);
+            let change = |entry: &Value| entry.pointer("/change/actions").cloned();
+            Ok(entries
+                .and_then(|entries| entries.iter().rev().filter_map(change).find(sold))
+                .ok_or("no such entry")?)
+        };
+        let taken = |action: &str, by: &str| json!([{"actionId": format!("store.{action}"), "actor": format!("user:{by}")}]);
+        for (case, from, to, seller) in [
+            ("left", "harbour", "hill", "kim"),
+            ("came", "hill", "harbour", "kim"),
+            ("kept", "harbour", "harbour", "kim"),
+            ("mine", "harbour", "hill", "sam"),
+        ] {
+            let (shelf, sale, note) = (
+                format!("shelf-{case}"),
+                format!("sale-{case}"),
+                format!("note-{case}"),
+            );
+            act(
+                "kim",
+                "stock",
+                json!({"shelf": shelf}),
+                json!({"place": from}),
+            )?;
+            act(
+                seller,
+                "sell",
+                json!({"shelf": shelf, "sale": sale}),
+                json!({}),
+            )?;
+            let ids = json!({"place": shelf, "sale": sale, "note": note});
+            act("kim", "note", ids, json!({}))?;
+            let open = from == "harbour";
+            let named = |action: &str, by: &str, shown: bool| {
+                if shown { taken(action, by) } else { json!([]) }
+            };
+            assert_eq!(oldest("Note", &note)?, named("note", "kim", open), "{case}");
+            assert_eq!(
+                oldest("Shelf", &shelf)?,
+                named("sell", seller, open),
+                "{case}"
+            );
+
+            act("kim", "move", json!({"sale": sale}), json!({"place": to}))?;
+            let kept = case == "kept";
+            assert_eq!(oldest("Note", &note)?, named("note", "kim", kept), "{case}");
+            let own = kept || seller == "sam";
+            assert_eq!(
+                oldest("Shelf", &shelf)?,
+                named("sell", seller, own),
+                "{case}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn moving_a_link_keeps_the_names_of_both_commits() -> Test {
+    let source = include_str!("../../../tests/fixtures/v2/shelf_sales.ts");
+    serve(source, &json!({"stores": ["harbour"]}), |call| {
+        for (action, ids, input) in [
+            ("stock", json!({"shelf": "a"}), json!({"place": "harbour"})),
+            ("sell", json!({"shelf": "a", "sale": "first"}), json!({})),
+            ("sell", json!({"shelf": "a", "sale": "second"}), json!({})),
+            (
+                "note",
+                json!({"place": "a", "sale": "first", "note": "n"}),
+                json!({}),
+            ),
+            (
+                "refile",
+                json!({"note": "n", "sale": "second"}),
+                json!({"place": "hill"}),
+            ),
+        ] {
+            let key = format!("{action}{ids}");
+            let body = json!({"ids": ids, "input": input, "idempotencyKey": key});
+            let path = format!("/v2/actions/store.{action}");
+            call("kim", &path, Q_DEV, &body.to_string(), 200)?;
+        }
+        let query = format!("{Q_DEV}&objectType=store.Note&id=n");
+        let page = call("sam", "/v1/activity", &query, "", 200)?;
+        for (place, action) in ["store.refile", "store.note"].into_iter().enumerate() {
+            assert_eq!(
+                page.pointer(&format!("/entries/{place}/change/actions")),
+                Some(&json!([{"actionId": action, "actor": "user:kim"}])),
+                "{page}"
+            );
+        }
         Ok(())
     })
 }

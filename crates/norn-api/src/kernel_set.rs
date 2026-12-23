@@ -311,17 +311,20 @@ const MODEL_KINDS: &[ArtifactKind] = &[
 pub fn project_unapplied_reads(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-) -> BTreeSet<String> {
-    project_views(artifacts, base, MODEL_KINDS)
-        .filter(|view| crate::policy::scopes_reads(view))
-        .filter_map(|view| {
-            Some(crate::policy::unapplied_reads(
-                &kernel_model(&view).ok()?,
-                &view,
-            ))
-        })
-        .flatten()
-        .collect()
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut found, mut unchecked) = (BTreeSet::new(), BTreeSet::new());
+    for view in project_views(artifacts, base, MODEL_KINDS) {
+        if !crate::policy::scopes_reads(&view) {
+            continue;
+        }
+        match kernel_model(&view) {
+            Ok(model) => found.extend(crate::policy::unapplied_reads(&model, &view)),
+            Err(error) => {
+                unchecked.insert(format!("{error:?}"));
+            }
+        }
+    }
+    (found, unchecked)
 }
 
 pub fn project_inherited_markings(
