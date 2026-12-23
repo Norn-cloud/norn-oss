@@ -435,7 +435,7 @@ describe("bundled demo domains", () => {
     const own = memberModel(artifacts, ["supervisor"], "r1", specs)
     const shown = localizeModel(own, memberLabels(artifacts, ["supervisor"], "r1", "treasury", "ar", specs).labels)
     const till: CellRow = { id: "till-2", version: 1, state: "closed", values: { resource_code: "Close", status: "closed", currency: "EGP", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
-    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown)).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown), locale).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
       read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
     const row = await load("ar-EG")
     const arabic = /[\u0600-\u06ff]/
@@ -490,8 +490,8 @@ describe("bundled demo domains", () => {
     return (record ? list.rows.find(row => row.id === record)!.offers : list.offers!).find(offer => offer.action === action)!
   }
   const command = async (offer: Offer, answers: Record<string, string>) => {
-    const all = { ...answers, ...await offer.supply?.(answers) }
-    return { ...await offer.commandFields!(all), review: offer.review!(all) }
+    const all = { ...answers, ...await offer.supply?.(answers, "attempt") }
+    return { ...await offer.commandFields!(all, "attempt"), review: offer.review!(all) }
   }
 
   test("recording a credit asks only for what a person knows", async () => {
@@ -668,8 +668,8 @@ describe("bundled demo domains", () => {
     expect(await field(null)).toMatchObject({ kind: "text", code: "account" })
     const offer = await offered({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] })
     const answers = { resource_code: "till-1", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:kim" }
-    await expect(Promise.resolve(offer.commandFields!(answers))).rejects.toThrow("Choose Assigned cashier")
-    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" })).input.assigned_cashier_id).toBe("user:sam")
+    await expect(Promise.resolve(offer.commandFields!(answers, "attempt"))).rejects.toThrow("Choose Assigned cashier")
+    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" }, "attempt")).input.assigned_cashier_id).toBe("user:sam")
   })
 
   test("every readable label of the bundled areas has Arabic", () => {

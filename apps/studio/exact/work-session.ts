@@ -196,7 +196,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const desked = withDesks(shown, desks), say = speaker(view.locale, model, shown)
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
-    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
+    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say, view.locale)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],

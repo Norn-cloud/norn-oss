@@ -43,7 +43,7 @@ export type BudgetView = {
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
   canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
 }
-export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number }
+export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number; attempt: string }
 
 const limits = { months: 36, lines: 24, versions: 6 }
 const readText = (row: CellRow, key: string) => {
@@ -243,22 +243,23 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
     input: { [plan.assumptions.change]: item.next, [plan.assumptions.forecast]: decimal(changed(BigInt(item.base), item.next), book.currency) } }))
 }
 
-export async function actBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string): Promise<BudgetResult> {
+export async function actBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, text: string, earlier: string): Promise<BudgetResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["set", "lock", "unlock", "send", "approve", "giveBack", "note"]), step)
-  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => ({ status, receipt: "", code: "", message: "", step, saved: 0, ...more })
+  const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => ({ status, receipt: "", code: "", message: "", step, saved: 0, attempt: "", ...more })
+  const attempt = earlier || crypto.randomUUID()
   let started = false, saved = 0, receipt = ""
   try {
     const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
     if (!plan.can.includes(known)) return answered("denied")
     if (known !== "note" && planned(book) !== planned(readBook(facts))) return answered("stale")
-    const noteId = known === "note" ? "note-" + (await digest([ask.version, active.actor, text.trim(), book.notes.length])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
+    const noteId = known === "note" ? "note-" + (await digest([attempt, text.trim()])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
     const tasks = tasksFor(plan, book, ask, known, text, noteId)
     const submit: Send = (path, init) => { started = true; return request(path, init) }
     for (const task of tasks) {
-      const token = await digest([task.action, task.ids, task.input, book.versions, book.assumptions, known === "note" ? book.notes.length : 0])
+      const token = await digest([active.actor, attempt, task])
       const result = await installedAction(submit, task.action, task.ids, task.input, token)
       if (result.kind === "committed") { saved++; receipt = result.receipt; continue }
-      if (result.kind === "unknown") return answered("unknown", { saved })
+      if (result.kind === "unknown") return answered("unknown", { saved, attempt })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
       const refusal = (await Promise.all(active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
@@ -266,6 +267,6 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
     }
     return answered("confirmed", { receipt, saved })
   } catch (error) {
-    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { saved })
+    return answered(error instanceof Missing ? "stale" : started ? "unknown" : "failed", { saved, attempt: started ? attempt : earlier })
   }
 }

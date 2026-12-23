@@ -308,8 +308,16 @@ export function accounts(pin: string) {
   return tab.accounts(pin)
 }
 
-export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
-  return tab.directory(pin)
+export async function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
+  const found = await tab.directory(pin)
+  return { ...found, staff: found.currentMode === "sample" && await staffPages().catch(() => false) }
+}
+
+async function staffPages() {
+  const response = await fetch(studioOrigin + "/company/staff-pages.json", { credentials: "same-origin", cache: "no-store", redirect: "error" })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) return false
+  const told: unknown = await response.json()
+  return !!told && typeof told === "object" && "staffPages" in told && told.staffPages === 1
 }
 
 export function selectOrganization(pin: string, key: string) {
@@ -411,7 +419,7 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "previewPlanning") return previewPlanning(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "actPlanning") return actPlanning(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
-  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
