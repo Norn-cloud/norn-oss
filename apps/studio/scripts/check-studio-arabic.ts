@@ -36,6 +36,10 @@ const timed = { saved: [{ tiles: [{ status: "Out of date · as of " + moment }] 
   installedViews: [{ rows: [{ fields: [{ display: moment }] }] }], objectTimeline: [{ events: [{ recordedAt: moment }] }], fieldLineage: [{ recordedAt: moment, observedAt: moment }] }
 const spoken = await Promise.all(Object.entries(timed).map(async ([name, answer]) => [name, JSON.stringify(await spokenAnswer(name, "ar", answer))] as const))
 none("A time keeps its English month in Arabic.", spoken.filter(([, text]) => text.includes("Dec")).map(([name]) => name))
+const fits = (text: string) => !/(?:^|\s)(?!في )[وف]?(?:ي[\u0600-\u06ff]*|أُ[\u0600-\u06ff]*|كان) «?\{(?:name|field|label|first|second)\}/.test(text) &&
+  !/(?:^|[.،:] |(?:عندما|إذا|أن|لأن) )«?\{(?:name|field|label|first|second)\}»? (?:لا |ليس |غير )?(?:ي[\u0600-\u06ff]*|له|لديه|أنشأ|فارغ|موجود|مطابق|مطلوب)(?![\u0600-\u06ff])/.test(text)
+none("An Arabic sentence fits only a masculine name. Make a word such as «قيمة» its subject.", [panelMessages, pageMessages, pipelineMessages, workMessages, messages].flatMap(table =>
+  Object.entries(table).filter(([key, text]) => /\{(?:name|field|label|first|second)\}”? (?:must|is|are|has|would|can|equals|does|matches|above|below|at (?:least|most)|(?:greater|less) than|stays|now|created)\b|(?:when|if|unless|only) \{/i.test(key) && !fits(text)).map(([key, text]) => key + " → " + text)))
 
 const pack = readFileSync(join(import.meta.dir, "../packs/app-receivables/src/receivables.norn.ts"), "utf8")
 const labels = [pack, pack.replace(/Norn\.lexicon\(\w+, /, "Norn.lexicon(")].map((source, at) => sourceLabels([{ path: at + ".norn.ts", source }]))

@@ -159,7 +159,8 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     return row
   }
   const store = (edits: SourceRule[]) => {
-    if (edits.length) project.sourceRules = edits
+    const place = (edit: SourceRule) => (live.findIndex(entry => entry.object === edit.object && entry.key === edit.key) + 1) || live.length + 1
+    if (edits.length) project.sourceRules = edits.toSorted((left, right) => place(left) - place(right))
     else delete project.sourceRules
   }
   const others = (key: string) => own.filter(edit => edit.object !== id || edit.key !== key)
@@ -169,7 +170,9 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     if (!untouched) {
       const edit: SourceRule = { object: id, key: row.key, label: row.label, ...test, ...(source ? { source } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
       applySourceRules(modules, [...others(row.key).filter(entry => entry.object === id && !rows.find(item => item.key === entry.key)?.clash), edit])
-      store([...others(row.key), edit])
+      const standing = live.find(entry => entry.object === id && entry.key === row.key)
+      const alike = standing && !standing.next && sameTest(standing, edit) && standing.label === edit.label && (standing.source && source ? sameTest(standing.source, source) : !standing.source && !source)
+      store([...others(row.key), alike ? standing : edit])
     } else store(others(row.key))
     return { message }
   }
