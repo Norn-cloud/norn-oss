@@ -1210,6 +1210,7 @@ component StarterPreview
   derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
   derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
   derive place = pickedLabel(fields, "place")
+  derive icon = inputText(fields, "icon")
   derive app = inputText(fields, "app") == "+new" or inputText(fields, "app") == "" ? space == "" ? title == "" ? t("New app") : title : space : pickedLabel(fields, "app")
   derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
   derive workflow = match first(fields.filter(f => f.key == "workflow")) { case some(f) => f.value, case none => "" }
@@ -1218,7 +1219,7 @@ component StarterPreview
     column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
       row gap=11 align-items="center" min-width=0
         row align-items="center" justify-content="center" width=38 height=38 border-radius="radius.well" flex-shrink=0 background-color="surface.well"
-          image glyph("list") class=IconLarge color="ink.muted" aria-hidden=true
+          image glyph(icon == "" ? "list" : icon) class=IconLarge color="ink.muted" aria-hidden=true
         column gap=2 flex=1 min-width=0
           text (title == "" ? t("New page") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
           text (place == "" ? app : place + " / " + app) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
