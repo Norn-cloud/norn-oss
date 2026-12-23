@@ -64,6 +64,7 @@ export type StudioHost = {
   install: () => Promise<void>
   test: TestSession
   leftOut?: readonly string[]
+  seen?: Context["seen"]
 }
 
 function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
@@ -260,7 +261,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company})}
+  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company}),...(host.seen && {seen:host.seen})}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
@@ -282,7 +283,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No pages yet"))
+      if (section!=="workflow" && !panel.sheet && !panel.item.startsWith("company:") && consumers.length!==1) f.note(consumers.length ? "Changes apply to "+consumers.join(", ") : "No pages yet")
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))

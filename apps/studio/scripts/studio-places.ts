@@ -1,5 +1,6 @@
 import { appMark, spaceKey, tileOf, type AppDesign, type AppProjection, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { appMarks, type AppMark } from "../exact/navigation.ts"
+import { fittingMark } from "../exact/app-marks.ts"
 import type { CompanyPlaces } from "../exact/generated-model.ts"
 import { choice, fieldValue, type Form, type Values } from "./studio-form.ts"
 import { safeName } from "./studio-project.ts"
@@ -8,7 +9,7 @@ export const markLabels: Record<AppMark, string> = {
   access: "Access", app: "Generic", approvals: "Approvals", chat: "Chat", collections: "Collections", connections: "Connections", dashboards: "Dashboards", flows: "Automations", history: "History", inventory: "Inventory", lake: "Data", mapper: "Mapping", ontology: "Model", people: "People", plan: "Planning", purchasing: "Purchasing", releases: "Releases", requests: "Requests", rules: "Rules", shifts: "Shifts", stores: "Stores", supply: "Supply", treasury: "Treasury", work: "Tasks"
 }
 const shown: readonly AppMark[] = ["app", ...appMarks.filter(mark => mark !== "app")]
-const fresh = "+new"
+const fresh = "+new", fitting = "+fitting"
 
 type Placed = AppDesign | AppProjection | SharedPage
 type Tile = { id: string; name: string; space: string; mark: AppMark; company: boolean; pages: Placed[] }
@@ -60,16 +61,16 @@ export function whereFields(f: Form, ctx: Places, page?: Placed, own?: AppDesign
   if (tiles.size) f.select("app", "App", [...[...tiles.values()].map(tile => choice(tile.id, tile.name)), choice(fresh, "New app")], current?.id ?? fresh)
   return () => {
     f.field("space", "App name", current && moves(current) ? current.name : page && !current ? page.space : "", [], "Optional. Leave it empty to use the page’s name.")
-    f.select("mark", "App icon", shown.map(mark => choice(mark, markLabels[mark])), current?.mark ?? (page ? markOf(ctx.project, page) : "app"), "Shown on the app’s tile, for all its pages.")
+    f.select("mark", "App icon", [...editing ? [] : [choice(fitting, "Automatic")], ...shown.map(mark => choice(mark, markLabels[mark]))], current?.mark ?? (editing && page ? markOf(ctx.project, page) : editing ? "app" : fitting), "Shown on the app’s tile, for all its pages.")
   }
 }
 
 export function savePlace(ctx: Places, page: Placed, values: Values, own?: AppDesign) {
   if (unread(ctx, page)) return
   const company = ctx.company ?? alone, tiles = tilesOf(ctx, own), first = company.spaces[0]!.id
-  const space = values.place ?? first, picked = shown.find(mark => mark === fieldValue(values, "mark"))
+  const space = values.place ?? first, asked = fieldValue(values, "mark"), picked = shown.find(mark => mark === asked)
   if (!company.spaces.some(item => item.id === space)) throw Error("Choose one of the company’s spaces.")
-  if (!picked) throw Error("Choose one of the app icons.")
+  if (!picked && asked !== fitting) throw Error("Choose one of the app icons.")
   const chosen = tiles.get(values.app ?? fresh), moving = !!chosen && !chosen.company && chosen.pages.some(mate => mate.id === page.id)
   if (values.app !== undefined && values.app !== fresh && !chosen || chosen && !moving && chosen.space !== space) throw Error("Choose an app in this space, or choose New app.")
   const typed = () => {
@@ -79,7 +80,7 @@ export function savePlace(ctx: Places, page: Placed, values: Values, own?: AppDe
   }
   const name = chosen && !moving ? chosen.name : typed()
   const target = chosen && !moving ? chosen : [...tiles.values()].find(tile => tile.space === space && spaceKey(tile.name) === spaceKey(name) && tile !== chosen && tile.pages.some(mate => mate.id !== page.id) || tile.company && tile.space === space && spaceKey(tile.name) === spaceKey(name))
-  const mark = target?.mark ?? picked
+  const mark = target?.mark ?? picked ?? fittingMark(name, new Set([...tiles.values()].filter(tile => tile.space === space && tile !== chosen).map(tile => tile.mark)))
   for (const each of moving ? [page, ...chosen.pages.filter(mate => mate.id !== page.id)] : [page]) {
     if (target?.company) each.app = target.id
     else delete each.app

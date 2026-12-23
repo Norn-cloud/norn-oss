@@ -1286,6 +1286,8 @@ function pageParts(model: MemberModel, object: GeneratedObject): { adapter: Work
   }
 }
 
+export const shownApps = (model: MemberModel) => [...new Set(generatedPages(model).map(({ app }) => model.apps.find(item => item.id === app.app)?.label ?? app.space))]
+
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap(domain => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
