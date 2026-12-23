@@ -114,6 +114,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function active() {
     return live
   }
+  const untold:ReleaseStory={access:[],unknown:[],failed:true,released:false,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],concerns:[],differs:[]}
   function original(revision:number) {
     if (!revision) return initial().blueprint
     if (revision===live.revision) return live.blueprint
@@ -353,7 +354,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function releasedChanges(revision:number) {
     const row=db.query<{revision:number},[number]>("SELECT revision FROM release WHERE active=1 AND revision<? ORDER BY revision DESC LIMIT 1").get(revision)
     const sides={live:original(row?.revision ?? 0),project:original(revision)}
-    return changeGroups(releaseChanges(sides,people,"",{before:financePolicy,after:financePolicy},changeText))
+    const changes=releaseChanges(sides,people,"",{before:financePolicy,after:financePolicy},changeText), model=domainImpact(sides.live,sides.project), modules=sources(sides.project)
+    return {
+      story:releaseStory(sides.live,sides.project,modules,{...changes,released:true,gains:[],losses:[],model:[...model.removals,...model.changes],concerns:[]}),
+      groups:[...changeGroups(changes),releaseGroup("Changes",[...model.removals,...model.changes,...impact(sides.live,sides.project,modules,Infinity)])].filter(group=>group.rows.length),
+    }
+  }
+  function released(revision:number):{story:ReleaseStory;groups:ReleaseGroup[]} {
+    try { return releasedChanges(revision) }
+    catch { return {story:{...untold,released:true},groups:[]} }
   }
   function draftGroups(actor:string,project:Blueprint) {
     const model=domainImpact(live.blueprint,project)
@@ -472,7 +481,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   function story(actor:string,project:Blueprint,binding:string):ReleaseStory {
     try { return toldStory(actor,project,binding) }
-    catch { return {access:[],unknown:[],failed:true,checked:false,rules:[],changes:[],effects:[],gains:[],losses:[],findings:[],concerns:[],differs:[]} }
+    catch { return untold }
   }
   function toldStory(actor:string,project:Blueprint,binding:string) {
     const review=activeReview(actor,binding), groups=draftGroups(actor,project)
@@ -574,7 +583,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, releasedChanges, story,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, released, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,applied,

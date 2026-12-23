@@ -135,7 +135,7 @@ try {
     const says = (list: string[], start: string) => list.some(line => line.startsWith(start) && line.includes(named(duty)))
     return says(given, "You are giving yourself ") && says(given, "Kim is given ") && says(swapped, "You are giving yourself ") && swapped.some(line => /^(?:You are taking |.* is taken from )/.test(line)) ? [] : [duty]
   }))
-  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], concerns: [], differs: [] }
+  const quiet = "Nobody gains or loses access.", base: ReleaseStory = { access: [], unknown: [], failed: false, released: false, checked: true, rules: [], changes: [], effects: [], gains: [], losses: [], findings: [], concerns: [], differs: [] }
   const page = (story: Partial<ReleaseStory>) => { const { others, parts } = reviewStory("en", { ...base, ...story }); return [...others, ...parts.flatMap(part => part.lines)].map(line => line.text) }
   none("The review page hides an access change, an unknown change or a failed comparison.", [
     ...(page({}).includes(quiet) ? [] : ["nothing changed"]),

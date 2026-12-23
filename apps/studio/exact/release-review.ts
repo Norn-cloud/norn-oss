@@ -10,7 +10,7 @@ export type RuleEffect = { app: string; object: string; past: PastReport | null;
 export type WriteFinding = { action: string; object: string; app: string }
 export type ReleaseDifference = { object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
 export type ReleaseStory = {
-  access: AccessLine[]; unknown: string[]; failed: boolean
+  access: AccessLine[]; unknown: string[]; failed: boolean; released: boolean
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
   gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]; differs: ReleaseDifference[]
 }
@@ -100,7 +100,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
     ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
   ]
-  const settled = !access.length && !story.access.length && !story.unknown.length && !story.failed
+  const settled = !story.released && !access.length && !story.access.length && !story.unknown.length && !story.failed
   const roles = story.access.map(({ text, values, self }, index) => line("role/" + index, say(text, values), self ? { tone: "wrong" } : {}))
   const concerns = [
     ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
@@ -119,7 +119,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     return lines.length ? lines : [line(at("other"), say("Read the check again before you publish."), { tone: "wrong" })]
   })
   const parts: ReviewPart[] = [
-    { id: "failed", label: say("This draft could not be compared with what is live."), lines: story.failed ? [line("failed", say("You can’t publish it until the comparison works. Reload the page. If it still fails, ask the person who maintains the model."), { tone: "wrong" })] : [] },
+    { id: "failed", label: story.released ? say("This release could not be compared with the one before it.") : say("This draft could not be compared with what is live."), lines: !story.failed ? [] : [line("failed", story.released ? say("Reload the page. If it still fails, ask the person who maintains the model.") : say("You can’t publish it until the comparison works. Reload the page. If it still fails, ask the person who maintains the model."), { tone: "wrong" })] },
     { id: "access", label: say("Access"), lines: roles },
     { id: "effect", label: say("What it does"), lines: effect },
     { id: "people", label: say("Who it affects"), lines: [...reach, ...access, ...(settled ? [line("access", say("Nobody gains or loses access."), { tone: "quiet" })] : [])] },
@@ -128,7 +128,7 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
     { id: "differs", label: say("Not published. The records changed, and the check gives a different result now."), lines: differs },
   ]
   return {
-    locale, stops: stopsWork(locale, story), heading: say("What changes"), now: say("Now"), next: say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",
+    locale, stops: stopsWork(locale, story), heading: story.released ? say("What changed") : say("What changes"), now: story.released ? say("Before") : say("Now"), next: story.released ? say("From this release") : say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",
     parts: parts.filter(part => part.lines.length),
   }
 }

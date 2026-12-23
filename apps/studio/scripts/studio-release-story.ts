@@ -60,14 +60,16 @@ function withoutRules(live: Blueprint, project: Blueprint): Blueprint {
   }
 }
 
-export const listedChanges = ({ live, project }: Sides, modules: readonly SourceModule[]) =>
-  [impact(live, withoutRules(live, project), modules, Infinity), changedRules(live, project, modules).flatMap(item => item.changes)]
+const plainChanges = (live: Blueprint, project: Blueprint, modules: readonly SourceModule[]) => impact({ ...live, duties: project.duties }, withoutRules(live, project), modules, Infinity)
 
-export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: ReleaseChanges & { gains: string[]; losses: string[]; model: string[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[]; differs?: ReleaseDifference[] }): ReleaseStory {
+export const listedChanges = ({ live, project }: Sides, modules: readonly SourceModule[]) =>
+  [plainChanges(live, project, modules), changedRules(live, project, modules).flatMap(item => item.changes)]
+
+export function releaseStory(live: Blueprint, project: Blueprint, modules: readonly SourceModule[], given: ReleaseChanges & { gains: string[]; losses: string[]; model: string[]; concerns: string[]; effects?: RuleEffect[]; gaps?: WriteGap[]; differs?: ReleaseDifference[]; released?: boolean }): ReleaseStory {
   const own = new Set([...project.objects.map(object => object.source), ...(project.modules ?? []).map(module => module.namespace)])
   return {
-    access: given.access, unknown: given.unknown, failed: false, checked: !!given.effects, rules: changedRules(live, project, modules).flatMap(item => item.changes),
-    changes: [...given.model, ...impact(live, withoutRules(live, project), modules, Infinity)], effects: given.effects ?? [], gains: given.gains, losses: given.losses,
+    access: given.access, unknown: given.unknown, failed: false, released: !!given.released, checked: !!given.effects, rules: changedRules(live, project, modules).flatMap(item => item.changes),
+    changes: [...given.model, ...plainChanges(live, project, modules)], effects: given.effects ?? [], gains: given.gains, losses: given.losses,
     findings: (given.gaps ?? []).map(({ action, object, type }): WriteFinding => {
       const [namespace = "", name = ""] = type.split(".")
       return { action, object, app: !own.has(namespace) ? "" : project.objects.some(item => item.source === namespace) ? "object/" + namespace : sourceApp(namespace + "." + name) }
