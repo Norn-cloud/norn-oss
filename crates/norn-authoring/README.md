@@ -10,6 +10,7 @@ Import only from `@norn/authoring/v2`: `Norn` (`domain`, `object`, `action`, `ru
 
 - Decimals are strings: `E.dec("0.05")`, `T.decimal({ scale: 2, lo: "0", hi: "100.00" })`. A float literal is `NORN-V2-NUMERIC`.
 - `E.div(num, den, { scale, rounding })` and `E.dateAddMonths(date, months, "clamp" | "reject")` state their mode (`NORN-V2-ROUNDING`, `NORN-V2-OVERFLOW-MODE`).
+- `E.addDays(date, days)` and `E.daysBetween(from, to)` count calendar days on plain dates, without a time zone. `daysBetween` is 0 for the same day and negative when `to` is earlier. Give an optional date a value with `E.orElse` first.
 - Read objects through declared `slice` aliases: `E.read("loan", "balance")`.
 - `Norn.declassify(value, marking, purpose)` takes a parameter or read, a marking id and a snake_case purpose.
 - Never cast onto `ObjectId`, `Currency`, `ClaimHandle`, `Proof`, `*Proof` or `*Witness`, never write `any`, never add `@ts-ignore`, `@ts-expect-error` or `eslint-disable` to an authoring module: the compiler refuses them (`NORN-V2-BRAND-CAST`, `NORN-V2-ANY`, `NORN-V2-SUPPRESS`) with no escape hatch.

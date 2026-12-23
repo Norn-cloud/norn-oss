@@ -27,6 +27,7 @@ mod lists;
 mod lit;
 
 const MAX_DEPTH: usize = 64;
+const CALENDAR_DAYS: i64 = 3_652_058;
 
 pub(super) enum LexicalScope<'a> {
     Rule,
@@ -502,6 +503,8 @@ impl<'a> Core<'a> {
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
+            ("addDays", [date, days]) => self.add_days(*date, *days, call, depth),
+            ("daysBetween", [from, to]) => self.days_between(*from, *to, call, depth),
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("at" | "hasKey" | "lookup" | "distinctCount", _) => {
@@ -628,6 +631,53 @@ impl<'a> Core<'a> {
         let (months, _) = self.lower(months, depth)?;
         let op = Op::DateAddMonths { date, months, mode };
         self.bind(CoreType::Date, op, at)
+    }
+
+    fn plain_date(&mut self, value: P<Node>, depth: usize) -> Result<ValueId, CompileError> {
+        let (id, ty) = self.lower(value, depth)?;
+        if ty == CoreType::Date {
+            return Ok(id);
+        }
+        Err(CompileError::new(
+            "NORN-V2-TYPE",
+            "day arithmetic takes a plain date; give an optional date a value with E.orElse first",
+            value,
+        ))
+    }
+
+    fn add_days(
+        &mut self,
+        date: P<Node>,
+        days: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let date = self.plain_date(date, depth)?;
+        let (days, ty) = self.lower(days, depth)?;
+        if !matches!(ty, CoreType::Int(_)) {
+            return Err(CompileError::new(
+                "NORN-V2-TYPE",
+                "E.addDays(date, days) takes a whole number of days",
+                at,
+            ));
+        }
+        self.bind(CoreType::Date, Op::AddDays { date, days }, at)
+    }
+
+    fn days_between(
+        &mut self,
+        from: P<Node>,
+        to: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let from = self.plain_date(from, depth)?;
+        let to = self.plain_date(to, depth)?;
+        let ty = CoreType::Int(IntRange {
+            lo: -CALENDAR_DAYS,
+            hi: CALENDAR_DAYS,
+        });
+        self.bind(ty, Op::DaysBetween { from, to }, at)
     }
 
     fn decimal(&mut self, value: P<Node>) -> Result<Lowered, CompileError> {
