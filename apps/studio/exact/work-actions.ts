@@ -106,7 +106,7 @@ type Trace = { action: string; ids: Record<string, string>; input: Command["inpu
 const traceLimit = 4000
 
 function traceOf(offer: Offer, command: Command, token: string) {
-  const { action, ids, input } = command, guarded = offer.fields?.some(field => field.guarded)
+  const { action, ids, input } = command, guarded = offer.guarded || offer.fields?.some(field => field.guarded)
   const kept = { action, ids, token, fresh: offer.fresh ?? "", page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
   const whole = JSON.stringify({ ...kept, input: guarded ? {} : input })
   return whole.length > traceLimit ? JSON.stringify({ ...kept, input: {} }) : whole
