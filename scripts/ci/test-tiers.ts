@@ -1140,7 +1140,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (tiers.length === 0 || tiers.some(tier => tier !== "NORN_TEST_TIER: all")) {
       errors.push("ci.yml must run every test tier on every event")
     }
-    if (!ciYml.includes("    needs: [plan, core, test, tests, ")) {
+    if (!ciYml.includes("    needs: [plan, names, core, test, tests, ")) {
       errors.push("ci.yml must require the list of tests that ran and tests left out")
     }
     if (!ciYml.includes("format('core ({0})', matrix.part)")) {
