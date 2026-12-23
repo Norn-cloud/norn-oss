@@ -1,8 +1,9 @@
+import { listed } from "./area-text.ts"
 import { installedCatalog } from "./installed-views.ts"
 import { traceEvents } from "./generated-detail.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { clockTime, formatNumber, humanize, listed, localDate, localDayOf, localInstant, wallTime } from "./record-model.ts"
+import { clockTime, formatNumber, humanize, localDate, localDayOf, localInstant, wallTime } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"

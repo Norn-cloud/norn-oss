@@ -6,6 +6,7 @@ import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
 import { roleChoice, roleLabels, togglePerson } from "./studio-access-map.ts"
 import { fill } from "../exact/area-text.ts"
 import { bool, choice, entry, fieldValue, quantity, stableKey, yesNo, type Active, type Context, type Form, type Values } from "./studio-form.ts"
+import { told } from "./studio-told.ts"
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
 function assertCanAssign({editor}: Context) {
@@ -93,14 +94,14 @@ function companyRole(f: Form, ctx: Context, id: string) {
       assignments.push({user:person.id,duty:duty.id})
     }
     checkBlueprint({...project,assignments},people);project.assignments=assignments
-    return {item:"company:"+duty.id,message:"Gave "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+"."}
+    return {item:"company:"+duty.id,message:chosen.length===1?told("Gave {name} to {count} person.",{name:duty.label,count:"1"}):told("Gave {name} to {count} people.",{name:duty.label,count:String(chosen.length)})}
   },"quiet")
-  for (const {direct,row} of holders) if (direct) f.action("take:"+row.id,fill("Take this role from {name}",{name:row.label}),()=>{
+  for (const {direct,row} of holders) if (direct) f.action("take:"+row.id,told("Take this role from {name}",{name:row.label}),()=>{
     assertCanAssign(ctx)
     if (!project.assignments.some(grant=>grant.user===row.id&&grant.duty===duty.id)) throw Error("This person or role changed. Reload the page.")
     togglePerson(project,project,people,row.id,duty.id)
     const groups=(project.groups ?? []).filter(group=>group.members.includes(row.id)&&group.duties.includes(duty.id)).map(group=>group.label).join(", ")
-    return {item:"company:"+duty.id,message:groups ? fill("{name} still has {role} through the group {group}.",{name:row.label,role:duty.label,group:groups}) : fill("{name} no longer has {role}.",{name:row.label,role:duty.label})}
+    return {item:"company:"+duty.id,message:groups ? told("{name} still has {role} through the group {group}.",{name:row.label,role:duty.label,group:groups}) : told("{name} no longer has {role}.",{name:row.label,role:duty.label})}
   },"quiet")
   if (!set) f.action("remove","Delete role",()=>{
     assertCanAssign(ctx)

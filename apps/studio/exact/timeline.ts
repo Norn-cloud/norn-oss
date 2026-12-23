@@ -1,4 +1,5 @@
 import { chartData } from "./chart.ts"
+import { listed } from "./area-text.ts"
 import { localDate } from "./record-model.ts"
 
 export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean; face?: string }
@@ -135,7 +136,7 @@ function edge(at: number, unit: StripUnit, step: number) {
 
 export function stripData(input: { events: readonly { at: number; refused: boolean }[]; from: number; to: number; locale: string }): StripData {
   if (!Number.isFinite(input.from) || !Number.isFinite(input.to) || input.from >= input.to) throw RangeError("A strip needs an ordered period")
-  const unit = unitFor(input.to - input.from), label = (from: number) => localDate(localDay(from), input.locale) + (unit === "hour" ? `, ${two(new Date(from).getHours())}:00` : "")
+  const unit = unitFor(input.to - input.from), label = (from: number) => listed([localDate(localDay(from), input.locale), ...unit === "hour" ? [two(new Date(from).getHours()) + ":00"] : []])
   const bars: StripBar[] = []
   for (let from = edge(input.from, unit, 0); from < input.to;) {
     const to = edge(from, unit, 1)

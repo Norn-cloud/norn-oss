@@ -435,7 +435,7 @@ describe("bundled demo domains", () => {
     const own = memberModel(artifacts, ["supervisor"], "r1", specs)
     const shown = localizeModel(own, memberLabels(artifacts, ["supervisor"], "r1", "treasury", "ar", specs).labels)
     const till: CellRow = { id: "till-2", version: 1, state: "closed", values: { resource_code: "Close", status: "closed", currency: "EGP", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
-    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown)).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown), locale).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
       read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
     const row = await load("ar-EG")
     const arabic = /[\u0600-\u06ff]/

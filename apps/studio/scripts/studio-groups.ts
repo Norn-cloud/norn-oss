@@ -2,6 +2,7 @@ import { roleChoice } from "./studio-access-map.ts"
 import type { Group } from "../exact/blueprint.ts"
 import { safeName, checkBlueprint } from "./studio-project.ts"
 import { choice, entry, fieldValue, stableKey, type Context, type Form } from "./studio-form.ts"
+import { ours, told } from "./studio-told.ts"
 
 const assertCanAssign = ({editor}: Context) => {
   if (!editor.assign) throw Error("Access management permission required.")
@@ -31,10 +32,10 @@ function effect(before: Context["project"], after: Context["project"], ctx: Cont
   const added=effective(after).filter(item=>!old.has(id(item))), removed=effective(before).filter(item=>!current.has(id(item)))
   const names=(items:typeof added)=>items.slice(0,8).map(item=>`${identity(ctx,item.user)} · ${roleChoice(ctx.project,item.duty)}`)
   return [
-    added.length ? `Company access gained · ${added.length} assignment${added.length===1?"":"s"}.` : "Company access gained · none.",
-    removed.length ? `Company access revoked · ${removed.length} assignment${removed.length===1?"":"s"}.` : "Company access revoked · none. Other grant sources may still apply.",
-    ...(added.length?["Gains · "+names(added).join(", ")]:[]),
-    ...(removed.length?["Loses · "+names(removed).join(", ")]:[]),
+    added.length ? (added.length===1?told("Company access gained · {count} assignment.",{count:"1"}):told("Company access gained · {count} assignments.",{count:String(added.length)})) : "Company access gained · none.",
+    removed.length ? (removed.length===1?told("Company access revoked · {count} assignment.",{count:"1"}):told("Company access revoked · {count} assignments.",{count:String(removed.length)})) : "Company access revoked · none. Other grant sources may still apply.",
+    ...names(added).map(item=>told("Gains · {details}",{details:ours(item)})),
+    ...names(removed).map(item=>told("Loses · {details}",{details:ours(item)})),
   ]
 }
 
@@ -91,7 +92,7 @@ export function groups(f: Form, ctx: Context) {
       if (!selected || group.members.includes(selected.id)) throw Error("Choose a person not already in this group.")
       const next=cloneGroups(ctx); saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.members.push(selected.id)
       const nextProject=candidate(ctx,next); checkBlueprint(nextProject,people); const lines=effect(project,nextProject,ctx); project.groups=next
-      return {item:group.key,message:`Added ${selected.name} to ${group.label}.`,lines}
+      return {item:group.key,message:told("Added {name} to {group}.",{name:selected.name,group:group.label}),lines}
     },"primary")
   } else f.note(group.members.length>=512?"This group has reached its 512 person limit.":"Every workspace person is already in this group.")
 
@@ -104,7 +105,7 @@ export function groups(f: Form, ctx: Context) {
       if (!project.duties.some(duty=>duty.id===fieldValue(values,"duty"))) throw Error("Choose a company role.")
       const next=cloneGroups(ctx); saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.duties.push(fieldValue(values,"duty"))
       const nextProject=candidate(ctx,next); checkBlueprint(nextProject,people); const lines=effect(project,nextProject,ctx); project.groups=next
-      return {item:group.key,message:`Added ${roleChoice(ctx.project,fieldValue(values,"duty"))} to ${group.label}.`,lines}
+      return {item:group.key,message:told("Added {name} to {group}.",{name:roleChoice(ctx.project,fieldValue(values,"duty")),group:group.label}),lines}
     },"primary")
   } else if (!add.length) f.note("This group already has every company role.")
   else f.note("This group has reached its 128 role limit.")
@@ -126,11 +127,12 @@ export function groups(f: Form, ctx: Context) {
       const person=people.find(item=>item.id===selected[1])
       if (!person||!group.members.includes(person.id)) throw Error("Choose a person in this group.")
       saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.members=group.members.filter(id=>id!==person.id)
-      message=`Removed ${person.name} from ${group.label}.`
+      message=told("Removed {name} from {group}.",{name:person.name,group:group.label})
     } else if(selected[0]==="duty"&&selected.length===2) {
       if(!group.duties.includes(selected[1]!)) throw Error("Choose a role in this group.")
       saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.duties=group.duties.filter(id=>id!==selected[1])
-      message=`Removed ${roleChoice(ctx.project,selected[1]!)} from ${group.label} for all ${group.members.length} ${group.members.length===1?"member":"members"}.`
+      const role=roleChoice(ctx.project,selected[1]!), count=String(group.members.length)
+      message=group.members.length===1?told("Removed {role} from {name} for all {count} member.",{role,name:group.label,count}):told("Removed {role} from {name} for all {count} members.",{role,name:group.label,count})
     } else if(selected[0]==="group"&&selected.length===1) {
       next.splice(next.findIndex(item=>item.key===group.key),1); message=`Deleted ${group.label} and its group grants.`
     } else throw Error("Choose a person, role or group to remove.")

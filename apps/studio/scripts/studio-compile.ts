@@ -23,6 +23,7 @@ import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
 import { checkSources, namespaceOf, stagedSource, type SourceModule } from "./source-modules.ts"
+import { ours, told } from "./studio-told.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -226,7 +227,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
         if (artifactId.endsWith(".entity")) targets.add(artifactId.slice(0,-7))
       for (const domain of project.domains) for (const object of domain.objects)
         for (const link of object.links) if (!targets.has(link.target))
-          throw Error(`“${plainName(link.name)}” on “${plainName(object.name)}” links to “${plainName(link.target)}”, which is not in this draft. Choose another object for the link, or remove it.`)
+          throw Error(told("“{link}” on “{object}” links to “{target}”, which is not in this draft. Choose another object for the link, or remove it.",{link:plainName(link.name),object:plainName(object.name),target:plainName(link.target)}))
     }
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
@@ -287,7 +288,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
       add("Keep "+object.source+".Record separate from "+separation.source+".Record · "+text(separation.reason,240))
     if (!before) {
       if (object.history) add("Record history will be saved for " + title + ".")
-      for (const rule of object.model.rules) if (rule.off) add("Rule " + text(rule.label,48) + " in " + title + " is off and left out of this release.")
+      for (const rule of object.model.rules) if (rule.off) add(told("Rule {name} in {object} is off and left out of this release.",{name:text(rule.label,48),object:title}))
       if (object.kind!=="records") for (const rule of object.model.rules)
         add("Add rule " + text(rule.label,48) + " (" + templateCondition(object,rule) + ").")
       continue
@@ -339,12 +340,12 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     }
     for (const rule of app.model.rules) {
       const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
-      if (rule.off && (!prior || !prior.off)) add((prior ? "Turn off rule " : "Add rule ") + label + (prior ? "" : ", turned off") + ". It stays in the table and is left out of this release.")
-      else if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
-      else if (prior.off && !rule.off) add("Turn on rule " + label + " (" + nextDescription + ").")
+      if (rule.off && (!prior || !prior.off)) add(prior ? told("Turn off rule {name}. It stays in the table and is left out of this release.",{name:label}) : told("Add rule {name}, turned off. It stays in the table and is left out of this release.",{name:label}))
+      else if (!prior) add(told("Add rule {name} ({details}).",{name:label,details:ours(nextDescription)}))
+      else if (prior.off && !rule.off) add(told("Turn on rule {name} ({details}).",{name:label,details:ours(nextDescription)}))
       else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
     }
-    for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")
+    for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add(told("Remove rule {name} ({details}).",{name:text(rule.label,48),details:ours(ruleDescription(before,rule))}))
     if (before.model.initial !== app.model.initial) add("Change initial stage from " + text(before.model.initial,32) + " to " + text(app.model.initial,32) + ". Stored records remain in their current stage.")
     if (!!before.history !== !!app.history)
       add("Change completed workflow step history in " + title + " from " + (before.history ? "recorded" : "not recorded") + " to " + (app.history ? "recorded" : "not recorded") + ".")
@@ -387,8 +388,8 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
     if (app.feed && (!before?.feed || hash(before.feed)!==hash(app.feed))) {
       const source=next.get(app.feed.app)!
       const view=source.views?.find(v=>v.key===app.feed?.view)
-      add("Allow manual import from " + text(source.title) + (view ? " · " + text(view.label) : " · All readable records") +
-        " into " + text(app.title) + ". People with access to the destination will see the copies.")
+      add(view ? told("Allow manual import from {source} · {view} into {name}. People with access to the destination will see the copies.",{source:text(source.title),view:text(view.label),name:text(app.title)})
+        : told("Allow manual import from {source} · All readable records into {name}. People with access to the destination will see the copies.",{source:text(source.title),name:text(app.title)}))
       if (app.feed.inbox) add("Show new records in My work for people who can read the source and create records in " + text(app.title) + ". Review is required before importing.")
       else if (before?.feed?.inbox) add("Stop showing new source records for " + text(app.title) + " in My work.")
       for (const column of app.feed.columns) add(fieldLabel(source,column.field) + " → " + text(column.column))
@@ -435,7 +436,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
       if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
       if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")
       if (hash(before.scenario ?? []) !== hash(app.scenario ?? [])) add("Change the scenario in " + title + ".")
-      if (hash(before.examples ?? []) !== hash(app.examples ?? [])) add("Update saved decision tests in " + title + " (" + (app.examples?.length ?? 0) + " retained in release history).")
+      if (hash(before.examples ?? []) !== hash(app.examples ?? [])) add(told("Update saved decision tests in {name} ({count} retained in release history).",{name:title,count:String(app.examples?.length ?? 0)}))
       if (before.sampleCsv !== app.sampleCsv) add("Replace the saved import example in " + title + " (contents are not shown).")
       if (hash(before.pipeline) !== hash(app.pipeline)) {
         if (!before.pipeline && app.pipeline) add("Add import mapping “" + text(app.pipeline.name,48) + "” from column “" + text(app.pipeline.keyColumn,48) + "” as the record key.")
