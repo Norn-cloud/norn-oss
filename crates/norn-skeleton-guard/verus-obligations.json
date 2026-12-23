@@ -98,6 +98,20 @@
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
+  "crates/norn-cell-rivet/src/live_delivery.rs": {
+    "@specification": "2cd08d8fe310407f3a5e50be5e376d7eb7adb27db146601e3b496f1d24bc79d6",
+    "failure": "result => ensures\n    failed(code, reason@, match result { Some(line) => Some(line@), None => None }),",
+    "names_one_cell": "result => ensures\n    result == one_name(count, named@, expected@),",
+    "passes": "result => ensures\n    result == within(data, bytes, limit),\n    result ==> bytes as int <= limit as int,",
+    "proof:a_failure_is_always_reported_as_told_to_the_reader": "proof fn a_failure_is_always_reported_as_told_to_the_reader(reason: Seq<char>, line: Option<Seq<char>>)\n        requires failed(1011, reason, line),\n        ensures line == Some(reason),",
+    "proof:a_link_keeps_one_reader": "proof fn a_link_keeps_one_reader(opened: Option<&str>, a: &str, b: &str)\n        requires reader(opened, Some(a)), reader(opened, Some(b)),\n        ensures a@ == b@,",
+    "proof:a_link_serves_one_cell": "proof fn a_link_serves_one_cell(org: Seq<char>, env: Seq<char>, a: Seq<char>, b: Seq<char>, c: Seq<char>, d: Seq<char>)\n        requires cell_pair(a, b, org, env), cell_pair(c, d, org, env),\n        ensures a == c && b == d,",
+    "proof:a_relayed_message_is_bounded": "proof fn a_relayed_message_is_bounded(data: bool, bytes: usize, limit: usize)\n        requires within(data, bytes, limit),\n        ensures data && bytes as int <= limit as int,",
+    "proof:a_signed_out_reader_gets_nothing": "proof fn a_signed_out_reader_gets_nothing(opened: &str)\n        ensures !reader(Some(opened), None),",
+    "proof:an_opening_names_one_cell": "proof fn an_opening_names_one_cell(count: usize, named: Seq<char>, a: Seq<char>, b: Seq<char>)\n        requires one_name(count, named, a), one_name(count, named, b),\n        ensures a == b && count == 1,",
+    "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
+    "same_reader": "result => ensures\n    result == reader(opened, current),"
+  },
   "crates/norn-cell/src/count_groups.rs": {
     "@specification": "217c1d6a53328ba771d990ed2932b54ca5c60fba7b45f0ff21572409c2b2ad9c",
     "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
