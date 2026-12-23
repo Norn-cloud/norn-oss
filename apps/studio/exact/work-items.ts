@@ -8,6 +8,8 @@ import type { ChangeText, FoundLimit } from "./rule-limits.ts"
 import type { ItemView } from "./item-rows.ts"
 import type { HistoryRow, RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
+export const samePerson = (value: unknown, actor: string): boolean => Array.isArray(value) ? value.some(item => samePerson(item, actor)) : value === actor || value === actor.replace(/^user:/, "")
+
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
     timeZone:timezone, calendar:"iso8601", numberingSystem:"latn", year:"numeric", month:"2-digit", day:"2-digit",

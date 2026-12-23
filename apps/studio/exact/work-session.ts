@@ -11,6 +11,7 @@ import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkCont
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
+import type { GeneratedAssign } from "./assign-model.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
 import { hasLocale, localizeModel, ownedModel, withDesks, type GeneratedApp, type GeneratedDecision, type GeneratedSpace, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
@@ -139,7 +140,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,model:null as MemberModel | null,studioApps:me.workCatalog!==undefined,modules:sourceModules(me.sourceModules),generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], say:(text: string) => text }
+    memberModel:me.memberModel===true,model:null as MemberModel | null,studioApps:me.workCatalog!==undefined,modules:sourceModules(me.sourceModules),generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], schedules:[] as GeneratedAssign[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -148,7 +149,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.apps) || !Array.isArray(value.spaces) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.schedules) || !Array.isArray(value.apps) || !Array.isArray(value.spaces) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -219,8 +220,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, model: desked, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, mine.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: mine.decisions, budgets: mine.budgets, apps: shown.apps, spaces: shown.spaces, say }
+    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, mine.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? mine.schedules.find(item => item.week === entry.page.source)?.id ?? ""])),
+    generatedApps: built.map(entry => entry.app), decisions: mine.decisions, budgets: mine.budgets, schedules: mine.schedules, apps: shown.apps, spaces: shown.spaces, say }
 }
 
 export class RecordsMoved extends Error {}

@@ -24,7 +24,7 @@ type Changed = { arabic?: Record<string, string>; changes: RuleChange[]; app: st
 const spaced = (name: string) => names(name.replace(/([a-z0-9])([A-Z])/g, "$1 $2"))
 type Watch = (row: CellRow, refused: boolean, change: string) => void
 export type CheckedEffect = RuleEffect & { hits: string[] }
-export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
+export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"]; hurry?: () => void }
 
 const alike = (left: RuleRow | undefined, right: RuleRow | undefined) => JSON.stringify(left && bare(left)) === JSON.stringify(right && bare(right))
 const bare = ({ key, label, arabic = "", on, person, either, off, parts }: RuleRow) => [key, label, arabic, on, person, either, off, parts.map(({ field, operator, value, other }) => [field, operator, value, other])]

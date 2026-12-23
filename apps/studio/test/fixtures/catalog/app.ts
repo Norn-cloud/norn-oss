@@ -5,6 +5,7 @@ import { gridData, type GridSource, type SortDir } from "./grid.ts"
 import { dateLine, limitBar, partsBar, trendLine, twoMarks } from "./figure.ts"
 import { laneData } from "./lanes.ts"
 import { stripData, timelineData } from "./timeline.ts"
+import { scheduleView } from "./schedule.ts"
 
 export const grants = ""
 const kinds: ChartKind[] = ["bar", "grouped", "stacked", "line", "area"]
@@ -40,6 +41,7 @@ const sources: Sources = {
   loadCharts: (): Result<"loadCharts"> => ({ items: [...kinds.map(kind => chartData({ kind, format: { style: "currency", currency: "USD" },
     series: [{ id: "received", label: "Received" }, { id: "due", label: "Outstanding", tone: "remainder" }],
     points: days.map((d, i) => ({ ...d, values: [1000 + i * 120, i % 5 === 0 ? null : 400 + (i % 4) * 90] })) })), ...plots.map(chartData)] }),
+  loadSchedule: (): Result<"loadSchedule"> => scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-12-20", days: 7, today: "2026-12-22", locale: "en", adds: false }),
   loadRows: ([sortBy, sortDir, limit]): Result<"loadRows"> => gridData(orders, { sortBy, sortDir: sortDir as SortDir, limit }),
 }
 export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native)

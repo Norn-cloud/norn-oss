@@ -1,21 +1,22 @@
 import * as Schema from "effect/Schema"
 import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine, type LineForecast } from "./budget-plan.ts"
-import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
+import { namesRevision, type BudgetStep, type GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { basisOf, halted, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { arabic, assignFacts } from "./assign.ts"
+import { basisOf, halted, localeText, Missing, openWork, refusalText, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { apart, localDayOf, localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
-import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
+import { currencyDigits, digest, isCurrency, minorUnits, money, samePerson, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
 
 const Minor = Schema.String.check(Schema.isPattern(/^\d{1,18}$/))
 const Book = Schema.Struct({
   currency: Schema.String,
-  lines: Schema.Array(Schema.Struct({ line: Schema.String, label: Schema.String, position: Schema.Int, income: Schema.Boolean,
+  lines: Schema.Array(Schema.Struct({ line: Schema.String, label: Schema.String, labelAr: Schema.String, position: Schema.Int, income: Schema.Boolean,
     months: Schema.Array(Schema.Struct({ id: Schema.String, month: Schema.String, budget: Minor, closed: Schema.Boolean, actual: Minor })) })),
-  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String })),
+  versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, nameAr: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String, revision: Schema.Int, worked: Schema.Boolean })),
   assumptions: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, line: Schema.String, base: Minor, change: Schema.Int, low: Schema.Int, high: Schema.Int, forecast: Minor })),
   notes: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, text: Schema.String, by: Schema.String, at: Schema.String })),
   names: Schema.Record(Schema.String, Schema.String),
@@ -40,7 +41,7 @@ export type BudgetView = {
   versions: BudgetVersion[]; rows: BudgetRow[]; sliders: BudgetSlider[]; dirty: number; bad: boolean
   year: string; budget: string; gap: string; gapSide: number; exact: string; closedGap: string; closedSide: number; openGap: string; openSide: number; line: string; lineLabel: string; against: string; difference: string; differenceSide: number
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
-  canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
+  canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; needsOther: boolean; why: Explanation
 }
 export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number; attempt: string }
 
@@ -78,10 +79,10 @@ async function bookOf(open: OpenWork, page: string) {
     if (value === undefined || value < 0n) throw Error("Invalid plan amount")
     return String(value)
   }
-  const lines = new Map<string, { line: string; label: string; position: number; income: boolean; months: { id: string; month: string; budget: string; closed: boolean; actual: string }[] }>()
+  const lines = new Map<string, { line: string; label: string; labelAr: string; position: number; income: boolean; months: { id: string; month: string; budget: string; closed: boolean; actual: string }[] }>()
   for (const row of lineRows!.rows) {
     const line = readText(row, plan.lines.line), found = lines.get(line)
-    const item = found ?? { line, label: readText(row, plan.lines.label), position: readWhole(row, plan.lines.position), income: readFlag(row, plan.lines.income), months: [] }
+    const item = found ?? { line, label: readText(row, plan.lines.label), labelAr: maybeText(row, plan.lines.label_ar), position: readWhole(row, plan.lines.position), income: readFlag(row, plan.lines.income), months: [] }
     if (item.income !== readFlag(row, plan.lines.income)) throw new Missing("months")
     item.months.push({ id: row.id, month: readText(row, plan.lines.month), budget: cash(row, plan.lines.budget), closed: readFlag(row, plan.lines.closed), actual: cash(row, plan.lines.actual) })
     lines.set(line, item)
@@ -91,8 +92,8 @@ async function bookOf(open: OpenWork, page: string) {
   const calendar = JSON.stringify(ordered[0]!.months.map(month => [month.month, month.closed]))
   if (ordered.length > limits.lines || ordered[0]!.months.length > limits.months || ordered.some(line => JSON.stringify(line.months.map(month => [month.month, month.closed])) !== calendar) ||
     ordered[0]!.months.some((month, at, all) => month.closed && at > 0 && !all[at - 1]!.closed)) throw new Missing("months")
-  const versions = versionRows!.rows.map(row => ({ id: row.id, name: readText(row, plan.versions.name), position: readWhole(row, plan.versions.position), stage: readText(row, plan.versions.stage),
-    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at) })).sort((a, b) => a.position - b.position)
+  const versions = versionRows!.rows.map(row => ({ id: row.id, name: readText(row, plan.versions.name), nameAr: maybeText(row, plan.versions.name_ar), position: readWhole(row, plan.versions.position), stage: readText(row, plan.versions.stage),
+    locked: readFlag(row, plan.versions.locked), by: readText(row, plan.versions.by), at: readText(row, plan.versions.at), revision: plan.versions.revision === undefined ? 0 : readWhole(row, plan.versions.revision), worked: plan.workers.some(key => samePerson(row.values[key], active.actor)) })).sort((a, b) => a.position - b.position)
   if (versions.length > limits.versions) throw new Missing("versions")
   const assumptions = assumptionRows!.rows.map(row => ({ id: row.id, version: readText(row, plan.assumptions.version), line: readText(row, plan.assumptions.line), base: cash(row, plan.assumptions.base),
     change: readWhole(row, plan.assumptions.change), low: readWhole(row, plan.assumptions.low), high: readWhole(row, plan.assumptions.high), forecast: cash(row, plan.assumptions.forecast) }))
@@ -117,7 +118,8 @@ async function bookOf(open: OpenWork, page: string) {
   return { ...open, plan, book }
 }
 
-const linesOf = (book: Book): BudgetLine[] => book.lines.map(line => ({ ...line, months: line.months.map(month => ({ ...month, budget: BigInt(month.budget), actual: BigInt(month.actual) })) }))
+const maybeText = (row: CellRow, key: string | undefined) => typeof row.values[key ?? ""] === "string" ? String(row.values[key ?? ""]) : ""
+const linesOf = (book: Book, local = false): BudgetLine[] => book.lines.map(({ labelAr, ...line }) => ({ ...line, label: local && labelAr || line.label, months: line.months.map(month => ({ ...month, budget: BigInt(month.budget), actual: BigInt(month.actual) })) }))
 const readBook = (text: string): Book => decodeStrict(Book, JSON.parse(text))
 
 function percentOf(text: string): number | undefined {
@@ -155,8 +157,9 @@ function todayAt(book: Book) {
 
 export function previewBudget(text: string, raw: unknown): BudgetView {
   const ask = decodeStrict(AskSchema, raw)
-  if (!text) return blank()
-  const book = readBook(text), lines = linesOf(book), { currency } = book
+  if (!text) return blankBudget()
+  const book = readBook(text), local = arabic(ask.locale), lines = linesOf(book, local), { currency } = book
+  const titled = (item: Book["versions"][number]) => local && item.nameAr || item.name
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
   const chosen = assumed(book, version, version.stage === "draft" && !version.locked ? ask.changes : [])
   const forecasts = lines.map((line, at) => forecastLine(line, chosen[at]!.next)), result = resultOf(lines, forecasts)
@@ -178,14 +181,14 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   const other = book.versions.find(item => item.id === ask.against && item.id !== version.id)
   const before = other ? assumed(book, other, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
-  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
+  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other ? titled(other) : ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
     steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
-  const gap = result.year - result.budget, draft = version.stage === "draft", dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
+  const gap = result.year - result.budget, draft = version.stage === "draft", mine = version.worked || version.by === book.actor, dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
   const bad = chosen.some(item => item.bad)
   return {
-    state: "ready", version: version.id, name: version.name, stage: version.stage, locked: version.locked, by: book.names[version.by] ?? "", when: localInstant(version.at, ask.locale), currency,
+    state: "ready", version: version.id, name: titled(version), stage: version.stage, locked: version.locked, by: book.names[version.by] ?? "", when: localInstant(version.at, ask.locale), currency,
     closed: lines[0]!.months.filter(month => month.closed).length, open: lines[0]!.months.filter(month => !month.closed).length,
-    versions: book.versions.map(item => ({ id: item.id, name: item.name, stage: item.stage, locked: item.locked, chosen: item === version })),
+    versions: book.versions.map(item => ({ id: item.id, name: titled(item), stage: item.stage, locked: item.locked, chosen: item === version })),
     rows: [...lines.map((line, i) => row(line.line, line.label, line.income ? "income" : "cost", forecasts[i]!)), row("", "", "result", result)],
     sliders: chosen.map((item, i) => {
       const line = lines[i]!, effect = (forecasts[i]!.ahead - aheadOf(line)) * (line.income ? 1n : -1n)
@@ -194,28 +197,29 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     }),
     dirty, bad, year: cash(result.year), budget: cash(result.budget), gap: cash(size(gap)), gapSide: side(gap), exact: money(result.year, currency),
     closedGap: cash(size(result.soFar - result.passed)), closedSide: side(result.soFar - result.passed), openGap: cash(size(result.year - result.budget - result.soFar + result.passed)), openSide: side(result.year - result.budget - result.soFar + result.passed),
-    line: at < 0 ? "" : lines[at]!.line, lineLabel: at < 0 ? "" : lines[at]!.label, against: other?.name ?? "", difference: cash(size(difference)), differenceSide: side(difference),
+    line: at < 0 ? "" : lines[at]!.line, lineLabel: at < 0 ? "" : lines[at]!.label, against: other ? titled(other) : "", difference: cash(size(difference)), differenceSide: side(difference),
     chart: monthly(shown), steps: waterfall,
     notes: book.notes.filter(note => note.version === version.name).map(note => ({ id: note.id, text: note.text, by: book.names[note.by] ?? "", when: localInstant(note.at, ask.locale) })),
     canSet: can("set") && draft && !version.locked, still: can("set") && !(draft && !version.locked), canLock: can("lock") && draft && !version.locked, canUnlock: can("unlock") && draft && version.locked,
-    canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && version.by !== book.actor, canReturn: can("giveBack") && version.stage === "sent",
-    canNote: can("note"), sentByYou: can("approve") && version.stage === "sent" && version.by === book.actor,
+    canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && !mine, canReturn: can("giveBack") && version.stage === "sent",
+    canNote: can("note"), needsOther: can("approve") && version.stage === "sent" && mine,
     why: ask.why.open ? explainBudget({ pick: ask.why, lines, forecasts, result, pages: book.pages, chart: monthly, cash, exact: value => money(value, currency), monthName: nameMonth,
       records: book.lines.flatMap(line => line.months.map(month => ({ line: line.line, month: month.month, id: month.id }))),
       assumptions: chosen.map(item => ({ line: item.line, id: item.id, shown: percentShown(item.next) })) }) : unexplained(),
   }
 }
 
-const blank = (): BudgetView => ({
+export const blankBudget = (): BudgetView => ({
   state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
   steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, tones: ["emerald", "rose"], steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
-  canSet: false, still: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
+  canSet: false, still: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, needsOther: false, why: unexplained(),
 })
 
 export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
   const open = await openWork(send, adapters, pin, decodeStrict(localeText, locale))
   try {
+    if (open.active.schedules.some(item => item.id === page)) return { state: "ready", reason: "", facts: await assignFacts(open, page) }
     return open.active.budgets.some(item => item.id === page) ? { state: "ready", reason: "", facts: JSON.stringify((await bookOf(open, page)).book) } : await basisOf(open, page)
   } catch (error) {
     if (error instanceof Missing) return { state: "missing", reason: error.message, facts: "" }
@@ -236,7 +240,7 @@ function tasksFor(plan: GeneratedBudget, book: Book, ask: Ask, step: BudgetStep,
   if (!version) throw Error("Plan unavailable")
   const ids = { [plan.pins.version]: version.id }
   if (step === "note") return [{ action: plan.actions.note, ids: { ...ids, [plan.pins.note]: noteId }, input: { [plan.notes.text]: text.trim() } }]
-  if (step !== "set") return [{ action: plan.actions[step], ids, input: {} }]
+  if (step !== "set") return [{ action: plan.actions[step], ids, input: namesRevision(plan.versions, step) ? { previous: version.revision } : {} }]
   return assumed(book, version, ask.changes.filter(item => item.page === plan.id)).filter(item => !item.bad && item.next !== item.change).map(item => ({ action: plan.actions.set, ids: { ...ids, [plan.pins.assumption]: item.id },
     input: { [plan.assumptions.change]: item.next, [plan.assumptions.forecast]: decimal(changed(BigInt(item.base), item.next), book.currency) } }))
 }
@@ -247,11 +251,12 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
   const attempt = earlier || crypto.randomUUID()
   let started = false, saved = 0, receipt = ""
   try {
-    const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
+    const open = await openWork(send, adapters, pin, ask.locale), { plan, book, request, active } = await bookOf(open, page)
     if (!plan.can.includes(known)) return answered("denied")
-    if (known !== "note" && planned(book) !== planned(readBook(facts))) return answered("stale")
+    const seen = readBook(facts), retried = earlier !== "" && namesRevision(plan.versions, known)
+    if (known !== "note" && !retried && planned(book) !== planned(seen)) return answered("stale")
     const noteId = known === "note" ? "note-" + (await digest([attempt, text.trim()])).replace(/[^a-f0-9]/g, "").slice(-32) : ""
-    const tasks = tasksFor(plan, book, ask, known, text, noteId)
+    const tasks = tasksFor(plan, retried ? seen : book, ask, known, text, noteId)
     const submit: Send = (path, init) => { started = true; return request(path, init) }
     for (const task of tasks) {
       const token = await digest([active.actor, attempt, task])
@@ -260,8 +265,8 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
       if (result.kind === "unknown" || result.kind === "sent") return answered("unknown", { saved, attempt })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
-      const refusal = (await Promise.all(active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
-      return answered("refused", { saved, code: result.code, message: refusal ?? (result.message || result.explanation) })
+      const refusal = await refusalText(open, adapters, plan.versions.object, result.code, ask.locale)
+      return answered("refused", { saved, code: result.code, message: refusal || result.message || result.explanation })
     }
     return answered("confirmed", { receipt, saved })
   } catch (error) {

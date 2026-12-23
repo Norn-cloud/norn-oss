@@ -358,7 +358,6 @@ component DecidePage
   state outcome = ""
   state receipt = ""
   state message = ""
-  state code = ""
   state attempt = ""
   derive told = sentPage == page ? outcome : ""
   derive planned = told != "confirmed" and (goal != "@cost" or typed != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != "")
@@ -425,7 +424,6 @@ component DecidePage
     outcome = ""
     receipt = ""
     message = ""
-    code = ""
   action aim(id: string)
     hold(PlanHeld(own, goal=id, chosen=""))
     clearOutcome()
@@ -498,7 +496,6 @@ component DecidePage
         outcome = r.status
         receipt = r.receipt
         message = r.message
-        code = r.code
         attempt = r.attempt
         if r.status == "confirmed"
           sets = sets.map(s => s.page == sentPage ? PlanHeld(s, chosen="") : s)
@@ -518,11 +515,11 @@ component DecidePage
             padding="space.xl space.xl page.foot"
           column id="plan-problem" gap="space.lg" min-width=0 display=(troubled or dropped.length > 0 ? "flex" : "none")
             if told == "unknown"
-              ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-done")
+              ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code="", busy=busy, again=again, tid="decide-done")
             else if troubled
               PlanOffline(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, shelf=shelf, shelve=shelve, tid="decide-failed")
                 if refused
-                  ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-done")
+                  ActionRefusal(status=(told == "" ? "stale" : told), reason=(told == "" ? t("The schedule or the visits changed while you were planning.") : told == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code="", busy=busy, again=again, tid="decide-done")
             if dropped.length > 0
               LeftOut(title=t("This plan changed. These choices no longer fit, so they were left out:"), items=dropped, tid="decide-left-out")
           if base.state == "ready" and !fresh and !moved and ready and !plan.budgetBad

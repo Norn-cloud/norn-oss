@@ -25,6 +25,7 @@ import { declarations } from "./studio-behavior.ts"
 import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 import { sourceObject, sourceRuleTable, type SourceTable } from "./studio-source-rules.ts"
+import type { Bench } from "./studio-trace.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
@@ -54,6 +55,7 @@ export type TestSession = {
   stop: () => Promise<void>
   past: ReadPast
   pastOf: SourceTable["readPast"]
+  bench: Bench
 }
 
 export type StudioHost = {
@@ -280,7 +282,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
-  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf,bench:test.bench})
   else if (section === "data" && (!app || selectedObject || !app.pipeline)) emptyData(f)
   else if (section === "workflow" && (!app || (selectedObject && !records))) emptyWorkflow(f,sourceId)
   else if (!app && section === "access") access(f,ctx,active.blueprint,sourceId,store.previousAccess(editor.id,stamp))
@@ -342,5 +344,5 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? (result.readOnly ? "" : "Saved to your draft."),app:result.app ?? panel.app,
       section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],...(result.past && {past:result.past}),restart:result.restart ?? false}
   }
-  return {panel,submit}
+  return {panel,submit,early:f.early}
 }

@@ -33,7 +33,7 @@ test("native view admission refuses unsigned reads or a save described as a read
 },15000)
 
 test("the planning screens refuse a write named as a read, a read named as a write and any other surface", () => {
-  const planning = { loadPlan: "read", previewPlan: "read", checkPlan: "read", applyPlan: "action", previewBudget: "read", actBudget: "action" }
+  const planning = { loadPlan: "read", previewPlan: "read", checkPlan: "read", applyPlan: "action", previewPlanning: "read", actPlanning: "action" }
   for (const [name, effect] of Object.entries(planning)) {
     expect(hostOperations.find(op => op.name === name)?.effect).toBe(effect as "read")
     for (const change of [{ effect: effect === "read" ? "action" : "read" }, { surfaces: ["preview", "web"] }]) {

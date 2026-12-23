@@ -396,7 +396,7 @@ component OptionPicker
     loose = false
     if e.newState == "open"
       place()
-      focus(searchable ? `${tid}-search` : `${tid}-options`)
+      focus(searchable and viewport.width > 819 ? `${tid}-search` : `${tid}-options`)
       scrollIntoView(`${tid}-option-${max(items.map(o => o.id).indexOf(selected), 0)}`, block="nearest")
   action search(value: string)
     term = value
@@ -439,7 +439,7 @@ component OptionPicker
           if searchable
             input id=`${tid}-search` role="combobox" value=term input=search key=listKey autocomplete="off" aria-expanded=true aria-controls=`${tid}-options` aria-activedescendant=active aria-label=(t("Find an option") + " · " + label) placeholder=(typed ? t("Search or type a value") : t("Find an option")) class=TextField testId=`${tid}-search`
           scroll max-height="min(264px, 38vh)"
-            column id=`${tid}-options` testId=`${tid}-options` role="listbox" tabindex=(searchable ? -1 : 0) key=listKey aria-activedescendant=(searchable ? "" : active) aria-label=label
+            column id=`${tid}-options` testId=`${tid}-options` role="listbox" tabindex=(searchable ? -1 : 0) key=listKey aria-activedescendant=active aria-label=label
               for option, at in shown key=option.id
                 button id=`${tid}-option-${at}` class=RailView role="option" tabindex=-1 retainFocus=true press=select(option.id) aria-selected=(selected == option.id) background-color=(at == chosen ? "fill.hover" : "transparent") height="auto" min-height="size.head" box-sizing="border-box" testId=pickTestId(tid, items, option.id)
                   text option.label flex=1 min-width=0 font="type.row" text-align="start" overflow-wrap="anywhere"

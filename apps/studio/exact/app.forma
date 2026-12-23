@@ -81,6 +81,27 @@ theme
   viz.sky.soft = light-dark(#e8f4fa, #1a2d37)
   viz.violet.soft = light-dark(#f5edfd, #2d2538)
   viz.neutral.soft = light-dark(#f1f1f1, #262729)
+  identity.blue.ink = light-dark(#2450b8, #a3c0ff)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.blue.soft
+  identity.blue.soft = light-dark(#eaf0fd, #212a3b)
+  identity.blue.fill = light-dark(#3a6df0, #8fb0ff)
+  identity.sky.ink = light-dark(#075d94, #7dd3fc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.sky.soft
+  identity.sky.soft = light-dark(#e8f4fa, #1a2d37)
+  identity.sky.fill = light-dark(#0284c7, #38bdf8)
+  identity.petrol.ink = light-dark(#0b6068, #7fd6de)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.petrol.soft
+  identity.petrol.soft = light-dark(#e4f2f3, #193033)
+  identity.petrol.fill = light-dark(#0f7f8a, #3fb6c2)
+  identity.violet.ink = light-dark(#6d28c9, #cfb5fe)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.violet.soft
+  identity.violet.soft = light-dark(#f2edfd, #2b2639)
+  identity.violet.fill = light-dark(#8b4ae8, #b08cfb)
+  identity.plum.ink = light-dark(#9b1c86, #f3a8e3)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.plum.soft
+  identity.plum.soft = light-dark(#fbebf8, #352331)
+  identity.plum.fill = light-dark(#c02ba6, #e879d0)
+  identity.clay.ink = light-dark(#7a4a2b, #deb797)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.clay.soft
+  identity.clay.soft = light-dark(#f6eee8, #322922)
+  identity.clay.fill = light-dark(#a0683f, #c79468)
+  identity.slate.ink = light-dark(#475569, #b6c2d4)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.slate.soft
+  identity.slate.soft = light-dark(#eef1f5, #272b32)
+  identity.slate.fill = light-dark(#64748b, #94a3b8)
   dot.quiet = light-dark(#848484, #8a8a8a)
   bar.redacted = light-dark(rgb(23 23 23 / 0.07), rgb(237 237 237 / 0.07))
   family.sans = Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
@@ -98,6 +119,8 @@ theme
   type.entry = 400 1rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
+  type.initials.row = 500 0.75rem/1 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  identity.row: length = 28px
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
@@ -145,6 +168,13 @@ theme
   size.listSlim: length = 300px
   size.row: length = 40px
   focus.ring: length = 2px
+  schedule.head: length = 48px
+  schedule.name: length = 176px
+  schedule.shift: length = 44px
+  schedule.line: length = 17px
+  schedule.field: length = 200px
+  schedule.answer: length = 320px
+  focus.inset: length = -2px
   size.stroke: length = 1.5px
   page.side: length = 24px
   page.foot: length = 32px

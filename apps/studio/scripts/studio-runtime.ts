@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Outdated, Unmovable, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { hurry, openBench, testsWaiting, type Bench } from "./studio-trace.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -59,6 +60,8 @@ export async function readCatalog(origin:string,target:Target,bearer:string):Pro
   if (!data) throw Error("Could not read the installed cell definitions.")
   return data
 }
+const askAgain = 300_000
+
 async function readVersion(origin:string,target:Target,bearer:string,version?:number):Promise<InstalledCatalog|undefined> {
   const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId,...(version===undefined ? {} : {version:String(version)})})
   const result=await fetch(origin + "/v1/definitions?" + query,{
@@ -92,6 +95,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
     return defined.published
   }
+  const bench = openBench(join(root,"cells",target.id)), asked = new Map<string,number>()
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
@@ -265,11 +269,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           })
         },
       },
+      bench:{dir:bench,background:false},
       pastOf:async type=>{
         const {person,read}=await reader()
         const {rows,unreadable}=await read(type)
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
-        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length}
+        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length,bench:{dir:bench,background:false}}
       },
       past:async source=>{
         const {blueprint,person,roles,read}=await reader()
@@ -280,7 +285,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
         return {place:active ? "test" : "published",person:person.name,rows:records.rows,broken:records.unreadable.length,events:events?.rows ?? [],
-          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model}
+          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model,bench:{dir:bench,background:false}}
       },
       person:active?.person.id ?? "",stamp:active?.stamp ?? "",
       stop:() => stop(pin),
@@ -409,13 +414,26 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!known && !body && param("section") === "access" && param("item").startsWith("person:")) throw Error("The apps this person sees could not be read. Reload the page.")
     const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(reader ? {reader} : {}),...body ? {} : {source:known && known.source.access,...known ? {installed:known.source.objects} : {}},...known ? {company:known.company,seen:(user:string,roles:readonly string[]) => known.seen([...roles,...seedRoles[user] ?? []])} : {}},
       {app:param("app"),section:param("section"),item:param("item")}))
+    if (!body && view.early && !test.person && !closing && !testsWaiting()) {
+      const {revision,digest} = store.active(), key = hash([editor.id,param("app"),revision,digest])
+      if (Date.now()-(asked.get(key) ?? 0) > askAgain) {
+        for (const [old,at] of asked) if (Date.now()-at > askAgain) asked.delete(old)
+        asked.set(key,Date.now())
+        view.early().catch(() => undefined)
+      }
+    }
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")
     const {stamp} = command
     const answer = attempt(async () => {
       const outcome = await view.submit(stamp,speak && Array.isArray(input.values) ? {...input,values:typedValues(view.panel,input.values.map(String),words())} : input), next = store.draft(editor.id)
       if (!next.saved || test.person || closing) store.halt(editor.id)
-      else if (next.stamp!==stamp) store.ahead(editor,next.stamp,admitted,test.impact,test,current)
+      else if (next.stamp!==stamp) {
+        const later:Bench = {dir:bench,background:true}
+        store.ahead(editor,next.stamp,admitted,test.impact,{
+          past:async source=>({...await test.past(source),bench:later}),pastOf:async type=>({...await test.pastOf(type),bench:later}),hurry:() => hurry(later),
+        },current)
+      }
       return speak ? outcomeText(outcome,words()) : outcome
     })
     answering.set(request,answer)

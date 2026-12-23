@@ -3,7 +3,7 @@ import { readDocument } from "../src/lib/exact.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, provePlan, rangeFrom, scorePlan, type PlanGoal, type PlanLimits, type PlanProblem, type PlanScore } from "./decide-plan.ts"
 import { explainPlan, unexplained, type Explanation } from "./explain.ts"
-import type { GeneratedDecision } from "./generated-model.ts"
+import { generatedPageId, type GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
 import { apart, localDate, localShortDate, readsRight } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
@@ -95,6 +95,11 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
 }
 
 export type OpenWork = Awaited<ReturnType<typeof openWork>>
+
+export async function refusalText(open: OpenWork, adapters: readonly WorkAdapter[], object: string, code: string, locale: string) {
+  const worded = await currentWork(open.send, adapters, open.active.pin, { locale, page: generatedPageId(object) }).catch(() => open.active)
+  return (await Promise.all(worded.installed.map(adapter => adapter.refusalMessage?.(code, locale)))).find(Boolean) ?? ""
+}
 
 function planOf(open: OpenWork, page: string) {
   const decision = open.active.decisions.find(item => item.id === page)
@@ -294,7 +299,6 @@ export const halted = (error: unknown) => {
   return cutOff(error) ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
 }
 
-const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", attempt: "", ...more })
 
 export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown, proof: string, earlier: string): Promise<PlanResult> {
   const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => earlier && (status === "stale" || status === "failed") ? answered("unknown", { ...more, attempt: earlier }) : ({ status, receipt: "", code: "", message: "", attempt: "", ...more })
@@ -315,8 +319,8 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     if (result.kind === "unknown") return answered("unknown", { attempt })
     if (/snapshot_moved|decision\.stale/.test(result.code)) return answered("stale")
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied")
-    const refusal = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
-    return answered("refused", { code: result.code, message: refusal ?? (result.message || result.explanation) })
+    const refusal = await refusalText(open, adapters, decision.plan.object, result.code, ask.locale)
+    return answered("refused", { code: result.code, message: refusal || result.message || result.explanation })
   } catch (error) {
     return answered(started ? "unknown" : halted(error), { attempt: started ? attempt : earlier })
   }

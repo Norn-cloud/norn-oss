@@ -2,7 +2,7 @@ import { nativeCli } from "./native-cli.ts"
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
-import { checkFiles, fileHash, isBareServiceOrigin, pageRelease } from "./operations-files.ts"
+import { checkFiles, fileHash, isBareServiceOrigin, pageRelease, solverFiles } from "./operations-files.ts"
 import { installedAdapters } from "./work-sources.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
@@ -28,6 +28,7 @@ function copy(from: string, to: string) {
   const target = join(stage,to)
   mkdirSync(dirname(target),{recursive:true})
   copyFileSync(from,target)
+  chmodSync(target,0o644)
   files.push(to)
 }
 function assets(base: string, prefix: string) {
@@ -62,6 +63,13 @@ try {
   if ((await build.outputs[0]!.text()).includes(repo + "/")) throw Error("The launcher contains a build checkout path")
   await Bun.write(join(stage,"work.js"),build.outputs[0]!)
   files.push("work.js")
+  const solver = await Bun.build({ entrypoints:[join(import.meta.dir,"assign-worker.ts")], target:"bun", minify:true,
+    define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })
+  if (!solver.success || solver.outputs.length !== 1) throw Error("The schedule solver failed to bundle. " + solver.logs.join("\n"))
+  await Bun.write(join(stage,solverFiles.worker),solver.outputs[0]!)
+  files.push(solverFiles.worker)
+  copy(join(app,"node_modules/highs/build/highs.wasm"),solverFiles.engine)
+  copy(join(app,"node_modules/highs/LICENSE"),"licenses/highs-LICENSE")
   copy(nativeCli(),"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
   copy(join(repo,"LICENSE"),"LICENSE")

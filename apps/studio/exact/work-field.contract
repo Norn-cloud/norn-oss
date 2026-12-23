@@ -1,0 +1,164 @@
+use Writing from "./controls.contract"
+use OptionPicker, PickItem, Choice, PillSwitch, pill, pillAs from "./registry.contract"
+use WorkFormAnswer from "./action.contract"
+
+shape WorkFieldOption
+  id: string
+  label: string
+  unit: string
+  fills: WorkFormAnswer[]
+
+shape ItemColumn
+  key: string
+  label: string
+  kind: string
+  required: bool
+  code: string
+  type: string
+  money: bool
+  left: string
+  right: string
+  options: WorkFieldOption[]
+
+shape WorkFormField
+  key: string
+  label: string
+  kind: string
+  required: bool
+  value: string
+  unit: string
+  unitFrom: string
+  now: string
+  hint: string
+  code: string
+  detail: string
+  guarded: bool
+  options: WorkFieldOption[]
+  switched: Choice[]
+  columns: ItemColumn[]
+  sheet: string
+  most: number
+
+shape DayEntry
+  today: string
+  yesterday: string
+
+style WorkButton
+  display="flex" flex-direction="row" align-items="center" justify-content="center"
+  gap=7 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.pill" cursor="pointer"
+  font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
+  border-width=1 border-style="solid" border-color="line.hairline"
+  :hover
+    background-color="surface.well"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    background-color="action.inactive" color="ink.muted" box-shadow="none"
+  @media (max-width: 819px)
+    min-height="segment.compact"
+
+style WorkInput
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
+  border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 min-height="size.row" box-sizing="border-box"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=1
+  :disabled
+    background-color="action.inactive" color="ink.muted"
+  @media (max-width: 819px)
+    min-height="segment.compact" font-size=16
+
+fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
+fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "none-left" ? t("Every choice is already on this list. Add a new one first.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : field.code == "replaces" ? t("Saving replaces every item here. The items saved now can’t be shown.") : ""
+fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
+fn wholeDigits(value: string): string = value.split(".").slice(0, 1).join("")
+fn plainNumber(value: string): bool = value != "" and value.split(".").length <= 2 and value.split("").filter(c => !["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "."].includes(c)).length == 0
+fn threeFrom(digits: string, group: number): string = digits.slice(max(0, digits.length - 3 * (group + 1)), max(0, digits.length - 3 * group))
+fn grouped(value: string): string = plainNumber(value) and wholeDigits(value).length > 3 and wholeDigits(value).length <= 18 and !value.startsWith("0") ? [5, 4, 3, 2, 1, 0].map(n => threeFrom(wholeDigits(value), n)).filter(part => part != "").join(",") + value.slice(wholeDigits(value).length) : value
+
+component WorkLookup
+  props
+    field: WorkFormField
+    value: string
+    busy: bool
+    hintId: string
+    pick: action
+  derive plain = field.code == "person" or field.code == "opaque"
+  view
+    if onlyOption(field, value)
+      text optionLabel(field.options, value) font="type.strong" color="ink.primary" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-describedby=hintId testId=`step-${field.key}-chosen`
+    else
+      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or (field.kind == "enum" and o.unit == "") or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
+
+component WorkDay
+  props
+    field: WorkFormField
+    value: string
+    busy: bool
+    hintId: string
+    entry: DayEntry
+    put: action
+  derive instant = field.kind == "instant"
+  view
+    column gap="space.sm" min-width=0
+      if instant
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put placeholder=t("day/month/year hour:minute") autocomplete="off" aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" testId=`step-${field.key}`
+      else
+        input type="date" appearance="none" id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" testId=`step-${field.key}`
+      if !instant and value == ""
+        row gap="space.sm" flex-wrap="wrap" min-width=0
+          button class=WorkButton press=put(entry.today) disabled=busy testId=`step-${field.key}-today`
+            text t("Today")
+          button class=WorkButton press=put(entry.yesterday) disabled=busy testId=`step-${field.key}-yesterday`
+            text t("Yesterday")
+
+component WorkField
+  props
+    field: WorkFormField
+    unit: string
+    entry: DayEntry
+    value: string
+    from: string
+    busy: bool
+    problem: string
+    edit: action
+  resource writing = exactPage() as shape Writing
+  derive name = field.label
+  derive hint = problem != "" ? problem : onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
+  derive hintId = hint == "" ? "" : `work-hint-${field.key}`
+  state writingNow = false
+  derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
+  action put(next: string)
+    edit(field.key, next)
+  action choose(next: string)
+    if !busy
+      put(next)
+  action putNumber(next: string)
+    edit(field.key, writingNow ? next : next.split(",").join(""))
+  action startWriting
+    writingNow = true
+  action stopWriting
+    writingNow = false
+  view
+    column gap=5 min-width=0
+      if field.switched.length > 0 and !onlyOption(field, value)
+        column id=`step-${field.key}-trigger` tabindex=-1 outline="none" min-width=0 align-self="flex-start" max-width="100%"
+          PillSwitch(items=field.switched.map(o => field.kind == "bool" ? pillAs(`step-${field.key}-${o.id == "true" ? "yes" : "no"}`, o.id, (o.id == "true" ? t("Yes") : t("No"))) : pill(o.id, o.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
+      else if field.kind == "enum" or field.kind == "reference"
+        WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
+      else if field.kind == "date" or field.kind == "instant"
+        WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
+      else if field.code == "source"
+        text t("Not entered") font="type.row" color="ink.muted" padding-top=11 testId=`step-${field.key}`
+      else if numeric
+        row position="relative" align-items="center" min-width=0 direction="ltr"
+          input id=`step-${field.key}-trigger` class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.code == "cell" ? "" : field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=(writingNow ? value : grouped(value)) input=putNumber focusin=startWriting blur=stopWriting aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
+          if unit != ""
+            text unit position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none" overflow="hidden" white-space="nowrap" text-overflow="ellipsis" aria-hidden=true
+      else if field.kind == "currency"
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put placeholder="USD" maxlength=3 autocapitalize="characters" autocorrect="off" spellcheck=false aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") testId=`step-${field.key}`
+      else if field.kind == "duration"
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put placeholder="1h 30m" aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") testId=`step-${field.key}`
+      else
+        input id=`step-${field.key}-trigger` class=WorkInput value=value input=put aria-label=name aria-required=field.required aria-invalid=(problem != "") aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      if hint != ""
+        text hint id=hintId font="type.meta" color=(problem == "" ? "ink.muted" : "ink.rose") overflow-wrap="anywhere"

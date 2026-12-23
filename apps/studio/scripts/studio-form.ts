@@ -104,7 +104,7 @@ export function form(panel: StudioPanel) {
     }
     return await handler(output,digest)
   }
-  return { panel, field, select, chips, heading, list, note, action, reorder, submit }
+  return { panel, field, select, chips, heading, list, note, action, reorder, submit, early: undefined as (() => Promise<unknown>) | undefined }
 }
 
 export type Form = ReturnType<typeof form>

@@ -1,0 +1,20 @@
+use glyph, IconAction from "./controls.contract"
+
+shape IdentityMark
+  initials: string
+  icon: string
+  tone: string
+
+fn identityInk(tone: string): string = tone == "blue" ? "identity.blue.ink" : tone == "sky" ? "identity.sky.ink" : tone == "petrol" ? "identity.petrol.ink" : tone == "violet" ? "identity.violet.ink" : tone == "plum" ? "identity.plum.ink" : tone == "clay" ? "identity.clay.ink" : tone == "slate" ? "identity.slate.ink" : "ink.muted"
+fn identitySoft(tone: string): string = tone == "blue" ? "identity.blue.soft" : tone == "sky" ? "identity.sky.soft" : tone == "petrol" ? "identity.petrol.soft" : tone == "violet" ? "identity.violet.soft" : tone == "plum" ? "identity.plum.soft" : tone == "clay" ? "identity.clay.soft" : tone == "slate" ? "identity.slate.soft" : "viz.neutral.soft"
+fn identityFill(tone: string): string = tone == "blue" ? "identity.blue.fill" : tone == "sky" ? "identity.sky.fill" : tone == "petrol" ? "identity.petrol.fill" : tone == "violet" ? "identity.violet.fill" : tone == "plum" ? "identity.plum.fill" : tone == "clay" ? "identity.clay.fill" : tone == "slate" ? "identity.slate.fill" : "viz.neutral"
+
+component Identity
+  props
+    mark: IdentityMark
+  view
+    row width="identity.row" height="identity.row" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(mark.icon == "person" ? "radius.pill" : "radius.row") background-color=identitySoft(mark.tone) aria-hidden=true
+      if mark.initials != ""
+        text mark.initials font="type.initials.row" letter-spacing="0" color=identityInk(mark.tone) white-space="nowrap"
+      else
+        image glyph(mark.icon) class=IconAction color=identityInk(mark.tone)

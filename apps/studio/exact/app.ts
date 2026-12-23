@@ -10,7 +10,8 @@ import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, turnedAway, studioPath, sampleOrigin, signOutAt, trySample } from "./operations.ts"
 import { countItems, loadInbox, prepareStep, shownQueue, submitStep, showProtected, queueInput } from "./work-actions.ts"
-import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { loadPlan } from "./budget.ts"
+import { actPlanning, previewPlanning } from "./planning.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workNames, workReturn } from "./work-session.ts"
@@ -454,9 +455,9 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
     return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
-  if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "previewPlanning") return previewPlanning(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
+  if (name === "actPlanning") return actPlanning(workSend,adapters,...args as [string,string,string,unknown,string,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "checkStep" && args[0] === "") return countItems(args[4])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])

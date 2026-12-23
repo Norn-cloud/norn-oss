@@ -1,3 +1,4 @@
+import { AssignSpecSchema, projectAssign, readableAssigns, type GeneratedAssign } from "./assign-model.ts"
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { workTints, type WorkPage } from "./studio-boundary.ts"
@@ -136,6 +137,7 @@ export type MemberModel = {
   locales: string[]
   decisions: GeneratedDecision[]
   budgets: GeneratedBudget[]
+  schedules: GeneratedAssign[]
   valueLimits?: ValueLimit[]
 }
 
@@ -192,6 +194,7 @@ export const AppletSpecSchema = Schema.Struct({
     history: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 8 })),
   })).check(Schema.isMaxLength(8))),
   budgets: Schema.optionalKey(Schema.Array(BudgetSpecSchema).check(Schema.isMaxLength(8))),
+  schedules: Schema.optionalKey(Schema.Array(AssignSpecSchema).check(Schema.isMaxLength(8))),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
 
@@ -321,6 +324,12 @@ function readPolicies(artifacts: Record<string, unknown>[], actionAccess: Map<st
       }
     }
   }
+  for (const artifact of artifacts) if (artifact.kind === "policy") {
+    const { payload } = v2(artifact)
+    for (const duty of Array.isArray(payload.separationOfDuties) ? payload.separationOfDuties : [])
+      if (dict(duty) && duty.kind === "independentActor" && text(duty.action))
+        policy.separation.set(text(duty.action), [...new Set([...policy.separation.get(text(duty.action)) ?? [], ...strings(duty.actorFields)])])
+  }
   for (const [action, roles] of ruled) policy.grants.set(action, roles)
   return policy
 }
@@ -415,6 +424,7 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
       ...Object.entries(action.inputs ?? {}).map(([key, label]) => ["input:" + id + "." + key, label] as [string, typeof label])]),
     ...(item.decisions ?? []).map(decision => ["decision:" + decision.id, decision.label] as [string, typeof decision.label]),
     ...(item.budgets ?? []).map(budget => ["budget:" + budget.id, budget.label] as [string, typeof budget.label]),
+    ...(item.schedules ?? []).map(schedule => ["schedule:" + schedule.id, schedule.label] as [string, typeof schedule.label]),
   ])
 }
 
@@ -667,10 +677,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   for (const object of listed) object.tint = workTints[tinted.indexOf(appOf(object)) % workTints.length]!
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
+  const schedules = (spec ?? []).flatMap(item => (item.schedules ?? []).flatMap(schedule => attempt(() => projectAssign(schedule, objects, actions, word("schedule:" + schedule.id) ?? humanLabel(schedule.id)))))
   const places = appPlaces(spec ?? [], domains)
   const apps = markedApps(places.apps.map(app => ({ ...app, label: word("app:" + app.id) ?? word("domain:" + app.domain) ?? domainLabel(app.domain) })))
   const spaces = places.spaces.map(space => ({ ...space, label: word("space:" + space.id) ?? (space.id === firstSpace.id ? firstSpace.label : humanLabel(space.id)) }))
-  return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, broken }
+  return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, schedules, broken }
 }
 
 type InputScope = {
@@ -859,12 +870,13 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
   const budgets = readableBudgets(full.budgets, reads, actions)
-  const planned = new Set([...decisions.map(plan => plan.domain), ...budgets.map(plan => plan.domain)])
+  const schedules = readableAssigns(full.schedules, reads, actions, objects)
+  const planned = new Set([...decisions, ...budgets, ...schedules].map(plan => plan.domain))
   const shown = new Set(domains.flatMap(domain => domain.objects))
   const apps = full.apps.map(app => ({ ...app, objects: app.objects.filter(type => shown.has(type)) })).filter(app => app.objects.length || app.id === app.domain && planned.has(app.domain))
   const kept = new Set(places.map(place => full.spaces.find(space => space.id === place)?.id ?? full.spaces[0]?.id))
   const spaces = full.spaces.filter(space => kept.has(space.id) || apps.some(app => app.space === space.id))
-  return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets }
+  return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets, schedules }
 }
 
 export type CompanyPlaces = { spaces: readonly { id: string; label: string }[]; apps: readonly { id: string; label: string; icon: AppMark | ""; space: string }[] }
@@ -910,6 +922,11 @@ function labelKeys(model: MemberModel, area: string): LabelKey[] {
     for (const space of model.spaces) add("space:" + space.id, space.label)
     for (const decision of model.decisions) add("decision:" + decision.id, decision.label)
     for (const budget of model.budgets) add("budget:" + budget.id, budget.label)
+    for (const schedule of model.schedules) {
+      add("schedule:" + schedule.id, schedule.label)
+      const publish = schedule.decides ? model.actions.find(action => action.id === schedule.actions.publish) : undefined
+      if (publish) add("action:" + publish.id, publish.label)
+    }
     return keys
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
@@ -994,6 +1011,8 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     spaces: model.spaces.map(space => ({ ...space, label: word("space:" + space.id, space.label) })),
     decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
+    schedules: model.schedules.map(schedule => ({ ...schedule, label: word("schedule:" + schedule.id, schedule.label),
+      decides: schedule.decides && word("action:" + schedule.actions.publish, schedule.decides) })),
     objects: nameStages(model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
@@ -1111,7 +1130,7 @@ export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { sp
   const refuse = (problem: Error) => { problems.push(problem) }
   const once = ({ id }: { id: string }) => !plans.has(id) && !!plans.add(id) || void refuse(Error("The applet names a plan twice"))
   const spaces = new Set<string>(), claims = new Set<string>(), apps = new Set<string>()
-  const spec: Draft<AppletSpec> = { ...given, ...given.decisions ? { decisions: given.decisions.filter(once) } : {}, ...given.budgets ? { budgets: given.budgets.filter(once) } : {} }
+  const spec: Draft<AppletSpec> = { ...given, ...given.decisions ? { decisions: given.decisions.filter(once) } : {}, ...given.budgets ? { budgets: given.budgets.filter(once) } : {}, ...given.schedules ? { schedules: given.schedules.filter(once) } : {} }
   if (given.spaces) spec.spaces = given.spaces.filter(space => !spaces.has(space.id) && !!spaces.add(space.id) || void refuse(Error("The applet names a space twice")))
     .map(space => !space.apps ? space : { ...space, apps: space.apps.filter(app => !claims.has(app) && !!claims.add(app) || void refuse(Error("The applet puts an app in two spaces"))) })
   const named = groupedApps(given)

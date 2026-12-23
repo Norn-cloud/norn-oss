@@ -1,5 +1,6 @@
 use vizColor, ZenChip from "./registry.contract"
-use WorkPrimary, WorkButton, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
+use WorkPrimary, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
+use WorkButton from "./work-field.contract"
 use StudioInput from "./intent.contract"
 use PillAction, glyph, Writing, glyphDir from "./controls.contract"
 

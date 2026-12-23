@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { fileHash } from "../scripts/operations-files.ts"
+import { fileHash, solverFiles } from "../scripts/operations-files.ts"
 
 export async function writeReleaseManifest(root: string, pages: readonly unknown[]) {
   const hashes: Record<string, string> = {}
@@ -27,6 +27,7 @@ function writeReleaseFile(root: string, file: string, content: string, mode?: nu
 export function writeWebRelease(root: string) {
   writeReleaseFile(root, "bin/norn", "native", 0o755)
   writeReleaseFile(root, "work.js", "")
+  for (const file of Object.values(solverFiles)) writeReleaseFile(root, file, "")
   writeReleaseFile(root, "web/index.html", "")
   writeReleaseFile(root, "web/routes.json", JSON.stringify({ base: "/work/", origin: "https://studio.example.com" }))
 }

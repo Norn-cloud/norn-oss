@@ -2,13 +2,14 @@ import { listed } from "./area-text.ts"
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, vouches, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
+import { isArabic } from "./area-text.ts"
 import { formatBoolean, formatNumber, humanize, localDate, localDayOf, localInstant, localShortDate, namedPart, shortList, spread, stageLabel, signedText } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, readValue, referenceField, workedOut, type IrType, type JsonValue } from "./work-form.ts"
 import { amountIn, readRows, rowLines, rowsTotal, rowType, shownColumns, shownLines, structured, type ItemView } from "./item-rows.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Commits, type Fact, type FieldStart, type Offer, type StepStamp, type Tone, type WorkAdapter,
-  type RecordDates, businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
+  type RecordDates, businessDay, type WorkColumn, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials, samePerson } from "./work-items.ts"
 import { doneText } from "./work-done.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
@@ -121,10 +122,16 @@ const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[],
   typeof value === "string" && value && isPlace(object, actions, field)
     ? field.values[value] ?? stageLabel(value) : cellText(field, value, values, locale)
 
+const datedTitle = (object: GeneratedObject, row: CellRow, locale = "en") => {
+  const value = row.values[object.title], field = object.fields.find(item => item.key === object.title)
+  return field && inner(field.type).kind === "text" && typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
+    ? [object.label, ...isArabic(locale) ? [] : ["of"], localDate(value, locale)].join(" ") : ""
+}
+
 function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
   const parts = keys.map(key => {
-    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
+    const field = object.fields.find(item => item.key === key), text = key === object.title && datedTitle(object, row, locale) || cellText(field, row.values[key], row.values, locale)
     return text && key !== object.title && field && inner(field.type).kind === "int" ? field.label + " " + text : text
   }).filter(Boolean)
   return parts.join(" · ") || row.id
@@ -461,8 +468,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     if (row.revealable?.includes(field.key)) return field.revealable ? { ...base, text: "", kind: "protected", icon: "lock" } : null
     const link = linkOf(object, field.key), target = link && typed(link.target), page = link ? pageOf(model, link.target) : ""
     if (link && target && page && typeof raw === "string" && raw) {
-      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw, face = there && faceOf(target, there, text)
-      const copy = object.fields.find(other => other !== field && row.values[other.key] === text)
+      const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there, locale) : raw, face = there && faceOf(target, there, text)
+      const copy = object.fields.find(other => other !== field && row.values[other.key] !== undefined && [text, there?.values[target.title]].includes(row.values[other.key]))
       if (copy) copies.set(copy.key, field)
       return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: face?.icon ?? iconOf(model, target), ...face ? { face: face.face } : {} }
     }
@@ -476,7 +483,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   }
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key), late = daysLate(object, row) ?? 0
-  const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...late > 0 ? [object.detail.late!.done] : [], ...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row), source)
+  const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...late > 0 ? [object.detail.late!.done] : [], ...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row, locale), source)
   const fresh = choose(used), facts = fresh.length ? fresh : choose(drawnKeys)
   const incoming = linesOf(model, object, row, held, today, locale)
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length ? "steps" : ""
@@ -543,7 +550,7 @@ function lineOf(model: MemberModel, from: GeneratedObject, item: CellRow, today:
   const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
   const ahead = dates.filter(date => date.at > today)
   const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2), late = daysLate(from, item) ?? 0
-  return { id: item.id, title: titleOf(from, item), code: [titleOf(from, item), item.values[from.title]].includes(item.id) || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(model, from, state),
+  return { id: item.id, title: titleOf(from, item, locale), code: [titleOf(from, item, locale), item.values[from.title]].includes(item.id) || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(model, from, state),
     note: (late > 0 ? told.filter(date => date.id === item.id + ":" + from.detail.late!.done) : told).map(date => date.label + " " + date.shown).join(" · "), late, amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
 }
 
@@ -555,7 +562,7 @@ function othersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own
     if (!target || !there || !pageOf(model, link.target)) continue
     const rows = own.filter(item => item.id !== row.id && linkedIds(item, link.name)[0] === id)
       .sort((a, b) => Number(isOpen(object, b, today)) - Number(isOpen(object, a, today)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
-    if (rows.length) return { ...noLines, label: object.plural + " · " + titleOf(target, there), page: pageOf(model, object.type), count: rows.length, items: rows.slice(0, detailLimits.others).map(item => lineOf(model, object, item, today, locale)),
+    if (rows.length) return { ...noLines, label: object.plural + " · " + titleOf(target, there, locale), page: pageOf(model, object.type), count: rows.length, items: rows.slice(0, detailLimits.others).map(item => lineOf(model, object, item, today, locale)),
       more: rows.slice(detailLimits.others, detailLimits.others + detailLimits.more).map(item => lineOf(model, object, item, today, locale)) }
   }
   return noLines
@@ -607,9 +614,9 @@ function deadlines(typed: Typed, object: GeneratedObject, row: CellRow, held: (t
 
 type Rows = ReadonlyMap<string, readonly CellRow[]>
 export function approves(object: GeneratedObject, action: GeneratedAction) {
-  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
-  return !!own && [...action.separation, ...action.apart.map(place => place.property)].some(property => object.fields.some(field => field.key === property)) &&
-    (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
+  const own = action.bindings.filter(binding => binding.mode !== "produce" && binding.objectType === object.type).map(binding => binding.name)
+  return !!own.length && [...action.separation, ...action.apart.map(place => place.property)].some(property => object.fields.some(field => field.key === property)) &&
+    (!!transitionFor(object, action)?.from.length || action.needs.some(need => own.includes(need.binding) && !need.other))
 }
 
 export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale" | "actor" | "roles"> }
@@ -1002,7 +1009,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const paid = action.input.find(item => item.money && !markedInput(model, action, item)), main = money_(target), own = main?.marking ? undefined : main
     const worked = !!own && (paid?.from?.type === target.type && paid.from.property !== own.key || action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated))
     const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
-    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
+    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row, scope.context.locale)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
     const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => (byName(target) ? /(_ref|reference|number)$/ : /(_ref|_code|reference|number)$/).test(field.key) && inner(field.type).kind !== "enum" && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
     const reference = row && row.values[target.title] === row.id ? "" : row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
@@ -1064,8 +1071,6 @@ function opening(action: GeneratedAction, binding: string, values: Readonly<Reco
     return first > today && first > latest ? first : latest
   }, "")
 }
-
-const samePerson = (value: unknown, actor: string) => value === actor || value === actor.replace(/^user:/, "")
 
 const owned = (action: GeneratedAction, binding: string, values: Readonly<Record<string, unknown>>, actor: string) =>
   action.mine.every(place => place.binding !== binding || values[place.property] === undefined || samePerson(values[place.property], actor))
@@ -1131,7 +1136,7 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
       const row = held.get(id), raw = row?.values[field.key]
       if (!row || blank(raw)) continue
       const there = target && known.get(target.target)?.find(other => other.id === raw), own = target && typed(target.target)
-      const text = target ? there && own ? titleOf(own, there) : "" : listText(field, row, raw, today, locale)
+      const text = target ? there && own ? titleOf(own, there, locale) : "" : listText(field, row, raw, today, locale)
       if (!text || text.length > 40 || text === id || text === title || coded(text)) continue
       told.set(id, ["text", "enum"].includes(inner(field.type).kind) || field.person || target ? text : field.label + " " + text)
     }
@@ -1307,7 +1312,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const row of offered) titles.set(titleOf(target, row, context.locale), (titles.get(titleOf(target, row, context.locale)) ?? 0) + 1)
         return [type, offered.map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, titles, context.locale ?? "en") }))]
       }))
-      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row) })))
+      lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row, context.locale) })))
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
@@ -1329,6 +1334,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
         const { masked, withheld } = hiddenOf(object, row)
         const values = surfaceValues(object, row, model.actions)
+        const named = datedTitle(object, row, context.locale)
+        if (named) values[object.title] = named
         for (const key of masked) values[key] = "Protected"
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }

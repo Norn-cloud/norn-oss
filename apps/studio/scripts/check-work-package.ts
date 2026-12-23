@@ -4,7 +4,7 @@ import { copyCatalog } from "./hosted-project.ts"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { assertPackageFile, checkFiles, fileHash } from "./operations-files.ts"
+import { assertPackageFile, checkFiles, fileHash, solverFiles } from "./operations-files.ts"
 import { appSources, checkPackProject, packIds } from "./work-sources.ts"
 import { addPack, studioPacks } from "./studio-packs.ts"
 import { checkPackPages } from "./studio-compile.ts"
@@ -52,6 +52,7 @@ try {
   write("bin/norn","native")
   chmodSync(join(scratch,"bin/norn"),0o755)
   write("work.js","")
+  for (const file of Object.values(solverFiles)) write(file,"")
   write("web/index.html","")
   write("web/routes.json",JSON.stringify({base:"/work/",origin:"https://studio.example.com"}))
   write("web/assets/geist-LICENSE.txt","")

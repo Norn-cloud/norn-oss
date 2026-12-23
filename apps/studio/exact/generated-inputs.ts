@@ -43,6 +43,15 @@ function personal(program: Program, id: unknown): boolean {
 
 const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
 
+function workedOn(program: Program, op: Record<string, unknown>): Place | null {
+  const held = program.slot(op.list), step = dict(op.step) ? program.ops.get(op.step.result as number) : undefined
+  if (held?.kind !== "field" || literal(program.ops.get(op.init as number)) !== false || step?.kind !== "bin" || step.fun !== "or") return null
+  const same = step.lhs === op.acc ? step.rhs : step.rhs === op.acc ? step.lhs : undefined, match = program.ops.get(same as number)
+  if (match?.kind !== "bin" || match.fun !== "eq") return null
+  const other = match.lhs === op.elem ? match.rhs : match.rhs === op.elem ? match.lhs : undefined
+  return program.slot(other)?.kind === "actor" ? { binding: held.binding, property: held.property } : null
+}
+
 function lateIn(program: Program | null, held: (slot: Slot) => string | undefined): { done: string; due: string } | null {
   const op = program?.ops.get(program.result)
   if (!program || op?.kind !== "bin" || (op.fun !== "gt" && op.fun !== "lt")) return null
@@ -89,6 +98,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const step = pending.pop()!
         const op = seen.has(step) ? undefined : program.ops.get(step)
         seen.add(step)
+        const listed = op?.kind === "fold" ? workedOn(program, op) : null
+        if (listed) found.apart.push(step === program.result ? { ...listed, code: text(condition.refusal) } : listed)
         if (op?.kind !== "bin") continue
         if (op.fun === "or") { pending.push(op.lhs as number, op.rhs as number); continue }
         const several = op.fun === "and" ? anyOf(step, program) : null
