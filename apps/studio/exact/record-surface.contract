@@ -766,8 +766,8 @@ component RecordTable
     open: action
   derive ordered = sortColumn == "" ? rows : sortDescending ? sortBy(rows, line => rankOf(line, sortColumn, true), "desc") : sortBy(rows, line => rankOf(line, sortColumn, false))
   view
-    column min-width=0 max-width="100%" testId="record-table"
-      view min-width=0 max-width="100%" max-height="72vh" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+    column flex="0 1 auto" min-width=0 min-height="36vh" max-width="100%" testId="record-table"
+      view flex="0 1 auto" min-width=0 min-height=0 max-width="100%" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
         table width="100%" border-spacing=0 font="type.row" color="ink.primary"
           thead
             tr

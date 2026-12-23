@@ -1581,7 +1581,7 @@ component WorkBoard
             if !ready
               WorkLoadingRows(label=t("Loading records"), lead="")
             else if board.available
-              column min-width=0
+              column min-width=0 height=(shownView == "table" ? "100%" : "auto")
                 if asked and !wide and !split
                   row padding="space.md space.lg" min-width=0
                     OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
