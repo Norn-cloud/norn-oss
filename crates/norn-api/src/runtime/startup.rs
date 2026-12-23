@@ -517,7 +517,7 @@ mod tests {
             ("mandate_org", "org_demo"),
             ("mandate_env", "dev"),
             ("mandate_type", "depot.Mandate"),
-            ("mandate_id", "held"),
+            ("mandate_id", role),
             ("mandate_version", "1"),
             ("mandate_action", "depot.close"),
             ("company_id", "north"),
@@ -553,11 +553,11 @@ mod tests {
         Ok((answer.status, serde_json::from_str(&answer.body)?))
     }
 
-    fn call(crate_id: &str, action: &str, input: &Value, key: &str) -> (String, Value) {
+    fn call(role: &str, on: &str, action: &str, input: &Value, key: &str) -> (String, Value) {
         let ids = match action {
-            "close" => json!({"crate": crate_id, "mandate": "held"}),
-            "grant" => json!({"mandate": "held"}),
-            _ => json!({"crate": crate_id}),
+            "close" => json!({"crate": on, "mandate": role}),
+            "grant" => json!({"mandate": role}),
+            _ => json!({"crate": on}),
         };
         (
             format!("/v2/actions/depot.{action}"),
@@ -572,18 +572,18 @@ mod tests {
         let issued = json!({"amount": 900, "due": "2030-01-02"});
         let none = json!({});
         let mut accepted = vec![
-            call("one", "issue", &issued, "issue"),
-            call("two", "issue", &issued, "second"),
-            call("three", "issue", &issued, "third"),
-            call("two", "grant", &none, "grant"),
-            call("two", "close", &none, "early"),
+            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
+            ("clerk", call("clerk", "two", "issue", &issued, "second")),
+            ("clerk", call("clerk", "three", "issue", &issued, "third")),
+            ("clerk", call("clerk", "two", "grant", &none, "grant")),
+            ("auditor", call("auditor", "two", "grant", &none, "own")),
+            ("clerk", call("clerk", "two", "close", &none, "early")),
         ];
-        let [view, ..] = marked;
-        if view && copied {
-            accepted.push(call("two", "copy", &none, "early"));
+        if copied {
+            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
         }
-        for (path, body) in &accepted {
-            let (status, told) = asked(&runtime, "clerk", path, body)?;
+        for (role, (path, body)) in &accepted {
+            let (status, told) = asked(&runtime, role, path, body)?;
             assert_eq!(status, 200, "{path} {told}");
         }
         drop(runtime);
@@ -606,8 +606,8 @@ mod tests {
         }
         let runtime = said(opened(&directory, &with_another)?)?;
         let mut wrong = Vec::new();
-        for (path, body) in &accepted {
-            let (status, told) = asked(&runtime, "clerk", path, body)?;
+        for (role, (path, body)) in &accepted {
+            let (status, told) = asked(&runtime, role, path, body)?;
             assert_eq!(status, 200, "{path} {told}");
         }
         for ((_, _, _, path), marked) in FLOWS.into_iter().zip(marked) {
@@ -618,22 +618,18 @@ mod tests {
             } else {
                 200
             };
-            let body = path
-                .strip_prefix("/v2/actions/depot.")
-                .map_or(Value::Null, |action| {
-                    let on = if action == "close" { "three" } else { "one" };
-                    call(on, action, &none, "late").1
-                });
+            let action = path.strip_prefix("/v2/actions/depot.");
+            let on = if action == Some("close") {
+                "three"
+            } else {
+                "one"
+            };
             for role in ["clerk", "auditor"] {
-                let mut body = body.clone();
                 if role == "auditor" && !marked {
                     continue;
                 }
-                if role == "auditor"
-                    && let Some(fields) = body.as_object_mut()
-                {
-                    fields.insert("idempotencyKey".to_owned(), json!("audit"));
-                }
+                let body =
+                    action.map_or(Value::Null, |action| call(role, on, action, &none, role).1);
                 let (status, told) = asked(&runtime, role, path, &body)?;
                 let code = |place| told.pointer(place).and_then(Value::as_str);
                 let expected = if role == "auditor" && path.starts_with("/v1/") {
@@ -740,7 +736,7 @@ mod tests {
             let told = runtime.marked_parts();
             assert_eq!(told.len(), usize::from(unreadable), "{told:?}");
             let input = json!({"amount": amount, "due": "2030-01-02"});
-            let (path, body) = call(id, "issue", &input, id);
+            let (path, body) = call("clerk", id, "issue", &input, id);
             for _ in 0..2 {
                 let (status, told) = asked(&runtime, "clerk", &path, &body)?;
                 assert_eq!(status, 200, "{told}");
@@ -785,11 +781,13 @@ mod tests {
     #[hegel::test(crate::hegel_cases(16))]
     fn an_installed_pack_starts_and_refuses_what_would_pass_on_a_marked_value(tc: hegel::TestCase) {
         let marked = std::array::from_fn(|_| tc.draw(hegel::generators::booleans()));
-        let copied = tc.draw(hegel::generators::booleans());
-        assert_eq!(
-            starts_and_refuses(marked, copied).map_err(|error| error.to_string()),
-            Ok(())
-        );
+        let [view, ..] = marked;
+        for copied in [false, true].into_iter().take(1 + usize::from(view)) {
+            assert_eq!(
+                starts_and_refuses(marked, copied).map_err(|error| error.to_string()),
+                Ok(())
+            );
+        }
     }
 
     #[hegel::test(crate::hegel_cases(12))]
