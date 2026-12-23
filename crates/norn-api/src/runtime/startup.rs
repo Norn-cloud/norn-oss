@@ -764,7 +764,11 @@ mod tests {
             without(object, "name")?;
         }
         if matches!(stated, Stated::Undeclared) {
-            object["properties"]["company_id"]["markings"] = json!(["depot.elsewhere"]);
+            let company = object.pointer_mut("/properties/company_id");
+            company
+                .and_then(Value::as_object_mut)
+                .ok_or("no company")?
+                .insert("markings".to_owned(), json!(["depot.elsewhere"]));
         }
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
