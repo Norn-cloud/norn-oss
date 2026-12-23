@@ -163,7 +163,7 @@ component ReleaseSummary
             text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
           column flex=(compact ? "none" : "1") gap="space.sm" min-width=0 max-width="100%"
             if group.tone == "warning"
-              text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
+              text t("You can publish with these findings. Review them with the people responsible for this page.") font="type.row" color="ink.muted"
             if group.tone == "caution"
               text t("Inspect the saved tests before you decide whether to publish.") font="type.row" color="ink.muted"
             for line in group.rows key=line.id

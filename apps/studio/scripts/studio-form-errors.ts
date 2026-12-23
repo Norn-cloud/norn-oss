@@ -62,7 +62,7 @@ export function formRefusal(error: unknown, panel: StudioPanel, input: unknown):
     const said = text.toLowerCase()
     const mentioned = fields.filter(item => said.includes(item.label.toLowerCase()))
     field = mentioned.find(item => !typed(item) && !optional(item)) ?? mentioned.find(typed)
-    if (!field && /\bunique (?:lowercase )?(?:key|app address|route)\b/.test(said)) {
+    if (!field && /\bunique (?:lowercase )?(?:key|page address|route)\b/.test(said)) {
       const key = find(...keys)
       field = key && typed(key) ? key : title
     }

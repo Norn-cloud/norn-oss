@@ -1,3 +1,4 @@
+import type { CompanyPlaces } from "../exact/generated-model.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
@@ -58,6 +59,7 @@ export type StudioHost = {
   store: StudioStore
   native: NativeRequest
   financePolicy: FinancePolicyReader
+  company?: CompanyPlaces
   current: () => Promise<boolean>
   install: () => Promise<void>
   test: TestSession
@@ -132,7 +134,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.story = told.story
     f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles),...told.groups)
     if (previous.revision < live.revision) {
-      f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
+      f.note("Restoring copies the earlier pages to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
         store.restore(editor,stamp,previous.revision)
         return {readOnly:true,item:"@",message:"Restored to a draft. Review access and compatibility before publishing."}
@@ -155,7 +157,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
       })
     }
   }
-  else if (!saved) f.heading("Up to date","Make a change to an app to prepare another release.")
+  else if (!saved) f.heading("Up to date","Make a change to a page to prepare another release.")
   else if (review) {
     f.heading("Review release " + (live.revision+1))
     f.panel.review = review.digest
@@ -217,8 +219,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const stale = draft.base !== active.revision
   const tools: StudioPanel["tools"] = []
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
-  tool("apps","Apps",project.apps.length)
-  if (!selectedObject) tool("transfer","Reuse app")
+  tool("apps","Pages",project.apps.length)
+  if (!selectedObject) tool("transfer","Reuse page")
   tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
   const fromSource = !!sourceId && !app
   if (fromSource) tool("rules","Rules")
@@ -257,7 +259,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
+  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy,...(host.company && {company:host.company})}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
@@ -279,7 +281,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+      if (section!=="workflow" && !panel.sheet) f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No pages yet"))
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))

@@ -1,3 +1,4 @@
+import type { CompanyPlaces } from "../exact/generated-model.ts"
 import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
@@ -253,7 +254,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       past:async source=>{
         const {blueprint,person,roles,read}=await reader()
         const object=blueprint.objects.find(item=>item.source===source && item.kind==="records")
-        if (!object) throw Error("There are no past records yet. Publish this app, or open Test app and add some records.")
+        if (!object) throw Error("There are no past records yet. Publish this page, or open Test page and add some records.")
         if (!recordAccess(object).read.roles.some(role=>roles.includes(role)))
           throw Error("You have no role that can read these records. Give yourself one under Access, then publish.")
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
@@ -333,7 +334,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
-  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, company?: CompanyPlaces) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
@@ -373,7 +374,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     const leftOut = body ? [] : await store.leftOut()
-    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut,...(company && {company})},
       {app:param("app"),section:param("section"),item:param("item")}))
     if (!body) return speak ? panelText(view.panel,words()) : view.panel
     if (!request || !command) throw Error("Invalid Studio action.")

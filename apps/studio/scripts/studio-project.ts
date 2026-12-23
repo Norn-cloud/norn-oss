@@ -46,7 +46,7 @@ export function studioMembers(access: StudioAccess, people: Person[]) {
       throw Error("Set up Studio with distinct enrolled people and scoped editing, publishing and access permissions.")
   }
   if (!access.publishers.some(id => access.managers.includes(id)))
-    throw Error("A publisher must be able to review access when installing the first app.")
+    throw Error("A publisher must be able to review access when installing the first page.")
   return members.map(({id,name}) => ({id,name}))
 }
 
@@ -113,7 +113,7 @@ export function makeObject(kind:string,name:string,key:string,firstField="Name",
 export function designFor(object:CompanyObject,title:string,space:string,address:string):AppDesign {
   const id=address || stableKey(title).replaceAll("_","-")
   const app:AppDesign={
-    ...object,id,title:safeName(title,"title"),space:safeName(space,"space name",32),
+    ...object,id,title:safeName(title,"title"),space:safeName(space,"app name",32),
     size:12,accent:object.kind==="cash-count" ? "emerald" : "indigo",destinations:{},pipeline:null,
   }
   for (const step of object.model.steps) if (step.independent) app.destinations[object.source+"."+step.key]="queue"
@@ -137,12 +137,20 @@ export function checkAccessChange(from: Blueprint, to: Blueprint, editor: Editor
     throw Error("Access changes require permission to assign roles.")
 }
 
+export function checkPlace(page: Pick<AppDesign,"space" | "place" | "app">, path = "") {
+  const at=(key:string,said:string)=>Error(path ? path+"."+key+" "+said : "The "+(key==="space" ? "app name" : key==="place" ? "space" : "app")+" "+said)
+  safeName(page.space,"app name",32)
+  if (["studio","my work"].includes(page.space.trim().toLowerCase())) throw at("space","must use a distinct name.")
+  if (page.place !== undefined && (!/^[a-z][a-z0-9_]{0,63}$/.test(page.place) || page.place === "studio")) throw at("place","must be the ID of a company space.")
+  if (page.app !== undefined && !/^[a-z][a-z0-9_]{0,63}(\.[a-z0-9][a-z0-9_]{0,63})?$/.test(page.app)) throw at("app","must be the ID of a company app.")
+}
+
 export function checkBlueprint(blueprint: Blueprint, people: Person[], publishing = false) {
   decodeBlueprint(blueprint)
   checkDomains(blueprint,publishing)
   const { assignments, objects, duties, groups=[] } = blueprint
   if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length && !blueprint.modules?.length))
-    throw Error("Each workspace supports up to 12 apps, 512 direct assignments and 128 groups. Add a company object before publishing.")
+    throw Error("Each workspace supports up to 12 pages with their own settings, 512 direct assignments and 128 groups. Add a company object before publishing.")
   const sources=new Set<string>()
   const dutyIds=new Set<string>()
   const sourceRoles = (blueprint.modules ?? []).flatMap(module=>module.roles)
@@ -189,7 +197,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   }
   const apps=resolveApps(blueprint)
   if (new Set(apps.map(app=>app.id)).size!==apps.length || new Set(apps.map(app=>app.title.toLowerCase())).size!==apps.length)
-    throw Error("Give each app its own address and title.")
+    throw Error("Give each page its own address and title.")
   const grants = new Set<string>()
   const memberIds = new Set(people.map(person => person.id))
   const groupKeys = new Set<string>(), groupLabels = new Set<string>()
@@ -229,10 +237,9 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   for (const app of apps) {
     if (!/^[a-z][a-z0-9-]{0,23}$/.test(app.id) || app.id.endsWith("-") || app.id.includes("--") ||
         adapters.some(a => a.id===app.id && a.id!==app.kind))
-      throw Error("Use a unique app address starting with a letter and up to 24 lowercase letters, digits and hyphens.")
+      throw Error("Use a unique page address starting with a letter and up to 24 lowercase letters, digits and hyphens.")
     safeName(app.title,"title")
-    safeName(app.space,"space name",32)
-    if (["studio","my work"].includes(app.space.trim().toLowerCase())) throw Error("Use a distinct name for this space.")
+    checkPlace(app)
     if (app.icon !== undefined && !appIcons.includes(app.icon)) throw Error("Choose an icon from the app palette.")
     if (app.mark !== undefined && !appMarks.includes(app.mark)) throw Error("Choose one of the app icons.")
     workQueue(app.size)
@@ -241,7 +248,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       checkBlocks(app)
       checkViews(app)
       checkVocabulary(app)
-      if ((app.examples?.length ?? 0)>12) throw Error("Keep up to 12 saved decision tests per app.")
+      if ((app.examples?.length ?? 0)>12) throw Error("Keep up to 12 saved decision tests per page.")
       for (const field of [app.titleField,app.summaryField])
         if (field && !app.model.fields.some(f => f.key === field)) throw Error("The page uses a field that no longer exists.")
     }
