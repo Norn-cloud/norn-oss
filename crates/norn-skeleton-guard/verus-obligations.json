@@ -118,7 +118,7 @@
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
   "crates/norn-cell/src/migration/table_rule_core.rs": {
-    "@specification": "0000000000000000000000000000000000000000000000000000000000000000",
+    "@specification": "32378cdcaaf83dbe6a3a1e5486285d57a82d654ba4b95bc69d8ae8560eacf356",
     "is_definition_table": "r => ensures\n    r == names_definition_table(name@),",
     "keeps_recorded_values": "r => ensures\n    r == !loses_recorded_values(change),",
     "probe_answer": "r => ensures\n    r == match found {\n        None => Some(false),\n        Some(one) => if one == 1 { Some(true) } else { None },\n    },",
