@@ -296,9 +296,8 @@ export const halted = (error: unknown) => {
   return cutOff(error) ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
 }
 
-const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", attempt: "", ...more })
-
 export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown, proof: string, earlier: string): Promise<PlanResult> {
+  const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => earlier && (status === "stale" || status === "failed") ? answered("unknown", { ...more, attempt: earlier }) : ({ status, receipt: "", code: "", message: "", attempt: "", ...more })
   const attempt = earlier || crypto.randomUUID()
   const ask = decodeStrict(AskSchema, raw)
   let started = false
