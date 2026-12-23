@@ -19,6 +19,31 @@ export function formatMoney(value: string, currency: string): string {
   return numeric && /^[A-Z]{3}$/.test(currency) ? formatNumber(value) + " " + currency : formatNumber(value)
 }
 
+const shownItems = 4
+
+export const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
+
+export const shortList = (items: readonly string[]) => listed(items.length > shownItems ? [...items.slice(0, shownItems), "+" + formatNumber(items.length - shownItems)] : items)
+
+export const namedPart = (key: string, part: unknown, text: string) =>
+  text && (typeof part === "number" || typeof part === "boolean") ? humanize(key) + " " + text : text
+
+export const spread = (value: unknown): unknown => {
+  if (typeof value !== "string" || !/^[[{]/.test(value)) return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+export function plainText(raw: unknown, locale = "en"): string {
+  const value = spread(raw)
+  if (value === undefined || value === null) return ""
+  if (Array.isArray(value)) return shortList(value.map(part => plainText(part, locale)).filter(Boolean))
+  if (typeof value === "object") return Object.entries(value).map(([key, part]) => namedPart(key, part, plainText(part, locale))).filter(Boolean).join(" · ")
+  if (typeof value === "boolean") return formatBoolean(value, locale)
+  if (typeof value === "number") return formatNumber(value)
+  const text = String(value)
+  return /^\d{4}-\d\d-\d\d$/.test(text) ? localDate(text, locale) : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(text) ? localInstant(text, locale) : text
+}
+
 export const formatBoolean = (value: boolean, locale = "en") => isArabic(locale) ? (value ? "نعم" : "لا") : value ? "Yes" : "No"
 
 const english = (locale: string) => /^en(-|$)/i.test(locale)
