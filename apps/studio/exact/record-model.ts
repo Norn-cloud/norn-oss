@@ -225,8 +225,7 @@ function appField(value: AppField, path: string): AppField {
   const key = name(value.key, `${path}.key`)
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
-  if (value.kind === "date" && value.required !== true) fail(`${path}.required`, "date fields must be required")
-  if (value.kind === "date" && value.nullable) fail(`${path}.nullable`, "date fields always have a value")
+  if (value.kind === "date" && (value.required !== true || value.nullable)) fail(`${path}.required`, "date fields must be required")
   return value
 }
 
