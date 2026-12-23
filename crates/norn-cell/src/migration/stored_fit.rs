@@ -8,7 +8,10 @@ use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_projections::LinkTable;
 use norn_projections::sqlite_ddl::{SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier};
 
-use super::{InvariantScanCursor, MAX_LAW_CHECKED_OBJECTS, query_invariant_object_page, refused};
+use super::{
+    InvariantScanCursor, MAX_LAW_CHECKED_OBJECTS, migration_default, query_invariant_object_page,
+    refused,
+};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::{CellError, StoredMisfit, TypeMisfits};
 use crate::model::Model;
@@ -155,18 +158,39 @@ impl<'m> TypeFit<'m> {
         object_type: &'m str,
         scope: FitScope,
     ) -> Result<Option<Self>, CellError> {
-        let old = previous.query_contract(object_type)?;
         let (old_chain, chain) = (previous.chain(object_type)?, candidate.chain(object_type)?);
         let mut fields = Vec::new();
-        for property in &candidate.query_contract(object_type)?.properties {
-            if property.is_computed() {
+        for effective in &candidate.query_contract(object_type)?.properties {
+            if effective.is_computed() {
                 continue;
             }
-            let name = property.id.as_str();
-            let Some(held) = old.property(name).filter(|held| !held.is_computed()) else {
-                let filled = property.default().is_some()
-                    && candidate.column(object_type, name)?.column.column.is_some();
-                if !property.nullable && !filled {
+            let name = effective.id.as_str();
+            let column = candidate.column(object_type, name)?;
+            let owner = column.table.object_type.as_str();
+            let stored = candidate
+                .query_contract(owner)?
+                .property(name)
+                .unwrap_or(effective);
+            let (property, holder) = match scope {
+                FitScope::Current => (effective, object_type),
+                FitScope::Replay => (stored, owner),
+            };
+            let held = previous
+                .query_contract(object_type)?
+                .property(name)
+                .and_then(|_| previous.query_contract(holder).ok()?.property(name))
+                .filter(|held| !held.is_computed());
+            let Some(held) = held else {
+                let filled = match column.column.column {
+                    Some(_) => migration_default(stored)?,
+                    None => None,
+                };
+                let fits = match (&filled, scope) {
+                    (None, _) => property.nullable,
+                    (Some(_), FitScope::Replay) => true,
+                    (Some(value), FitScope::Current) => property.check_runtime_value(value).is_ok(),
+                };
+                if !fits {
                     fields.push(FieldFit {
                         after: property,
                         before: None,
