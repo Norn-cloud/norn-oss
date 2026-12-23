@@ -2,6 +2,7 @@ import { phraseBook } from "./phrase.ts"
 import { messages } from "./work-ar.ts"
 import type { MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
+import { signedText } from "./record-model.ts"
 import type { Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
 
 export type Say = (text: string) => string
@@ -30,13 +31,15 @@ export function speaker(locale: string, own: MemberModel, shown: MemberModel): S
   return text => say(text, known)
 }
 
-export function spoken(adapter: WorkAdapter, say: Say): WorkAdapter {
+export function spoken(adapter: WorkAdapter, say: Say, locale: string): WorkAdapter {
   const fact = <T extends Fact>(item: T): T => ({ ...item, label: say(item.label), value: sentence(item.value), ...item.reading ? { reading: say(item.reading) } : {} })
-  const sentence = (text: string) => text.includes(" ") || text === "Unassigned" || text === "Recorded" ? say(text) : text
+  const signed = (text: string) => signedText(text, locale)
+  const sentence = (text: string) => signed(text.includes(" ") || text === "Unassigned" || text === "Recorded" ? say(text) : text)
   const offer = (item: Offer): Offer => ({ ...item, label: say(item.label), consequence: say(item.consequence), ...item.field ? { field: say(item.field) } : {},
     ...item.fields ? { fields: item.fields.map(field => ({ ...field, label: say(field.label) })) } : {} })
-  const row = (item: WorkItem): WorkItem => ({ ...item, status: say(item.status), owner: say(item.owner), reason: say(item.reason),
-    facts: item.facts.map(fact), history: item.history.map(event => ({ ...event, label: say(event.label), value: sentence(event.value) })),
+  const row = (item: WorkItem): WorkItem => ({ ...item, status: say(item.status), owner: say(item.owner), reason: say(item.reason), amount: signed(item.amount),
+    contributions: Object.fromEntries(Object.entries(item.contributions).map(([id, text]) => [id, signed(text)])),
+    facts: item.facts.map(fact), history: item.history.map(event => ({ ...event, label: say(event.label), value: sentence(event.value), ...event.amount ? { amount: signed(event.amount) } : {} })),
     offers: item.offers.map(offer),
     ...item.highlights ? { highlights: item.highlights.map(fact) } : {},
     ...item.progress ? { progress: item.progress.map(step => ({ ...step, label: say(step.label) })) } : {},
