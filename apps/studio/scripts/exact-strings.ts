@@ -12,6 +12,18 @@ function messageId(source: string) {
 export const isolateSlots = (text: string) => text.replace(/\{[a-z]+\}/g, "\u2068$&\u2069")
 
 export const messages = {
+  "2 fields": "حقلان",
+  "fields (few)": "حقول",
+  "fields (many)": "حقلًا",
+  "fields": "حقل",
+  "2 actions": "إجراءان",
+  "actions (few)": "إجراءات",
+  "actions (many)": "إجراءً",
+  "actions": "إجراء",
+  "2 rules": "قاعدتان",
+  "rules (few)": "قواعد",
+  "rules (many)": "قاعدة",
+  "rules": "قاعدة",
   "Models": "النماذج",
   "Quantity": "الكمية",
   "Linked record": "سجل مرتبط",

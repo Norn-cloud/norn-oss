@@ -44,6 +44,7 @@ shape ModelType
 shape ModelHome
   models: ModelEntry[]
   chosen: string
+  drafted: bool
   types: ModelType[]
   problem: string
 
@@ -51,7 +52,10 @@ fn kindName(raw: string): string = raw == "text" ? t("Text") : raw == "int" ? t(
 fn fieldKind(raw: string): string = raw == "money" ? t("Amount") : raw == "person" ? t("Person") : raw == "quantity" ? t("Quantity") : raw == "link" ? t("Linked record") : raw == "links" ? t("Linked records") : raw == "json-ext" ? t("Group of fields") : kindName(raw)
 fn modelName(model: ModelEntry): string = model.id == "company" ? t("Company objects") : model.label
 fn typesWord(n: number, lang: string): string = counted(n, lang, t("1 record type"), t("2 record types"), t("record types (few)"), t("record types (many)"), t("record types"))
-fn typeFacts(item: ModelType): string = [t("{count} fields", count=formatNumber(item.fields.length, "decimal")), t("{count} actions", count=formatNumber(item.actions.length, "decimal")), t("{count} rules", count=formatNumber(item.rules.length, "decimal"))].join(" · ")
+fn fieldsWord(n: number, lang: string): string = counted(n, lang, t("1 field"), t("2 fields"), t("fields (few)"), t("fields (many)"), t("fields"))
+fn actionsWord(n: number, lang: string): string = counted(n, lang, t("1 action"), t("2 actions"), t("actions (few)"), t("actions (many)"), t("actions"))
+fn rulesWord(n: number, lang: string): string = counted(n, lang, t("1 rule"), t("2 rules"), t("rules (few)"), t("rules (many)"), t("rules"))
+fn typeFacts(item: ModelType, lang: string): string = [fieldsWord(item.fields.length, lang), actionsWord(item.actions.length, lang), rulesWord(item.rules.length, lang)].join(" · ")
 fn linkName(id: string): string = id == "rules" ? t("Rules table") : id == "builder" ? t("Page builder") : id == "type" ? t("Edit record type") : t("App details")
 fn linkIcon(id: string): string = id == "rules" ? "adjust" : id == "builder" ? "document" : id == "type" ? "ontology" : "layers"
 
@@ -68,6 +72,7 @@ component ModelTypeCard
   props
     item: ModelType
     open: bool
+    lang: string
     busy: bool
     pages: string[]
     toggle: action
@@ -92,7 +97,7 @@ component ModelTypeCard
           image iconSource(glyph(item.icon)) class=IconAction color="ink.emerald" aria-hidden=true
           column flex=1 min-width=0 gap="space.xs"
             text item.label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
-            text typeFacts(item) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text typeFacts(item, lang) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           image glyph("dropdown") class=IconControl rotate=(open ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
         if open
           column gap="space.xl" min-width=0 padding="0 1rem 1.1rem"
@@ -205,7 +210,7 @@ component ModelLibrary
               if home.types.length == 0
                 text t("No record types yet") font="type.row" color="ink.muted" role="status"
               for item in home.types key=item.id
-                ModelTypeCard(item=item, open=(item.id == shown), busy=busy, pages=pages, toggle=toggle, go=go, records=records)
+                ModelTypeCard(item=item, open=(item.id == shown), lang=writing.lang, busy=busy, pages=pages, toggle=toggle, go=go, records=records)
             case none
               if home.problem == ""
                 column gap="space.md" align-items="flex-start" testId="model-empty"
