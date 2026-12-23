@@ -8,8 +8,8 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean; any?: string[] }
-export type ApartPlace = Place & { code?: string }
 export type Mine = Place & { refusal: string }
+export type ApartPlace = Place & { code?: string }
 export type Opening = Place & { after: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
 export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: ApartPlace[]; mine: Mine[]; opens: Opening[]; orders: { first: string; last: string }[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }

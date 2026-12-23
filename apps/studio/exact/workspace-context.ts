@@ -1,4 +1,4 @@
-import { accountProfile, changeSession, legacyMemberships, signOut } from "./dashboard.ts"
+import { accountProfile, changeSession, legacyMemberships, organizationName, signOut } from "./dashboard.ts"
 import { recordInitials } from "./work-items.ts"
 import type { Send } from "./work-session.ts"
 
@@ -29,6 +29,7 @@ export type OrganizationDirectory = {
   currentMode: string
   currentStatus: string
   notice: string
+  staff: boolean
   items: OrganizationOption[]
 }
 
@@ -97,21 +98,21 @@ function subtitle(environment: string, role: string, access: string) {
   return [label, environment, role].filter(Boolean).join(" · ")
 }
 
-export function organizationProfile(data: unknown, sample = false) {
+export function organizationProfile(data: unknown, sample = false, locale = "") {
   const me = record(data) ? data : {}
   const org = record(me.organization) ? me.organization : {}
   const orgMode = sample ? "sample" : me.practice === true ? "practice" : mode(me.accessMode)
   return {
-    orgInitials: recordInitials(text(org.name)), orgLogo: logo(org.logo), orgTone: tone(text(org.id)),
+    orgInitials: recordInitials(valid(org.name) ? organizationName(org, locale) : ""), orgLogo: logo(org.logo), orgTone: tone(text(org.id)),
     orgContext: orgMode === "practice" || orgMode === "sample" ? subtitle("", text(org.role), "") : subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
   }
 }
 
-function directEntry(value: unknown, origin: string) {
+function directEntry(value: unknown, origin: string, locale = "") {
   if (!record(value) || !origin.startsWith("https://") || value.deployment !== origin ||
       !valid(value.id) || !valid(value.name) || typeof value.hasCell !== "boolean" ||
       !(value.environmentId === null || valid(value.environmentId))) return
-  const { id, name, hasCell } = value
+  const { id, hasCell } = value, name = organizationName(value, locale)
   const accessMode = mode(value.accessMode), environment = text(value.environmentId), role = text(value.role)
   const declared = text(value.status)
   if (!accessMode || !["available", "pending", "unavailable", "revoked", "expired"].includes(declared)) return
@@ -208,7 +209,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     }
   }
 
-  async function discover(pin: string) {
+  async function discover(pin: string, locale = "") {
     const [actor] = JSON.parse(pin)
     if (!valid(actor) || (selected && actor !== selected.actor) || (fence && actor !== fence.actor)) throw Error("Session changed")
     const version = revision
@@ -220,7 +221,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     if (!record(body) || !Array.isArray(body.workspaces)) throw Error("Invalid directory")
     if (body.contextVersion !== 1) {
       if (selected || fence) throw invalidate(actor, "WORKSPACE_UNAVAILABLE")
-      const legacy = await legacyMemberships(capture(), pin, body.workspaces)
+      const legacy = await legacyMemberships(capture(), pin, body.workspaces, locale)
       return { direct: false as const, actor, legacy, items: legacy.map(item => ({
         id: item.id, name: item.name, key: item.id, active: item.active, direct: false,
         initials: recordInitials(item.name), logo: "", tone: tone(item.id), role: "", environment: "",
@@ -231,7 +232,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     const contexts = new Map<string, string>()
     const items: OrganizationOption[] = []
     for (const row of body.workspaces) {
-      const entry = directEntry(row, origin)
+      const entry = directEntry(row, origin, locale)
       if (!entry) continue
       const { option, context } = entry
       if (contexts.has(option.key)) throw Error("Ambiguous workspace")
@@ -247,9 +248,9 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     return { direct: true as const, actor, contexts, items }
   }
 
-  async function directory(pin: string): Promise<OrganizationDirectory> {
+  async function directory(pin: string, locale = ""): Promise<OrganizationDirectory> {
     try {
-      const { direct, items } = await discover(pin)
+      const { direct, items } = await discover(pin, locale)
       if (direct && !fence) {
         const profile = await accountProfile(capture())
         if (profile.pin !== pin) throw Error("Session changed")
@@ -263,11 +264,11 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
       return { direct, items, selectedKey: current?.key ?? "", currentName: current?.name ?? "",
         currentInitials: current?.initials ?? "", currentLogo: current?.logo ?? "", currentTone: current?.tone ?? "",
         currentContext: current?.contextNote ?? "", currentMode: current?.accessMode ?? "", currentStatus: current?.status ?? "",
-        notice: fence ? reasons[fence.reason] : "" }
+        notice: fence ? reasons[fence.reason] : "", staff: false }
     } catch (error) {
       if (fence) {
         return { direct: true, items: [], selectedKey: "", currentName: "", currentInitials: "", currentLogo: "",
-          currentTone: "neutral", currentContext: "", currentMode: "", currentStatus: "", notice: reasons[fence.reason] }
+          currentTone: "neutral", currentContext: "", currentMode: "", currentStatus: "", notice: reasons[fence.reason], staff: false }
       }
       throw error
     }
@@ -375,8 +376,8 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
     } finally { switching = false }
   }
 
-  async function accounts(pin: string) {
-    const list = await discover(pin)
+  async function accounts(pin: string, locale = "") {
+    const list = await discover(pin, locale)
     if (!list.direct) return list.legacy
     const available = list.items.filter(item => item.status === "available")
     const counts = new Map<string, number>()
