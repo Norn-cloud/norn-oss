@@ -1986,7 +1986,7 @@ export const messages = {
   "You have unsaved edits in this tab.": "لديك تعديلات غير محفوظة في علامة التبويب هذه.",
   "Keep working": "متابعة العمل",
   "Discard and switch": "تجاهل التعديلات والتبديل",
-  "Sign out across this browser?": "هل تريد تسجيل الخروج من Norn في هذا المتصفح؟",
+  "Sign out in this browser?": "هل تريد تسجيل الخروج من Norn في هذا المتصفح؟",
   "Production": "الإنتاج",
   "Staging": "التجربة",
   "Development": "التطوير",

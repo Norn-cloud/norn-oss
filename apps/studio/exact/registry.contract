@@ -1598,7 +1598,7 @@ component OrganizationPicker
       view height=1 flex-shrink=0 background-color="line.hairline"
       if leaving
         column gap=10 padding="12px 14px" testId="org-sign-out-confirm"
-          text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
+          text t("Sign out in this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
           row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
             button class=PrimaryAction press=signOut align-self="center" testId="org-sign-out-now"
               text t("Sign out")
