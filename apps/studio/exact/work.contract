@@ -315,6 +315,7 @@ style WorkButton
   @media (max-width: 819px)
     min-height="segment.compact"
 
+fn holderOf(pin: string): string = match first(pin.split(",[")) { case some(head) => head, case none => "" }
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
@@ -1140,7 +1141,8 @@ component WorkBoard
   action typeOn(place: string)
     typedOn = place
   derive offline = failed(board) or (current(board) and !board.available)
-  derive ready = current(board) or (seen == app.id and !failed(board))
+  derive viewed = holderOf(pin) + "|" + app.id
+  derive ready = current(board) or (seen == viewed and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
@@ -1230,7 +1232,7 @@ component WorkBoard
   task followPage when true key=app.id
     change(switchPage)
   action markSeen
-    seen = app.id
+    seen = viewed
   action findRecord
     if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
       requestedFilter = openingFilter(0)
@@ -1242,7 +1244,7 @@ component WorkBoard
       scrollIntoView("work-item-" + selected, block="nearest", behavior="instant")
   task revealRecord when current(board) and board.rows.map(r => r.id).includes(selected) key=(app.id + "/" + selected)
     change(showRecord)
-  task remember when current(board) key=app.id
+  task remember when current(board) key=viewed
     change(markSeen)
   action positionRecord
     if compact and selected != ""
