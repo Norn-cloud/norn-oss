@@ -1788,9 +1788,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             quote_identifier(SOURCE_COLUMN),
             quote_identifier(TARGET_COLUMN),
         );
-        let (order, needed) = self.link_order()?;
-        self.link_order_needed = needed;
-        for (index, change) in order {
+        for (index, change) in self.link_order()? {
             let (ty, link, src, tgt, tgt_ty, values) = match change {
                 LinkChange::Add {
                     object_type,
@@ -1902,10 +1900,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(linked.into_iter().map(|(_, row)| row).collect())
     }
 
-    fn link_order(&self) -> Result<(Vec<(usize, &'a LinkChange)>, bool), CellError> {
+    fn link_order(&mut self) -> Result<Vec<(usize, &'a LinkChange)>, CellError> {
         #[cfg(test)]
         if crate::test_door::earlier_link_order() {
-            return Ok((self.batch.links.iter().enumerate().collect(), false));
+            return Ok(self.batch.links.iter().enumerate().collect());
         }
         let mut edges = BTreeSet::new();
         let (mut sources, mut targets) = (BTreeSet::new(), BTreeSet::new());
@@ -1930,7 +1928,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             let table = table.table.as_str();
             let root = self.reader().root_type(object_type)?;
             if !edges.insert((root, link.as_str(), source.as_str(), target.as_str())) {
-                return Ok((self.batch.links.iter().enumerate().collect(), false));
+                return Ok(self.batch.links.iter().enumerate().collect());
             }
             if matches!(change, LinkChange::Remove { .. }) {
                 needed |= sources.contains(&(table, source.as_str()))
@@ -1947,7 +1945,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             }
         }
         removes.append(&mut adds);
-        Ok((removes, needed))
+        self.link_order_needed = needed;
+        Ok(removes)
     }
 
     fn link_taken(
