@@ -82,7 +82,7 @@ component ReviewLineRow
                 link class=StudioLink href=item.href target="_blank" padding=0 testId=("release-record-" + item.id)
                   text item.label font="type.row" color="ink.indigo" overflow-wrap="anywhere"
           else if named
-            text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
+            text line.names font="type.row" color="ink.muted" max-width="100%" overflow-wrap="anywhere" white-space="pre-wrap"
         if line.link != ""
           button class=StudioLink press=go disabled=busy padding=0
             text line.link font="type.row" color="ink.indigo" overflow-wrap="anywhere"

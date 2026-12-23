@@ -353,6 +353,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       catch { throw Error("Invalid Studio action.") }
     }
     const input = isRecord(command?.input) ? command.input : {}
+    if (command) await store.quiet()
     const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
     const publishes = input.command === "publish"
     if (command && sent && (publishes || input.command === "published")) {

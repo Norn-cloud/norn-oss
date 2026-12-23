@@ -32,6 +32,7 @@ function placeOf(text: string) {
 
 const unpublished = {
   changed: "Not published. The rules, this draft or your access changed after your check. Review the release again.",
+  overtaken: "Not published. Another release went live first. Your changes are still in your draft.",
   recheck: "Not published. Review the release again before you publish it.",
   differs: "Not published. The check gives a different result now. Review what is different before you publish.",
   moving: "Not published. Records kept changing during the check. Publish again.",

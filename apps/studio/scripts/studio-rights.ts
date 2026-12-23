@@ -93,7 +93,7 @@ export function rightNames(tables: readonly RightsTable[], own: NameOf) {
       return { name: field.label, object: place.english, arabic: { name: word("property:" + item.type + "." + field.key, "ar") ?? "", object: place.arabic } }
     }
     const bindings = right.kind === "act" ? models.flatMap(model => model.actions.filter(action => action.id === right.name))[0]?.bindings ?? [] : []
-    const place = object((bindings.find(item => item.mode === "produce") ?? bindings.find(item => item.mode === "consume"))?.objectType ?? right.type), made = right.kind === "act" ? own(right.type, right.name)?.name : undefined
+    const place = object(bindings.some(item => item.objectType === right.type && item.mode !== "pin") ? right.type : (bindings.find(item => item.mode === "produce") ?? bindings.find(item => item.mode === "consume"))?.objectType ?? right.type), made = right.kind === "act" ? own(right.type, right.name)?.name : undefined
     const name = made ? { english: made, arabic: "" } : right.kind === "act" ? both("action:" + right.name, fieldLabel(local(right.name))) : { english: "", arabic: "" }
     return { name: name.english, object: place.english, arabic: { name: name.arabic, object: place.arabic } }
   }
@@ -109,5 +109,6 @@ export function rightChanges(before: Map<string, Right>, after: Map<string, Righ
     else if (wide[old.reach] > wide[right.reach]) losses.push(told(right, right.reach === "own" ? "notOwn" : "notAll"))
   }
   for (const [key, right] of before) if (!after.has(key)) losses.push(told(right, ""))
-  return { gains, losses }
+  const unique = (items: RightChange[]) => [...new Map(items.map(item => [JSON.stringify([item.kind, item.limit, item.name, item.object]), item])).values()]
+  return { gains: unique(gains), losses: unique(losses) }
 }

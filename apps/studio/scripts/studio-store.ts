@@ -51,7 +51,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
 }
 
 const modelGroups = {removed:"Removed declarations",changed:"Model changes"}
-const attempts = 3, writeWait = 2000
+const attempts = 3, writeWait = 2000, releaseWait = 30_000
 export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
 
 function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
@@ -213,6 +213,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (busy || pending.get()) throw Error("Studio is finishing a release. Refresh before continuing.")
     return current
   }
+  async function quiet() {
+    for (const limit=Date.now()+releaseWait; busy && Date.now()<limit;) await Bun.sleep(50)
+  }
   const save = db.transaction((editor: Editor, stamp: string, input: Blueprint | number | null) => {
     const current = assertCurrent(editor,stamp,input === null)
     if (typeof input === "number" && current.saved) throw Error("Discard or publish your draft before restoring a release.")
@@ -279,7 +282,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function settled(editor:Editor,stamp:string,digest:string,binding:string) {
     const row = db.query<{revision:number},[string]>("SELECT revision FROM sent JOIN release USING (revision) WHERE request=? AND active=1").get(sentAs(editor.id,stamp,digest))
     const review = activeReview(editor.id,binding)
-    const outcome = row ? "published" as const : !editor.publish || draft(editor.id).stamp!==stamp ? "changed" as const :
+    const outcome = row ? "published" as const : !editor.publish ? "changed" as const : draft(editor.id).base!==live.revision ? "overtaken" as const : draft(editor.id).stamp!==stamp ? "changed" as const :
       review?.digest===digest ? "ready" as const : review?.answers===digest ? "differs" as const : "recheck" as const
     return {revision:row?.revision ?? 0,outcome}
   }
@@ -531,6 +534,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     try { return toldStory(actor,project,binding) }
     catch { return untold }
   }
+  function storyBefore(actor:string):ReleaseStory {
+    const {base,project}=draft(actor), live=original(base)
+    try { return releaseStory(live,project,sources(project),{...releaseChanges({live,project},people,actor,{before:financePolicy,after:financePolicy},changeText),gains:[],losses:[],concerns:[]}) }
+    catch { return untold }
+  }
   function toldStory(actor:string,project:Blueprint,binding:string) {
     const review=activeReview(actor,binding), groups=draftGroups(actor,project)
     const lines=(label:string,tone?:string)=>groups.filter(group=>group.label===label && (!tone || group.tone===tone)).flatMap(group=>group.rows.map(row=>row.label))
@@ -552,13 +560,20 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const steady=(groups:ReleaseGroup[])=>groups.filter(group=>!["Existing records in affected types","Review scope"].includes(group.label))
   async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession, readers:StoryReaders) {
+    const moved = (error?:unknown) => {
+      const now=draft(editor.id)
+      if (now.base!==live.revision) throw new Unpublished("overtaken")
+      if (now.stamp!==stamp && !(error instanceof Unpublished)) throw new Unpublished("changed")
+    }
+    await quiet()
+    moved()
     const prior = activeReview(editor.id,session.binding)
     if (!editor.publish) throw new Unpublished("changed")
     if (!digest || prior?.digest !== digest) throw new Unpublished("recheck")
-    const moved = () => { const now=draft(editor.id); return now.stamp!==stamp || now.base!==live.revision }
     for (let attempt=0; attempt<attempts; attempt++) try {
       const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session,attempt ? undefined : prior,readers)
-      if (reviewed.impactContext!==prior.impactContext || !await current() || moved()) throw new Unpublished("changed")
+      moved()
+      if (reviewed.impactContext!==prior.impactContext || !await current()) throw new Unpublished("changed")
       assertCurrent(editor,stamp)
       if (previews.get(editor.id)?.digest !== digest) throw new Unpublished("recheck")
       const differs = differences(prior.effects,reviewed.effects,!isDeepStrictEqual(steady(prior.groups),steady(reviewed.groups)))
@@ -573,7 +588,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (refused) refused="Your release is published. Try the update again."
       return published
     } catch (error) {
-      if (!(error instanceof Unpublished) && moved()) throw new Unpublished("changed")
+      await quiet()
+      moved(error)
       if (!(error instanceof Outdated)) throw error
     } finally { steps.delete(editor.id) }
     throw new Unpublished("moving")
@@ -633,7 +649,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, released, step, story,
+    active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, storyBefore, quiet, recordCase, draftGroups, released, step, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,applied,

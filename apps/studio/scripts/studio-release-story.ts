@@ -142,7 +142,7 @@ export function personChanges(live: AccessSide, project: AccessSide, modules: re
     const rights = rightChanges(old, now, names), unseen = (pages: OpenPage[]) => (right: { kind: string; type: string }) => right.kind !== "read" || !pages.some(page => page.type === right.type)
     const change = { gains: rights.gains.filter(unseen(gains)), losses: rights.losses.filter(unseen(losses)) }
     return moved || gains.length || losses.length || change.gains.length || change.losses.length
-      ? [{ person: name, self: id === actor, gains: titles(gains), losses: titles(losses), arabic: Object.fromEntries(arabic), rights: change }] : []
+      ? [{ id, person: name, self: id === actor, gains: titles(gains), losses: titles(losses), arabic: Object.fromEntries(arabic), rights: change }] : []
   })
   return { pages, unsure: [...unsure.values()] }
 }
