@@ -314,6 +314,7 @@ component CounterPage
     compact: bool
     record: string
     visit: action
+    recheck: action
   resource writing = exactPage() as shape Writing
   resource attention = exactPage() as shape CounterAttention
   state wants: CounterWant[] = []
@@ -384,7 +385,12 @@ component CounterPage
     stage = ""
   action again
     clearOutcome()
+    recheck()
     refresh base
+  action askRelease
+    recheck()
+  task followFailure when failed(base) or outcome == "unsaved" or outcome == "stale"
+    after(300, askRelease)
   action run(kind: string, target: string)
     clearOutcome()
     place = page

@@ -122,6 +122,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     environment: active.env, workHome: landing(navigation.workspaces, workApps.length), workApps }
 }
 
+const releasePin = (data: unknown) => { try { return workSession(data,adapters).pin } catch { return "" } }
+
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
@@ -132,6 +134,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
+  if (!locale && !profile.signedOut && record(data) && data.operations === true) return {...entry,workPin:releasePin(data)}
   if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
