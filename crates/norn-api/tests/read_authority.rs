@@ -1041,7 +1041,7 @@ fn a_partial_history_shows_hidden_writes_only_through_the_record_version() {
         let history = |granted| {
             cell.reveal.store(granted, Ordering::SeqCst);
             let doc = get_object_lineage(
-                &cell.host,
+                &cell.host.reads(),
                 &scope_query("example", "dev"),
                 Some("viewer"),
                 "marking.Contact",

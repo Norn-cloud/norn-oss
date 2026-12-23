@@ -1600,7 +1600,7 @@ mod confidential_outcome {
 
     fn history(host: &DevHost<NativeEngine>, actor: &str) -> Value {
         let doc = norn_api::object_routes::lineage::get_object_lineage(
-            host,
+            &host.reads(),
             &super::super::cell_fixture::demo_query(),
             Some(actor),
             "treasury.Vault",
