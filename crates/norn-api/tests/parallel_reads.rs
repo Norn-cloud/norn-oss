@@ -21,6 +21,7 @@ use norn_api::policy::{PolicyObjectAccess, with_actor};
 use norn_api::refusal::Refusal;
 use norn_api::runtime::HttpResponse;
 use norn_api::scope::CellScope;
+use norn_api::view_routes::query_view;
 use norn_cell::ObjectRecord;
 use norn_cell::engine::NativeEngine;
 use serde_json::{Value, json, value::RawValue};
@@ -61,14 +62,17 @@ enum Question {
     One(usize),
     ByRecord,
     OneByRecord(usize),
+    View(&'static str),
 }
 
-const QUESTIONS: [Question; 5] = [
+const QUESTIONS: [Question; 7] = [
     Question::List,
     Question::One(0),
     Question::ByRecord,
     Question::OneByRecord(0),
     Question::OneByRecord(1),
+    Question::View("desk.recent"),
+    Question::View("desk.tally"),
 ];
 
 type Answers = Vec<String>;
@@ -105,6 +109,11 @@ fn ask(reads: &Reads<'_, NativeEngine>, question: Question) -> String {
         Question::One(id) => one(id, &PolicyObjectAccess),
         Question::ByRecord => list(&EvenCountsOnly),
         Question::OneByRecord(id) => one(id, &EvenCountsOnly),
+        Question::View(id) => query_view(reads, (&scope, user), id, None, &PolicyObjectAccess)
+            .map_or_else(
+                |refusal| HttpResponse::refusal(&refusal),
+                |rows| HttpResponse::json(200, serde_json::to_string(&rows).unwrap()),
+            ),
     }))
 }
 
@@ -337,6 +346,10 @@ fn a_first_page_under_constant_commits_is_never_refused(tc: hegel::TestCase) {
                             )
                         });
                         assert!(page.is_ok(), "{:?}", page.err());
+                        for view in ["desk.recent", "desk.tally"] {
+                            let rows = ask(&cell.host().reads(), Question::View(view));
+                            assert!(rows.starts_with("200"), "{rows}");
+                        }
                         overtaken += usize::from(commits.load(Ordering::Acquire) > before);
                         if overtaken >= 10 {
                             break;
@@ -358,7 +371,10 @@ fn a_first_page_under_constant_commits_is_never_refused(tc: hegel::TestCase) {
                 commits.fetch_add(1, Ordering::AcqRel);
             }
         });
-        let overtaken: Vec<_> = readers.into_iter().map(|reader| reader.join()).collect();
+        let overtaken: Vec<_> = readers
+            .into_iter()
+            .map(std::thread::ScopedJoinHandle::join)
+            .collect();
         done.store(true, Ordering::Release);
         writer.join().unwrap();
         for reader in overtaken {
