@@ -25,7 +25,6 @@ export const messages = {
   "Former member": "عضو سابق",
   "Message deleted": "حُذفت الرسالة",
   "Edit message": "تعديل الرسالة",
-  "Edited": "معدّلة",
   "Delete this message? It leaves the chat, but the record’s history still keeps it.": "هل تريد حذف هذه الرسالة؟ ستختفي من المحادثة، لكنها تبقى في تاريخ السجل.",
   "Delete": "حذف",
   "Keep": "إبقاء",
