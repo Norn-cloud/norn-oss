@@ -1183,9 +1183,9 @@ jobs:
           set -euo pipefail
           gate=(bun "$RUNNER_TEMP/gate/scripts/ci/name-gate.ts" --terms "$RUNNER_TEMP/gate/.github/name-gate.json")
           "${gate[@]}" changed --base "$BASE" --rev HEAD
-          published=()
+          published=(--not refs/remotes/origin/main)
           if git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
-            published=(--not "$PUBLISHED")
+            published+=("$PUBLISHED")
           fi
           git log --format=%B "$BASE..HEAD" "${published[@]}" | "${gate[@]}" text
 
