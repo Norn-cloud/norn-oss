@@ -2389,6 +2389,8 @@ export const messages = {
   "Find by name, role or group": "ابحث بالاسم أو الدور أو المجموعة",
   "No one matches": "لا توجد نتائج مطابقة",
   "Remove {name}": "إزالة {name}",
+  "People with this role": "أصحاب هذا الدور",
+  "No one has this role yet.": "لا أحد لديه هذا الدور بعد.",
   "Type a name": "اكتب اسمًا",
   "Everyone is chosen": "تم اختيار الجميع",
   "There is no one to add": "لا يوجد أحد لإضافته",

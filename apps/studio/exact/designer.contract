@@ -3,6 +3,7 @@ use PageHead from "./page-head.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
+use PeoplePicker, PersonFace from "./people-picker.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
@@ -77,6 +78,7 @@ shape StudioPanel
   sheet: option<RuleSheet>
   cases: StudioEntry[]
   starters: StudioEntry[]
+  members: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   stories: ReviewStory[]
   decisions: DecisionRow[]
@@ -571,7 +573,7 @@ component Designer
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive counting = releasing and panel.section == "releases" and !discarding and panel.controls.length > 0
   derive nearby = panel.section == "releases" and error and notice != "" and !busy and !releasing and !discarding and panel.controls.length > 0
-  derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
+  derive actions = panel.controls.filter(c => c.id != "try" and !c.id.startsWith("take:") and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
@@ -870,10 +872,10 @@ component Designer
                     view width=6 height=6 border-radius="radius.chip" background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
                     text (modified ? t("Unsaved") : studioState(panel.state)) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
                 if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
-                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius="radius.pill"
+                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app"
                     text t("Test app")
                 if panel.saved and panel.section != "releases"
-                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius="radius.pill"
+                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review"
                     text t("Review")
             if showApps
               row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
@@ -1035,6 +1037,8 @@ component Designer
                           for rowItem in results key=rowItem.id
                             if panel.section == "apps" and panel.apps.length > 0 and rowQuery == "" and rowItem.id == firstAppId
                               text t("Your apps") padding="16px 18px 8px" font="type.meta" color="ink.muted"
+                            if panel.section == "roles" and startsGroup(results, rowItem)
+                              text rowItem.tag padding="space.lg size.iconControl space.sm" font="type.meta" color="ink.muted" role="heading" aria-level=2 overflow-wrap="anywhere"
                             button class=StudioLink flex-direction="column" align-items="stretch" justify-content="center" gap=4 min-height=54 flex-shrink=0 padding="12px 18px"
                               background-color=(rowItem.id == listed ? "surface.well" : "transparent")
                               position="relative" border-width=0 border-radius=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
@@ -1047,7 +1051,7 @@ component Designer
                                 if panel.section == "apps"
                                   image (rowItem.id == "+records" ? glyph("plus") : rowItem.id == "+cash-count" ? glyph("chart") : rowItem.id == "+receivables" ? glyph("timer") : glyph("list")) color="ink.muted" class=IconControl aria-hidden=true
                                 text (ontology and (rowItem.id == "+" or rowItem.id == "+packs") ? modelTerm(rowItem.label) : panel.section == "rules" and rowItem.id == "+" ? ruleTerm(rowItem.label) : rowItem.label) font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color="ink.primary"
-                                if rowItem.tag != ""
+                                if rowItem.tag != "" and panel.section != "roles"
                                   text (ontology ? modelTerm(rowItem.tag) : panel.section == "rules" ? ruleTerm(rowItem.tag) : rowItem.tag) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                               if rowItem.detail != ""
                                 text (ontology and rowItem.tag == "Domain" and rowItem.detail.includes(" object") ? t("Objects") + " · " + rowItem.detail.split(" ").slice(0, 1).join("") : rowItem.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -1181,6 +1185,8 @@ component Designer
                           else if panel.notes.length > 0 and !running
                             column padding=13 gap=8 background-color="surface.subtle" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
+                          if panel.section == "roles" and !panel.item.startsWith("+")
+                            RoleMembers(members=panel.members, controls=panel.controls, busy=busy, take=run)
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
                               ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
@@ -1196,6 +1202,8 @@ component Designer
                                   text t("Packs") font="type.strong"
                               if (packsOpen or !["pack", "revision", "requires"].includes(field.key)) and (field.key != "newProperty" or inputText(values, "property") == "__new__") and (field.key != "newMarking" or inputText(values, "marking") == "__new__")
                                 ModelField(field=field, fields=values, terms=panel.terms, busy=busy, changeValue=changeValue, locale=locale)
+                            else if panel.section == "roles" and field.key == "members"
+                              PeoplePicker(field=field, changeValue=changeValue, busy=busy)
                             else if field.multiline and field.options.length > 0
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
@@ -1245,6 +1253,30 @@ component Designer
                         StudioDivider()
                         column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" padding="28px 22px"
                           StarterPreview(steps=panel.starters, fields=values, beside=true)
+
+fn startsGroup(rows: StudioEntry[], row: StudioEntry): bool = match first(rows.filter(r => r.tag == row.tag)) { case some(head) => head.id == row.id, case none => false }
+
+component RoleMembers
+  props
+    members: StudioEntry[]
+    controls: StudioButton[]
+    busy: bool
+    take: action
+  view
+    column gap="space.sm" min-width=0 role="group" aria-label=t("People with this role") testId="role-members"
+      text t("People with this role") font="type.strong" role="heading" aria-level=2
+      if members.length == 0
+        text t("No one has this role yet.") font="type.row" color="ink.muted"
+      for member in members key=member.id
+        row align-items="center" gap="space.md" min-width=0 min-height="size.row" testId=("role-member-" + member.id)
+          PersonFace(name=member.label)
+          column flex=1 min-width=0
+            text member.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            if member.detail != ""
+              text member.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          for ctl in controls.filter(c => c.id == member.tag) key=ctl.id
+            button class=StudioLink press=take(ctl.id) disabled=busy aria-label=ctl.label title=ctl.label testId=("studio-action-" + ctl.id) flex-shrink=0
+              image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
 
 component StudioDivider
   view
