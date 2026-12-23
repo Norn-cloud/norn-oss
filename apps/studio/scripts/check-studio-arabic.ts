@@ -28,6 +28,11 @@ none("Arabic interface text is forced to read from the left.", forced)
 none("An Arabic message is empty or does not keep the slots of its English text.", [panelMessages, pageMessages, pipelineMessages, workMessages, messages].flatMap(table =>
   Object.entries(table).filter(([key, text]) => !text.trim() || slots(text).join() !== slots(key).join()).map(([key]) => key)))
 
+const fits = (text: string) => !/(?:^|\s)(?!في )[وف]?(?:ي[\u0600-\u06ff]*|أُ[\u0600-\u06ff]*|كان) «?\{(?:name|field|label|first|second)\}/.test(text) &&
+  !/(?:^|[.،:] |(?:عندما|إذا|أن|لأن) )«?\{(?:name|field|label|first|second)\}»? (?:لا |ليس |غير )?(?:ي[\u0600-\u06ff]*|له|لديه|أنشأ|فارغ|موجود|مطابق|مطلوب)(?![\u0600-\u06ff])/.test(text)
+none("An Arabic sentence fits only a masculine name. Make a word such as «قيمة» its subject.", [panelMessages, pageMessages, pipelineMessages, workMessages, messages].flatMap(table =>
+  Object.entries(table).filter(([key, text]) => /\{(?:name|field|label|first|second)\}”? (?:must|is|are|has|would|can|equals|does|matches|above|below|at (?:least|most)|(?:greater|less) than|stays|now|created)\b|(?:when|if|unless|only) \{/i.test(key) && !fits(text)).map(([key, text]) => key + " → " + text)))
+
 const pack = readFileSync(join(import.meta.dir, "../packs/app-receivables/src/receivables.norn.ts"), "utf8")
 const labels = [pack, pack.replace(/Norn\.lexicon\(\w+, /, "Norn.lexicon(")].map((source, at) => sourceLabels([{ path: at + ".norn.ts", source }]))
 none("A pack's Arabic names are not read from both ways to write its word list.", Object.keys(labels[0]!).length < 20 ? ["No names"] : Object.keys({ ...labels[0], ...labels[1] }).filter(name => labels[0]![name] !== labels[1]![name]))
