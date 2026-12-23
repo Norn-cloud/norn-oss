@@ -210,7 +210,7 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
             .build()?;
         runtime.block_on(async {
             let dir = tempfile::tempdir()?;
-            let mut exporter = Exporter::local(dir.path().join("export"))?;
+            let mut exporter = Exporter::local(&dir.path().join("export"))?;
             export_all(&store, &mut exporter).await;
             let report = super::common::restore_with_source_identity(
                 &mut exporter,
