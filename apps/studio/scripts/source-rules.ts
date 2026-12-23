@@ -242,7 +242,8 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
     const field = measure(key)
     return field ? field.values?.find(item => item.id === value)?.label ?? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
   }
-  return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
+  const sign = (item: SourceTest["conditions"][number]) => signs[item.other || item.value || (item.operator !== "eq" && item.operator !== "ne") ? item.operator : item.operator === "eq" ? "empty" : "present"]
+  return test.off ? "off" : test.conditions.map(item => [named(item.field), sign(item), item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
 type Said = { label: string; arabic: string }
 export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], installed: readonly SourceObject[] = []): string[] {

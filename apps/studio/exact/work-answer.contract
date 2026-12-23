@@ -44,3 +44,4 @@ shape WorkResult
   problem: FieldProblem
   checked: WorkFormAnswer[]
   filled: FilledValue[]
+  trace: string

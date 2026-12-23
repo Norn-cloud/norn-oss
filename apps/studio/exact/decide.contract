@@ -214,6 +214,41 @@ component LeftOut
       for item in items key=item.key
         text (item.value == "" ? item.key : item.key + ": " + item.value) font="type.row" color="ink.primary" overflow-wrap="anywhere"
 
+component PlanKeeper
+  props
+    pin: string
+    page: string
+    record: string
+    step: string
+    edits: WorkFormAnswer[]
+    note: string
+    unsaved: bool
+    shelf: string
+    shelve: action
+  mutation kept as shape HeldDraft then store
+  state holding = false
+  derive mark = note + "|" + edits.map(a => a.key + "=" + a.value).join("|")
+  action hold
+    holding = true
+    send kept = workReturn(pin, "", page, record, step, WorkFormValue(value=note, answers=edits, locale=""))
+  action store
+    if unsaved
+      match kept
+        case some(r)
+          shelve(page + "/" + record, r.saved)
+        case none
+          shelve(page + "/" + record, "")
+  action forget
+    holding = false
+    if heldText(shelf, page + "/" + record) != ""
+      shelve(page + "/" + record, "")
+  task keepEdits when unsaved key=mark
+    after(300, hold)
+  task forgetEdits when holding and !unsaved
+    after(1, forget)
+  view
+    view height=0
+
 component PlanOffline
   props
     pin: string
@@ -320,7 +355,11 @@ component DecidePage
   state dropped: WorkFormAnswer[] = []
   state wantedId = ""
   state wantedName = ""
-  derive returning = resume.page == page and resume.step == "@plan"
+  state opening = heldText(shelf, page + "/")
+  state restored = false
+  resource earlier = workReturn(pin, opening, page, "", "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  derive brought = resume.page == page and resume.step == "@plan" ? resume : earlier
+  derive returning = !restored and brought.page == page and brought.step == "@plan"
   derive refused = moved or (outcome != "" and outcome != "confirmed")
   derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
   derive troubled = !gone and (failed(base) or failed(plan) or failed(check) or refused)
@@ -331,20 +370,21 @@ component DecidePage
   derive today = match first(plan.days) { case some(d) => d, case none => PlanDay(id="", day="", date="", current=0, units=0, most=0, low=0, mid=0, high=0, serves=0, locked=false) }
   derive edits = [WorkFormAnswer(key="@goal", value=goal), WorkFormAnswer(key="@budget", value=typed), WorkFormAnswer(key="@weeks", value=`${weeks}`), WorkFormAnswer(key="@change", value=`${change}`), WorkFormAnswer(key="@chosen", value=chosen), WorkFormAnswer(key="@name", value=(chosen == "" ? "" : optionName(best)))].concat(locked.map(id => WorkFormAnswer(key="@lock:" + id, value=plan.days.filter(d => d.id == id).map(d => d.day).join(""))))
   action takeBack
-    let kept = plan.counts.filter(n => `${n}` == answerOf(resume.answers, "@weeks", "") and n >= 1 and n <= plan.weeks)
-    let moves = plan.counts.filter(n => `${n}` == answerOf(resume.answers, "@change", "") and n <= plan.reach)
-    let held = resume.answers.filter(a => a.key.startsWith("@lock:"))
-    goal = answerOf(resume.answers, "@goal", "@cost")
-    typed = answerOf(resume.answers, "@budget", "")
-    budget = answerOf(resume.answers, "@budget", "")
+    let kept = plan.counts.filter(n => `${n}` == answerOf(brought.answers, "@weeks", "") and n >= 1 and n <= plan.weeks)
+    let moves = plan.counts.filter(n => `${n}` == answerOf(brought.answers, "@change", "") and n <= plan.reach)
+    let held = brought.answers.filter(a => a.key.startsWith("@lock:"))
+    goal = answerOf(brought.answers, "@goal", "@cost")
+    typed = answerOf(brought.answers, "@budget", "")
+    budget = answerOf(brought.answers, "@budget", "")
     spent = -1
     weeks = match first(kept) { case some(n) => n, case none => weeks }
     change = match first(moves) { case some(n) => n, case none => change }
     locked = plan.days.map(d => d.id).filter(id => held.map(a => a.key).includes("@lock:" + id))
-    wantedId = answerOf(resume.answers, "@chosen", "")
-    wantedName = answerOf(resume.answers, "@name", "")
-    dropped = (kept.length > 0 ? [] : [WorkFormAnswer(key=t("Past weeks fully served, at least"), value=answerOf(resume.answers, "@weeks", ""))]).concat(moves.length > 0 or answerOf(resume.answers, "@change", "") == "3" ? [] : [WorkFormAnswer(key=t("People added or removed on a day, at most"), value=answerOf(resume.answers, "@change", ""))]).concat(held.filter(a => !plan.days.map(d => "@lock:" + d.id).includes(a.key)).map(a => WorkFormAnswer(key=t("Keep {day} as it is", day=a.value), value="")))
+    wantedId = answerOf(brought.answers, "@chosen", "")
+    wantedName = answerOf(brought.answers, "@name", "")
+    dropped = (kept.length > 0 ? [] : [WorkFormAnswer(key=t("Past weeks fully served, at least"), value=answerOf(brought.answers, "@weeks", ""))]).concat(moves.length > 0 or answerOf(brought.answers, "@change", "") == "3" ? [] : [WorkFormAnswer(key=t("People added or removed on a day, at most"), value=answerOf(brought.answers, "@change", ""))]).concat(held.filter(a => !plan.days.map(d => "@lock:" + d.id).includes(a.key)).map(a => WorkFormAnswer(key=t("Keep {day} as it is", day=a.value), value="")))
     resumed()
+    restored = true
   task takeBackEdits when returning and base.state == "ready" and current(base) and current(plan) and plan.weeks > 0
     after(1, takeBack)
   action takeChoice
@@ -454,6 +494,7 @@ component DecidePage
         scrollIntoView("plan-problem", block="nearest")
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      PlanKeeper(pin=pin, page=page, record="", step="@plan", edits=edits, note="", unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
       PageHead(title=title, note=(base.state == "ready" and plan.until != "" ? t("Visits counted to {day}", day=plan.until) : ""), level=1, testing=testing, manageTest=manageTest)
       PageGround(tid="decide")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"

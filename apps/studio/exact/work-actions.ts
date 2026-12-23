@@ -26,7 +26,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "", said: "" }
 
 export function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", trace: "", limit: noLimit, changes: [], calculated: [], ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -85,6 +85,28 @@ function interrupted(error: unknown) {
   if (cutOff(error)) return offline()
   if (changed.test(message)) return stale()
   return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
+}
+
+type Trace = { action: string; ids: Record<string, string>; input: Command["input"]; token: string; page: string; record: string; made: string }
+
+const traceLimit = 4000
+
+function traceOf(offer: Offer, command: Command, token: string) {
+  const { action, ids, input } = command, guarded = offer.fields?.some(field => field.guarded)
+  const kept = { action, ids, token, page: offer.lands?.page ?? "", record: offer.lands ? ids[offer.lands.binding] ?? "" : "", made: crypto.randomUUID() }
+  const whole = JSON.stringify({ ...kept, input: guarded ? {} : input })
+  return whole.length > traceLimit ? JSON.stringify({ ...kept, input: {} }) : whole
+}
+
+function sentBefore(form: unknown): Trace | undefined {
+  const answers = form && typeof form === "object" && "answers" in form && Array.isArray(form.answers) ? form.answers : []
+  const value = String(answers.find(answer => answer?.key === "@unsure")?.value ?? ""), at = value.indexOf("|")
+  if (at < 0 || !attemptOf(value)) return
+  try {
+    const trace = JSON.parse(value.slice(at + 1)) as Partial<Trace> | null
+    if (trace && typeof trace.action === "string" && typeof trace.token === "string" && typeof trace.page === "string" && typeof trace.record === "string" &&
+      trace.ids && Object.values(trace.ids).every(id => typeof id === "string") && trace.input && typeof trace.input === "object") return trace as Trace
+  } catch { }
 }
 
 const attemptOf = (value: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(value)?.[0] ?? ""
@@ -424,7 +446,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
-    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "",
+    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "", waitingWhy: selected.waitingWhy ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
@@ -492,6 +514,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
+  if (key === "@sent") return traceStep(send, adapters, page, pin, id, value)
   const locale = formLocale(value)
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
@@ -502,7 +525,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (result.kind === "unknown") return unchecked()
     if (result.kind === "refused") return retried && clashed(result.code) ? recordedBefore() : stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
-    return response("ready", offer.consequence, "", proof, "", noProblem, review)
+    return { ...response("ready", offer.consequence, "", proof, "", noProblem, review), trace: traceOf(offer, command, token) }
   } catch (error) { return interrupted(error) }
 }
 
@@ -548,6 +571,29 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }
+}
+
+const traced = (status: string, page = "", record = "", about = "") => ({ ...response(status, ""), page, record, about })
+const undecided = /^(?:authz|action|claim|commit|transport|host|norn)\./
+
+async function traceStep(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, id: string, value: unknown) {
+  const locale = formLocale(value), sent = sentBefore(value)
+  if (!sent) return traced("unknown")
+  try {
+    const work = await openWork(send, adapters, page, pin, { detail: id, locale, settled: true })
+    if (!work.page.bindings.some(binding => binding.action === sent.action)) return traced("unknown")
+    const result = await preflightAction(work.request, sent.action, sent.ids, sent.input, sent.token)
+    if (result.kind === "unknown") return traced("offline")
+    if (result.kind === "ready" ? !result.replay : !clashed(result.code)) {
+      await work.check()
+      return traced(result.kind === "ready" || !undecided.test(result.code) ? "missing" : "unknown")
+    }
+    const list = await work.adapter.load(work.context)
+    await work.check()
+    const row = list.rows.find(item => item.id === id) ?? list.rows.find(item => Object.values(sent.ids).includes(item.id))
+    const about = row ? [row.amountDetailOnly ? "" : row.amount, row.coded || row.id === row.title ? "" : row.id, row.title].filter(Boolean).join(" · ") : ""
+    return row ? traced("recorded", work.page.id, row.id, about) : traced("recorded", sent.record ? sent.page : "", sent.record)
+  } catch (error) { return traced(cutOff(error) ? "offline" : "unknown") }
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,

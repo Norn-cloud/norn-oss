@@ -1,9 +1,9 @@
 use PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer from "./action.contract"
+use ActionToast, ActionRefusal, HeldDraft, WorkFormAnswer, WorkFormValue from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use answerOf, LeftOut, PlanBase, PlanSlider, PlanOffline from "./decide.contract"
+use answerOf, heldText, LeftOut, PlanBase, PlanSlider, PlanKeeper, PlanOffline from "./decide.contract"
 use PageGround, PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
@@ -213,8 +213,12 @@ component BudgetPage
   derive open = base.state == "ready" and plan.state == "ready"
   derive unsaved = changes.length > 0 or note != ""
   state dropped: WorkFormAnswer[] = []
-  derive returning = resume.page == page and resume.step == "@budget"
-  derive wanted = answerOf(resume.answers, "@version", "")
+  state opening = heldText(shelf, page + "/" + record)
+  state restored = false
+  resource earlier = workReturn(pin, opening, page, record, "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
+  derive brought = resume.page == page and resume.step == "@budget" ? resume : earlier
+  derive returning = !restored and brought.page == page and brought.step == "@budget"
+  derive wanted = answerOf(brought.answers, "@version", "")
   derive refused = outcome != "" and outcome != "confirmed"
   derive unsure = outcome == "unknown" or (refused and saved > 0)
   derive edits = [WorkFormAnswer(key="@version", value=plan.version), WorkFormAnswer(key="@against", value=against), WorkFormAnswer(key="@line", value=line)].concat(changes.map(c => WorkFormAnswer(key=c.line, value=c.text))).concat(changes.map(c => WorkFormAnswer(key="@label:" + c.line, value=plan.sliders.filter(s => s.line == c.line).map(s => s.label).join(""))))
@@ -225,14 +229,15 @@ component BudgetPage
     if plan.version != wanted and plan.versions.map(v => v.id).includes(wanted)
       version = wanted
     else
-      let typed = resume.answers.filter(a => !a.key.startsWith("@"))
+      let typed = brought.answers.filter(a => !a.key.startsWith("@"))
       let lines = plan.version == wanted and plan.canSet ? plan.sliders.map(s => s.line) : []
       changes = typed.filter(a => lines.includes(a.key)).map(a => BudgetChange(line=a.key, text=a.value))
-      against = plan.versions.map(v => v.id).filter(id => id == answerOf(resume.answers, "@against", "")).join("")
-      line = plan.rows.map(r => r.line).filter(id => id == answerOf(resume.answers, "@line", "")).join("")
-      note = plan.version == wanted and plan.canNote ? resume.value : ""
-      dropped = typed.filter(a => !lines.includes(a.key)).map(a => WorkFormAnswer(key=answerOf(resume.answers, "@label:" + a.key, a.key), value=a.value + "%")).concat(resume.value == "" or (plan.version == wanted and plan.canNote) ? [] : [WorkFormAnswer(key=t("Note"), value=resume.value)])
+      against = plan.versions.map(v => v.id).filter(id => id == answerOf(brought.answers, "@against", "")).join("")
+      line = plan.rows.map(r => r.line).filter(id => id == answerOf(brought.answers, "@line", "")).join("")
+      note = plan.version == wanted and plan.canNote ? brought.value : ""
+      dropped = typed.filter(a => !lines.includes(a.key)).map(a => WorkFormAnswer(key=answerOf(brought.answers, "@label:" + a.key, a.key), value=a.value + "%")).concat(brought.value == "" or (plan.version == wanted and plan.canNote) ? [] : [WorkFormAnswer(key=t("Note"), value=brought.value)])
       resumed()
+      restored = true
   task takeBackEdits when returning and base.state == "ready" and plan.state == "ready" and current(base) and current(plan) key=plan.version
     after(1, takeBack)
   action clearOutcome
@@ -326,6 +331,7 @@ component BudgetPage
     after(1, arrive)
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      PlanKeeper(pin=pin, page=page, record=record, step="@budget", edits=edits, note=note, unsaved=(unsaved and !returning), shelf=shelf, shelve=shelve)
       PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
       PageGround(tid="budget")
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
