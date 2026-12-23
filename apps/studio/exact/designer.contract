@@ -538,6 +538,13 @@ component Designer
   action backToAction
     goTo(panel.app, "declarations", origin)
     landing = true
+  state moreAsked = false
+  derive moreKeys = panel.starters.length > 0 and displayed.filter(v => v.key == "objectKey").length > 0 ? ["space", "mark", "objectName", "objectKey", "firstField", "id"] : []
+  derive moreFields = displayed.filter(v => moreKeys.includes(v.key) and placeAsked(v, panel.terms, inputText(values, "place"), inputText(values, "app")))
+  derive moreFirst = match first(moreFields) { case some(field) => field.key, case none => "" }
+  derive moreOpen = moreAsked or moreFields.filter(v => v.hint.startsWith("! ")).length > 0
+  action toggleMore
+    moreAsked = !moreAsked
   action toggleSettings
     settingsOpen = !settingsOpen
   action openCheck(target: string, area: string, entry: string)
@@ -551,7 +558,8 @@ component Designer
     change(tellUnsaved)
   derive values = edited.length > 0 ? edited : panel.fields
   derive firstAppId = match first(panel.apps) { case some(a) => a.id, case none => "" }
-  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
+  derive making = panel.section == "apps" and panel.item.startsWith("+")
+  derive title = making ? ["+object", "+domains"].includes(panel.item) ? panel.rows.filter(r => r.id == panel.item).map(r => r.label).join("") : t("New page") : match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = piping and (mapped.length > 0 or trial)
@@ -862,11 +870,11 @@ component Designer
                 if testing != ""
                   button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
                     text (t("Testing as") + " " + testing) color="ink.amber"
-                else if !compact or modified or panel.stale
+                else if (!compact and !making) or modified or panel.stale
                   row align-items="center" gap=6 padding="0 6px"
                     view width=6 height=6 border-radius="radius.chip" background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
                     text (modified ? t("Unsaved") : studioState(panel.state)) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
-                if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
+                if panel.apps.length > 0 and !making and panel.section != "test" and testing == "" and (!compact or !panel.saved)
                   button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius="radius.pill"
                     text t("Test page")
                 if panel.saved and panel.section != "releases"
@@ -1199,7 +1207,12 @@ component Designer
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
-                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
+                              if field.key == moreFirst
+                                button id="studio-more" class=StudioLink press=toggleMore aria-expanded=moreOpen testId="studio-more" align-self="flex-start" padding="5px 0"
+                                  image glyph("dropdown") class=IconControl rotate=(moreOpen ? "180deg" : "0deg") aria-hidden=true
+                                  text t("More options") font="type.strong"
+                              if moreOpen or !moreKeys.includes(field.key)
+                                StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : placedField(field, panel.terms, inputText(values, "place"), inputText(values, "app"))), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           if nearby
                             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
                               text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
@@ -1331,6 +1344,7 @@ component StarterPreview
   derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
   derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
   derive place = pickedLabel(fields, "place")
+  derive icon = inputText(fields, "icon")
   derive app = inputText(fields, "app") == "+new" or inputText(fields, "app") == "" ? space == "" ? title == "" ? t("New app") : title : space : pickedLabel(fields, "app")
   derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
   derive workflow = match first(fields.filter(f => f.key == "workflow")) { case some(f) => f.value, case none => "" }
@@ -1339,7 +1353,7 @@ component StarterPreview
     column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
       row gap=11 align-items="center" min-width=0
         row align-items="center" justify-content="center" width=38 height=38 border-radius="radius.well" flex-shrink=0 background-color="surface.well"
-          image glyph("list") class=IconLarge color="ink.muted" aria-hidden=true
+          image glyph(icon == "" ? "list" : icon) class=IconLarge color="ink.muted" aria-hidden=true
         column gap=2 flex=1 min-width=0
           text (title == "" ? t("New page") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
           text (place == "" ? app : place + " / " + app) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -1353,7 +1367,7 @@ component StarterPreview
             text (label == "" ? t("First field") : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             text t("Required text") font="type.meta" color="ink.muted"
       column gap=3
-        text t("Workflow") font="type.strong" padding-bottom=6 role="heading" aria-level=2
+        text t("How it works") font="type.strong" padding-bottom=6 role="heading" aria-level=2
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
             row width=25 height=25 border-radius="radius.search" flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"

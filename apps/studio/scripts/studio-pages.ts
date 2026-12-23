@@ -4,7 +4,7 @@ import { appIcon, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form, type Values } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
-import { placeFields, placeName, savePlace } from "./studio-places.ts"
+import { placeFields, whereFields, placeName, savePlace } from "./studio-places.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { sourceApp } from "./studio-source-rules.ts"
 import { installedObjects, objectTitle } from "./studio-declarations.ts"
@@ -93,7 +93,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     f.field("name","Object name","",[],"For example, Leave request")
     f.field("objectKey","Stable key","",[],"Optional. Generated from the object name.")
     f.field("firstField","First field","Name")
-    f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+    f.select("workflow","How it works",[choice("approval","Approval by another person"),choice("simple","Records only")])
     if (editor.assign) f.action("create","Create object",v=>{
       const fresh=makeObject("records",fieldValue(v,"name"),fieldValue(v,"objectKey"),safeName(fieldValue(v,"firstField"),"first field label"),fieldValue(v,"workflow")==="approval")
       addObject(project,fresh)
@@ -104,14 +104,15 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const selected=available.find(pack=>pack.key===key)
   if (selected) return packSetup(f,ctx,selected)
   if (key!=="+records") throw Error("Choose an available page or company object.")
-  f.heading("Create a page","The new object owns the records and rules. To use an existing object, select its name in the list.")
-  placeFields(f,ctx)
+  f.heading("Create a page","This page gets its own records. To show records you already have, choose them in the list.")
+  const appFields=whereFields(f,ctx)
   f.field("title","Page name","",[],"For example, Expenses")
   f.select("icon","Page icon",options(...appIcons),appIcon({kind:"records"}))
+  f.select("workflow","How it works",[choice("approval","Approval by another person"),choice("simple","Records only")])
+  appFields()
   f.field("objectName","Company object","",[],"Optional. Defaults to the page name and keeps its identity when the page changes.")
   f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the page address.")
   f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
-  f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
   f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
   f.panel.starters=["approval","simple"].flatMap(kind=>{
     const model=starterModel("Name",kind==="approval")

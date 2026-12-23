@@ -1224,6 +1224,8 @@ export const messages = {
   "Quick add": "إضافة سريعة",
   "Unpublish {name} and keep the company object, roles and records.": "إلغاء نشر {name} مع الاحتفاظ بكائن الشركة والأدوار والسجلات.",
   "Rename company object {name} to {title}.": "إعادة تسمية كائن الشركة {name} إلى {title}.",
+  "This page gets its own records. To show records you already have, choose them in the list.": "تحصل هذه الصفحة على سجلات خاصة بها. لعرض سجلات موجودة لديك، اخترها من القائمة.",
+  "Approval by another person": "موافقة شخص آخر",
   "Rename company role {from} to {to}.": "إعادة تسمية دور الشركة من {from} إلى {to}.",
   "Remove company role {name}.": "إزالة دور الشركة {name}.",
   "Rename field label {name} to {title}.": "إعادة تسمية الحقل {name} إلى {title}.",
