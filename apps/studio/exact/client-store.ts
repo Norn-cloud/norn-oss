@@ -2,8 +2,8 @@ export type Send = (path: string, init: RequestInit) => Promise<Response>
 type Channel = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
 type Answer = { ok: boolean; status: number; tag: string; response(): Response }
 type Account = { answer: Answer; at: number; order: number; done: number; same: string; tag: string }
-type Entry = { value: unknown; at: number }
-type Run = { promise: Promise<unknown>; mark: string; shown: boolean; settled: number; value?: unknown }
+type Entry = { value: unknown; at: number; overdue?: boolean }
+type Run = { promise: Promise<unknown>; mark: string; shown: number; settled: number; late: boolean; value?: unknown }
 export type Ask<T> = {
   key: readonly unknown[]
   owner: string
@@ -20,10 +20,13 @@ export type StoreOptions = {
   dropped?: () => void
   refusedAs?: (path: string) => string
   now?: () => number
+  wait?: (ms: number) => Promise<unknown>
 }
 
 const lifetime = 300_000
 const accountLifetime = 60_000
+const vouching = 20_000
+const patience = 5_000
 const claimable = 2_000
 const limit = 48
 const attempts = 5
@@ -63,6 +66,7 @@ export function openChannel(name: string): Channel | undefined {
 
 export function createClientStore(options: StoreOptions = {}) {
   const now = options.now ?? Date.now
+  const wait = options.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
   const isAccount = options.account ?? (path => path === "/api/me" || path === "/work/api/me")
   const leaves = options.leaves ?? (path => /^\/api\/(?:auth\/|demo\/actors\/|workspaces\/[^/]+\/activate$)/.test(path))
   const harmless = options.harmless ?? (path => /\/preflight(?:\?|$)|\/questions:evaluate(?:\?|$)/.test(path))
@@ -74,7 +78,7 @@ export function createClientStore(options: StoreOptions = {}) {
   const entries = new Map<string, Entry>()
   const running = new Map<string, Run>()
   const owed = new Map<string, Run>()
-  let generation = 0, epoch = 0, order = 0, newest = ""
+  let generation = 0, epoch = 0, order = 0, newest = "", vouched = -Infinity
 
   function clear() {
     accounts.clear()
@@ -84,18 +88,30 @@ export function createClientStore(options: StoreOptions = {}) {
     running.clear()
     owed.clear()
   }
-  function drop(everywhere = false) {
+  function forget() {
     generation++
-    refused.clear()
+    vouched = -Infinity
     clear()
     options.dropped?.()
+  }
+  function drop(everywhere = false) {
+    refused.clear()
+    forget()
     if (everywhere) options.channel?.postMessage("drop")
   }
-  function wrote() {
+  function lost() {
+    forget()
+    options.channel?.postMessage("lost")
+  }
+  function outdate() {
     epoch++
     clear()
   }
-  if (options.channel) options.channel.onmessage = () => drop()
+  function wrote() {
+    outdate()
+    options.channel?.postMessage("wrote")
+  }
+  if (options.channel) options.channel.onmessage = ({ data }: { data?: unknown }) => data === "wrote" ? outdate() : data === "lost" ? forget() : drop()
   const mark = () => generation + ":" + epoch
 
   function watch(transport: Send): Send {
@@ -103,17 +119,19 @@ export function createClientStore(options: StoreOptions = {}) {
       const write = !reading(init) && !harmless(path), leaving = write && leaves(path)
       const settle = () => leaving ? drop(true) : write ? wrote() : undefined
       settle()
+      const asked = now()
       try {
         const response = await transport(path, init)
         heard(response.headers.get(accountTag) ?? "")
         if (response.status === 401) drop(true)
         else if (response.status === 403 && !refused.has(refusedAs(path))) {
-          const before = refused.size < 500 ? [...refused] : []
-          drop()
-          for (const known of [...before, refusedAs(path)]) refused.add(known)
+          if (refused.size >= 500) refused.clear()
+          refused.add(refusedAs(path))
+          lost()
         }
-        else if (response.status === 409 && reading(init)) drop()
+        else if (response.status === 409 && reading(init)) lost()
         else if (response.status === 409) accounts.clear()
+        else if (response.ok && isAccount(path)) vouched = Math.max(vouched, asked)
         if (response.ok) refused.delete(refusedAs(path))
         return response
       } finally { settle() }
@@ -207,11 +225,16 @@ export function createClientStore(options: StoreOptions = {}) {
   function begin<T>(key: string, ask: Ask<T>, left = attempts): Run {
     const active = running.get(key)
     if (active?.mark === mark()) return active
-    const run: Run = { mark: mark(), shown: false, settled: 0, promise: Promise.resolve() }
+    const run: Run = { mark: mark(), shown: 0, settled: 0, late: false, promise: Promise.resolve() }
     run.promise = ask.load().then(value => {
-      if (run.mark !== mark()) return left > 1 ? begin(key, ask, left - 1).promise as Promise<T> : value
+      const again = () => {
+        if (left <= 1) throw Error("The records kept changing")
+        if (running.get(key) === run) running.delete(key)
+        return begin(key, ask, left - 1).promise as Promise<T>
+      }
+      if (run.late || run.mark !== mark()) return again()
       const prior = entries.get(key)
-      if (prior && older(ask, value, prior.value as T)) return prior.value
+      if (prior && older(ask, value, prior.value as T)) return again()
       if (!ask.keeps || ask.keeps(value)) {
         entries.delete(key)
         entries.set(key, { value, at: now() })
@@ -219,7 +242,7 @@ export function createClientStore(options: StoreOptions = {}) {
       } else entries.delete(key)
       return value
     }, error => {
-      if (run.mark === mark()) entries.delete(key)
+      if (run.mark === mark() && !run.late) entries.delete(key)
       throw error
     }).then(value => {
       run.value = value
@@ -241,17 +264,31 @@ export function createClientStore(options: StoreOptions = {}) {
     return undefined
   }
 
+  function inTime(key: string, run: Run) {
+    return Promise.race([run.promise, wait(Math.max(0, run.shown + patience - now())).then(() => {
+      if (run.settled) return run.promise
+      const active = running.get(key)
+      run.late = true
+      if (active) active.late = true
+      running.delete(key)
+      const entry = entries.get(key)
+      if (entry) entry.overdue = true
+      throw Error("The server did not answer in time")
+    })])
+  }
+
   function show<T>(ask: Ask<T>): T | Promise<T> {
     if (!ask.owner) return ask.load().then(value => ask.mark(value, false))
-    const key = JSON.stringify([ask.owner, ask.key]), kept = alive(key), due = pendingRun(key)
-    const landed = (run: Run) => (run.promise as Promise<T>).then(value => ask.mark(value, false))
+    const key = JSON.stringify([ask.owner, ask.key]), held = alive(key), due = pendingRun(key)
+    const kept = now() - vouched < vouching && !held?.overdue ? held : undefined
+    const landed = (run: Run) => ((run.shown ? inTime(key, run) : run.promise) as Promise<T>).then(value => ask.mark(value, false))
     if (due && (due.settled || due.shown || !kept)) {
       owed.delete(key)
       return due.settled && "value" in due ? ask.mark(due.value as T, false) : landed(due)
     }
     const run = due ?? begin(key, ask)
     if (!kept) return landed(run)
-    run.shown = true
+    run.shown = now()
     owed.set(key, run)
     return ask.mark(kept.value as T, true)
   }
@@ -265,5 +302,5 @@ export function createClientStore(options: StoreOptions = {}) {
     return (run.promise as Promise<T>).then(value => ask.mark(value, false))
   }
 
-  return { watch, reader, show, ahead, drop, get size() { return entries.size + accounts.size } }
+  return { watch, reader, show, ahead, drop, get account() { return newest }, get size() { return entries.size + accounts.size } }
 }

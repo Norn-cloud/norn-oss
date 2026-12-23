@@ -30,6 +30,7 @@ import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createClientStore, openChannel, type Ask } from "./client-store.ts"
 import { joins, keptRead } from "./kept-reads.ts"
+import { guardReturn } from "./page-return.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
@@ -284,6 +285,12 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
 const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
+guardReturn(async () => {
+  const before = store.account
+  store.drop()
+  const answer = await store.reader(tab.capture(), true)("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
+  return answer.ok && before !== "" && store.account === before
+})
 type Kept = Record<string, unknown> & { held?: boolean }
 
 function shown<T>(value: T, held: boolean): T {

@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { accountTag, createClientStore, type Send } from "../exact/client-store.ts"
-import { joinedReads, keptReads, serverReads } from "../exact/kept-reads.ts"
+import { decisions, joinedReads, keptReads, plainSends, serverReads } from "../exact/kept-reads.ts"
+import { guardReturn } from "../exact/page-return.ts"
 import { hostBindings } from "./binding-admission.ts"
 
 const faults: string[] = []
@@ -23,19 +24,68 @@ function checkReads() {
   }
 }
 
-function checkDecisions() {
-  const lines = readFileSync(join(import.meta.dir, "../exact/work.contract"), "utf8").split("\n")
-  const first = lines.indexOf("component WorkSteps"), last = lines.findIndex((text, at) => at > first && text.startsWith("component "))
-  const decisions = lines.flatMap((text, at) => at > first && at < last && /^\s+send \w+ = (?:checkStep|submitStep|showProtected)\(/.test(text) ? [at] : [])
-  if (decisions.length < 3) fault("work.contract: a step is no longer checked, submitted and revealed in WorkSteps")
-  for (const at of decisions) {
-    let guard = at
-    while (guard > 0 && !/^\s+(?:else )?if |^ {2}action /.test(lines[guard]!)) guard--
-    if (!/\bif fresh and /.test(lines[guard]!)) fault(`work.contract:${at + 1}: a decision waits until the record was read again`)
+function checkSends() {
+  const sends = [...decisions, ...plainSends] as readonly string[], used = new Set<string>()
+  for (const binding of hostBindings) if (binding.effect === "action" && !sends.includes(binding.name)) fault(`${binding.name}: say whether it acts on what the page shows`)
+  for (const name of sends) if (!hostBindings.some(binding => binding.name === name)) fault(`${name} is no Studio request`)
+  const folder = join(import.meta.dir, "../exact"), files = readdirSync(folder).filter(name => name.endsWith(".contract"))
+  const texts = files.map(name => ({ name, lines: readFileSync(join(folder, name), "utf8").split("\n") })), given = new Set<string>()
+  const depth = (line: string) => line.length - line.trimStart().length
+  for (const { name, lines } of texts) for (let at = 0; at < lines.length; at++) {
+    const start = at, title = /^(?:component|app) (\w+)/.exec(lines[at]!)?.[1]
+    if (!title) continue
+    while (at + 1 < lines.length && !/^\w/.test(lines[at + 1]!)) at++
+    const own = lines.slice(start, at + 1)
+    const kept = own.flatMap(line => { const found = /^\s+resource (\w+) = (\w+)\(/.exec(line); return found && Object.hasOwn(keptReads, found[2]!) ? [found[1]!] : [] })
+    let decides = false
+    for (const [offset, line] of own.entries()) {
+      const target = /^\s+send \w+ = (\w+)\((.*)$/.exec(line), place = `${name}:${start + offset + 1}`
+      if (!target) continue
+      const [, request, given] = target as unknown as [string, string, string]
+      used.add(request)
+      if (!sends.includes(request)) fault(`${place}: say whether ${request} acts on what the page shows`)
+      if (!(decisions as readonly string[]).includes(request)) {
+        if (kept.some(read => new RegExp(`\\b${read}\\.`).test(given))) fault(`${place}: ${request} acts on a kept answer`)
+        continue
+      }
+      decides = true
+      let guarded = false, inner = depth(line)
+      for (let up = offset - 1; up > 0 && !guarded && !/^ {2}action /.test(own[up]!); up--) if (own[up]!.trim() && depth(own[up]!) < inner) {
+        inner = depth(own[up]!)
+        guarded = /\bif fresh(?: and |$)/.test(own[up]!) && !/ or /.test(own[up]!.replace(/\([^()]*\)/g, ""))
+      }
+      if (!guarded) fault(`${place}: ${request} waits until the page was read again`)
+    }
+    if (!decides) continue
+    const derived = own.map(line => /^ {2}derive fresh = current\((\w+)\) and !(\w+)\.held$/.exec(line)).find(Boolean)
+    if (own.includes("    fresh: bool")) given.add(title)
+    else if (!derived || derived[1] !== derived[2]) fault(`${name}: ${title} must say when its page was read again`)
   }
-  for (const [at, text] of lines.entries()) if (/^\s+WorkSteps\(/.test(text)) {
-    const stamp = /\bstamp=(\w+)\.stamp\b/.exec(text)?.[1]
-    if (!stamp || !text.includes(`fresh=!${stamp}.held,`)) fault(`work.contract:${at + 1}: a step is fresh only when its record is not a kept answer`)
+  for (const name of decisions) if (!used.has(name)) fault(`${name} is no longer sent by a page`)
+  for (const { name, lines } of texts) for (const [at, line] of lines.entries()) for (const title of given) if (new RegExp(`^\\s+${title}\\(`).test(line)) {
+    const source = /\b(?:stamp|pin)=(\w+)\.(?:stamp|pin)\b/.exec(line)?.[1]
+    if (!source || !line.includes(`fresh=!${source}.held,`)) fault(`${name}:${at + 1}: ${title} is fresh only when what it shows is not a kept answer`)
+  }
+}
+
+async function checkReturn() {
+  for (const same of [true, false, null]) {
+    const heard = new Map<string, (event: { persisted?: boolean }) => void>(), root = { away: false }
+    let reloads = 0, asked = 0
+    guardReturn(async () => {
+      asked++
+      if (!root.away) fault("a page put away was painted before its account was checked")
+      if (same === null) throw Error("No answer")
+      return same
+    }, { document: { documentElement: { toggleAttribute: (_, force) => root.away = force }, adoptedStyleSheets: [] },
+      CSSStyleSheet: class { replaceSync() {} }, addEventListener: (name, act) => { heard.set(name, act) }, location: { reload: () => { reloads++ } } })
+    heard.get("pageshow")?.({ persisted: false })
+    if (asked || root.away) fault("a page opened for the first time was treated as put away")
+    heard.get("pagehide")?.({ persisted: true })
+    if (!root.away) fault("a page put away stays readable")
+    heard.get("pageshow")?.({ persisted: true })
+    for (let turn = 0; turn < 12; turn++) await Promise.resolve()
+    if (asked !== 1 || root.away === (same === true) || reloads !== (same === true ? 0 : 1)) fault("a page put away came back without the same account")
   }
 }
 
@@ -58,8 +108,14 @@ async function run(seed: number, steps: number) {
   const pin = () => `${person}:${release}:${session}`
   const say = (text: string) => fault(`run ${seed}, step ${tick}: ${text}`)
   const pause = () => new Promise<void>(resolve => { waiting.push(resolve) })
-  const channel = { postMessage() {}, onmessage: null as ((event: never) => unknown) | null }
-  const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick } })
+  type End = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
+  const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
+  const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
+  const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean }[] = [], overdue = new Set<string>()
+  let vouched = -Infinity
+  const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
+    wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
+  const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
   const transport: Send = async (path, init) => {
     if (++requests > steps * 40) throw Error("Too many requests")
     if (path.endsWith("/lineage")) return Response.json({}, { status: 403 })
@@ -82,7 +138,17 @@ async function run(seed: number, steps: number) {
     known = { pin: tag, age: ageOf(tag) }
   }
   const watched = store.watch(transport), last = new Map<string, number>()
+  const fromPeer = peer.watch(transport), peerLast = new Map<string, number>()
+  const other = async (path: string, init: RequestInit) => {
+    const reading = init.method === undefined
+    if (!reading) wrote = tick
+    const { status } = await fromPeer(path, init)
+    if (!reading) wrote = tick
+    if (status === 401 || (status === 403 && peerLast.get(path) !== 403) || (status === 409 && reading)) required = tick
+    peerLast.set(path, status)
+  }
   const send: Send = async (path, init) => {
+    const began = clock
     const reading = (init.method ?? "GET") === "GET", me = path === "/api/me"
     if (me) asked++
     if (!reading) wrote = tick
@@ -91,7 +157,10 @@ async function run(seed: number, steps: number) {
     if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading))) required = tick
     last.set(path, response.status)
     learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
-    if (me && response.ok) confirmed = clock
+    if (me && response.ok) {
+      confirmed = clock
+      vouched = Math.max(vouched, began)
+    }
     return response
   }
   const load = (owner: string, record: number) => async (): Promise<Fact> => {
@@ -130,6 +199,7 @@ async function run(seed: number, steps: number) {
       if (clock - value.landed >= 300_000) say("an answer was kept for more than five minutes")
       if (ageOf(value.pin) < known.age) say(`an answer for ${value.pin} was kept after ${known.pin} was known`)
       if (!value.usable) say("an unusable answer was kept")
+      if (clock - vouched >= 20_000) say("a kept answer was shown without a recent account answer")
     } else landed++
     const key = owner + "/" + record, since = Math.max(cleared, required, wrote), before = seen.get(key)
     if (from !== since || !value.usable) return void seen.delete(key)
@@ -139,24 +209,45 @@ async function run(seed: number, steps: number) {
   const settle = async () => { for (let turn = 0; turn < 24; turn++) await Promise.resolve() }
   const all: Promise<unknown>[] = []
   for (tick = 1; tick <= steps; tick++) {
-    clock += pick(5) === 0 ? pick(90_000) : pick(40)
-    const event = pick(100), record = pick(versions.length), old = pick(6), owner = old === 0 && known.pin ? known.pin : old === 1 && past ? past : pin(), from = Math.max(cleared, required, wrote)
+    clock += 1 + (pick(12) === 0 ? pick(pick(4) === 0 ? 90_000 : 8_000) : pick(40))
+    for (const alarm of alarms.splice(0).filter(item => item.at > clock || void item.ring())) alarms.push(alarm)
+    const event = storm && tick > 20 ? [42, 99, 60, 60][pick(4)]! : pick(100), record = pick(versions.length), old = pick(6), owner = old === 0 && known.pin ? known.pin : old === 1 && past ? past : pin(), from = Math.max(cleared, required, wrote)
     if (event < 34) {
       const shown = store.show(ask(owner, record))
       if (shown instanceof Promise) all.push(shown.then(value => inspect(owner, record, from, value), () => {}))
-      else inspect(owner, record, from, shown)
+      else {
+        inspect(owner, record, from, shown)
+        if (shown.held && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
+        if (shown.held) {
+          const owe = { from: clock, done: false }, again = store.show(ask(owner, record))
+          owing.push(owe)
+          if (again instanceof Promise) all.push(again.then(value => { owe.done = true; if (value.held || value.landed === shown.landed) say("a kept answer came back as a fresh one"); inspect(owner, record, from, value) }, () => {
+            owe.done = true
+            if (clock - owe.from >= 5_000) overdue.add(JSON.stringify([owner, record, shown.landed]))
+          }))
+          else if (again.held) say("a kept answer was shown twice")
+          else owe.done = true
+        }
+      }
     } else if (event < 38) all.push(store.ahead(ask(owner, record)).then(value => inspect(owner, record, from, value), () => {}))
     else if (event < 42) versions[record]!++
     else if (event === 42) all.push(send("/data/" + record, { method: "POST" }).catch(() => {}))
     else if (event === 43) { person = 1 - person; session++; store.drop() }
     else if (event === 44) release++
-    else if (event === 45) { person = 1 - person; session++; required = tick; channel.onmessage?.(undefined as never) }
+    else if (event === 45) { person = 1 - person; session++; required = tick; far.postMessage("drop") }
     else if (event === 46) mode = ([401, 403, 409] as const)[pick(3)]!
-    else if (event < 56) mode = 200
+    else if (event < 52) mode = 200
     else if (event === 56) usable = !usable
+    else if (event === 52) all.push(other("/data/" + record, { method: "POST" }).catch(() => {}))
+    else if (event === 57 || event === 53) all.push(other("/data/" + record, {}).catch(() => {}))
+    else if (event === 99) store.drop()
     else if (event < 60) all.push(store.reader(send, true)("/api/me", { headers: { "x-norn-session-projection": "1" } }).catch(() => {}))
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
+    for (const owe of owing.splice(0)) if (!owe.done) {
+      if (clock - owe.from >= 5_000) say("a kept answer stayed for more than five seconds without a fresh one")
+      else owing.push(owe)
+    }
   }
   for (mode = 200; waiting.length;) {
     waiting.shift()!()
@@ -169,7 +260,8 @@ async function run(seed: number, steps: number) {
 }
 
 checkReads()
-checkDecisions()
+checkSends()
+await checkReturn()
 const total = { held: 0, landed: 0, drops: 0 }, runs = 1000
 for (let seed = 1; seed <= runs && !faults.length; seed++) {
   const seen = await run(seed, 160)

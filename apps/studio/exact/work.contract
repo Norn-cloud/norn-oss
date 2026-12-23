@@ -1982,7 +1982,7 @@ component WorkRecord
                     case none
                       view height=0
                 else if tab == "whatif" and tryable.length > 0
-                  WhatIf(page=page, pin=pin, recordId=recordId, stamp=info.stamp, steps=tryable, days=info.days)
+                  WhatIf(page=page, pin=pin, recordId=recordId, fresh=!info.held, stamp=info.stamp, steps=tryable, days=info.days)
                 else if tab == "history"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=eventEntries(record.history), more=false)
@@ -2006,6 +2006,7 @@ component WhatIf
     page: string
     pin: string
     recordId: string
+    fresh: bool
     stamp: string
     steps: WorkStep[]
     days: DayEntry
@@ -2043,14 +2044,14 @@ component WhatIf
     answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
     round = round + 1
   action judge
-    if missing.length == 0
+    if fresh and missing.length == 0
       match first(step)
         case some(s)
           asked = round
           send outcome = checkStep(page, pin, recordId, s.id, WorkFormValue(value="", answers=answers, locale=writing.lang), stamp)
         case none
           asked = round
-  task check when round > 0 and asked != round and missing.length == 0 key=round
+  task check when fresh and round > 0 and asked != round and missing.length == 0 key=round
     after(350, judge)
   action landed
     asked = round

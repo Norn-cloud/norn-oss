@@ -11,6 +11,12 @@ export const serverReads = ["studioAppFile", "loadPlan", "previewPlan", "preview
   "inspectImport", "workspaceMaps", "connectorRequirements", "profile", "accounts", "organizationDirectory", "readAutomationRun", "cards",
   "reportEvidence", "checkReport", "localScreens", "catalog"] as const
 
+export const decisions = ["studioEdit", "checkStep", "submitStep", "showProtected", "checkReport", "saveReport"] as const
+
+export const plainSends = ["actBudget", "applyPlan", "recordImport", "inspectImport", "workReturn", "connectorChange", "trySample", "sessionChange",
+  "selectOrganization", "keepPage", "previewPage", "compose", "openDrawer", "startAutomationRun", "readAutomationRun", "proposeDashboard",
+  "setOrderFlag", "studioAppFile"] as const
+
 export type KeptRead = keyof typeof keptReads
 export const keptRead = (name: string) => Object.hasOwn(keptReads, name) ? keptReads[name as KeptRead] : undefined
 export const joins = (name: string) => Object.hasOwn(keptReads, name) || (joinedReads as readonly string[]).includes(name)
