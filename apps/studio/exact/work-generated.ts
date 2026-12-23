@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, localShortDate, stageLabel } from "./record-model.ts"
+import { formatBoolean, formatNumber, humanize, localDate, localDayOf, localInstant, localShortDate, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -61,11 +61,25 @@ function currencyIn(field: GeneratedField | undefined, values: Record<string, un
 
 const minorOf = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? value : typeof value === "string" && /^-?\d+$/.test(value) ? BigInt(value) : undefined
 
+const shownItems = 4
+const spread = (value: unknown): unknown => {
+  if (typeof value !== "string" || !/^[[{]/.test(value)) return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+function gatheredText(field: GeneratedField | undefined, value: object, values: Record<string, unknown>, locale: string): string {
+  const type = field && inner(field.type)
+  const typed = (type: CoreType | undefined) => field && type ? { ...field, type } : undefined
+  if (!Array.isArray(value)) return Object.entries(value).map(([key, part]) => cellText(typed(type?.kind === "record" ? type.members[key] : undefined), part, values, locale)).filter(Boolean).join(" · ")
+  const parts = value.map(part => cellText(typed(type?.kind === "list" ? type.elem : undefined), part, values, locale)).filter(Boolean)
+  return listed(parts.length > shownItems ? [...parts.slice(0, shownItems), "+" + formatNumber(parts.length - shownItems)] : parts)
+}
+
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>, locale = "en") {
   if (value === undefined || value === null || value === "") return ""
   const type: CoreType = field ? inner(field.type) : { kind: "text" }
   const currency = currencyIn(field, values)
-  if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
+  if (type.kind === "bool") return typeof value === "boolean" ? formatBoolean(value, locale) : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency) {
     const minor = type.kind === "int" ? minorOf(value) : minorUnits(value, currency)
     return minor === undefined ? formatNumber(String(value)) + " " + currency : money(minor, currency)
@@ -80,8 +94,8 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "instant" && typeof value === "string") return localInstant(value, locale)
   if (type.kind === "enum" && typeof value === "string") return field?.values[value] ?? humanize(value)
   if (field?.person && typeof value === "string") return personName(value, values)
-  if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
-  if (typeof value === "object") return Object.keys(value as object).length + " values"
+  const whole = !field || type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? spread(value) : value
+  if (typeof whole === "object" && whole) return gatheredText(field, whole, values, locale)
   return field?.values[String(value)] ?? String(value)
 }
 
