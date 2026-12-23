@@ -123,6 +123,7 @@ shape BudgetResult
   message: string
   step: string
   saved: number
+  attempt: string
 
 fn budgetMissing(reason: string): string = reason == "lines" ? t("Add the budget for each month first.") : reason == "versions" ? t("Add between 1 and 6 plans to choose from.") : reason == "currency" ? t("The budget uses more than one currency. A plan needs one.") : reason == "months" ? t("Every line needs the same months, closed in order.") : reason == "assumptions" ? t("Each plan needs one assumption for each budget line.") : reason == "moved" ? t("The budget changed after the assumptions were made. Update the assumptions first.") : t("Some records are hidden from you, so a complete plan can’t be shown.")
 fn stageName(stage: string, shut: bool): string = stage == "approved" ? t("Approved") : stage == "sent" ? t("Waiting for approval") : shut ? t("Locked draft") : t("Draft")
@@ -202,6 +203,7 @@ component BudgetPage
   state receipt = ""
   state message = ""
   state code = ""
+  state attempt = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
@@ -261,9 +263,10 @@ component BudgetPage
     refresh base
   action perform(id: string)
     if steady
+      let same = step == id ? attempt : ""
       clearOutcome()
       step = id
-      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "")
+      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "", same)
   action settle
     match acted
       case some(r)
@@ -272,6 +275,7 @@ component BudgetPage
         message = r.message
         code = r.code
         saved = r.saved
+        attempt = r.attempt
         if r.status == "confirmed" or r.saved > 0
           if r.step == "set" and r.status == "confirmed"
             changes = []

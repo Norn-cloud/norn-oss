@@ -20,14 +20,15 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
     entry("+records","Record page","Start with a new company object","Custom"),
-    ...available.map(pack=>entry(pack.key,pack.first.title,pack.summary,"Pack")),
-    entry("+domains","Domain model","Define types, keys and relationships","Ontology"),
+    ...available.map(pack=>entry(pack.key,pack.first.title,pack.summary,"Ready-made")),
+    entry("+domains","Domain model","Define types, keys and relationships","Model"),
     entry("+object","New company object","Define records before adding a page"),
   ]
-  const installed=installedObjects(project)
+  const installed=installedObjects(project), told=new Map(ctx.installed?.map(object=>[object.type,object]))
+  const offered=installed.filter(object=>!ctx.installed || told.has(object.name) || sourceApp(object.name)===f.panel.item)
   const key = f.list("All pages","Use a company object on as many pages as you need. Fields, rules and roles apply everywhere.","Start with",[
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add a page","Company object")),
-    ...installed.map(object=>entry(sourceApp(object.name),objectTitle(object),plainName(rootOf(object.name)),"From source")),
+    ...offered.map(object=>entry(sourceApp(object.name),told.get(object.name)?.label ?? objectTitle(object),told.get(object.name)?.place ?? plainName(rootOf(object.name)),"From source")),
     ...project.apps.map(app=>entry(app.id,app.title,placeName(ctx,app),"Page")),
   ])
   const projection = project.apps.find(a => a.id === key)
@@ -51,12 +52,12 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   }
   const shipped=installed.find(object=>sourceApp(object.name)===key)
   if (shipped) {
-    const module=rootOf(shipped.name)
+    const seen=told.get(shipped.name), owner=seen?.app ?? plainName(rootOf(shipped.name))
     const parts=[...new Set(moduleUses(project).filter(use=>use.id===shipped.name).map(use=>use.part))]
-    f.heading(objectTitle(shipped),shipped.name)
-    f.note("Installed from source · "+plainName(module),
+    f.heading(seen?.label ?? objectTitle(shipped),seen?.place)
+    f.note("Installed from source · "+owner,
       quantity(shipped.fields.length,"field")+" · "+quantity(shipped.links.length,"link"),
-      parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+plainName(module)+" changes them.")
+      parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+owner+" changes them.")
     f.action("rules","Edit rules",()=>({readOnly:true,app:key,section:"rules",item:"",message:""}),"quiet")
     return
   }

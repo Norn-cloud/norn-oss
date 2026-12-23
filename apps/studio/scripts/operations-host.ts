@@ -8,6 +8,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { shownApps } from "../exact/work-generated.ts"
+import { sourceView } from "./source-access.ts"
 import { appletFiles, fittedApplets, openPages, pageProblems } from "./applet-files.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { companyPlaces, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
@@ -79,6 +80,7 @@ export type OperationsHostOptions = {
   host?: string
   port?: number
   origins?: readonly string[]
+  signOut?: string
   root?: string
   binary?: string
   tokenLifetimeSeconds?: number
@@ -238,6 +240,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     const parsed = URL.canParse(origin) ? new URL(origin) : null
     return parsed?.origin !== origin || (parsed.protocol !== "https:" && (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1"))
   }))) throw Error("List the sample's browser addresses as https or loopback origins")
+  const signOut = options.signOut === undefined ? null : URL.canParse(options.signOut) ? new URL(options.signOut) : undefined
+  if (signOut === undefined || (signOut && (!origins?.includes(signOut.origin) || signOut.href !== options.signOut || !/^\/[a-z][a-z0-9/-]*$/.test(signOut.pathname) || signOut.search || signOut.hash)))
+    throw Error("Give the sign-out address in full, at one of the sample's browser addresses")
   const mount = studio ? "/work/" : options.root ?? "/"
   if (!/^\/(?:[a-z0-9-]+\/)?$/.test(mount) || (studio && options.root)) throw Error("Mount the sample at / or at one folder such as /demo/")
   const root = resolve(options.home)
@@ -337,7 +342,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
-      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"))
+      const signOutPath = signOut?.origin === browserOrigin ? signOut.pathname : ""
+      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"), signOutPath)
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
@@ -377,7 +383,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         try {
           const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
           const result = await runtime.handle(session,url,bodyBytes,sameAccount,installed ? companyPlaces(installed.artifacts,installed.applets,managed.modules) : undefined,
-            installed ? roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules)) : undefined)
+            installed ? roles => shownApps(ownedModel(memberModel(installed.artifacts,roles,currentRevision,installed.applets),managed.modules)) : undefined,
+            installed ? () => sourceView(installed.artifacts,installed.applets,url.searchParams.get("locale") ?? "en") : undefined)
           if (!await sameAccount()) return json({status:"stale"},409)
           return json(result)
         } catch (error) {
@@ -444,6 +451,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
+          ...(signOutPath ? {signOutPath} : {}),
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),

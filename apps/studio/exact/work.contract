@@ -1131,7 +1131,8 @@ component WorkBoard
   derive filling = mode == "create" or mode == "import" or typingRecord
   action typeOn(place: string)
     typedOn = place
-  derive ready = current(board) or (seen == app.id and !failed(board))
+  derive turning = arrived != app.id and selected == "" and requestedFilter == "" and filter == "attention" and current(board) and board.available and !board.incomplete and board.waiting == 0 and board.all > 0
+  derive ready = !turning and (current(board) or (seen == app.id and !failed(board)))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
@@ -1206,6 +1207,8 @@ component WorkBoard
   action findRecord
     if !compact and selected != "" and requestedFilter == "" and arrived != app.id and !board.rows.map(r => r.id).includes(selected)
       requestedFilter = openingFilter(0)
+    if turning
+      requestedFilter = openingFilter(board.waiting)
     arrived = app.id
   task arrive when current(board) key=app.id
     after(1, findRecord)
@@ -2147,7 +2150,7 @@ component WorkRecord
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    text (["protected", "denied"].includes(record.activityState) ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                    text (["protected", "denied"].includes(record.activityState) ? t("This record’s activity can’t be shown here.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
                     case some(l)
@@ -2295,6 +2298,8 @@ component WorkSteps
   derive submitting = pending(applied)
   derive busy = checking or submitting
   derive unsent = match applied { case some(r) => !step.reveal and !["confirmed", "replayed", "updating", "partial", "accepted", "stale", "unknown", "expired"].includes(r.status), case none => false }
+  derive lost = draftOf == basis + ":" + step.id and answerOf(draft, "@unsure", "") != "" ? draft.filter(a => a.key == "@unsure" or (a.key != "" and !a.key.startsWith("@") and answerOf(draft, "@kind:" + a.key, "") == "" and step.inputs.filter(f => f.key == a.key).length == 0)) : []
+  derive attempt = lost.filter(a => a.key == "@unsure")
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
@@ -2328,11 +2333,11 @@ component WorkSteps
       entry = earlier.value
       dropped = leftOut(step.inputs, earlier.answers)
       answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=restored(field, earlier.answers)))
-      keep(basis + ":" + step.id, touched(step.inputs, step.inputs.map(field => WorkFormAnswer(key=field.key, value=restored(field, earlier.answers)))).concat([WorkFormAnswer(key="", value=earlier.value)]).concat(earlier.answers.filter(a => a.key == "@rules")))
+      keep(basis + ":" + step.id, touched(step.inputs, step.inputs.map(field => WorkFormAnswer(key=field.key, value=restored(field, earlier.answers)))).concat([WorkFormAnswer(key="", value=earlier.value)]).concat(earlier.answers.filter(a => a.key == "@rules" or a.key == "@unsure")))
   task findEarlier when opening != "" and current(earlier) and earlier.step == step.id key=(stamp + ":" + step.id + ":" + opening)
     after(1, bringBack)
   action remember(notes: WorkFormAnswer[])
-    keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(notes))
+    keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(lost).concat(notes))
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
@@ -2340,20 +2345,20 @@ component WorkSteps
     typed = true
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)])
+    keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)].concat(attempt))
     if !step.guarded
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers).concat(attempt), locale=writing.lang))
   action editField(key: string, value: string)
     let next = answered(answers, step.inputs, key, value)
     answers = next
     typed = true
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, touched(step.inputs, next))
-    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next), locale=writing.lang))
+    keep(basis + ":" + step.id, touched(step.inputs, next).concat(attempt))
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next).concat(attempt), locale=writing.lang))
   action startNew(field: string, toPage: string, toStep: string)
     if !busy
-      begin(field, toPage, toStep, page, recordId, step.id, entry, touched(step.inputs, answers))
+      begin(field, toPage, toStep, page, recordId, step.id, entry, touched(step.inputs, answers).concat(attempt))
   action toggleFilled
     showFilled = !showFilled
   action store
@@ -2388,7 +2393,7 @@ component WorkSteps
     applied = none
     if found == "updated"
       renewing = true
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers).concat(attempt), locale=writing.lang))
     else if found == "expired"
       pauseForSignIn()
     else if found == "changed"
@@ -2400,6 +2405,7 @@ component WorkSteps
       focus("work-sign-in")
     else
       remember([WorkFormAnswer(key="@record", value="changed")])
+      shelfDraft()
       again()
       focus("work-check")
   action restart
@@ -2407,9 +2413,12 @@ component WorkSteps
   derive stored = match kept { case some(r) => r.saved != "" and heldText(shelf, page + "/" + recordId) == r.saved, case none => false }
   task renewal when renewing and !pending(kept) and stored key=shelf
     after(50, restart)
+  action shelfDraft
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers).concat(attempt), locale=writing.lang))
   action pauseForSignIn
     gate = "expired"
     prepared = none
+    shelfDraft()
     focus("work-sign-in")
   action leave
     shelve(page + "/" + recordId, "")
@@ -2438,17 +2447,19 @@ component WorkSteps
       gate = ""
       applied = none
       remember([])
-      send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
+      send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(lost), locale=writing.lang), stamp)
   action confirm
     if !busy and ready and chosenAt == stamp
-      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))), locale=writing.lang), proof)
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=(step.guarded ? "" : entry), answers=openAnswers(step, answers).concat([WorkFormAnswer(key="@unsure", value=proof)]), locale=writing.lang))
+      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))).concat(attempt), locale=writing.lang), proof)
   action disclose
     if !busy and chosenAt == stamp
       send applied = showProtected(page, pin, recordId, step.id, stamp, writing.lang)
   action unsure
+    let sent = filled.map(item => WorkFormAnswer(key=item.key, value=item.value)).concat([WorkFormAnswer(key="@unsure", value=proof)])
     prepared = none
     applied = none
-    remember([WorkFormAnswer(key="@unsure", value="sent")])
+    keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(sent))
     again()
     focus("work-check")
   action settle
@@ -2464,6 +2475,7 @@ component WorkSteps
           else if unsent
             prepared = none
             remember([])
+            shelfDraft()
             focus("work-check")
             doubt()
           else

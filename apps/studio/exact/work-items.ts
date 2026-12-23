@@ -152,6 +152,7 @@ export type Offer = {
   optional?: boolean
   primary?: boolean
   recovery?: boolean
+  once?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
@@ -162,8 +163,8 @@ export type Offer = {
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
-  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  commandFields?: (values: Record<string, string>, attempt: string) => Command | Promise<Command>
+  supply?: (values: Record<string, string>, attempt: string) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
   limit?: (code: string, values: Record<string, string>, input: Command["input"]) => FoundLimit | undefined
   changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
@@ -178,6 +179,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
+export type StepStamp = { at: string; time: number; signed: string; holds: string[]; by: string; label: string; state: string; to: string }
 export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
@@ -193,7 +195,6 @@ export type WorkItem = {
   owner: string
   reason: string
   waiting?: string
-  stamps?: { by: string; at: string }[]
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -216,6 +217,7 @@ export type WorkItem = {
   amountField?: string
   stateField?: string
   steps?: RecordSteps
+  stamps?: StepStamp[]
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   layers?: (history?: readonly HistoryRow[]) => Promise<DetailLayers>

@@ -56,7 +56,7 @@ export type PlanView = {
   budgetLow: number; budgetHigh: number; budgetStep: number; budgetAt: number; reach: number; counts: number[]; why: Explanation
 }
 export type PlanCheck = { status: string; key: string; proof: string }
-export type PlanResult = { status: string; receipt: string; code: string; message: string }
+export type PlanResult = { status: string; receipt: string; code: string; message: string; attempt: string }
 
 const unlimited = 4294967295
 const blank = (): Pick<PlanView, "tradeoff" | "schedule"> => ({
@@ -294,9 +294,10 @@ export const halted = (error: unknown) => {
   return cutOff(error) ? "offline" : message === "Session expired" ? "expired" : error instanceof Missing || moved.test(message) ? "stale" : "failed"
 }
 
-const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", ...more })
+const answered = (status: string, more: Partial<PlanResult> = {}): PlanResult => ({ status, receipt: "", code: "", message: "", attempt: "", ...more })
 
-export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown, proof: string): Promise<PlanResult> {
+export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown, proof: string, earlier: string): Promise<PlanResult> {
+  const attempt = earlier || crypto.randomUUID()
   const ask = decodeStrict(AskSchema, raw)
   let started = false
   try {
@@ -305,17 +306,17 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     const found = await verify(open, readBasis(text), ask).catch(error => { if (error instanceof Missing) return; throw error })
     if (!found || found.proof !== proof || planKey(found.chosen.units) !== ask.chosen) return answered("stale")
     const { decision } = open, { chosen, index, goal } = found
-    const token = await digest([proof, index, decision.action, goal.target.ids])
+    const token = await digest([attempt, proof, index, decision.action, goal.target.ids])
     const submit: Send = (path, init) => { started = true; return open.request(path, init) }
     const result = await applyCapacity(submit, decision.action, goal.target.ids, { [decision.input]: chosen.units[0]! }, token,
       { viewId: decision.view, certificateId: proof, goal, index })
     if (result.kind === "committed") return answered("confirmed", { receipt: result.receipt })
-    if (result.kind === "unknown") return answered("unknown")
+    if (result.kind === "unknown") return answered("unknown", { attempt })
     if (/snapshot_moved|decision\.stale/.test(result.code)) return answered("stale")
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied")
     const refusal = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
     return answered("refused", { code: result.code, message: refusal ?? (result.message || result.explanation) })
   } catch (error) {
-    return answered(started ? "unknown" : halted(error))
+    return answered(started ? "unknown" : halted(error), { attempt: started ? attempt : earlier })
   }
 }
