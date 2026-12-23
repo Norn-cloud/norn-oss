@@ -37,7 +37,7 @@ export async function studioView(send: Send,...args: Route) {
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const view = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools,view.section === "apps" && view.item !== view.app ? "" : view.apps.find(app => app.id === view.app)?.label ?? "")}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {

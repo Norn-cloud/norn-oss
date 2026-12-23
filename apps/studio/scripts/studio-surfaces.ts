@@ -86,7 +86,7 @@ export function checkSurfaces(project: Blueprint): void {
 
 export function surfaces(f: Form, {app,project,editor,dir,company}: Active) {
   const pages=app.surfaces ?? []
-  const selected=f.list("Shared pages","Create another page over this page’s same records and business rules. Company roles control access to the shared record.","Pages",[
+  const selected=f.list("Pages for other roles","Create another page over this page’s same records and business rules, for one role or for everyone. Company roles control access to the shared record.","Pages",[
     ...pages.map(page=>entry(page.id,page.title,placeName({company},page),page.role || "All assigned people")),...(editor.assign?[entry("+","+ Add shared page")]:[]),
   ],editor.assign?"+":"")
   const target=pages.find(page=>page.id===selected)

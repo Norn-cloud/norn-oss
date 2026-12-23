@@ -3,7 +3,7 @@ import type { Section } from "./studio-view.ts"
 import { group } from "./workspace-navigation.ts"
 
 const groups = [
-  ["applications","Apps","app","indigo",["apps","page","blocks","views","surfaces","transfer"]],
+  ["applications","Apps","app","indigo",["apps","transfer","page","blocks","views","surfaces"]],
   ["ontology","Model and rules","ontology","emerald",["model","rules","vocabulary","source"]],
   ["mapper","Data","lake","violet",["data","feeds"]],
   ["flows","Workflow","flows","amber",["workflow","declarations","scenarios"]],
@@ -15,14 +15,17 @@ const icons: Record<string,string> = {
   workflow:"activity",declarations:"list",scenarios:"history",access:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
 }
 
-export function studioNavigation(tools: Section[]) {
+const ofPage: readonly string[] = ["page","blocks","views","surfaces"]
+
+export function studioNavigation(all: Section[], open?: string) {
+  const tools = open === "" ? all.filter(tool => !ofPage.includes(tool.id)) : all
   const pins: Applet[] = []
   for (const [id,label,icon,tone,keys] of groups) {
     const pages = keys.flatMap(key => {
       const current = tools.find(t => t.id === key)
       return current ? [choice(current.label,icons[key]!,tone,current.label,key)] : []
     })
-    if (pages.length) pins.push(group(id,label,markIcon(icon),tone,pages))
+    if (pages.length) pins.push({...group(id,label,markIcon(icon),tone,pages),...(open && id === "applications" ? {about:{label:open,ids:ofPage}} : {})})
   }
   const result = navigation(...pins)
   if (result.pages.length !== tools.length) throw Error("Unbound Studio tool.")
