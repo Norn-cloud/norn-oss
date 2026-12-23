@@ -194,11 +194,6 @@ impl Declared {
                 )
         })
     }
-
-    fn only_the_parent_narrows(&self, edits: &BTreeSet<Edit>) -> bool {
-        self.child == Self::first().child
-            && (edits.contains(&Edit::ParentNarrower) || edits.contains(&Edit::ParentShorter))
-    }
 }
 
 fn value_fits(property: &Value, value: &Value) -> bool {
@@ -255,11 +250,16 @@ fn definitions(
     Ok((model, input))
 }
 
-fn full_yard() -> Outcome<(HostStore, Vec<Map<String, Value>>)> {
+fn first_yard() -> Outcome<HostStore> {
     let first = Declared::first();
     let (model, input) = definitions(&first.types(), &first.interface, 1)?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     store.install_definitions(model, input, Some(0), SCOPE)?;
+    Ok(store)
+}
+
+fn full_yard() -> Outcome<(HostStore, Vec<Map<String, Value>>)> {
+    let mut store = first_yard()?;
     let shapes: Vec<Map<String, Value>> = from_value(json!([
         {"status": "lost", "label": "wooden", "place": "hall", "grade": 5},
         {"label": "ab", "place": "x"},
@@ -356,10 +356,7 @@ fn judge(
     let declared = Declared::edited(edits);
     let said = answer(store, &declared)?;
     let fits = shapes.iter().all(|shape| declared.holds(shape));
-    assert!(
-        said.is_err() || fits || declared.only_the_parent_narrows(edits),
-        "{edits:?} accepted: {declared:?}"
-    );
+    assert!(said.is_err() || fits, "{edits:?} accepted: {declared:?}");
     Ok(said)
 }
 
@@ -379,21 +376,22 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
         let said = judge(&store, &shapes, &edits)?;
         let expected = match edit {
             Edit::OptionalOnChild | Edit::OptionalOnParent => said.is_ok(),
-            Edit::DefaultOnChild
+            Edit::RequiredOnChild
             | Edit::InheritedNarrower
             | Edit::InheritedOtherType
             | Edit::ParentNarrower
             | Edit::ParentShorter
-            | Edit::ParentWider
-            | Edit::InterfaceReworded
             | Edit::ParentDefaultRedeclared
             | Edit::ChildNarrower => {
+                matches!(said, Err(CellError::DefinitionStoredMisfit { .. }))
+            }
+            Edit::DefaultOnChild | Edit::ParentWider | Edit::InterfaceReworded => {
                 matches!(
                     said,
                     Err(CellError::DefinitionLawUnbounded { limit: 10_000, .. })
                 )
             }
-            Edit::RequiredOnChild | Edit::ChildRenamed => {
+            Edit::ChildRenamed => {
                 matches!(said, Err(CellError::DefinitionMigrationRefused(_)))
             }
         };
@@ -426,6 +424,59 @@ fn combined_changes_to_a_large_type_are_accepted_only_if_every_stored_record_fit
         let said = judge(&store, &shapes, &edits);
         assert!(said.is_ok(), "{edits:?}: {said:?}");
     });
+    Ok(())
+}
+
+#[test]
+fn a_change_to_a_small_type_is_accepted_exactly_when_every_stored_record_fits() {
+    assert_hegel(64, |tc| {
+        let edits: BTreeSet<Edit> = draw(&tc, VecOf(0..EDITS.len(), 1_usize..=3))
+            .into_iter()
+            .filter_map(|at| EDITS.get(at).copied())
+            .collect();
+        let shapes: Vec<Map<String, Value>> = (0..draw(&tc, 1_usize..4))
+            .map(|_| {
+                let mut shape = Map::from_iter([
+                    (
+                        "label".to_owned(),
+                        json!("wooden".get(..draw(&tc, 1_usize..7))),
+                    ),
+                    (
+                        "place".to_owned(),
+                        json!("garden".get(..draw(&tc, 1_usize..7))),
+                    ),
+                ]);
+                if let Some(status) = ["open", "closed", "lost"].get(draw(&tc, 0_usize..4)) {
+                    shape.insert("status".to_owned(), json!(status));
+                }
+                if draw(&tc, 0_usize..2) == 1 {
+                    shape.insert("grade".to_owned(), json!(5));
+                }
+                shape
+            })
+            .collect();
+        let judged = judge_small(&shapes, &edits);
+        assert!(judged.is_ok(), "{edits:?} {shapes:?}: {judged:?}");
+    });
+}
+
+fn judge_small(shapes: &[Map<String, Value>], edits: &BTreeSet<Edit>) -> Outcome<()> {
+    let mut store = first_yard()?;
+    let rows = shapes
+        .iter()
+        .enumerate()
+        .map(|(at, shape)| {
+            let values = from_value(Value::Object(shape.clone()))?;
+            Ok(put_row(CHILD, format!("c{at}"), values))
+        })
+        .collect::<Outcome<Vec<_>>>()?;
+    store.commit(&writes_batch(SCOPE, 2, rows))?;
+    let said = judge(&store, shapes, edits)?;
+    let declared = Declared::edited(edits);
+    let fits = shapes.iter().all(|shape| declared.holds(shape));
+    let changes_storage =
+        edits.contains(&Edit::InheritedOtherType) || edits.contains(&Edit::ChildRenamed);
+    assert!(said.is_ok() || !fits || changes_storage, "{said:?}");
     Ok(())
 }
 
