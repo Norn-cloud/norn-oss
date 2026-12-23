@@ -117,10 +117,17 @@ export async function checkReturn(context:BrowserContext) {
     Object.defineProperty(document,"visibilityState",{configurable:true,get:() => state})
     document.dispatchEvent(new Event("visibilitychange",{bubbles:true}))
   },state)
+  const readable = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="work-more"],[data-testid="work-list"],[data-testid="work-scroll"]')].some(item => {
+    const box = item.getBoundingClientRect(), top = document.elementFromPoint(box.x+box.width/2,box.y+Math.min(box.height/2,40))
+    return top !== null && (item.contains(top) || top.contains(item))
+  }))
+  const held = () => queue.evaluate(item => document.activeElement === item)
   const away = async (then:typeof roles,wait:number) => {
+    await queue.focus()
+    assert(await readable(),"The list cannot be reached before the page is left")
     await turn("hidden")
     await page.waitForTimeout(21000)
-    assert.equal(await queue.count(),0,"The page stays readable while nobody looks at it")
+    assert(!await readable(),"The page stays readable while nobody looks at it")
     roles = then
     hold = wait
     await turn("visible")
@@ -129,27 +136,22 @@ export async function checkReturn(context:BrowserContext) {
   await page.goto(sample+"/apps/receivables")
   await queue.waitFor()
   await away("same",2000)
-  assert.equal(await queue.count(),0,"The page came back before the account was checked")
+  assert(!await readable(),"The page came back before the account was checked")
   await notice.waitFor({timeout:1500})
-  await queue.waitFor()
-  assert.equal(await notice.count(),0)
+  await notice.waitFor({state:"hidden"})
+  assert(await readable() && await held(),"The page came back without its focus")
   await away("offline",0)
   await page.getByTestId("account-checking-again").waitFor()
-  assert.equal(await queue.count(),0,"The page came back without an answer")
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+  assert(!await readable(),"The page came back without an answer")
   roles = "same"
   await page.getByTestId("account-checking-again").click()
-  await queue.waitFor()
+  await notice.waitFor({state:"hidden"})
+  assert(await readable() && await held(),"The page came back without its focus after a new try")
   await away("fewer",1000)
-  const seen = await page.evaluate(() => new Promise<boolean>(done => {
-    const end = Date.now()+6000
-    let shown = false
-    const look = () => {
-      shown ||= [...document.querySelectorAll('[data-testid="work-list"],[data-testid="work-scroll"]')].some(item => item.checkVisibility({visibilityProperty:true}))
-      if (Date.now() > end) done(shown)
-      else requestAnimationFrame(look)
-    }
-    look()
-  }))
+  let seen = false
+  for (const end = Date.now()+6000; Date.now() < end && !seen;) seen = await readable()
   assert(!seen,"A person whose role was taken away saw the old page again")
 }
 
