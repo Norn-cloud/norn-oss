@@ -21,6 +21,12 @@ export function fittedApplets(files: readonly AppletFile[], artifacts: readonly 
   return { specs: fitted.map(({ spec }) => spec), problems: [...new Set(fitted.flatMap(({ problems }) => problems.map(problem => problem.message)))] }
 }
 
+export type OpenPage = { id: string; type: string; title: string }
+
+export function openPages(files: readonly AppletFile[], artifacts: readonly unknown[], roles: readonly string[]): OpenPage[] {
+  return generatedPages(memberModel(artifacts, roles, "review", fittedApplets(files, artifacts).specs)).flatMap(({ page, problem }) => problem ? [] : [{ id: page.id, type: page.source, title: page.title }])
+}
+
 export function pageProblems(files: readonly AppletFile[], artifacts: readonly unknown[], people: readonly (readonly string[])[]): string[] {
   const { specs, problems } = fittedApplets(files, artifacts)
   const held = [...new Map(people.map(roles => [[...roles].sort().join(), roles])).values()]

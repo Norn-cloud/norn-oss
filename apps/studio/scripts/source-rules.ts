@@ -240,7 +240,7 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
   const named = (key: string) => measure(key)?.label ?? formulaWords(parseFormula(key), words)
   const valued = (key: string, value: string) => {
     const field = measure(key)
-    return field ? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
+    return field ? field.values?.find(item => item.id === value)?.label ?? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
   }
   return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
@@ -250,7 +250,7 @@ export function sourceRuleChanges(before: readonly SourceRule[], after: readonly
   const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
   const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
-  const place = (rule: SourceRule) => " in " + words(rule.object.slice(rule.object.indexOf(".") + 1)), title = (rule: SourceRule) => "rule " + rule.label + place(rule)
+  const place = (rule: SourceRule) => " in " + (objectOf(rule)?.label ?? words(rule.object.slice(rule.object.indexOf(".") + 1))), title = (rule: SourceRule) => "rule “" + rule.label + "”" + place(rule)
   const sourceLabel = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.sourceLabel ?? rule.label
   const original = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)
   const said = (rule: SourceRule) => ({ label: rule.label, arabic: rule.arabic ?? (rule.label === sourceLabel(rule) ? original(rule)?.sourceArabic ?? "" : "") })
