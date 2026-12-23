@@ -345,6 +345,7 @@ export type RuleSheet = {
   source: boolean
   origins: RuleOrigin[]
   locked: { key: string; label: string; actions: string[] }[]
+  unruled: string[]
   actions: { id: string; label: string }[]
   paths: { action: string; steps: string[] }[]
   complete: boolean
