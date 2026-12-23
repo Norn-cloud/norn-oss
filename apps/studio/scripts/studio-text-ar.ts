@@ -1277,7 +1277,7 @@ export const messages = {
   "Initial state": "الحالة الأولية",
   "Observed at (UTC)": "وقت الرصد (UTC)",
   "Quick add": "إضافة سريعة",
-  "Unpublish {name} and keep the company object, roles and records.": "إلغاء نشر {name} مع الاحتفاظ بكائن الشركة والأدوار والسجلات.",
+  "{name} is no longer available. Its records and roles are kept.": "لم يعد تطبيق {name} متاحًا. بقيت سجلاته وأدواره محفوظة.",
   "Rename company object {name} to {title}.": "إعادة تسمية كائن الشركة {name} إلى {title}.",
   "Rename company role {from} to {to}.": "إعادة تسمية دور الشركة من {from} إلى {to}.",
   "Remove company role {name}.": "إزالة دور الشركة {name}.",

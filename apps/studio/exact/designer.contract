@@ -14,7 +14,7 @@ use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks fr
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessPage, AccessView from "./access.contract"
 use ReleaseGroup, ReleaseDetails, ReleaseProblem, ReleaseReview, ReleaseStop, ReviewPlace, ReviewStory from "./release-review.contract"
-use ModelHome, ModelLibrary, ModelLocked, kindName from "./model-home.contract"
+use ModelHome, ModelLibrary, RulesLocked, kindName from "./model-home.contract"
 
 fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : raw == "Add interface" ? t("Add interface") : raw == "Add key field" ? t("Add key field") : raw == "Add member" ? t("Add member") : raw == "Add numbering series" ? t("Add numbering series") : raw == "Add object" ? t("Add object") : raw == "Add owned collection" ? t("Add owned collection") : raw == "Add relationship" ? t("Add relationship") : raw == "Add setting" ? t("Add setting") : raw == "Add unique key" ? t("Add unique key") : raw == "Check model" ? t("Check model") : raw == "Create domain" ? t("Create domain") : raw == "Create interface" ? t("Create interface") : raw == "Create object" ? t("Create object") : raw == "Delete domain" ? t("Delete domain") : raw == "Delete field" ? t("Delete field") : raw == "Delete interface" ? t("Delete interface") : raw == "Delete object" ? t("Delete object") : raw == "Delete setting" ? t("Delete setting") : raw == "Edit nested type" ? t("Edit nested type") : raw == "Edit type" ? t("Edit type") : raw == "Implement interface" ? t("Implement interface") : raw == "Install a pack" ? t("Install a pack") : raw == "Remove collection" ? t("Remove collection") : raw == "Remove interface" ? t("Remove interface") : raw == "Remove key" ? t("Remove key") : raw == "Remove last field" ? t("Remove last field") : raw == "Remove numbering series" ? t("Remove numbering series") : raw == "Remove relationship" ? t("Remove relationship") : raw == "Save collection" ? t("Save collection") : raw == "Save domain" ? t("Save domain") : raw == "Save field" ? t("Save field") : raw == "Save interface" ? t("Save interface") : raw == "Save key" ? t("Save key") : raw == "Save properties" ? t("Save properties") : raw == "Save relationship" ? t("Save relationship") : raw == "Save series" ? t("Save series") : raw == "Save setting" ? t("Save setting") : raw == "Save type" ? t("Save type") : raw
 
@@ -752,6 +752,8 @@ component Designer
         nextItem = entry
       else
         openEditor(target, area, entry)
+  action allModels
+    goTo("", "ontology", "")
   action retry
     if !busy
       refresh panel
@@ -966,7 +968,7 @@ component Designer
                       case none
                         view display="none"
                     if panel.locked != ""
-                      ModelLocked(label=panel.locked)
+                      RulesLocked(label=panel.locked, dir=writing.dir, busy=busy, leave=allModels)
                     match first(panel.home)
                       case some(home)
                         ModelLibrary(home=home, opened=(panel.item != "" and panel.item != "@"), compact=compact, busy=busy, pages=recordPages, go=goTo, records=work, retry=retry)

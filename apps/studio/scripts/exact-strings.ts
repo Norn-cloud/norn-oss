@@ -40,6 +40,7 @@ export const messages = {
   "No models yet. Create one to describe your records.": "لا توجد نماذج بعد. أنشئ نموذجًا لوصف سجلاتك.",
   "The company’s models didn’t load": "تعذر تحميل نماذج الشركة",
   "Your roles don’t open these records.": "أدوارك لا تتيح فتح هذه السجلات.",
+  "Your roles don’t open these records. Ask an owner if you need access.": "أدوارك لا تتيح فتح هذه السجلات. اطلب الصلاحية من أحد المالكين إذا احتجت إليها.",
   "Something changed in {name}. Your roles don’t open these records, so what changed isn’t shown.": "تغيّر شيء في {name}. أدوارك لا تتيح فتح هذه السجلات، لذلك لا يظهر ما تغيّر.",
   "Something changes in {name}. Your roles don’t open these records, so what changes isn’t shown. Ask someone who can open them to check it before you publish.": "سيتغيّر شيء في {name}. أدوارك لا تتيح فتح هذه السجلات، لذلك لا يظهر ما سيتغيّر. اطلب ممن يستطيع فتحها مراجعته قبل النشر.",
   "What changes in {name} would stop work there. Ask someone who can open these records to check it.": "ما سيتغيّر في {name} سيوقف العمل فيها. اطلب ممن يستطيع فتح هذه السجلات مراجعته.",

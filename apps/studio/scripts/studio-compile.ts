@@ -501,6 +501,6 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   }
   for (const group of live.groups ?? [])
     if (!draft.groups?.some(g => g.key === group.key)) add("Remove group " + text(group.label) + ".")
-  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and keep the company object, roles and records.")
+  for (const app of live.apps) if (!next.has(app.id)) add(text(app.title) + " is no longer available. Its records and roles are kept.")
   return changes
 }

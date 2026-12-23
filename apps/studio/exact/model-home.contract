@@ -71,12 +71,35 @@ component ModelHeading
 component ModelLocked
   props
     label: string
+    reason: string
   view
     row align-items="center" gap="space.lg" padding="space.xl" min-width=0 testId="model-locked"
       image glyph("lock") class=IconAction color="ink.muted" aria-hidden=true
       column flex=1 min-width=0 gap="space.xs"
         text label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
-        text t("Your roles don’t open these records.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component RulesLocked
+  props
+    label: string
+    dir: string
+    busy: bool
+    leave: action
+  view
+    column gap="space.sm" min-width=0
+      ModelBack(dir=dir, busy=busy, leave=leave, tid="rules-back-models")
+      ModelLocked(label=label, reason=t("Your roles don’t open these records. Ask an owner if you need access."))
+
+component ModelBack
+  props
+    dir: string
+    busy: bool
+    leave: action
+    tid: string
+  view
+    button class=StudioLink press=leave disabled=busy align-self="flex-start" padding=0 testId=tid
+      image glyphDir("back", dir) class=IconControl color="ink.muted" aria-hidden=true
+      text t("All models") font="type.row" color="ink.muted"
 
 component ModelTypeCard
   props
@@ -97,7 +120,7 @@ component ModelTypeCard
   view
     column flex-shrink=0 min-width=0 overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.hairline" testId=`model-type-${item.id}`
       if item.locked
-        ModelLocked(label=item.label)
+        ModelLocked(label=item.label, reason=t("Your roles don’t open these records."))
       else
         button class=StudioLink press=toggle(item.id) aria-expanded=open padding="space.xl" gap="space.lg" border-radius=0 testId=`model-open-${item.id}`
           image iconSource(glyph(item.icon)) class=IconAction color="ink.emerald" aria-hidden=true
@@ -203,9 +226,7 @@ component ModelLibrary
       if reading
         column flex=1 min-width=0 min-height=0 gap="space.xl" padding=(compact ? 0 : "1.4rem 1.6rem 2.2rem") box-sizing="border-box" overflow=(compact ? "visible" : "auto")
           if compact
-            button class=StudioLink press=leave disabled=busy align-self="flex-start" padding=0 testId="model-back-home"
-              image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
-              text t("All models") font="type.row" color="ink.muted"
+            ModelBack(dir=writing.dir, busy=busy, leave=leave, tid="model-back-home")
           if home.problem != ""
             ReviewAlert(title=t("The company’s models didn’t load"), message=t("Check your connection, then try again."), code="", actionLabel=t("Try again"), act=retry, tid="model-problem", actionTid="model-retry")
           match first(home.models.filter(model => model.id == home.chosen))
