@@ -114,9 +114,9 @@ pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
     HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange,
-    MAIN_WORLD, MarkingDeclassification, MarkingReveal, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, StoreOptions, TimerEntry,
-    WrittenRow,
+    LinkedRow, MAIN_WORLD, MarkingDeclassification, MarkingReveal, OutboxCommand,
+    QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults,
+    StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]
