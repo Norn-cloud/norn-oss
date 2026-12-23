@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", access: "", inactive: false, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -98,63 +98,12 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
-const rolesOf = (data: unknown) => record(data) && Array.isArray(data.roles) ? JSON.stringify([data.roles.map(String).sort(), data.studio === true, data.standing === "inactive"]) : ""
-
-export async function turnedAway(response: Response) {
-  if (response.status !== 403) return false
-  const body: unknown = await response.clone().json().catch(() => null)
-  return record(body) && body.status === "inactive"
-}
-
-const stopped = rolesOf({ roles: [], standing: "inactive" })
-let worked = ""
-
-async function mountedAccount(send: Send, locale: string) {
-  let refused = false
-  try {
-    const found = await readProfile(mountedWork(async (path, init) => {
-      const response = await send(path, init)
-      if (await turnedAway(response)) refused = true
-      return response
-    }), locale)
-    if (!refused) return found
-  } catch (error) {
-    if (!refused) throw error
-  }
-  return "stopped"
-}
-
-async function mountedAccess(send: Send, expected: string) {
-  try {
-    const managed = await mountedAccount(send, "en")
-    return managed === "stopped" ? stopped : rolesOf(managed.data)
-  } catch (error) {
-    if (worked === expected) throw error
-    return ""
-  }
-}
-
-let opened = false
-
-async function withPages(send: Send, session: () => ReturnType<typeof workSession>, locale: string) {
-  for (const pause of opened ? [500, 1500, 3000, 0] : [0]) {
-    try {
-      const active = await withGenerated(send, session(), { locale })
-      opened = true
-      return active
-    } catch { if (pause) await new Promise(done => setTimeout(done, pause)) }
-  }
-  if (opened) await readProfile(send, locale)
-  return session()
-}
-
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin, access:rolesOf(data) }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
-  const unassigned = Array.isArray(data.roles) && data.roles.length === 0
-  if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],designer) }
-  const active = await withPages(send, () => workSession(data,adapters), locale)
+  if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
+  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => {
     const home = active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))
     return {id,title:label,accent:home?.accent ?? "indigo",initialFilter:"",view,space:home?.space ?? label,icon:view === "budget" ? "chart" : "flows"}
@@ -203,26 +152,20 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
-  const entry = { ...profile, ...ordinary, access: rolesOf(data), owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
+  const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut && sample) return { ...entry, ...await samplePeople(send) }
-  const mounted = !origin && !!accountUrl && scope(data) !== "" && !(record(data) && data.operations === true)
-  if (profile.signedOut || !locale && !mounted) return entry
-  if (!locale) return { ...entry, access: await mountedAccess(send, scope(data)) }
+  if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
-  const managed = await mountedAccount(send, locale).catch(() => null)
-  worked = managed ? expected : ""
-  if (managed === "stopped") return { ...entry, access: stopped, inactive: true }
-  entry.access = rolesOf(managed?.data)
+  const managed = await readProfile(mountedWork(send), locale).catch(() => null)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
-  if (managed.data.standing === "inactive") return { ...entry, inactive: true }
   const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
   if (!apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send, locale)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
-  return { ...apps, ...profile, access: entry.access, operations:false, workspacePin, browserTools }
+  return { ...apps, ...profile, operations:false, workspacePin, browserTools }
 }

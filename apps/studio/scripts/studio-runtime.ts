@@ -329,10 +329,6 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       },
     }
   }
-  const release = () => {
-    const { revision, digest } = store.active()
-    return "live-" + revision + "-" + digest
-  }
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
     if (!member) return null
@@ -341,7 +337,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const person = test?.person ?? member
     const live = store.active()
     const {blueprint,pages} = test ?? live
-    const revision = test ? "test-" + test.id : release()
+    const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
     const roles = [...assignedRoles(blueprint,person.id),...seedRoles[person.id] ?? []]
     const assigned = assignedApps({blueprint,pages},person.id)
     const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count" && roles.includes(dutyOf(object,"supervisor")))
@@ -355,7 +351,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const viewPages=test ? [] : store.reportPages(roles)
     const members=people.map(member=>({...member,roles:assignedRoles(blueprint,member.id)}))
     return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
-      revision,testing:!!test,origin:test?.origin ?? origin }
+      revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>, installed: () => Promise<{seen:(roles:readonly string[]) => string[];source:SourceView} | null>) {
     const editor = asEditor(authority,session)
@@ -435,7 +431,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }
-  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked,release}
+  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked}
 }
 
 export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>

@@ -11,10 +11,6 @@ shape SamplePerson
   opens: bool
 
 shape Profile
-  access: string
-  inactive: bool
-  beat: number
-  refusals: number
   workspacePin: string
   browserTools: bool
   operations: bool
