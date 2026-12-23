@@ -202,6 +202,7 @@ component BudgetPage
   state outcome = ""
   state step = ""
   state saved = 0
+  state sentParts: BudgetChange[] = []
   state receipt = ""
   state message = ""
   state code = ""
@@ -251,6 +252,7 @@ component BudgetPage
       step = id
       sentPage = page
       sentVersion = plan.version
+      sentParts = (id == "note" ? notes : changes).filter(c => c.page == page and c.version == plan.version)
       send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes.filter(c => c.page == page and c.version == plan.version), words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "", same)
   action settle
     match acted
@@ -263,9 +265,9 @@ component BudgetPage
         attempt = r.attempt
         if r.status == "confirmed" or r.saved > 0
           if r.step == "set" and r.status == "confirmed"
-            changes = changes.filter(c => c.page != sentPage or c.version != sentVersion)
+            changes = changes.filter(c => c.page != sentPage or c.version != sentVersion or sentParts.filter(p => p.line == c.line and p.text == c.text).length == 0)
           if r.step == "note"
-            notes = notes.filter(c => c.page != sentPage or c.version != sentVersion)
+            notes = notes.filter(c => c.page != sentPage or c.version != sentVersion or sentParts.filter(p => p.text == c.text).length == 0)
           refresh base
       case none
         outcome = "unknown"
