@@ -374,9 +374,9 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const opened = history.find(item => item.changed?.includes(statusKey(object) ?? "")), maker = row.values[object.maker]
-  const begun = opened?.version === 1 && !opened.source && !events.some(event => event.to === state) ?
-    [{ id: "", title: "", by: typeof maker === "string" && maker ? personName(maker, row.values) : "", at: opened.recordedAt, to: state, told: "" }] : []
+  const opened = history.find(item => item.version === 1 && !item.source), maker = row.values[object.maker], start = object.path?.starts.length === 1 ? object.path.starts[0]! : ""
+  const begun = opened && start && !events.some(event => event.to === start) ?
+    [{ id: "", title: "", by: typeof maker === "string" && maker ? personName(maker, row.values) : "", at: opened.recordedAt, to: start, told: "" }] : []
   const steps = detailSteps(object, state, [...events, ...begun], value => stateWord(object, value), locale, toneOf(model, object, state) === "rose")
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
