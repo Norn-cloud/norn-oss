@@ -19,9 +19,13 @@ on:
         description: Part of the test name, such as a module
         type: string
         required: true
+      features:
+        description: Cargo features to turn on, separated by commas
+        type: string
+        default: ""
 permissions: {}
 concurrency:
-  group: one-test-${{ inputs.sha }}-${{ inputs.package }}-${{ inputs.target }}-${{ inputs.filter }}
+  group: one-test-${{ inputs.sha }}-${{ inputs.package }}-${{ inputs.target }}-${{ inputs.filter }}-${{ inputs.features }}
   cancel-in-progress: true
 jobs:
   run:
@@ -35,6 +39,7 @@ jobs:
       PACKAGE: ${{ inputs.package }}
       TARGET: ${{ inputs.target }}
       FILTER: ${{ inputs.filter }}
+      FEATURES: ${{ inputs.features }}
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -48,6 +53,7 @@ jobs:
           [[ $PACKAGE =~ ^[a-z][a-z0-9-]*$ ]]
           [[ $TARGET =~ ^[a-z][a-z0-9_-]*$ ]]
           [[ $FILTER =~ ^[A-Za-z0-9_:]+$ ]]
+          [[ -z $FEATURES || $FEATURES =~ ^[a-z][a-z0-9,-]*$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -71,5 +77,6 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           target=(--test "$TARGET")
           if [[ $TARGET == lib ]]; then target=(--lib); fi
+          if [[ -n $FEATURES ]]; then target+=(--features "$FEATURES"); fi
           cargo test --locked -p "$PACKAGE" "${target[@]}" -- "$FILTER" 2>&1 | tee "$RUNNER_TEMP/log"
           grep -qE '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/log" || { echo "No test matches $FILTER"; exit 1; }
