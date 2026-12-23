@@ -170,7 +170,8 @@ export function panelWords(project: Blueprint, dir: string, modules: readonly So
   }
 }
 
-const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
+const { "{name} is {value}.": _reading, "{field} is {value}": _test, ...ownMessages } = messages
+const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...ownMessages, ...panelMessages }
 export const arabicText = phraseBook(table)
 
 const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/

@@ -383,7 +383,7 @@ export const messages = {
   "Sample rows": "صفوف العيّنة",
   "View": "العرض",
   "Before saving": "قبل الحفظ",
-  "Review in My work": "المراجعة في عملي",
+  "Review in My work": "المراجعة في «مهامي»",
   "Review here": "المراجعة هنا",
   "Match columns": "مطابقة الأعمدة",
   "Skipped rows": "صفوف متخطاة",
