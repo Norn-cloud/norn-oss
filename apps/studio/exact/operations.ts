@@ -14,7 +14,7 @@ export function sessionOwner(pin: string) {
 
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
+export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -44,6 +44,16 @@ export async function trySample(send: Send, id: unknown) {
   const data: unknown = me.ok ? await me.json() : null
   if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
+  return { confirmed: true }
+}
+
+const leavingPath = (path: unknown) => typeof path === "string" && /^\/[a-z][a-z0-9/-]*$/.test(path) ? path : ""
+
+export async function signOutAt(send: Send, path: unknown) {
+  const address = leavingPath(path)
+  if (!address) throw Error("No sign-out address")
+  const response = await send(address, { cache: "no-store", credentials: "same-origin", redirect: "manual" })
+  if (response.type !== "opaqueredirect") throw Error("Sign out unconfirmed")
   return { confirmed: true }
 }
 
@@ -87,7 +97,7 @@ function scope(data: unknown) {
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
-  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
+  const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, signOutPath:sample ? leavingPath(data.signOutPath) : "", appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
