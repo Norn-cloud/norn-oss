@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
+import ts from "typescript"
 import { accountTag, createClientStore, looks, type Send } from "../exact/client-store.ts"
 import { decisions, joinedReads, keptReads, plainSends, serverReads } from "../exact/kept-reads.ts"
 import { form } from "./studio-form.ts"
@@ -70,11 +71,19 @@ function checkSends() {
 
 function checkReach() {
   const folder = join(import.meta.dir, "../exact"), given = "(globalThis as { BroadcastChannel?:"
-  for (const name of readdirSync(folder)) if (name.endsWith(".ts") && !name.includes(".test."))
-    for (const [at, line] of readFileSync(join(folder, name), "utf8").split("\n").entries()) {
-      const place = `${name}:${at + 1}`
-      if (line.replaceAll(given, "").includes("globalThis")) fault(`${place}: the page and its window are out of reach of this code in the app`)
+  const outside = new Set(["window", "document", "navigator", "location", "history", "localStorage", "sessionStorage", "self", "globalThis"])
+  const files = readdirSync(folder).filter(name => name.endsWith(".ts") && !name.includes(".test.")).map(name => join(folder, name))
+  const program = ts.createProgram(files, { noLib: true, types: [], allowImportingTsExtensions: true, noEmit: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler }), names = program.getTypeChecker()
+  for (const file of files) {
+    const source = program.getSourceFile(file)!
+    const look = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && outside.has(node.text) && !ts.isPropertyAssignment(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+        && !names.getSymbolAtLocation(node)?.declarations?.length && !source.text.startsWith(given, node.getStart(source) - 1))
+        fault(`${basename(file)}:${source.getLineAndCharacterOfPosition(node.pos).line + 1}: ${node.text} is out of reach of this code in the app`)
+      ts.forEachChild(node, look)
     }
+    look(source)
+  }
 }
 
 type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean; behind?: number }

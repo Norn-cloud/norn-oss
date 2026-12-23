@@ -109,7 +109,9 @@ export async function checkReturn(context:BrowserContext) {
   let roles:"same"|"fewer"|"offline" = "same", hold = 0
   await page.route("**/api/me",async route => {
     if (roles === "offline") return route.abort()
-    const response = await route.fetch(), body = await response.json()
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({response})
+    const body = await response.json()
     if (hold) await new Promise(done => setTimeout(done,hold))
     await route.fulfill({response,json:roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
   })
@@ -126,8 +128,9 @@ export async function checkReturn(context:BrowserContext) {
     await queue.focus()
     assert(await readable(),"The list cannot be reached before the page is left")
     await turn("hidden")
-    await page.waitForTimeout(21000)
+    await page.waitForTimeout(300)
     assert(!await readable(),"The page stays readable while nobody looks at it")
+    await page.waitForTimeout(21000)
     roles = then
     hold = wait
     await turn("visible")
@@ -135,6 +138,14 @@ export async function checkReturn(context:BrowserContext) {
   await enterWork(page)
   await page.goto(sample+"/apps/receivables")
   await queue.waitFor()
+  await queue.focus()
+  hold = 2000
+  await turn("hidden")
+  await page.waitForTimeout(3000)
+  assert(!await readable(),"The page stays readable while nobody looks at it")
+  await turn("visible")
+  await page.waitForTimeout(700)
+  assert(await readable() && await held(),"A short look elsewhere kept the page covered or lost its focus")
   await away("same",2000)
   assert(!await readable(),"The page came back before the account was checked")
   await notice.waitFor({timeout:1500})

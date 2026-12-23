@@ -324,13 +324,13 @@ function shownVersions(value: unknown) {
 }
 
 export async function session(persisted = "", locale = "en") {
-  const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+  const asked = Date.now(), empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, asked, ...organizationProfile(null) }
   if (preview) return empty
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
-      if (!tab.recovery()) return profile
+      if (!tab.recovery()) return { ...profile, asked }
     }
   } catch (error) {
     if (!tab.recovery()) throw error
@@ -471,7 +471,7 @@ function respond(name: string, args: readonly unknown[], storage: Storage, local
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "accountRefusals" && !preview && exactHost() === "web") return { count: refusals }
+  if (name === "accountPulse" && typeof args[0] === "number" && !preview && exactHost() === "web") return { beat: args[0], at: Date.now(), refusals }
   if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
     return session(...args as [string?, string?])
