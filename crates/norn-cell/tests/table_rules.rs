@@ -363,6 +363,7 @@ impl Life {
             links.push(link);
         }
         let free = !self.yard.keyed() && links.is_empty();
+        let one_crate = self.yard.shelf.is_some_and(|shelf| shelf.one_crate) && !links.is_empty();
         let batch = writes_links_batch(SCOPE, self.at, writes, links);
         match self.store.commit(&batch) {
             Ok(_) => {
@@ -370,7 +371,15 @@ impl Life {
             }
             Err(error) => {
                 self.live.remove(&shelf);
-                assert!(is_plain(&error) && !free, "{:?}: {error:?}", self.yard);
+                let taken = one_crate
+                    && error
+                        .to_string()
+                        .contains("UNIQUE constraint failed: l:yard.Crate.shelf._world, l:yard.Crate.shelf._target");
+                assert!(
+                    (is_plain(&error) || taken) && !free,
+                    "{:?}: {error:?}",
+                    self.yard
+                );
                 if self.exists(&shelf)? {
                     self.live.insert(shelf);
                 }
