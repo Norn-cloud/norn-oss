@@ -104,10 +104,14 @@ component App
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
   state routeOwner = "" persist window
   state shownAddress = "" persist window
-  derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
+  derive ownerKnown = identityShown and !identity.signedOut and identity.owner != "" and !departing
   derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
   state mounted = false
   state sessionNotice = 0 persist
+  state departures = 0 persist
+  state counted = -1
+  state departing = false
+  state signingOut = false
   state noticed = -1
   state tabSession = "" persist window
   state choosing = false persist window
@@ -122,7 +126,7 @@ component App
   state restarting = false
   derive noticePending = noticed >= 0 and sessionNotice != noticed
   derive signOutHeard = noticePending and sessionNotice % 2 == 1 and !identity.signedOut
-  derive clearing = signOutHeard or (rechecking and pending(identity))
+  derive clearing = signOutHeard or (rechecking and pending(identity)) or departing
   derive painted = mounted and !foreignRoute and !clearing
   derive standing = identity.signedOut ? "out" : identity.pin != "" ? "in" : ""
   derive settled = noticed >= 0 and !noticePending and current(identity) and !pending(identity) and !failed(identity) and !changing
@@ -137,6 +141,7 @@ component App
     noticed = next
   action startListening
     noticed = sessionNotice
+    counted = departures
   task listen when noticed < 0
     after(1, startListening)
   action askAccount
@@ -209,7 +214,6 @@ component App
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
-      workDraft = ""
       if address != shownAddress
         nav = open(nav, address)
       if overheard
@@ -225,8 +229,8 @@ component App
     shownAddress = top(nav).url
   task followAddress when ownerKnown and routeOwner == identity.owner and shownAddress != top(nav).url
     after(1, noteAddress)
-  action shelveDraft(value: string)
-    workDraft = value
+  action shelveDraft(key: string, value: string)
+    workDraft = (value == "" ? [] : [`${identity.owner}/${key}=${value}`]).concat(workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${key}=`))).slice(0, 20).join("|")
   action dropDraft
     workDraft = ""
   task expireDraft when workDraft != "" key=workDraft
@@ -267,6 +271,33 @@ component App
         nav = open(nav, "/")
       changing = true
       send changed = sessionChange(pin, target)
+  action depart
+    departing = true
+    changing = true
+    close("preferences")
+    close("org-switcher")
+    workDraft = ""
+    routeOwner = ""
+    shownAddress = ""
+    tabSelection = ""
+    tabSession = ""
+    workViews = ""
+    choosing = false
+    nav = open(nav, "/")
+    restarting = true
+  action tellDeparture
+    let next = departures + 1
+    departures = next
+    counted = next
+    depart()
+  task followDeparture when counted >= 0 and departures != counted and !departing
+    after(1, depart)
+  action signOutHosted
+    if !changing
+      signingOut = true
+      changing = true
+      close("preferences")
+      send changed = sessionChange(identity.pin, identity.signOutPath)
   action pickAccount(pin: string, target: string)
     if target == "" or identity.sample
       switchAccount(pin, target)
@@ -281,8 +312,10 @@ component App
       tabSession = "out"
       choosing = true
     restarting = true
-  task reset when changing and !restarting and confirmed and !pending(changed) and !failed(changed)
+  task reset when changing and !signingOut and !restarting and confirmed and !pending(changed) and !failed(changed)
     after(1, leaveSession)
+  task finishSignOut when signingOut and !departing and confirmed and !pending(changed) and !failed(changed)
+    after(1, tellDeparture)
   task restart when restarting
     after(1, restartSession)
   state organizationsOpen = false
@@ -379,6 +412,12 @@ component App
     close("org-switcher")
     switchAccount(identity.pin, "")
   action signOutFromSettings
+    if identity.sample
+      signOutHosted()
+    else
+      close("preferences")
+      signOutEverywhere()
+  action changePerson
     close("preferences")
     signOutEverywhere()
   action toggleRail
@@ -738,7 +777,7 @@ component App
           if !painted and !failed(identity)
             text t("Loading…") role="status" padding=24 font="type.row"
           else
-            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=(orgCanSwitch and !accountOnly), switchOrganization=settingsOrganizations, memberships=[], enter=chooseOrganization, canSignOut=(orgCanSwitch and !identity.sample), signOut=signOutFromSettings)
+            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=(orgCanSwitch and !accountOnly), switchOrganization=settingsOrganizations, canChangePerson=(orgCanSwitch and identity.sample), changePerson=changePerson, memberships=[], enter=chooseOrganization, canSignOut=(orgCanSwitch and (!identity.sample or identity.signOutPath != "")), signOut=signOutFromSettings)
       dialog id="org-switcher" close=closedOrganizations closedby="any" aria-label=t("Switch organization") testId="org-switcher" width=340 max-width="92vw" padding=0 margin-top=52 margin-bottom="auto" margin-inline="10px auto" max-height="88vh" overflow-x="hidden" overflow-y="auto" border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         @media (max-width: 819px)
           width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
@@ -759,8 +798,8 @@ component App
             text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
-      else if identity.signedOut
-        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing)
+      else if identity.signedOut and !changing
+        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing, canSignOut=(identity.sample and identity.signOutPath != ""), signOut=signOutHosted)
       else if changing
         if failed(changed)
           ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")

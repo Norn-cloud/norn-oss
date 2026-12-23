@@ -338,7 +338,7 @@ export const messages = {
   "No records match this view.": "لا توجد سجلات تطابق هذا العرض.",
   "Already recorded. Get the original receipt instead of recording it again.": "سُجّل من قبل. احصل على الإيصال الأصلي بدل تسجيله مجددًا.",
   "A receipt arrived. Refresh to confirm the change.": "وصل إيصال. حدّث الصفحة لتأكيد التغيير.",
-  "A receipt arrived. Refresh to confirm the new record.": "وصل إيصال. حدّث الصفحة لتأكيد السجل الجديد.",
+  "An earlier try was already recorded, so this one was not. Close this form and check the record.": "سُجّلت محاولة سابقة، لذلك لم تُسجّل هذه المحاولة. أغلق هذا النموذج وراجع السجل.",
   "The record changed. Select it again to review the current values.": "تغيّر السجل. اختره مجددًا لمراجعة القيم الحالية.",
   "The value is protected. Check your access and select the record again.": "القيمة محمية. تحقّق من صلاحياتك واختر السجل مجددًا.",
   "Couldn’t open the protected value, so it stays hidden. Select the record and try again.": "تعذّر فتح القيمة المحمية، لذلك تبقى مخفية. اختر السجل وحاول مجددًا.",
@@ -390,4 +390,5 @@ export const messages = {
   "Couldn’t reach the workspace. Check your connection, then try again.": "تعذّر الوصول إلى مساحة العمل. تحقق من الاتصال ثم حاول مرة أخرى.",
   "Your session ended. Sign in again.": "انتهت جلستك. سجّل الدخول مرة أخرى.",
   "Something went wrong before anything was submitted. Refresh and try again.": "حدث خطأ قبل إرسال أي شيء. حدّث ثم حاول مرة أخرى.",
+  "Sent. You can’t see the result of this one. Someone who can see it can confirm.": "أُرسل الطلب. لا يمكنك الاطلاع على نتيجته. يمكن لمن يستطيع رؤيتها أن يؤكدها لك.",
 }

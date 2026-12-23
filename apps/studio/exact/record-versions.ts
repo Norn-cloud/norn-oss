@@ -1,14 +1,14 @@
 import type { AppField } from "./blueprint.ts"
 import { historyRows, displayText, valueKind } from "./record-surface.ts"
-import { stageLabel } from "./record-model.ts"
-import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
+import { stageLabel, happened } from "./record-model.ts"
+import type { CellRow, RecordSteps, StepStamp, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
 import { descending, utcDay } from "./record-history.ts"
 
 export type VersionField = { id: string; label: string; kind: string; value: string; state: "value" | "empty" | "unknown" | "hidden"; touched: number }
 export type VersionStop = {
-  position: number; version: number; at: string; by: string; step: string; from: string; to: string; source: string; commit: number
+  position: number; version: number; at: string; moment: string; by: string; step: string; from: string; to: string; source: string; commit: number
   fields: VersionField[]
 }
 export type VersionDay = { id: string; day: string; changed: string }
@@ -64,7 +64,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
     position: index + 1, version: row.version,
-    at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
+    at: times[index]!, moment: times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
     from: step && step.from !== step.to ? step.from : "", to: step?.to ?? "", source: row.source, commit: row.commit,
     fields: valued.map(field => field[index]!),
   }))
@@ -100,10 +100,25 @@ export function appSteps(events: readonly CellRow[], reference: string, revision
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
         typeof values.step_label !== "string" || typeof values.from_stage !== "string" || typeof values.to_stage !== "string" ||
         typeof values.occurred_at !== "string") return []
-    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label,
+    return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: happened(values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label),
       by: names.get(values.actor_id) ?? values.actor_id.replace(/^user:/, ""), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
       stage: stage(values.to_stage), recorded: words.recorded?.(values) ?? {} }]
   })
+}
+
+export function stampedSteps(doc: unknown, stamps: readonly StepStamp[]): VersionStep[] {
+  const versions = record(doc) && Array.isArray(doc.versions) ? doc.versions.flatMap((entry: unknown) =>
+    record(entry) && Number.isSafeInteger(entry.version) && Number.isSafeInteger(entry.logicalTime) && Array.isArray(entry.changedProperties) ?
+      [{ version: Number(entry.version), time: Number(entry.logicalTime), changed: entry.changedProperties as unknown[], imported: !!entry.reportedSource }] : []) : []
+  const newest = (field: string, below = Infinity) => versions.find(entry => entry.version < below && entry.changed.includes(field))?.version ?? 0
+  const placed = stamps.flatMap(stamp => {
+    const version = newest(stamp.at), index = versions.findIndex(entry => entry.version === version)
+    return version && !versions[index]!.imported && stamp.time <= versions[index]!.time && stamp.time > (versions[index + 1]?.time ?? 0) && (!stamp.signed || newest(stamp.signed) === version) && stamp.holds.every(field => newest(field) <= version) ? [{ version, stamp }] : []
+  })
+  const clear = placed.filter(({ version }) => placed.filter(other => other.version === version).length === 1)
+  return clear.map(({ version, stamp }) => ({ version, at: stamp.time, by: stamp.by, label: stamp.label, to: stamp.to, stage: stamp.to,
+    from: stamp.state ? clear.find(other => other.stamp.state === stamp.state && other.version === newest(stamp.state, version))?.stamp.to ?? "" : "",
+    recorded: stamp.state ? { [stamp.state]: stamp.to } : {} }))
 }
 
 export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>, list: WorkList, selected: WorkItem, locale: string): Promise<(RecordVersions & { state: string })[]> {
@@ -124,7 +139,7 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   if (own && !(record(doc) && doc.partial === true)) {
     const events = await work.timeline(own.reference).catch(() => undefined)
     steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map(), own)
-  }
+  } else if (!own) steps = stampedSteps(doc, selected.stamps ?? [])
   const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
   return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]

@@ -45,7 +45,7 @@ const within = (layers: DetailLayers) => {
   expect(layers.lines.items.length).toBeLessThanOrEqual(detailLimits.lines)
   expect([layers.visual, layers.lines.items.length ? "lines" : ""].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
   expect(layers.onward.length).toBeLessThanOrEqual(detailLimits.primary)
-  expect([layers.limit.ready, layers.parts.ready, layers.marks.ready].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
+  expect([layers.limit.ready, layers.parts.ready, layers.marks.ready, layers.dates.ready, layers.steps.length > 0].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
   expect(new Set(layers.facts.map(fact => fact.id)).size).toBe(layers.facts.length)
   expect(layers.facts.every(fact => fact.icon && fact.label && (fact.value || fact.kind === "protected"))).toBe(true)
 }
@@ -103,7 +103,7 @@ test("the next step on a linked record is offered to the person who may take it,
   const asked = await see("user:kim", "pending")
   expect(asked.onward).toEqual([{ id: "receivables.decide_allocation", label: "Decide allocation", page: "g-receivables-allocation-proposal", record: "P-1" }])
   expect([asked.visual, asked.parts.total]).toEqual(["part", "$1,250.50"])
-  expect(asked.dates.stops.map(stop => [stop.shown, stop.place])).toEqual([["20 Dec 2026, 09:00 UTC", "past"], ["31 Dec 2026", "ahead"]])
+  expect(asked.dates.ready).toBe(false)
   expect((await see("user:sam", "pending")).onward).toEqual([])
   const settled = await see("user:kim", "applied")
   expect([settled.onward, settled.dates.ready]).toEqual([[], false])

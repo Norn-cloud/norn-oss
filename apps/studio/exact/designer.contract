@@ -241,7 +241,8 @@ component Designer
   state sending = false
   resource pageLocale = exactPage() as shape DesignerLanguage
   state languageChoice = ""
-  derive locale = languageChoice != "" ? languageChoice : pageLocale.lang.startsWith("ar") ? "ar" : "en"
+  derive locale = pageLocale.lang.startsWith("ar") ? "ar" : "en"
+  derive phraseLanguage = languageChoice != "" ? languageChoice : locale
   state notice = ""
   state faulty = ""
   state faults = 0
@@ -579,7 +580,7 @@ component Designer
   derive hasResults = piping and (mapped.length > 0 or trial)
   derive graphHeight = screenHeight - 69 - (hasResults ? 54 : 0) - (notice != "" or busy or panel.stale or elsewhere ? 44 : 0) - (leaving or strayed ? 55 : 0)
   derive hasIntent = !sheeted and (panel.section == "declarations" or (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or panel.section == "rules" or panel.section == "views")
-  resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
+  resource sentence = studioIntent(panel.section, phraseLanguage, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive blockKind = match first(values.filter(f => f.key == "kind")) { case some(f) => f.value, case none => "" }
   derive blockFields = values.filter(f => (f.key != "field" or blockKind != "instruction") and (f.key != "stage" or (blockKind != "instruction" and blockKind != "field")) and (f.key != "text" or blockKind == "instruction"))
   derive shown = panel.section == "access" ? [] : hasIntent ? sentence.fields : panel.section == "blocks" ? blockFields : values
@@ -1160,9 +1161,9 @@ component Designer
                             if failed(sentence)
                               text t("Couldn’t load the sentence. Reload this editor.") role="alert" font="type.row" color="ink.rose"
                             else if panel.section == "rules"
-                              RulePhrase(intent=sentence, problem=(onField ? notice : ""), changeValue=changeValue, busy=busy, locale=locale)
+                              RulePhrase(intent=sentence, problem=(onField ? notice : ""), changeValue=changeValue, busy=busy, locale=phraseLanguage)
                             else if sentence.label != ""
-                              IntentLine(intent=sentence, small=(compact or splitCanvas or editorWidth < 1040), locale=locale, setLanguage=language, changeValue=changeValue, busy=busy)
+                              IntentLine(intent=sentence, small=(compact or splitCanvas or editorWidth < 1040), locale=phraseLanguage, setLanguage=language, changeValue=changeValue, busy=busy)
                           if hasIntent and panel.controls.filter(c => c.id == "check").length > 0
                             row gap=12 flex-wrap="wrap" align-items="center"
                               button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"

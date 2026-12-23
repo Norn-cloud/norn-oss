@@ -134,7 +134,7 @@ function reviewDecision(say: Speak, approved: boolean, ids: Command["ids"], cons
 }
 
 function allocation(say: Speak, ids: Command["ids"], value: string, remaining: string) {
-  return offer("apply_allocation", say("Apply {amount}", { amount: value }), say("Record {amount} received and leave {remaining} outstanding.", { amount: value, remaining }), ids)
+  return { ...offer("apply_allocation", say("Apply {amount}", { amount: value }), say("Record {amount} received and leave {remaining} outstanding.", { amount: value, remaining }), ids), once: true }
 }
 
 const receivableMilestones = [

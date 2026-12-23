@@ -105,9 +105,12 @@ shape PlanResult
   receipt: string
   code: string
   message: string
+  attempt: string
 
 fn goalName(goal: string): string = goal == "@cost" ? t("Lowest cost") : goal == "@served" ? t("Serves the most") : goal == "@changes" ? t("Fewest changes") : ""
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
+fn heldText(shelf: string, key: string): string = match first(shelf.split("|").filter(e => e.startsWith(key + "="))) { case some(e) => e.slice(key.length + 1), case none => "" }
+fn wholeText(shelf: string, key: string): bool = heldText(shelf, key) != "" and !heldText(shelf, key).includes("%22%40guarded%22")
 fn optionName(option: PlanOption): string = option.named.length > 0 ? option.named.map(goal => goalName(goal)).join(" · ") : option.current ? t("Current schedule") : option.fits ? t("Your pick") : t("Nearest plan")
 fn missingText(reason: string): string = reason == "rate" ? t("Add one staff rate first: what a shift costs and how many visits one person serves.") : reason == "history" ? t("There are not enough finished days yet. The plan needs 8 full weeks of visits.") : reason == "days" ? t("Add the next 7 days to the schedule first.") : reason == "dates" ? t("The day numbers in the schedule do not match their dates. Correct them first.") : t("Some records are hidden from you, so a complete plan can’t be made.")
 fn fixText(fix: PlanFix): string = fix.kind == "budget" ? t("Raise the budget to {amount}", amount=fix.shown) : fix.kind == "weeks" ? (fix.shown == "1" ? t("Ask for 1 full week") : t("Ask for {count} full weeks", count=fix.shown)) : fix.kind == "unlock" ? t("Let the kept days change") : (fix.shown == "1" ? t("Allow 1 person more or fewer a day") : t("Allow {count} more or fewer people a day", count=fix.shown))
@@ -234,7 +237,7 @@ component PlanOffline
   state put = ""
   derive settled = current(back) or failed(back)
   derive updated = current(back) and back.gate == "updated"
-  derive renewing = updated and (!unsaved or (put != "" and shelf == put))
+  derive renewing = updated and (!unsaved or (put != "" and heldText(shelf, page + "/" + record) == put))
   action restart
     reload()
   action stay
@@ -247,7 +250,7 @@ component PlanOffline
       case some(r)
         put = r.saved
         stuck = r.saved == ""
-        shelve(r.saved)
+        shelve(page + "/" + record, r.saved)
       case none
         stuck = true
   task holdEdits when updated and unsaved and !asked
@@ -305,6 +308,7 @@ component DecidePage
   state receipt = ""
   state message = ""
   state code = ""
+  state attempt = ""
   derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
@@ -431,7 +435,7 @@ component DecidePage
   action apply
     if ready and fresh and !busy
       clearOutcome()
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof)
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof, attempt)
   action settle
     match applied
       case some(r)
@@ -439,6 +443,7 @@ component DecidePage
         receipt = r.receipt
         message = r.message
         code = r.code
+        attempt = r.attempt
         if r.status == "confirmed"
           chosen = ""
           refresh base
