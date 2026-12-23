@@ -59,7 +59,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     const own = assignedTo(users.get(session.user.id)!)
     if (request.method === "GET" && path === "/api/workspaces")
       return reply({ workspaces: own.map(item =>
-        ({ id: item.id, name: item.name, practice: item.practice, managed:!!item.studio, active: item.id === session.organization?.id })) })
+        ({ id: item.id, name: item.name, ...item.names ? { names: item.names } : {}, practice: item.practice, managed:!!item.studio, active: item.id === session.organization?.id })) })
     const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
     if (!post || (!activate && path !== "/api/auth/sign-out")) return null
     if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)

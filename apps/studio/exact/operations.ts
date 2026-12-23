@@ -57,7 +57,7 @@ async function samplePeople(send: Send): Promise<SamplePerson[]> {
   })
 }
 
-async function readProfile(send: Send, sample = false) {
+async function readProfile(send: Send, locale: string, sample = false) {
   let data: unknown
   const profile = await signInProfile(async (path,init) => {
     const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
@@ -73,9 +73,9 @@ async function readProfile(send: Send, sample = false) {
     }
     if (response.ok) data = await response.clone().json()
     return response
-  })
+  }, locale)
   const { accessMode: _accessMode, ...base } = "accessMode" in profile ? profile : { accessMode: "", ...profile }
-  return {profile: { ...base, ...organizationProfile(data, sample) }, data}
+  return {profile: { ...base, ...organizationProfile(data, sample, locale) }, data}
 }
 
 function scope(data: unknown) {
@@ -134,7 +134,7 @@ function steady(once: Send): Send {
 export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en") {
   const send = steady(once)
   const sample = origin === sampleOrigin
-  const {profile, data} = await readProfile(send, sample)
+  const {profile, data} = await readProfile(send, locale, sample)
   const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
@@ -147,12 +147,12 @@ export async function studioIdentity(once: Send, origin = "", accountOrigin = or
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
-  const managed = await readProfile(mountedWork(send)).catch(() => null)
+  const managed = await readProfile(mountedWork(send), locale).catch(() => null)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
   const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
   if (!apps.designer && !apps.workApps.length) return entry
-  const current = await readProfile(send)
+  const current = await readProfile(send, locale)
   if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
   return { ...apps, ...profile, operations:false, workspacePin, browserTools }
