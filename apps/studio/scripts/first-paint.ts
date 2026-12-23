@@ -12,7 +12,21 @@ export function formaTokens(source: string) {
   }
 }
 
-function skeleton(token: (name: string) => string) {
+const pieces = ["canvas-capture", "collection-glue", "fragment", "frame-navigation", "geometry-glue", "input-glue", "list-selection", "list-text",
+  "media-glue", "resize-glue", "symbol-roles", "ts-body-from", "ts-sqlite", "ts-stream"]
+
+function pieceLinks(files: readonly string[]) {
+  return pieces.map(piece => {
+    const found = files.filter(name => name.startsWith(piece + "-") && /^-[A-Za-z0-9_-]{8}\.js$/.test(name.slice(piece.length)))
+    if (found.length !== 1) throw Error("Expected one built " + piece + " file")
+    return `<link rel="modulepreload" href="./${found[0]}">\n`
+  }).join("")
+}
+
+const askEarly = `{let w=document.querySelector('link[rel=modulepreload][href*="/runtime-"]'),d,a=()=>{if(d)return;d=1;let l=document.createElement("link");l.rel="preload";l.as="fetch";l.crossOrigin="anonymous";` +
+  `l.href="./api/work/start?locale="+(document.getElementById("first-paint").dir=="rtl"?"ar":"en");document.head.append(l)};w.addEventListener("load",a);if(performance.getEntriesByName(w.href).length)a()}`
+
+function skeleton(token: (name: string) => string, asks: boolean) {
   const line = (width: string, height: string) => `<b style="width:${width};height:${height}"></b>`
   const style = `#first-paint{position:fixed;inset:0;display:flex;background:${token("space.operations")}}` +
     `body:has(>#exact-root>*)>#first-paint{display:none}` +
@@ -30,7 +44,7 @@ function skeleton(token: (name: string) => string) {
     `f.style.background=Object.hasOwn(t,a)?t[a]:/^\\/studio(\\/|$)/.test(location.pathname)?t.iris:t.sky}`
   return `<style data-first-paint>${style}</style>\n<div id="first-paint" aria-hidden="true"><i></i><div><section><p><span>${line("34%", "15px")}${line("22%", "9px")}</span></p>` +
     rows.map(([title, note]) => `<p><span>${line(title, "9px")}${line(note, "9px")}</span>${line("12%", "9px")}</p>`).join("") +
-    `</section></div></div>\n<script>${adapt}</script>\n`
+    `</section></div></div>\n<script>${adapt}${asks ? askEarly : ""}</script>\n`
 }
 
 function once(html: string, from: string, to: string) {
@@ -39,12 +53,12 @@ function once(html: string, from: string, to: string) {
   return parts.join(to)
 }
 
-export function firstPaint(html: string, sheet: { name: string; text: string }, forma: string) {
+export function firstPaint(html: string, sheet: { name: string; text: string }, forma: string, files: readonly string[], asks: boolean) {
   if (!/^style-[A-Za-z0-9_-]{8}\.css$/.test(sheet.name) || !sheet.text) throw Error("Expected the built stylesheet")
-  const linked = once(html, `<style>${sheet.text}</style>`, `<link rel="stylesheet" href="./${sheet.name}">`)
+  const linked = once(html, `<style>${sheet.text}</style>`, pieceLinks(files) + `<link rel="stylesheet" href="./${sheet.name}">`)
   const deferred = once(linked, `<script src="./assets/webmcp-polyfill.js"></script>`, `<script defer src="./assets/webmcp-polyfill.js"></script>`)
   const typed = once(deferred, `<link rel="stylesheet" href="./assets/type.css">`, `<style>html{text-rendering:geometricPrecision}</style>`)
-  return once(typed, `<div id="exact-root"></div>`, skeleton(formaTokens(forma)) + `<div id="exact-root"></div>`)
+  return once(typed, `<div id="exact-root"></div>`, skeleton(formaTokens(forma), asks) + `<div id="exact-root"></div>`)
 }
 
 export const designTokens = () => readFileSync(new URL("../exact/app.forma", import.meta.url), "utf8")

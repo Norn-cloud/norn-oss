@@ -416,7 +416,7 @@ if [[ "$mode" == check || "$mode" == proof ]]; then bun "$source_dir/../scripts/
 if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
-  bun "$source_dir/../scripts/script-policy.ts" "$work/dist"
+  bun "$source_dir/../scripts/script-policy.ts" "$work/dist" "$([[ ${EXACT_STUDIO_SAMPLE:-} == 1 || $EXACT_STUDIO_ORIGIN == "http://127.0.0.1:8791" ]] && echo sample)"
   bun "$source_dir/../scripts/pack-text.ts" "$work/dist"
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
