@@ -41,6 +41,6 @@ export const floor = Norn.access(store, {
   id: "floor",
   grants: { kim: [stock, sell], sam: [stock, sell] },
   abac: {
-    rules: [{ roles: ["kim", "sam"], reads: Sale, resource: { store_code: { principal: "stores", match: "in" } } }],
+    rules: [{ roles: ["sam"], reads: Sale, resource: { store_code: { principal: "stores", match: "in" } } }],
   },
 })
