@@ -1,12 +1,12 @@
-use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
+use norn_ir::{InterfaceName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
 };
 
-use norn_checker::EffectiveCatalog;
+use norn_checker::{EffectiveCatalog, EffectiveProperty};
 
 use super::{
     InvariantScanCursor, MAX_LAW_CHECKED_OBJECTS, overlay_candidate_object_values,
@@ -89,6 +89,76 @@ fn push_law_findings(
     }
 }
 
+fn interfaces_unchanged(
+    previous: &Model,
+    candidate: &Model,
+    implemented: &[InterfaceName],
+) -> bool {
+    let declared = |model: &Model, name: &InterfaceName| {
+        model
+            .interfaces()
+            .find(|known| known.name == *name)
+            .cloned()
+    };
+    let mut pending = implemented.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(interface) = pending.pop() {
+        if seen.insert(interface.clone()) {
+            let now = declared(candidate, &interface);
+            if now != declared(previous, &interface) {
+                return false;
+            }
+            pending.extend(now.into_iter().flat_map(|def| def.extends));
+        }
+    }
+    true
+}
+
+fn only_adds_optional_properties(previous: &Model, candidate: &Model, name: &str) -> bool {
+    let (Ok(before), Ok(after), Ok(chain)) = (
+        previous.query_contract(name),
+        candidate.query_contract(name),
+        candidate.chain(name),
+    ) else {
+        return false;
+    };
+    let optional = |property: &EffectiveProperty| {
+        property.nullable && property.default().is_none() && !property.is_computed()
+    };
+    let contract_fits =
+        after
+            .properties
+            .iter()
+            .all(|property| match before.property(property.id.as_str()) {
+                Some(held) => {
+                    held.is_computed() == property.is_computed()
+                        && property.narrowing_reasons_from(held).is_empty()
+                }
+                None => optional(property),
+            });
+    contract_fits
+        && interfaces_unchanged(previous, candidate, &after.interfaces)
+        && chain.iter().all(|owner| {
+            let (Ok(old), Ok(new)) = (previous.def(owner), candidate.def(owner)) else {
+                return false;
+            };
+            let mut kept = new.clone();
+            kept.properties
+                .retain(|property| before.property(property.id.as_str()).is_some());
+            kept == *old
+                && new
+                    .properties
+                    .iter()
+                    .filter(|property| before.property(property.id.as_str()).is_none())
+                    .all(|property| {
+                        optional(&EffectiveProperty::from_declared_property(
+                            property,
+                            candidate.property_types(),
+                        ))
+                    })
+        })
+}
+
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -120,6 +190,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
                 && !((settings_changed || tz_changed) && reads_settings(laws)))
+            || (laws.is_empty() && only_adds_optional_properties(previous, candidate, &name))
         {
             continue;
         }
