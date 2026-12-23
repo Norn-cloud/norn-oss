@@ -10,6 +10,7 @@ const lifetime = 8 * 60 * 60
 const openHeader = "x-norn-open-person"
 const cookieText = (cookie: string, id: string, secure: boolean, root: string) =>
   cookie + "=" + id + "; HttpOnly; SameSite=Strict; Path=" + root + "; Max-Age=" + (id ? lifetime : 0) + (secure ? "; Secure" : "")
+const settling = 60_000
 const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = false, root = "/") => Response.json(value, {
   status, headers: {
     "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
@@ -38,6 +39,12 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
   const inside = (item: OperationsWorkspace | undefined) => item
     ? { organization: { id: item.id, name: item.name, role: "member" }, environmentId: item.environmentId }
     : { organization: null, environmentId: null }
+  const replaced = new Map<string, number>()
+  const replace = (old: string) => {
+    for (const [id, until] of replaced) if (until <= Date.now()) replaced.delete(id)
+    if (sessions.delete(old)) replaced.set(old, Date.now() + settling)
+  }
+  const chosen = (request: Request) => !!read(request) || (replaced.get(key(request)) ?? 0) > Date.now()
   const start = (person: OperationsHostUser) => {
     for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
     if (sessions.size >= 128) return ""
@@ -50,7 +57,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     return id
   }
   function opened(request: Request, secure: boolean) {
-    if (request.method !== "GET" || request.headers.get(openHeader) !== "1" || read(request)) return ""
+    if (request.method !== "GET" || request.headers.get(openHeader) !== "1" || chosen(request)) return ""
     const openers = [...users.values()].filter(user => user.opens)
     const id = openers.length === 1 ? start(openers[0]!) : ""
     return id && cookieText(cookieFor(request), id, secure, root)
@@ -63,7 +70,8 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     if (enter && post) {
       const person = users.get(enter[1]!)
       if (!person || request.headers.get("content-type") !== "application/json") return reply({}, 404)
-      sessions.delete(key(request))
+      if (new URL(request.url).searchParams.has("opening") && chosen(request)) return reply({ success: true })
+      replace(key(request))
       const id = start(person)
       return id ? reply({ success: true }, 200, id, cookieFor(request), secure, root) : reply({}, 429)
     }

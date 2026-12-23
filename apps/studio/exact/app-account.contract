@@ -210,7 +210,8 @@ component AccountEntry
   derive opener = match first(people.filter(person => person.opens)) { case some(person) => person.id, case none => "" }
   derive opening = sample and direct and opener != "" and !failed(started)
   action openDirectly
-    choose(opener)
+    if opening and !pending(started)
+      send started = openSample(opener)
   task open when opening and !ready and !pending(started)
     after(1, openDirectly)
   view
