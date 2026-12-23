@@ -532,12 +532,11 @@ impl Position {
 
     fn cursor(&self, [q, s, a]: [String; 3]) -> String {
         let cursor = Cursor {
-            v: 2,
+            v: 3,
             q,
             s,
             a,
-            c: 0,
-            r: None,
+            r: String::new(),
             p: self.text(),
         };
         cursor.encode()
