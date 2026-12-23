@@ -5,10 +5,10 @@ import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
 import { roleChoice, roleLabels, togglePerson } from "./studio-access-map.ts"
 import { fill } from "../exact/area-text.ts"
-import { bool, choice, entry, fieldValue, quantity, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { bool, choice, entry, fieldValue, quantity, stableKey, yesNo, type Active, type Context, type Form, type Values } from "./studio-form.ts"
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
-function assertCanAssign({editor}: Active) {
+function assertCanAssign({editor}: Context) {
   if (!editor.assign) throw Error("Access management permission required.")
 }
 
@@ -21,7 +21,7 @@ function roleKey(values: Values, existing?: AppRole) {
   return existing?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
 }
 
-function companyRoles({project}: Active) {
+function companyRoles({project}: Context) {
   const labels=roleLabels(project), grants=companyGrants(project)
   return project.duties.map(duty=>entry("company:"+duty.id,labels.get(duty.id)!,quantity(grants.filter(grant=>grant.duty===duty.id).length,"person","people")))
 }
@@ -33,13 +33,13 @@ function assignmentLabels(ctx: Active, role: string) {
   return companyGrants(ctx.project).filter(grant=>grant.duty===duty).map(grant=>holder(ctx,duty,grant.user))
 }
 
-function holder({project,people}: Active, duty: string, user: string) {
+function holder({project,people}: Context, duty: string, user: string) {
   const groups=(project.groups ?? []).filter(group=>group.members.includes(user)&&group.duties.includes(duty)).map(group=>group.label).join(", ")
   const direct=project.assignments.some(grant=>grant.user===user&&grant.duty===duty)
   return {direct,row:entry(user,people.find(person=>person.id===user)?.name ?? "Former member",groups ? fill("Through the group {group}",{group:groups}) : "")}
 }
 
-function newCompanyRole(f: Form, ctx: Active) {
+function newCompanyRole(f: Form, ctx: Context) {
   const {project,people}=ctx
   f.heading("New company role","You can give this role to people, then choose what they can do with it in each app.")
   f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
@@ -53,22 +53,24 @@ function newCompanyRole(f: Form, ctx: Active) {
   })
 }
 
-function usedIn(project: Active["project"], duty: string) {
+function usedIn({project,source}: Context, duty: string) {
   const named=(value: unknown)=>Array.isArray(value) ? value.includes(duty) : !!value&&typeof value==="object"&&Object.hasOwn(value,duty)
   return [
     ...project.objects.flatMap(object=>rolesOf(object).filter(role=>object.bindings[role.key]===duty).map(role=>object.name+" · "+role.label)),
     ...(project.domains ?? []).filter(domain=>domain.declarations.some(rule=>rule.kind==="policy"&&(named(rule.spec.roles)||named(rule.spec.grants)))).map(domain=>domain.name||humanize(domain.namespace)),
+    ...(source ?? []).filter(object=>object.actions.some(action=>action.holders.has(duty))).map(object=>object.label),
   ]
 }
 
-function companyRole(f: Form, ctx: Active, id: string) {
+function companyRole(f: Form, ctx: Context, id: string) {
   const {editor,project,people}=ctx
   const duty=project.duties.find(item=>item.id===id)
   if (!duty) return
-  const used=usedIn(project,duty.id), grants=companyGrants(project).filter(grant=>grant.duty===duty.id)
+  const used=usedIn(ctx,duty.id), set=(project.modules ?? []).some(module=>module.roles.includes(duty.id)), grants=companyGrants(project).filter(grant=>grant.duty===duty.id)
   f.heading(roleLabels(project).get(duty.id)!,"A role in the whole company")
   f.field("label","Role name",duty.label)
-  f.note(used.length ? "Used in · "+used.join(" · ") : "No app uses this role yet.")
+  if (used.length || !set) f.note(used.length ? "Used in · "+used.join(" · ") : "No app uses this role yet.")
+  if (set) f.note("This role is set in the source. You can’t change what it allows or delete it here.")
   const holders=grants.map(grant=>holder(ctx,duty.id,grant.user))
   f.panel.members=holders.map(({direct,row})=>({...row,tag:direct&&editor.assign ? "take:"+row.id : ""}))
   if (!editor.assign) return f.note("Access management permission required.")
@@ -100,7 +102,7 @@ function companyRole(f: Form, ctx: Active, id: string) {
     const groups=(project.groups ?? []).filter(group=>group.members.includes(row.id)&&group.duties.includes(duty.id)).map(group=>group.label).join(", ")
     return {item:"company:"+duty.id,message:groups ? fill("{name} still has {role} through the group {group}.",{name:row.label,role:duty.label,group:groups}) : fill("{name} no longer has {role}.",{name:row.label,role:duty.label})}
   },"quiet")
-  f.action("remove","Delete role",()=>{
+  if (!set) f.action("remove","Delete role",()=>{
     assertCanAssign(ctx)
     const held=companyGrants(project).some(grant=>grant.duty===duty.id), grouped=(project.groups ?? []).some(group=>group.duties.includes(duty.id))
     if (held||grouped) throw Error("People or groups still have this role. Take it from them before you delete it.")
@@ -120,6 +122,12 @@ function roleList(f: Form, ctx: Active, own: Entry[], add: boolean) {
     ...own.map(row=>({...row,tag:here})),
     ...(ctx.editor.assign&&add ? [entry("+","+ Add role in this app","",here)] : []),
   ])
+}
+
+export function companyRoleList(f: Form, ctx: Context) {
+  const key=f.list("Roles",rolesHelp,"Roles",[...companyRoles(ctx),...(ctx.editor.assign ? [entry("+company","+ Add company role")] : [])])
+  if (key==="+company") newCompanyRole(f,ctx)
+  else companyRole(f,ctx,key.slice("company:".length))
 }
 
 function whoHasIt(f: Form, ctx: Active, role: string) {

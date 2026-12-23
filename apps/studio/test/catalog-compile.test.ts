@@ -22,7 +22,7 @@ test.skipIf(!checkout)("the chart, grid, record figures and time line compile wi
     for (const file of ["app.contract", "app.ts"]) copyFileSync(join(import.meta.dir, "fixtures/catalog", file), join(app, file))
     writeFileSync(join(app, "registry.contract"), readFileSync(join(studio, "exact/registry.contract"), "utf8").split("\n").filter(line => /^fn (softColor|tagInk)\(/.test(line)).join("\n") + "\n")
     writeFileSync(join(app, "record-surface.contract"), readFileSync(join(studio, "exact/record-surface.contract"), "utf8").split("\n").filter(line => line.startsWith("fn moveReason(")).join("\n") + "\n")
-    writeFileSync(join(app, "record-model.ts"), ["localDate", "localInstant"].map(name => `export const ${name} = (value: string, locale: string) => locale + " " + value\n`).join(""))
+    writeFileSync(join(app, "record-model.ts"), ["localDate", "localInstant"].map(name => `export const ${name} = (value: string, locale: string) => locale + " " + value\n`).join("") + "export const localDayOf = (value: string) => value.slice(0, 10)\n")
     mkdirSync(join(app, "assets"))
     run(["bun", join(studio, "scripts/stage-icons.ts"), join(app, "assets")], studio)
     const keys = ["chart.contract", "grid.contract", "figure.contract", "timeline.contract", "lanes.contract", "calendar.contract", "record-surface.contract"].flatMap(f =>

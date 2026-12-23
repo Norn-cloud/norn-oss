@@ -1,6 +1,7 @@
 import { noWords as nothing, phraseBook, type Words } from "../exact/phrase.ts"
 import { isolate } from "../exact/area-text.ts"
 import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio-view.ts"
+import type { AccessGain, AccessPage } from "../exact/access-matrix.ts"
 import type { LayoutPreview } from "../exact/layout-preview.ts"
 import type { GraphInput } from "../exact/graph.ts"
 import type { ReleaseStory } from "../exact/release-review.ts"
@@ -9,6 +10,7 @@ import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { names } from "./studio-form.ts"
+import { plainName } from "../exact/model-graph.ts"
 import { starterModel } from "./model-source.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import type { SourceModule } from "./source-modules.ts"
@@ -78,13 +80,29 @@ const story = (told: ReleaseStory, visit: Visit): ReleaseStory => {
     findings: told.findings.map(item => ({ ...item, action: visit(item.action, "named"), object: visit(item.object, "named") })) }
 }
 
+const access = (page: AccessPage, visit: Visit): AccessPage => {
+  const say = (text: string) => visit(text, "named"), gain = (item: AccessGain) => ({ action: say(item.action), object: say(item.object) })
+  return {
+    ...page, columns: page.columns.map(column => ({ ...column, label: say(column.label) })),
+    groups: page.groups.map(group => group.source ? group : { ...group, label: say(group.label), rows: group.rows.map(row => ({ ...row, label: say(row.label) })) }),
+    risks: page.risks.map(risk => ({ ...risk, action: say(risk.action), object: say(risk.object) })),
+    people: page.people.map(person => ({ ...person, roles: person.roles.map(say) })),
+    person: page.person.map(person => ({ ...person, roles: person.roles.map(role => ({ ...role, label: say(role.label) })),
+      objects: person.objects.map(object => ({ ...object, label: say(object.label), actions: object.actions.map(action => ({ ...action, label: say(action.label),
+        sources: action.sources.map(source => ({ ...source, label: say(source.label) })), givers: action.givers.map(say) })) })) })),
+    changes: page.changes.map(change => ({ ...change, gains: change.gains.map(gain), loses: change.loses.map(gain) })),
+  }
+}
+
+const named = (panel: StudioPanel, field: { key: string }) => panel.section === "roles" && field.key === "label"
+
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
     title: visit(panel.title, "named"), caption: visit(panel.caption, "ours"), group: visit(panel.group, "ours"),
     rows: entries(panel.rows, visit, panel.section === "source" ? "ours" : "named"), heading: visit(panel.heading, "named"), description: visit(panel.description, "ours"),
     fields: panel.fields.map(field => ({
-      ...field, label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
+      ...field, ...(named(panel, field) ? { value: visit(field.value, "named") } : {}), label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
       options: field.options.map(option => ({ ...option, label: visit(option.label, option.id === "" ? "ours" : "named") })),
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
@@ -97,6 +115,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       when: clauses(row.when, visit), requirement: clauses(row.requirement, visit), reason: visit(row.reason, "named") })) } : {}),
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.members ? { members: panel.members.map(row => ({ ...row, detail: visit(row.detail, "ours") })) } : {}),
+    ...(panel.access ? { access: panel.access.map(page => access(page, visit)) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
       rows: panel.sheet.rows.map(row => ({ ...row, label: panel.sheet!.messages.find(message => message.row === row.key)?.arabic || spoken(row.label, visit) })), locked: panel.sheet.locked.map(row => ({ ...row, label: spoken(row.label, visit) })),
@@ -141,11 +160,12 @@ function packLabels(dir: string, kind: string) {
   return labels
 }
 
-export function panelWords(project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words {
+export function panelWords(project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = "", roles: Readonly<Record<string, string>> = {}): Words {
+  const named = project.duties.filter(duty => Object.hasOwn(roles, duty.id) && duty.label === plainName(duty.id))
   const said = sourceLabels(modules, object), { sourceRules = [], ...rest } = project
   return {
-    names: authored({ ...rest, sourceRules: sourceRules.filter(rule => !Object.hasOwn(said, rule.label)) }),
-    labels: Object.assign({}, ...new Set(project.objects.map(item => item.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), said),
+    names: authored({ ...rest, duties: rest.duties.filter(duty => !named.includes(duty)), sourceRules: sourceRules.filter(rule => !Object.hasOwn(said, rule.label)) }),
+    labels: Object.assign({}, ...new Set(project.objects.map(item => item.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), said, Object.fromEntries(named.map(duty => [duty.label, roles[duty.id]!]))),
   }
 }
 
@@ -159,6 +179,14 @@ const visitor = (words: Words): Visit => (text, place) => {
 }
 
 export const panelText = (panel: StudioPanel, words: Words) => visitPanel(panel, visitor(words))
+
+export const typedValues = (panel: StudioPanel, values: readonly string[], words: Words) => {
+  const visit = visitor(words)
+  return values.map((value, index) => {
+    const field = panel.fields[index]
+    return field && named(panel, field) && value === visit(field.value, "named") ? field.value : value
+  })
+}
 
 export function outcomeText(outcome: Outcome, words: Words): Outcome {
   const visit = visitor(words)
