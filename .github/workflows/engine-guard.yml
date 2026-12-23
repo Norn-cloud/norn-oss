@@ -14,7 +14,7 @@ jobs:
     permissions:
       contents: read
     env:
-      SHA: 15021ba735e92a3b126fb343ddbfc9429b249ed3
+      SHA: 311c225589c83b08b87d1ba186b802c35e890ee2
       BASE: 6112d92867755e82586d601aa42930223e25629b
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
       VERUS_USE_RUSTUP: "1"
