@@ -54,9 +54,15 @@ shape ScheduleAsk
   words: ScheduleWords
   locale: string
 
+shape RosterAsk
+  week: string
+  source: string
+  locale: string
+
 shape PlanningAsk
   budget: BudgetAsk[]
   schedule: ScheduleAsk[]
+  roster: RosterAsk[]
 
 shape BudgetVersion
   id: string
@@ -280,10 +286,39 @@ shape SchedulePlan
   seesPay: bool
   paid: bool
   planable: bool
+  canOpen: bool
+  besideOpen: string
+  besideWeek: string
+
+shape RosterChoice
+  id: string
+  label: string
+
+shape RosterLine
+  id: string
+  label: string
+  hours: string
+  counts: string[]
+
+shape RosterView
+  state: string
+  site: string
+  weeks: RosterChoice[]
+  week: string
+  title: string
+  past: bool
+  sources: RosterChoice[]
+  source: string
+  days: string[]
+  lines: RosterLine[]
+  total: number
+  noRide: bool
+  until: string
 
 shape PlanningView
   budget: BudgetView
   schedule: SchedulePlan
+  roster: RosterView
 
 shape PlanningResult
   status: string

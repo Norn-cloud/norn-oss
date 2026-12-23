@@ -104,7 +104,7 @@ component BudgetPage
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=record, against=against, line=line, changes=changes.filter(c => c.page == page), words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[])) as shape PlanningView else empty()
+  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[], roster=[])) as shape PlanningView else empty()
   derive plan = answered.budget
   derive mine = changes.concat(notes).filter(c => c.page == page)
   derive note = notes.filter(c => c.page == page and c.version == plan.version).map(c => c.text).join("")
@@ -189,7 +189,7 @@ component BudgetPage
       sentPage = page
       sentVersion = plan.version
       sentParts = (id == "note" ? notes : changes).filter(c => c.page == page and c.version == plan.version)
-      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes.filter(c => c.page == page and c.version == plan.version), words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[]), id, id == "note" ? note : "", same)
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes.filter(c => c.page == page and c.version == plan.version), words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], roster=[]), id, id == "note" ? note : "", same)
   action settle
     match acted
       case some(r)

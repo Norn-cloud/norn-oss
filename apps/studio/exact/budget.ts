@@ -3,7 +3,7 @@ import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine
 import { namesRevision, type BudgetStep, type GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { arabic, assignFacts } from "./assign.ts"
+import { arabic, assignBase } from "./assign.ts"
 import { basisOf, halted, localeText, Missing, openWork, refusalText, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { apart, localDayOf, localInstant } from "./record-model.ts"
@@ -219,7 +219,7 @@ export const blankBudget = (): BudgetView => ({
 export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
   const open = await openWork(send, adapters, pin, decodeStrict(localeText, locale))
   try {
-    if (open.active.schedules.some(item => item.id === page)) return { state: "ready", reason: "", facts: await assignFacts(open, page) }
+    if (open.active.schedules.some(item => item.id === page)) return await assignBase(open, page)
     return open.active.budgets.some(item => item.id === page) ? { state: "ready", reason: "", facts: JSON.stringify((await bookOf(open, page)).book) } : await basisOf(open, page)
   } catch (error) {
     if (error instanceof Missing) return { state: "missing", reason: error.message, facts: "" }
