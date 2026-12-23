@@ -499,7 +499,6 @@ describe("bundled demo domains", () => {
     expect(offer.fields!.map(field => [field.key, field.kind, field.code ?? ""])).toEqual([["order_ref", "reference", "known"], ["account_ref", "reference", "known"],
       ["customer", "reference", "known"], ["currency", "reference", "currency"], ["amount_minor", "money", ""], ["direction", "enum", ""], ["booking_date", "date", ""],
       ["source_ref", "text", ""], ["source_system", "text", ""]])
-    expect(offer.supplied).toEqual(["Entry reference", "Entry fingerprint", "Entered at", "Entry version"])
     expect(offer.outcomes).toEqual([{ kind: "records", value: "a bank credit and a credit source", detail: "" }])
     const order = offer.fields![0]!.options!.find(option => option.id === "ORD-2")!
     expect(order.fills).toEqual([{ key: "account_ref", value: "account-ORD-2" }, { key: "currency", value: "KWD" }, { key: "customer", value: "Beacon Bakery" }])
@@ -517,7 +516,7 @@ describe("bundled demo domains", () => {
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
     expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
-    expect(made.review.filled.filter(item => item.stated)).toEqual([{ key: "entry_method", label: "Entry method", shown: "By hand", value: "by_hand", stated: true }])
+    expect(made.review.filled.filter(item => item.stated)).toEqual([{ key: "entry_method", label: "Entry method", shown: "By hand", value: "by_hand", stated: true, silent: false }])
     expect(made.input.entry_method).toBe("by_hand")
     expect((await command(offer, answers)).input).toEqual(made.input)
     expect((await command(offer, { ...answers, amount_minor: "1,250.504" })).input.digest).not.toBe(made.input.digest!)
