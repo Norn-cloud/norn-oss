@@ -12,7 +12,7 @@ export function sessionOwner(pin: string) {
   return Array.isArray(owner) && typeof owner[0] === "string" && typeof owner[1] === "string" ? JSON.stringify(owner.slice(0,2)) : ""
 }
 
-type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
+type SamplePerson = { id: string; name: string; note: string; noteArabic: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
 export const ordinary = { owner: "", access: "", inactive: false, beat: 0, refusals: 0, operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", signOutPath: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
@@ -64,7 +64,7 @@ async function samplePeople(send: Send): Promise<{ people: SamplePerson[]; signO
   if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
   const people = data.people.map((person: unknown) => {
     if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
-    return { id: person.id, name: person.name, note: person.note, mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
+    return { id: person.id, name: person.name, note: person.note, noteArabic: typeof person.noteArabic === "string" ? person.noteArabic : "", mark: Array.from(person.name)[0] ?? "", opens: person.opens === true }
   })
   return { people, signOutPath: leavingPath(data.signOutPath) }
 }
