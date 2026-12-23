@@ -127,10 +127,13 @@ function packLabels(dir: string, kind: string) {
   return labels
 }
 
-export const panelWords = (project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words => ({
-  names: authored(project),
-  labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), sourceLabels(modules, object)),
-})
+export function panelWords(project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words {
+  const said = sourceLabels(modules, object), { sourceRules = [], ...rest } = project
+  return {
+    names: authored({ ...rest, sourceRules: sourceRules.filter(rule => !Object.hasOwn(said, rule.label)) }),
+    labels: Object.assign({}, ...new Set(project.objects.map(item => item.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), said),
+  }
+}
 
 const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
 export const arabicText = phraseBook(table)
