@@ -100,7 +100,7 @@ impl Actor for CellActor {
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
             checkpoint_key(),
-            resolver.static_token.is_some() || resolver.dev_token.is_some(),
+            Arc::clone(&resolver),
         )?;
         Ok(Self {
             cell,

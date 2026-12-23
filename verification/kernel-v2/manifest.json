@@ -184,7 +184,7 @@
       "crates/norn-cell/src/federation/actor.rs": "5073aa6c6cdfee93a724a58e59e65a173f9056d34d12398c408c6dd4aa907f7d",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "2c65d7e083b666e7ade2006d2e8ed6204234fb9045653f92019b24c11da39ef0",
+      "crates/norn-cell-rivet/src/actor.rs": "1e369952dce170146001bb64b985a792a82e95da6db3e0c581cec753d6f74bcf",
       "crates/norn-cell-rivet/src/config.rs": "fa193da44ffd23796707abf0902c355ea2c3b2ff4503a4f449c04814dc423c25",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",

@@ -214,14 +214,13 @@ impl StaticToken {
             .is_ok_and(|secret| constant_time_eq(secret.as_bytes(), candidate.as_bytes()))
     }
 
+    fn admits(&self, scope: &CellScope) -> bool {
+        self.scope.as_ref().is_none_or(|pinned| pinned == scope)
+    }
+
     #[must_use]
     pub fn verify_for_scope(&self, candidate: &str, scope: &CellScope) -> bool {
-        if let Some(pinned) = &self.scope
-            && pinned != scope
-        {
-            return false;
-        }
-        self.verify(candidate)
+        self.admits(scope) && self.verify(candidate)
     }
 }
 
@@ -519,6 +518,15 @@ impl PrincipalResolver {
             static_token,
             jwks,
         })
+    }
+
+    #[must_use]
+    pub fn accepts_unverified_callers(&self, scope: &CellScope) -> bool {
+        self.dev_token.is_some()
+            || self
+                .static_token
+                .as_ref()
+                .is_some_and(|token| token.admits(scope))
     }
 
     #[must_use]

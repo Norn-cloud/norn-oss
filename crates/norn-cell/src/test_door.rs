@@ -70,6 +70,18 @@ thread_local! {
     static BUDGETS: Cell<BatchBudgets> = Cell::new(BatchBudgets::default());
     static FALLBACKS: Cell<BatchFallbacks> = Cell::new(BatchFallbacks::default());
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
+    static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn earlier_deletion_types() -> bool {
+    EARLIER_DELETION_TYPES.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_deletion_types<T>(earlier: bool, write: impl FnOnce() -> T) -> T {
+    let before = EARLIER_DELETION_TYPES.replace(earlier);
+    let result = write();
+    EARLIER_DELETION_TYPES.set(before);
+    result
 }
 
 pub(crate) fn batch_budgets() -> BatchBudgets {
