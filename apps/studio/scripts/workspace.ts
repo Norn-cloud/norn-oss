@@ -1,13 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { openPerson } from "./workspace-person.ts"
-import { openWorkspace, readWorkspace, type WorkspaceFolder } from "./workspace-folder.ts"
+import { openWorkspace, readWorkspace, roleRecords, type WorkspaceFolder } from "./workspace-folder.ts"
 
 const usage = `Usage:
   bun scripts/workspace.ts serve <company folder> <built Studio> <data folder> <port> [browser address ...]
+  bun scripts/workspace.ts check <company folder>
   bun scripts/workspace.ts run <company folder> <command> <workspace address> [name=value ...]`
 type Program = { seedRoles?: Record<string, string[]>; seed?: (as: (person: string) => ReturnType<typeof openPerson>, now: Date) => Promise<string>; run?: (as: (person: string) => ReturnType<typeof openPerson>, given: Record<string, string>) => Promise<void> }
 const people = ({ id: workspace }: WorkspaceFolder, url: string) => (person: string) => openPerson(url, person, workspace)
+
+function access(folder: WorkspaceFolder) {
+  if (folder.membership) return { named: true, said: `Access follows ${folder.membership.record}` }
+  const held = roleRecords(folder)
+  return { named: !held.length, said: "No access record named: everyone who signs in gets in" + (held.length ? `. ${folder.name} stores roles in ${held.join(" and ")}, so workspace.json must name it as membership` : "") }
+}
 
 async function run(folder: WorkspaceFolder, command: string, url: string, args: string[]) {
   const file = join(folder.root, "commands", command + ".ts")
@@ -49,14 +56,22 @@ async function serve(folder: WorkspaceFolder, assets: string, data: string, port
     writeFileSync(seeded, `${new Date().toISOString()} ${summary}\n`, { flag: "wx" })
   }
   host = await openWorkspace(folder, { home, assets, port, ...publish, ...origins.length ? { origins } : {}, ...base ? { root: base } : {} })
-  console.log(folder.membership ? `Access follows ${folder.membership.record}` : "Access follows workspace.json")
+  console.log(access(folder).said)
   console.log("ready", host.url + (base ?? "/"))
   void host.ended.then(() => { if (!stopping) { console.error("The engine stopped"); void stop(1) } })
   setInterval(() => {}, 1e6)
 }
 
 const [mode, path, first, second, ...rest] = process.argv.slice(2)
-if (!path || !first || !second) throw Error(usage)
-if (mode === "run") await run(readWorkspace(path), first, second, rest)
+if (!path) throw Error(usage)
+if (mode === "check") {
+  const { named, said } = access(readWorkspace(path))
+  if (named) console.log(said)
+  else {
+    console.error(said)
+    process.exitCode = 1
+  }
+} else if (!first || !second) throw Error(usage)
+else if (mode === "run") await run(readWorkspace(path), first, second, rest)
 else if (mode === "serve" && /^[1-9]\d{1,4}$/.test(rest[0] ?? "")) await serve(readWorkspace(path), first, second, Number(rest[0]), rest.slice(1))
 else throw Error(usage)
