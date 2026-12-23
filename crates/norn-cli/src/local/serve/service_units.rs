@@ -90,6 +90,7 @@ pub(super) struct Process {
     arguments: String,
     executable: PathBuf,
     executable_file: FileId,
+    as_root: bool,
     program: PathBuf,
     program_file: FileId,
     started: u64,
@@ -115,12 +116,33 @@ fn file_id(_path: &Path) -> std::io::Result<FileId> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-fn unreadable_program(error: &std::io::Error) -> &'static str {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-        "needs root: can't read the running program"
-    } else {
+#[cfg(unix)]
+fn privileged() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata("/proc/self").is_ok_and(|own| own.uid() == 0)
+}
+
+#[cfg(not(unix))]
+fn privileged() -> bool {
+    false
+}
+
+fn unreadable_process(privileged: bool) -> &'static str {
+    if privileged {
         "main process unavailable"
+    } else {
+        "needs root: can't read the running program"
     }
+}
+
+fn any_root_id(status: &str) -> Option<bool> {
+    let ids = status.lines().find_map(|row| row.strip_prefix("Uid:"))?;
+    let ids = ids
+        .split_ascii_whitespace()
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (ids.len() == 4).then(|| ids.contains(&0))
 }
 
 fn mounts_over(property: &str, value: &str, programs: [&Path; 2]) -> Result<bool, &'static str> {
@@ -159,14 +181,16 @@ pub(super) fn running_process(pid: u32, program: &str) -> Result<Process, &'stat
             1_048_576,
             "1 MiB process limit",
         )
-        .map_err(|_error| "main process unavailable")
+        .map_err(|_error| unreadable_process(privileged()))
     };
+    let unreadable = |_error: std::io::Error| unreadable_process(privileged());
     let running = PathBuf::from(format!("/proc/{pid}/exe"));
     let program = std::fs::canonicalize(program).map_err(|_error| "program unavailable")?;
     Ok(Process {
         arguments: read("cmdline")?,
-        executable: std::fs::read_link(&running).map_err(|error| unreadable_program(&error))?,
-        executable_file: file_id(&running).map_err(|error| unreadable_program(&error))?,
+        executable: std::fs::read_link(&running).map_err(unreadable)?,
+        executable_file: file_id(&running).map_err(unreadable)?,
+        as_root: any_root_id(&read("status")?).ok_or("unrecognized process state")?,
         program_file: file_id(&program).map_err(|_error| "program unavailable")?,
         program,
         started: start_time(&read("stat")?).ok_or("unrecognized process state")?,
@@ -178,16 +202,18 @@ struct EffectiveUnit<'a> {
 }
 
 impl<'a> EffectiveUnit<'a> {
-    fn parse(text: &'a str) -> Result<Self, &'static str> {
+    fn parse(text: &'a str) -> Result<Self, String> {
         let mut values = BTreeMap::new();
         for row in text.lines() {
             let (k, v) = row.split_once('=').ok_or("malformed properties")?;
             if !SELECT.contains(&k) || values.insert(k, v).is_some() {
-                return Err("unrecognized or duplicate property");
+                return Err("unrecognized or duplicate property".to_owned());
             }
         }
-        if values.len() != SELECT.len() {
-            return Err("missing systemd properties");
+        if let Some(missing) = SELECT.iter().find(|name| !values.contains_key(*name)) {
+            return Err(format!(
+                "systemd does not report {missing}; systemd 251 or newer is required"
+            ));
         }
         Ok(Self { values })
     }
@@ -305,6 +331,9 @@ impl<'a> EffectiveUnit<'a> {
             if mounts_over(property, self.get(property)?, programs)? {
                 return Err(property);
             }
+        }
+        if actual.as_root {
+            return Err("main process has root user ids");
         }
         if actual.executable != actual.program
             || actual.executable_file != actual.program_file
