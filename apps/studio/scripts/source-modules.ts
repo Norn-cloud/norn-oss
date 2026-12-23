@@ -99,7 +99,8 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
       found.add(namespace)
       if (artifact.artifactId.endsWith(".entity") && record(extensions) && record(extensions.object)) entities.set(artifact.artifactId.slice(0,-7),extensions.object)
       const access=record(extensions) && record(extensions.access) ? extensions.access : {}
-      for (const role of [...names(access.roles),...record(access.grants) ? Object.keys(access.grants) : [],...record(access.reveal) ? Object.keys(access.reveal) : []]) held.add(role)
+      const ruled=record(access.abac) && Array.isArray(access.abac.rules) ? access.abac.rules.flatMap(rule=>record(rule) ? names(rule.roles) : []) : []
+      for (const role of [...names(access.roles),...ruled,...record(access.grants) ? Object.keys(access.grants) : [],...record(access.reveal) ? Object.keys(access.reveal) : []]) held.add(role)
     }
     return sources.map(module=>{
       const namespace=namespaceOf(module)
