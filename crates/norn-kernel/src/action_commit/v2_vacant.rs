@@ -10,9 +10,9 @@ use crate::action_commit::v2_commit::V2Admitted;
 use crate::cell_host::{
     BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
     FactVersion, JsonObject, LinkKey, LinkMarkingsLookup, LinkReadTarget, LinkState, Observed,
-    Performed, SerializationLane,
+    OwnedRowsCommitProof, Performed, SerializationLane,
 };
-use crate::commit::{CanonicalKey, CommitModel, OwnedRowsCommitProof};
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::predicate_read::{PredicateActionRead, PredicateObject, PredicateQuery};
 use crate::receipt_binding::{ReceiptBinding, ReceiptBindingError, ReceiptReference};
