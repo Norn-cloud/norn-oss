@@ -103,18 +103,47 @@ export async function checkOpenTabs(context:BrowserContext) {
   await Promise.all([cleared(first,20000),cleared(second,20000)])
 }
 
-export async function checkReturn(context:BrowserContext) {
-  const page = await context.newPage(), queue = page.getByTestId("work-more").filter({visible:true}), notice = page.getByTestId("account-checking")
-  page.setDefaultTimeout(12000)
-  let roles:"same"|"fewer"|"offline" = "same", hold = 0
+type AccountAnswer = {roles:"same"|"fewer"|"offline";hold:number}
+
+async function answerAccount(page: Page,answer: AccountAnswer) {
   await page.route("**/api/me",async route => {
-    if (roles === "offline") return route.abort()
+    if (answer.roles === "offline") return route.abort()
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({response})
     const body = await response.json()
-    if (hold) await new Promise(done => setTimeout(done,hold))
-    await route.fulfill({response,json:roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
+    if (answer.hold) await new Promise(done => setTimeout(done,answer.hold))
+    await route.fulfill({response,json:answer.roles === "fewer" && Array.isArray(body.roles) ? {...body,roles:[]} : body})
   })
+}
+
+export async function checkAccess(context:BrowserContext) {
+  const page = await context.newPage(), queue = page.getByTestId("work-more").filter({visible:true}), stopped = page.getByTestId("access-inactive").filter({visible:true})
+  const answer: AccountAnswer = {roles:"same",hold:0}
+  page.setDefaultTimeout(12000)
+  await answerAccount(page,answer)
+  await enterWork(page)
+  await page.goto(sample+"/apps/receivables")
+  await queue.waitFor()
+  answer.roles = "offline"
+  await page.waitForTimeout(12000)
+  assert(await queue.isVisible() && !await stopped.isVisible(),"A lost connection was shown as stopped access")
+  answer.roles = "fewer"
+  await stopped.waitFor()
+  await queue.waitFor({state:"detached"})
+  answer.roles = "same"
+  await queue.waitFor()
+  await page.route("**/api/**",route => new URL(route.request().url()).pathname.endsWith("/api/me") ? route.fallback() : route.fulfill({status:403,json:{status:"inactive"}}))
+  answer.roles = "fewer"
+  await queue.click()
+  await page.getByTestId("work-refresh").filter({visible:true}).click()
+  await stopped.waitFor({timeout:4500})
+}
+
+export async function checkReturn(context:BrowserContext) {
+  const page = await context.newPage(), queue = page.getByTestId("work-more").filter({visible:true}), notice = page.getByTestId("account-checking")
+  page.setDefaultTimeout(12000)
+  const answer: AccountAnswer = {roles:"same",hold:0}
+  await answerAccount(page,answer)
   const turn = (state:"hidden"|"visible") => page.evaluate(state => {
     Object.defineProperty(document,"visibilityState",{configurable:true,get:() => state})
     document.dispatchEvent(new Event("visibilitychange",{bubbles:true}))
@@ -124,21 +153,21 @@ export async function checkReturn(context:BrowserContext) {
     return top !== null && (item.contains(top) || top.contains(item))
   }))
   const held = () => queue.evaluate(item => document.activeElement === item)
-  const away = async (then:typeof roles,wait:number) => {
+  const away = async (then:AccountAnswer["roles"],wait:number) => {
     await queue.focus()
     assert(await readable(),"The list cannot be reached before the page is left")
     await turn("hidden")
     await page.waitForTimeout(21500)
     assert(!await readable(),"The page stays readable after twenty seconds away")
-    roles = then
-    hold = wait
+    answer.roles = then
+    answer.hold = wait
     await turn("visible")
   }
   await enterWork(page)
   await page.goto(sample+"/apps/receivables")
   await queue.waitFor()
   await queue.focus()
-  hold = 2000
+  answer.hold = 2000
   await page.evaluate(() => {
     const seen = window as unknown as {covers:number;moves:number}, cover = document.getElementById("account-cover")!
     seen.covers = seen.moves = 0
@@ -153,8 +182,8 @@ export async function checkReturn(context:BrowserContext) {
     await page.waitForTimeout(150)
   }
   await page.waitForTimeout(2500)
-  const seen = await page.evaluate(() => { const {covers,moves} = window as unknown as {covers:number;moves:number}; return {covers,moves} })
-  assert(seen.covers === 0 && seen.moves === 0,"A short look elsewhere showed the cover or moved the focus")
+  const looks = await page.evaluate(() => { const {covers,moves} = window as unknown as {covers:number;moves:number}; return {covers,moves} })
+  assert(looks.covers === 0 && looks.moves === 0,"A short look elsewhere showed the cover or moved the focus")
   await away("same",2000)
   assert(!await readable(),"The page came back before the account was checked")
   await notice.waitFor({timeout:1500})
@@ -165,7 +194,7 @@ export async function checkReturn(context:BrowserContext) {
   await page.keyboard.press("Escape")
   await page.keyboard.press("Escape")
   assert(!await readable(),"The page came back without an answer")
-  roles = "same"
+  answer.roles = "same"
   await page.getByTestId("account-checking-again").click()
   await notice.waitFor({state:"hidden"})
   assert(await readable() && await held(),"The page came back without its focus after a new try")
@@ -174,13 +203,8 @@ export async function checkReturn(context:BrowserContext) {
   for (const end = Date.now()+6000; Date.now() < end && !seen;) seen = await readable()
   assert(!seen,"A person whose role was taken away saw the old page again")
   await page.getByTestId("access-inactive").filter({visible:true}).waitFor()
-  roles = "same"
+  answer.roles = "same"
   await queue.waitFor({timeout:20000})
-  await page.route("**/api/**",route => new URL(route.request().url()).pathname.endsWith("/api/me") ? route.fallback() : route.fulfill({status:403,json:{status:"inactive"}}))
-  roles = "fewer"
-  await queue.click()
-  await page.getByTestId("work-refresh").filter({visible:true}).click()
-  await page.getByTestId("access-inactive").filter({visible:true}).waitFor({timeout:6000})
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {

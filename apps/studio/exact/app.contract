@@ -208,7 +208,7 @@ component App
     after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
-    every(15000, askAccount)
+    every(5000, askAccount)
   state heardRefusals = 0
   resource pulse = profile("", `@${beat}`) when guarded as shape Profile else empty()
   derive pulsing = guarded and current(pulse) and !pending(pulse)
