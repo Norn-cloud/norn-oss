@@ -38,9 +38,9 @@ function sourceAccess({objects,actions,domains,access,words}: ReturnType<typeof 
   for (const action of actions) {
     const own = action.bindings.filter(binding=>types.has(binding.objectType) && binding.objectType.split(".")[0]===action.domain)
     const home = own.find(binding=>action.writes.includes(binding.name)) ?? own.find(binding=>binding.mode!=="pin") ?? own[0]
-    const fields = types.get(home?.objectType ?? "")?.fields ?? []
-    const apart = new Set([...action.separation,...action.apart.map(place=>place.property)])
-    const conditions = [...apart].map((field): AccessCondition=>({kind:"apart",field:say(fields.find(item=>item.key===field)?.label ?? fieldLabel(field),"property:"+home?.objectType+"."+field),operator:"",value:""}))
+    const typeOf = (name: string) => action.bindings.find(binding=>binding.name===name)?.objectType
+    const apart = new Map([...action.separation.map(field=>[field,home?.objectType] as const),...action.apart.map(place=>[place.property,typeOf(place.binding) ?? home?.objectType] as const)])
+    const conditions = [...apart].map(([field,type]): AccessCondition=>({kind:"apart",field:say(types.get(type ?? "")?.fields.find(item=>item.key===field)?.label ?? fieldLabel(field),"property:"+type+"."+field),operator:"",value:""}))
     const place = home ? groups.get(home.objectType)! : area(action.domain)
     place.actions.push({id:action.id,key:action.id,label:say(action.label,"action:"+action.id),detail:"",read:false,endpoint:"",holders:held(action.roles,conditions)})
   }
