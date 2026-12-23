@@ -47,6 +47,7 @@ routes nav
 
 shape Attention
   visibilityState: string
+  restores: number
 
 shape StudioAccess
   requested: string
@@ -114,6 +115,7 @@ component App
   state choosing = false persist window
   state rechecking = false
   state watching = false
+  state question = 0
   state judged = ""
   state overheard = false
   state followed = ""
@@ -127,7 +129,7 @@ component App
   derive standing = identity.signedOut ? "out" : identity.pin != "" ? "in" : ""
   derive settled = noticed >= 0 and !noticePending and current(identity) and !pending(identity) and !failed(identity) and !changing
   derive guarded = settled and standing == "in" and mounted
-  resource presence = profile(tabSelection, "") when watching and guarded as shape Profile else empty()
+  resource presence = profile(tabSelection, `?${question}`) when watching and guarded as shape Profile else empty()
   derive presenceKnown = watching and guarded and current(presence) and !pending(presence) and !failed(presence)
   derive presenceMark = presence.signedOut ? "out" : presence.pin + presence.workspacePin
   derive agreed = presenceMark == identity.pin + identity.workspacePin
@@ -144,11 +146,15 @@ component App
       refresh presence
     else
       watching = true
+  action askAnew
+    question = question + 1
+    watching = true
   action hearNotice
     noticed = sessionNotice
     overheard = true
     if sessionNotice % 2 == 1
       choosing = true
+      workDraft = ""
     if sessionNotice % 2 == 1 or standing != "in"
       rechecking = true
       refresh identity
@@ -183,9 +189,40 @@ component App
     judged = ""
   task followAgreement when presenceKnown and agreed and judged != ""
     after(1, forgetLoss)
+  state judgedAccess = ""
+  state away = false
+  state beat = 0
+  state slow = false
+  state stuck = false
+  state patience = 1000
+  state seenRestores = 0
+  derive accessChange = identity.access + ">" + presence.access
+  action renewAccount
+    judgedAccess = accessChange
+    if !away
+      showModal("account-cover")
+      away = true
+      slow = false
+      stuck = false
+      patience = 1000
+    refresh identity
+  task followAccess when presenceKnown and agreed and presence.access != identity.access and accessChange != judgedAccess
+    after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
-    every(15000, askAccount)
+    every(5000, askAccount)
+  state heardRefusals = 0
+  resource pulse = profile("", `@${beat}`) when guarded as shape Profile else empty()
+  derive pulsing = guarded and current(pulse) and !pending(pulse)
+  action nextBeat
+    beat = beat + 1
+  task watchPulse when awake and guarded and !away
+    every(2000, nextBeat)
+  action hearRefusal
+    heardRefusals = pulse.refusals
+    askAccount()
+  task followRefusal when pulsing and !away and pulse.refusals != heardRefusals
+    after(1, hearRefusal)
   action sleepAccount
     slept = true
   task sleep when !awake and !slept
@@ -195,9 +232,44 @@ component App
     if standing == "out"
       refresh identity
     else if guarded
-      askAccount()
+      askAnew()
   task wake when awake and slept
     after(1, wakeAccount)
+  action noteRestore
+    seenRestores = window.restores
+    askAnew()
+  task restored when guarded and window.restores != seenRestores
+    after(1, noteRestore)
+  derive returned = away and awake and !slept
+  derive vouched = presenceKnown and agreed and presence.access == identity.access
+  derive replaced = !noticePending and !rechecking and !pending(identity) and (failed(identity) or (current(identity) and identity.signedOut))
+  action askReturn
+    judgedAccess = ""
+    stuck = false
+    patience = 1000
+    askAnew()
+  action askLater
+    patience = patience < 8000 ? patience * 2 : 8000
+    askAccount()
+  task greetAgain when returned and guarded and !pending(presence) and failed(presence)
+    after(patience, askLater)
+  action comeBack
+    away = false
+    close("account-cover")
+  action keepCover
+    if away
+      showModal("account-cover")
+  task welcome when returned and (vouched or replaced)
+    after(1, comeBack)
+  action tellSlow
+    slow = true
+  task slowReturn when returned and !slow
+    after(600, tellSlow)
+  action tellStuck
+    stuck = true
+  derive unreached = failed(presence) and !pending(presence)
+  task stuckReturn when returned and !stuck key=unreached
+    after(unreached ? 1 : 15000, tellStuck)
   action markMounted
     mounted = true
   task firstPaint when identityShown and !mounted
@@ -253,6 +325,7 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       leaving = target == ""
+      workDraft = ""
       tabSelection = ""
       close("preferences")
       if usingApps and identity.org != ""
@@ -385,7 +458,7 @@ component App
   derive canView = bookKnown and !b.local and b.pages.map(p => p.id).includes("@route.views")
   derive viewsHome = top(nav).name == "operations" and canView and !b.connected
   derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome or viewRoute ? "@route.views" : "@route.summary"
-  derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
+  derive accessReady = identityShown and !identity.signedOut and !identity.inactive and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
   resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
@@ -592,7 +665,7 @@ component App
   task updates when showingSaved and !pending(pages) and !failed(pages)
     every(30000, reloadPage)
   derive compact = viewport.width < 820
-  derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
+  derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !identity.inactive and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
   derive retainedPageLimit = 24
   action follow(url: string)
     peeking = false
@@ -668,7 +741,7 @@ component App
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
-  derive agentReady = identityReady and !identity.signedOut and !accountOnly and !usingApps and !changing and !preferencesOpen and current(c) and (c.work.local or (identity.browserTools and identity.workspacePin != "")) and accessSettled
+  derive agentReady = identityReady and !identity.signedOut and !accountOnly and !identity.inactive and !usingApps and !changing and !preferencesOpen and current(c) and (c.work.local or (identity.browserTools and identity.workspacePin != "")) and accessSettled
   derive agentPreview = agentReady and watchingDashboards and current(previews) and !pending(previews) and !failed(previews)
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
@@ -724,7 +797,16 @@ component App
     send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
-      display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      display="flex" flex-direction="column" position="relative" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr")
+      dialog id="account-cover" close=keepCover closedby="none" aria-label=t("Checking your account…") testId="account-cover" width="100%" height="100%" max-width="100%" max-height="100%" margin=0 padding=0 border-width=0 border-radius=0 background-color="surface.ground" color="ink.primary"
+        if returned and slow
+          row width="100%" height="100%" align-items="center" justify-content="center" gap="space.lg" testId="account-checking"
+            text t("Checking your account…") role="status" font="type.row" color="ink.primary"
+            if stuck
+              button class=PillAction press=askReturn testId="account-checking-again"
+                text t("Try again")
+              button class=PillAction press=restartSession testId="account-checking-reload"
+                text t("Reload")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if !painted and !failed(identity)
@@ -768,6 +850,13 @@ component App
             column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
               column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
                 OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
+      else if identity.inactive
+        ShellState(title=t("You have no active access to this company."), detail=t("An owner can restore it."), urgent=true, tid="access-inactive")
+          if orgCanSwitch
+            button class=PrimaryAction press=openOrganizations align-self="center" testId="access-switch-organization"
+              text t("Switch organization")
+          button class=PillAction press=openPreferences
+            text t("Settings")
       else if !usingApps and nav.tab == "studio" and !studioActive and !studioSettling
         ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
           if canInspect
