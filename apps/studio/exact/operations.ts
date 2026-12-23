@@ -4,7 +4,7 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, ModelUnread, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, ModelUnread, record, openedSession, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -143,7 +143,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const unassigned = Array.isArray(data.roles) && data.roles.length === 0
   if (!profile.org || unassigned || data.standing === "inactive") return { ...entry, inactive: data.standing === "inactive" || !!profile.org && unassigned && !designer, designer, testing, operations: true, ...workNavigation([],designer) }
   let unread = false
-  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(error => {
+  const active = await withGenerated(send,openedSession(data,adapters),{locale}).catch(error => {
     unread = error instanceof ModelUnread
     if (unread && known) throw error
     return workSession(data,adapters)
