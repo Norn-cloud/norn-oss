@@ -77,6 +77,10 @@ fn yard(tc: &TestCase) -> Yard {
 impl Field {
     fn declared(self, id: &str) -> Value {
         let mut declared = json!({"id": id, "type": {"kind": KINDS.get(self.kind)}});
+        if self.kind == 2 {
+            declared["type"]["scale"] = json!(2);
+            declared["type"]["rounding"] = json!("half_even");
+        }
         if !self.required {
             declared["constraints"] = json!({"nullable": true});
         }
@@ -612,7 +616,8 @@ fn a_publish_cut_at_any_statement_leaves_the_tables_as_they_were() {
             drop(life);
             let next = from.changed(&tc);
             let before = shapes(&path)?;
-            for at_statement in 0_u32..2_000 {
+            for reach in (0_u32..20).map(|power| 1_u32 << power) {
+                let at_statement = draw(&tc, reach.saturating_sub(1)..reach.saturating_mul(2));
                 let switch = FaultSwitch::default();
                 let engine = NativeEngine::open(&path, StoreOptions::default())?;
                 let faulty = FaultEngine::new(engine, switch.clone());
