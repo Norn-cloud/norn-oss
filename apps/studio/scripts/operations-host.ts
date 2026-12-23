@@ -15,6 +15,7 @@ import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { assignService } from "./assign-service.ts"
+import { changeSignals } from "./work-changed.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -304,6 +305,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     return entry.catch(() => null)
   }
   const assign = assignService()
+  const signals = changeSignals()
   const server = Bun.serve({
     hostname: host,
     port,
@@ -339,7 +341,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people","/api/work/changed"].includes(path) && request.method === "GET"
       const assigning = path === "/api/work/assign" && request.method === "POST"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead && !assigning) return denied(404)
       const bodyBytes = (gateway || authoring || assigning) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
@@ -457,6 +459,22 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({status:"stale"},409)
         const origin = managed?.origin ?? cells.get(workspace.id)?.origin
         if (!origin) return json({status:"unavailable"},503)
+        if (path === "/api/work/changed") {
+          const since=url.searchParams.get("since") ?? "", reader=managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
+          if (!/^[A-Za-z0-9_.-]{0,64}$/.test(since)) return denied(400)
+          const answer=await signals.wait({
+            key:JSON.stringify([origin,workspace.id,reader.user.id,currentRevision,currentRoles,session.pin]),origin,
+            scope:new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString(),
+            types:async () => {
+              const found=await installedModel(workspace,session,currentRevision,origin)
+              if (!found) throw Error("Model unavailable")
+              return member(found).objects.map(object => object.type).filter(type => !managed || managed.allowed("/v1/objects/"+type))
+            },
+            bearer:() => signJwt(privateKey,issuer,workspace,reader,userRoles,tokenLifetime),
+          },since,request.signal,releaseCurrent,sameAccount)
+          if (answer.status===200) return json({format:"norn-work-changed/1",mark:answer.mark})
+          return answer.status===409 ? json({status:"stale"},409) : denied(answer.status)
+        }
         const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
@@ -666,6 +684,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
     }
   } catch (error) {
+    signals.close()
     await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
@@ -679,6 +698,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     revision: options.revision(),
     ended: Promise.race([...cells.values()].map(cell => cell.child.exited)),
     close: async () => {
+      signals.close()
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
       for (const cell of cells.values()) cell.child.kill()
