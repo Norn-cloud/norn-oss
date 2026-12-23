@@ -31,7 +31,6 @@ export const messages = {
   "Rules table": "جدول القواعد",
   "Page builder": "منشئ الصفحات",
   "Edit record type": "تعديل نوع السجل",
-  "App details": "تفاصيل التطبيق",
   "No actions yet": "لا توجد إجراءات بعد",
   "No rules yet": "لا توجد قواعد بعد",
   "Find a model": "البحث عن نموذج",
