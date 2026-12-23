@@ -233,6 +233,10 @@ component App
     workDraft = (value == "" ? [] : [`${identity.owner}/${key}=${value}`]).concat(workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${key}=`))).slice(0, 20).join("|")
   action dropDraft
     workDraft = ""
+  action dropForeign
+    workDraft = workDraft.split("|").filter(entry => entry.startsWith(identity.owner + "/")).join("|")
+  task dropOthers when ownerKnown and workDraft.split("|").filter(entry => entry != "" and !entry.startsWith(identity.owner + "/")).length > 0 key=identity.owner
+    after(1, dropForeign)
   task expireDraft when workDraft != "" key=workDraft
     after(43200000, dropDraft)
   state workViews = "" persist
@@ -862,7 +866,7 @@ component App
               text t("Switch organization")
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool)
+          Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, accountId=accountPerson(identity.pin), testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool, person=identity.owner, shelf=workDraft, shelve=shelveDraft)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           if identity.testing != ""

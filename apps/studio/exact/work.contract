@@ -598,6 +598,8 @@ component WorkOffline
     every(3000, probe)
   derive kept = wholeText(shelf, place)
   derive unsaved = typing and !kept
+  derive home = match first(place.split("/")) { case some(id) => id, case none => "" }
+  derive unclear = shelf.split("|").filter(e => e.startsWith(home + "/") and e.includes("%22%40unsure%22")).length > 0
   derive renewing = !unsaved and current(back) and back.gate == "updated"
   action restart
     reload()
@@ -616,9 +618,12 @@ component WorkOffline
           WorkSessionEnded(gate=back.gate, kept=(kept and back.gate != "changed"), unsaved=unsaved)
         else
           text t("Records unavailable") role="alert" font="type.stat"
-          text t("These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.") font="type.row" color="ink.muted"
-          button class=WorkButton press=reloadApp
-            text t("Reload workspace")
+          if unclear
+            text t("We couldn’t confirm whether your last change was saved. We’re checking; it can’t be recorded twice.") font="type.row" color="ink.primary" role="status" overflow-wrap="anywhere" testId="work-unclear"
+          else
+            text t("These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.") font="type.row" color="ink.muted"
+            button class=WorkButton press=reloadApp
+              text t("Reload workspace")
 
 component WorkspacePicker
   props

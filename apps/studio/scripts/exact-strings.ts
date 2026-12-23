@@ -1292,6 +1292,7 @@ export const messages = {
   "This record changed. Check again.": "تغيّر هذا السجل. افحص مرة أخرى.",
   "This was recorded.": "سُجّل هذا.",
   "Checking whether this was recorded…": "جارٍ التحقق مما إذا كان هذا قد سُجّل…",
+  "We couldn’t confirm whether your last change was saved. We’re checking; it can’t be recorded twice.": "تعذّر التأكد من حفظ آخر تغيير أجريته. نتحقق من ذلك الآن، ولا يمكن تسجيله مرتين.",
   "We couldn’t confirm whether this was saved. It can’t be recorded twice.": "تعذّر التأكد من حفظ هذا. لا يمكن تسجيله مرتين.",
   "Send again": "أعد الإرسال",
   "Saved dashboards": "لوحات المعلومات المحفوظة",
