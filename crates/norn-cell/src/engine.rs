@@ -484,6 +484,11 @@ mod native {
         pub(crate) fn configured(mut conn: Connection) -> Result<Self, CellError> {
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+            if !conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)? {
+                return Err(CellError::Engine(
+                    "SQLite did not turn on stable query plans".to_owned(),
+                ));
+            }
             conn.set_prepared_statement_cache_capacity(512);
             let (user_sql, definitions, target) = (
                 Arc::new(AtomicBool::new(false)),
