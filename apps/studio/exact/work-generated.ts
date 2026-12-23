@@ -11,7 +11,7 @@ import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, daysLate, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, recordedEvents, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import type { HistoryRow } from "./record-surface.ts"
 import { periodOf } from "./cardinality.ts"
-import { roundOf, walked, type Measure } from "./generated-measures.ts"
+import { onMainPath, movesForward, roundOf, walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
@@ -145,8 +145,6 @@ function toneOf(model: MemberModel, object: GeneratedObject, state: string): Ton
   if (onward.length) return "amber"
   return onMainPath(object.path, state) ? "emerald" : "rose"
 }
-
-const onMainPath = (path: NonNullable<GeneratedObject["path"]>, state: string) => path.starts.some(start => walked(path, start).includes(state))
 
 const toneNames: Record<string, string> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo" }
 const stepId = (action: string) => action.replace(/\./g, "-")
@@ -836,9 +834,6 @@ function separated(action: GeneratedAction, object: GeneratedObject, row: CellRo
   return [...action.separation, ...action.apart.flatMap(place => place.binding === own?.name ? [place.property] : [])].some(property => samePerson(row.values[property], context.actor))
 }
 
-const endsOnly = (action: GeneratedAction | undefined) => !!action && !action.input.length && !action.separation.length && !action.apart.length &&
-  action.bindings.every(binding => binding.mode !== "produce") && action.saved.length === 1
-
 type Dated = { start: string; end: string; action: GeneratedAction | null; startKey: string; endKey: string }
 
 function datedOf(object: GeneratedObject, actions: readonly GeneratedAction[]): Dated | null {
@@ -906,7 +901,11 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
 
 function turnOf(object: GeneratedObject, actions: readonly GeneratedAction[], state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
   if (roundOf(object.path, state) === "resting") return { kind: "done", step: "" }
-  if (!tasks.length) return { kind: waiting.length ? "other" : "", step: waiting[0] ?? "" }
+  if (!tasks.length) {
+    const outcomes = outcomesOf(object), path = object.path
+    const others = !!path && !finished(object, state) && path.moves.some(move => move.from === state && movesForward(path, outcomes, state, move.to))
+    return { kind: waiting.length || others ? "other" : "", step: waiting[0] ?? "" }
+  }
   const choice = tasks.some(offer => actions.some(action => action.id === offer.action && (settles(object, action) || tasks.length > 1 && approves(object, action))))
   return { kind: choice || tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
 }
@@ -916,6 +915,24 @@ const goodsKeys = new Set(["product", "product_name", "item", "item_name"])
 function goodsOf(object: GeneratedObject, row: CellRow) {
   const field = object.fields.find(entry => goodsKeys.has(entry.key) && !entry.marking), value = field ? row.values[field.key] : ""
   return typeof value === "string" && value && field && !linkOf(object, field.key) ? goodsIcon(value) : ""
+}
+
+const endsOnly = (action: GeneratedAction) => !action.input.length && !action.separation.length && !action.apart.length &&
+  action.bindings.every(binding => binding.mode !== "produce") && action.saved.length === 1
+
+function outcomesOf(object: GeneratedObject): Record<string, string> {
+  const tones = object.fields.find(field => field.key === statusKey(object))?.tones ?? {}
+  return { ...Object.fromEntries(Object.entries(tones).flatMap(([state, tone]) => tone === "critical" ? [[state, "cancelled"]] : [])), ...object.lifecycle?.endings }
+}
+
+function advances(object: GeneratedObject, action: GeneratedAction, state: string): boolean {
+  const outcomes = outcomesOf(object), path = object.path
+  if (outcomes[state] || object.lifecycle?.terminal.includes(state) || !approves(object, action) && finished(object, state)) return false
+  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)?.name
+  const fixed = transitionFor(object, action)?.to, targets = [...action.moves.filter(move => move.binding === own && move.property === statusKey(object) && move.from === state).map(move => move.to), ...fixed ? [fixed] : []]
+  if (!targets.length || !path) return targets.every(to => outcomes[to] !== "cancelled")
+  if (!Object.keys(outcomes).length && object.standing.includes(state) && endsOnly(action)) return false
+  return targets.some(to => outcomes[to] !== "cancelled" && (approves(object, action) && onMainPath(path, to) || movesForward(path, outcomes, state, to)))
 }
 
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
@@ -936,14 +953,20 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const offer = actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context })
     offers.push(offer)
   }
-  const tasks = offers.filter(offer => !offer.optional)
-  if (!tasks.some(offer => offer.primary)) {
-    const onward = walked(object.path, state), to = onward[onward.indexOf(state) + 1]
-    const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
-    if (to && ahead.length === 1) ahead[0]!.primary = true
-    else if (tasks.length === 1) tasks[0]!.primary = true
+  const open = offers.filter(offer => !offer.optional)
+  const forward = open.filter(offer => advances(object, actions.find(action => action.id === offer.action)!, state))
+  for (const offer of open) if (!forward.includes(offer)) {
+    delete offer.primary
+    if (!forward.length) offer.optional = true
   }
-  const attention = tasks.some(offer => !(object.standing.includes(state) && endsOnly(actions.find(action => action.id === offer.action)))) && !finished(object, state)
+  const tasks = forward.length ? open : []
+  if (forward.length && !forward.some(offer => offer.primary)) {
+    const onward = walked(object.path, state), to = onward[onward.indexOf(state) + 1]
+    const ahead = forward.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
+    if (to && ahead.length === 1) ahead[0]!.primary = true
+    else if (forward.length === 1) forward[0]!.primary = true
+  }
+  const attention = forward.length > 0
   const amountField = money_(object)
   const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
