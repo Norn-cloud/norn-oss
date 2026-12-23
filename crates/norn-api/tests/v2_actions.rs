@@ -1530,6 +1530,10 @@ mod confidential_outcome {
     }
 
     fn revised_store(guarded: bool, revisions: &[Revision]) -> HostStore<NativeEngine> {
+        revised_store_on(&revise_documents(guarded), revisions)
+    }
+
+    fn revised_store_on(docs: &[Value], revisions: &[Revision]) -> HostStore<NativeEngine> {
         let ((_, _, label, balance), later) = revisions.split_first().unwrap();
         let vault = |key: &str| {
             put_row(
@@ -1540,7 +1544,7 @@ mod confidential_outcome {
         };
         let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
         let rows = [ledger, vault("till"), vault("other")];
-        let mut f = fixture_from(&revise_documents(guarded), &rows);
+        let mut f = fixture_from(docs, &rows);
         for (index, (day, key, label, balance)) in (3_u64..).zip(later) {
             let RuntimeValue::Object(input) = serde_json::from_value(json!({
                 "ids": {"ledger": "l1", "vault": key},
@@ -2222,6 +2226,225 @@ mod confidential_outcome {
             };
             let found = activity(&host, "auditor", &asked).unwrap();
             assert_eq!(found["entries"].as_array().unwrap().is_empty(), hidden);
+        }
+    }
+
+    struct Labelled;
+    impl norn_api::object_routes::ObjectAccess for Labelled {
+        fn access(
+            &self,
+            scope: &norn_api::scope::CellScope,
+            actor: &str,
+            capability: norn_api::authz::ReadCapability,
+            object_type: &str,
+            row: Option<&norn_cell::ObjectRecord>,
+        ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+            let row = row.cloned().map(|mut row| {
+                if let Some(label) = row.values.get("label").and_then(RuntimeValue::as_i64) {
+                    row.id = format!("{}@{label}", row.id);
+                }
+                row
+            });
+            super::super::hosted_read::Mapping.access(
+                scope,
+                actor,
+                capability,
+                object_type,
+                row.as_ref(),
+            )
+        }
+    }
+
+    struct Shelved;
+    impl Authorizer for Shelved {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            if request.access.resource().id.ends_with("@9") {
+                return Err(read_denied());
+            }
+            TreasuryAuthz.read(request)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            TreasuryAuthz.reveal(actor, marking)
+        }
+        fn audits(&self, actor: &str) -> bool {
+            actor == "supervisor"
+        }
+    }
+
+    fn call_by_kim(
+        store: &HostStore<NativeEngine>,
+        object_type: &str,
+        key: &str,
+    ) -> norn_cell::FactWriteRow {
+        let ty = norn_kernel::ACTION_CALL_TYPE;
+        let first = store
+            .read()
+            .object(norn_cell::MAIN_WORLD, ty, "treasury.disburse/r3")
+            .unwrap()
+            .unwrap();
+        let mut call = norn_kernel::ActionCallRecord::from_values(&first.values).unwrap();
+        "kim".clone_into(&mut call.actor);
+        call.object = norn_kernel::FactKey::new(object_type, key);
+        norn_cell::FactWriteRow::Put {
+            object_type: ty.to_owned(),
+            key: "treasury.disburse/kim".to_owned(),
+            values: call.to_values(),
+        }
+    }
+
+    fn labelled(object_type: &str, key: &str, label: i64) -> norn_cell::FactWriteRow {
+        put_row(
+            object_type,
+            key,
+            [("label", label.into()), ("balance", 70_i64.into())],
+        )
+    }
+
+    fn named_by_kim(host: &DevHost<NativeEngine>, actor: &str) -> bool {
+        let page = get_activity(
+            host,
+            &super::super::cell_fixture::demo_query(),
+            Some(actor),
+            &till(),
+            &Labelled,
+        )
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let change = page
+            .pointer("/entries/0/change")
+            .expect("the change is listed");
+        let named = match change["attribution"].as_str() {
+            Some("recorded") => true,
+            Some("unclear") => false,
+            other => panic!("{other:?}"),
+        };
+        let expected = if named {
+            json!([{"actionId": "treasury.disburse", "actor": "kim"}])
+        } else {
+            json!([])
+        };
+        assert_eq!(change["actions"], expected);
+        named
+    }
+
+    #[hegel::test(crate::hegel_cases(16))]
+    fn a_name_needs_every_record_open_as_its_commit_left_it_and_now(tc: hegel::TestCase) {
+        let label = || hegel::generators::booleans();
+        let (left, now) = (tc.draw(label()), tc.draw(label()));
+        let at = |open: bool| if open { 8 } else { 9 };
+        let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+        let call = call_by_kim(&store, "treasury.Vault", "till");
+        let together = vec![
+            labelled("treasury.Vault", "till", 3),
+            labelled("treasury.Vault", "other", at(left)),
+            call,
+        ];
+        let later = vec![labelled("treasury.Vault", "other", at(now))];
+        for (day, rows) in [(2, together), (3, later)] {
+            store
+                .commit(&writes("org_demo/dev".into(), day * DAY_MS, rows))
+                .unwrap();
+        }
+        let host = dev_host(store, demo_scope(), Shelved).unwrap();
+        for actor in ["auditor", "supervisor"] {
+            assert_eq!(named_by_kim(&host, actor), left && now, "{actor}");
+        }
+    }
+
+    fn linked_documents() -> Vec<Value> {
+        let mut docs = revise_documents(true);
+        let mut safe = docs[2].clone();
+        safe["artifactId"] = json!("treasury.Safe.entity");
+        safe["name"] = json!("Safe");
+        for (pointer, properties) in [
+            ("/payload/objectType", json!([])),
+            ("/payload/extensions/norn.v2~11.0.0/object", json!({})),
+        ] {
+            let object = safe
+                .pointer_mut(pointer)
+                .and_then(Value::as_object_mut)
+                .unwrap();
+            object.remove("implements");
+            object.insert("name".into(), json!("treasury.Safe"));
+            object.insert("extends".into(), json!("treasury.Vault"));
+            object.insert("properties".into(), properties);
+        }
+        let cardinality = json!({"from": "many", "required": false, "to": "one"});
+        docs[2]["payload"]["objectType"]["links"] =
+            json!([{"id": "ledger", "target": "treasury.Ledger", "cardinality": cardinality}]);
+        *docs[2]
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/object")
+            .and_then(Value::as_object_mut)
+            .unwrap()
+            .entry("links")
+            .or_insert(Value::Null) =
+            json!({"ledger": {"target": "treasury.Ledger", "cardinality": cardinality}});
+        docs.push(safe);
+        docs
+    }
+
+    #[hegel::test(crate::hegel_cases(24))]
+    fn a_name_needs_its_links_as_written_and_finds_a_deleted_record_by_its_base_type(
+        tc: hegel::TestCase,
+    ) {
+        let flag = || hegel::generators::booleans();
+        let (removed, again, deleted) = (tc.draw(flag()), tc.draw(flag()), tc.draw(flag()));
+        let mut store = revised_store_on(
+            &linked_documents(),
+            &[(0, "till", 1, 70), (1, "till", 2, 70)],
+        );
+        let link = |present: bool| {
+            let (object_type, link) = ("treasury.Vault".to_owned(), "ledger".to_owned());
+            let (source, target) = ("till".to_owned(), "l1".to_owned());
+            let target_type = Some("treasury.Ledger".to_owned());
+            if present {
+                norn_cell::LinkChange::Add {
+                    object_type,
+                    link,
+                    source,
+                    target,
+                    values: BTreeMap::new(),
+                    target_type,
+                }
+            } else {
+                norn_cell::LinkChange::Remove {
+                    object_type,
+                    link,
+                    source,
+                    target,
+                    target_type,
+                }
+            }
+        };
+        let rows = vec![
+            labelled("treasury.Vault", "till", 3),
+            labelled("treasury.Safe", "spare", 8),
+            call_by_kim(&store, "treasury.Vault", "spare"),
+        ];
+        let gone = norn_cell::FactWriteRow::Delete {
+            object_type: "treasury.Safe".to_owned(),
+            key: "spare".to_owned(),
+        };
+        let commits = [
+            (rows, vec![link(true)]),
+            (vec![], vec![link(false)]),
+            (vec![], vec![link(true)]),
+            (vec![gone], vec![]),
+        ];
+        let wanted = [true, removed, removed && again, deleted];
+        for (day, ((rows, links), wanted)) in (2_u64..).zip(commits.into_iter().zip(wanted)) {
+            if wanted {
+                let mut batch = writes("org_demo/dev".into(), day * DAY_MS, rows);
+                batch.links = links;
+                store.commit(&batch).unwrap();
+            }
+        }
+        let host = dev_host(store, demo_scope(), Shelved).unwrap();
+        for actor in ["auditor", "supervisor"] {
+            assert_eq!(named_by_kim(&host, actor), !removed, "{actor}");
         }
     }
 

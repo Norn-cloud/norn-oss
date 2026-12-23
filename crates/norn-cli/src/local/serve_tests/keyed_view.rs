@@ -498,7 +498,7 @@ fn a_change_is_named_by_what_its_commit_left_and_by_what_is_there_now() -> Test 
             let change = |entry: &Value| entry.pointer("/change/actions").cloned();
             Ok(entries
                 .and_then(|entries| entries.iter().rev().filter_map(change).find(sold))
-                .unwrap_or_else(|| json!([])))
+                .ok_or("no such entry")?)
         };
         let taken = |action: &str, by: &str| json!([{"actionId": format!("store.{action}"), "actor": format!("user:{by}")}]);
         for (case, from, to, seller) in [
