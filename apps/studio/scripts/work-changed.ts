@@ -56,7 +56,7 @@ function follower(target: Followed, room: () => boolean): Follower {
   }
   const read = (type: string, status: unknown, body: unknown) => {
     if (status === 200 && record(body) && Array.isArray(body.records)) {
-      if (body.next === null || body.next === undefined) long.delete(type)
+      if ((body.next === null || body.next === undefined) && body.records.length < pageSize) long.delete(type)
       else long.add(type)
       note(type, createHash("sha256").update(JSON.stringify(body.records)).digest("base64url"))
     } else if (!passing.has(Number(status))) note(type, "status " + String(status))
