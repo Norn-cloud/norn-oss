@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
+    clippy::arithmetic_side_effects,
     clippy::unwrap_used,
     clippy::panic,
     clippy::indexing_slicing,
@@ -233,8 +234,9 @@ fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel:
         for seen in log {
             if seen.answer.contains("object.snapshot_moved") {
                 assert!(
-                    seen.to > seen.from,
-                    "refused as moved while nothing changed"
+                    (seen.from..seen.to)
+                        .any(|step| steps.get(step).is_some_and(|(id, _)| *id == IDS)),
+                    "refused as moved although no definitions were published"
                 );
                 continue;
             }
@@ -286,6 +288,81 @@ fn reads_beyond_the_queue_are_refused_and_the_queue_is_answered(tc: hegel::TestC
         for _ in 0..QUEUE {
             let answered = answers.recv().unwrap();
             assert!(answered.starts_with("200"), "{answered}");
+        }
+    });
+}
+
+#[hegel::test(crate::hegel_cases(3))]
+fn a_first_page_under_constant_commits_is_never_refused(tc: hegel::TestCase) {
+    let batches = tc.draw(crate::ints::<usize>(1, 3));
+    let sort = tc.draw(gs::sampled_from(vec![
+        None,
+        Some("body:asc"),
+        Some("count:desc"),
+    ]));
+    let dir = tempfile::tempdir().unwrap();
+    let cell = open(dir.path());
+    let write = |id: usize| {
+        act(
+            &cell,
+            "write",
+            &json!({"ids":{"note":format!("n{id}")},"input":{"body":format!("b{}", id % 7)},"idempotencyKey":format!("w{id}")}),
+        );
+    };
+    let records = batches * 256 + 8;
+    (0..records).for_each(write);
+    let (commits, done) = (AtomicUsize::new(0), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..3)
+            .map(|_| {
+                let (cell, commits) = (&cell, &commits);
+                scope.spawn(move || {
+                    let actor = LocalActor::new("reader-1", vec!["reader".to_owned()]);
+                    let query = ObjectQueryParams {
+                        limit: Some("50".to_owned()),
+                        sort: sort.map(str::to_owned),
+                        ..ObjectQueryParams::default()
+                    };
+                    let mut overtaken = 0;
+                    for _ in 0..400 {
+                        let before = commits.load(Ordering::Acquire);
+                        let page = with_actor(Some(&actor), || {
+                            get_object_query(
+                                &cell.host().reads(),
+                                &demo_query(),
+                                Some("reader-1"),
+                                TYPE,
+                                &query,
+                                &PolicyObjectAccess,
+                            )
+                        });
+                        assert!(page.is_ok(), "{:?}", page.err());
+                        overtaken += usize::from(commits.load(Ordering::Acquire) > before);
+                        if overtaken >= 10 {
+                            break;
+                        }
+                    }
+                    overtaken
+                })
+            })
+            .collect();
+        let writer = scope.spawn(|| {
+            let mut step = 0_usize;
+            while !done.load(Ordering::Acquire) {
+                act(
+                    &cell,
+                    "count",
+                    &json!({"ids":{"note":format!("n{}", step % records)},"input":{"count":step % 1000},"idempotencyKey":format!("c{step}")}),
+                );
+                step += 1;
+                commits.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        let overtaken: Vec<_> = readers.into_iter().map(|reader| reader.join()).collect();
+        done.store(true, Ordering::Release);
+        writer.join().unwrap();
+        for reader in overtaken {
+            assert!(reader.unwrap() > 0, "no commit landed during a read");
         }
     });
 }
