@@ -112,7 +112,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   })]
   const navigation = workNavigation([...listed.filter(page => !joined.has(page.id)),...listed.filter(page => joined.has(page.id))],{spaces:active.spaces.length ? active.spaces : [firstSpace],apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk}))]},designer)
   const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
-  const chatSpaces = active.chats.map(({chat,space,canStart}) => ({space:active.spaces.some(item => item.id === space) ? space : first,source:chat,canStart}))
+  const chatSpaces = active.chats.map(({chat,space,canStart}) => ({space:active.spaces.some(item => item.id === space) ? space : (active.spaces[0] ?? firstSpace).id,source:chat,canStart}))
   return { ...entry, ...navigation, chatSpaces, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
