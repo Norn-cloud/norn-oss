@@ -2,7 +2,7 @@ export type Send = (path: string, init: RequestInit) => Promise<Response>
 type Channel = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
 type Answer = { ok: boolean; status: number; tag: string; response(): Response }
 type Account = { answer: Answer; at: number; order: number; done: number; same: string; tag: string }
-type Entry = { value: unknown; at: number; order: number; versions?: Record<string, number> | undefined; overdue?: boolean; closed?: boolean }
+type Entry = { value: unknown; at: number; order: number; versions?: Record<string, number> | undefined; overdue?: boolean; closed?: boolean; behind?: { since: number; wait: number } }
 type Pulse = { at: number }
 type Reply = Answer & { body: string }
 type Asking = { answer: Promise<Reply>; pulses: Set<Pulse>; started: number }
@@ -11,7 +11,7 @@ export type Ask<T> = {
   key: readonly unknown[]
   owner: string
   load: () => Promise<T>
-  mark: (value: T, held: boolean, away: boolean, behind: boolean) => T
+  mark: (value: T, held: boolean, away: boolean, behind: number) => T
   unsettled?: (error: unknown) => boolean
   keeps?: (value: T) => boolean
   versions?: (value: T) => Record<string, number>
@@ -36,6 +36,9 @@ const claimable = 2_000
 const limit = 48
 const attempts = 5
 const suspicion = 2
+const pauses = [2_000, 4_000, 8_000, 15_000]
+const bearable = 60_000
+const grace = 2_000
 export const accountTag = "x-norn-account"
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const reading = (init: RequestInit) => (init.method ?? "GET").toUpperCase() === "GET"
@@ -139,7 +142,7 @@ export function createClientStore(options: StoreOptions = {}) {
   if (options.channel) options.channel.onmessage = ({ data }: { data?: unknown }) => data === "wrote" ? outdate() : data === "lost" ? forget() : drop()
   function doubt() {
     doubted = ++order
-    for (const [key, { at, order, versions }] of entries) entries.set(key, { value: undefined, at, order, versions, closed: true })
+    for (const [key, { at, order, versions, behind }] of entries) if (!behind) entries.set(key, { value: undefined, at, order, versions, closed: true })
   }
   const doubtful = () => doubted > proven
   const mark = () => generation + ":" + epoch
@@ -321,7 +324,7 @@ export function createClientStore(options: StoreOptions = {}) {
 
   async function inTime(key: string, run: Run, shown: number): Promise<boolean> {
     while (run.settled === undefined) {
-      const left = Math.min(Math.max(beatOf(run), shown) + patience, vouched + vouching) - now()
+      const left = Math.min(Math.max(beatOf(run), shown) + patience, vouched + vouching, (run.painted?.behind?.since ?? Infinity) + bearable) - now()
       if (left <= 0) {
         for (const entry of [entries.get(key), run.painted]) if (entry) entry.overdue = true
         return false
@@ -345,31 +348,42 @@ export function createClientStore(options: StoreOptions = {}) {
   }
 
   function show<T>(ask: Ask<T>): T | Promise<T> {
-    if (!ask.owner) return ask.load().then(value => ask.mark(value, false, false, false))
+    if (!ask.owner) return ask.load().then(value => ask.mark(value, false, false, 0))
     const key = JSON.stringify([ask.owner, ask.key]), held = alive(key), due = pendingRun(key)
-    const kept = now() - vouched < vouching && !held?.overdue ? held : undefined
+    const old = held?.behind ? now() - held.behind.since - bearable : -1
+    const kept = now() - vouched < vouching && !held?.overdue && old < 0 ? held : undefined
     const landed = async (run: Run) => {
       const { shown, painted } = run, at = mark()
       try {
-        if (shown && painted && !await inTime(key, run, shown)) return ask.mark(painted.value as T, true, true, false)
-        return ask.mark(await answered(key, run) as T, false, false, false)
+        if (shown && painted && !await inTime(key, run, shown)) return ask.mark(painted.value as T, true, true, 0)
+        return ask.mark(await answered(key, run) as T, false, false, 0)
       } catch (error) {
         const known = entries.get(key), latest = known && !known.closed ? known : painted
         if (!latest || latest.overdue || (known && known.order > latest.order) || !ask.unsettled?.(error) || at !== mark() || doubtful() || now() - vouched >= vouching || now() - latest.at >= lifetime) throw error
+        const since = latest.behind?.since ?? (shown || now()), left = since + bearable - now()
+        if (left <= 0) throw error
+        const wait = Math.min(pauses.find(pause => pause > (latest.behind?.wait ?? 0)) ?? pauses.at(-1)!, left)
+        latest.behind = { since, wait }
         entries.set(key, latest)
-        return ask.mark(latest.value as T, true, false, true)
+        return ask.mark(latest.value as T, true, false, wait)
       }
+    }
+    if (held && !held.overdue && !due && old >= 0 && old < grace) {
+      held.overdue = true
+      owed.set(key, begin(key, ask))
+      return ask.mark(held.value as T, true, true, 0)
     }
     if (due && (due.settled !== undefined || due.shown || !kept)) {
       owed.delete(key)
-      return due.settled !== undefined && "value" in due ? ask.mark(due.value as T, false, false, false) : landed(due)
+      return due.settled !== undefined && "value" in due ? ask.mark(due.value as T, false, false, 0) : landed(due)
     }
     const run = due ?? begin(key, ask)
-    if (!kept) return answered(key, run).then(value => ask.mark(value as T, false, false, false))
+    if (!kept) return answered(key, run).then(value => ask.mark(value as T, false, false, 0))
     run.shown = now()
     run.painted = kept
+    if (kept.behind && doubtful()) return landed(run)
     owed.set(key, run)
-    return ask.mark(kept.value as T, true, false, false)
+    return ask.mark(kept.value as T, true, false, kept.behind ? 1 : 0)
   }
 
   function ahead<T>(ask: Ask<T>): Promise<T> {
@@ -378,7 +392,7 @@ export function createClientStore(options: StoreOptions = {}) {
     alive(key)
     let run = pendingRun(key)
     if (!run) owed.set(key, run = begin(key, ask))
-    return (run.promise as Promise<T>).then(value => ask.mark(value, false, false, false))
+    return (run.promise as Promise<T>).then(value => ask.mark(value, false, false, 0))
   }
 
   return { watch, reader, show, ahead, drop, get account() { return newest }, get size() { return entries.size + accounts.size } }

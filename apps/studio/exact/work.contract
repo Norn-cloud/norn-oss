@@ -205,10 +205,13 @@ shape WorkBlock
   value: string
   detail: string
 
+shape TabState
+  visibilityState: string
+
 shape WorkQueue
   held: bool
   away: bool
-  behind: bool
+  behind: number
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
@@ -1115,8 +1118,23 @@ component WorkBoard
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when !restingBoard as shape WorkQueue else empty()
   action renewBoard
     refresh board
-  task catchUpBoard when current(board) and board.held and !board.away and !pending(board) and !failed(board)
+  task catchUpBoard when current(board) and board.held and !board.away and !pending(board) and !failed(board) and board.behind < 2
     after(1, renewBoard)
+  task waitBoard when current(board) and board.behind > 1 and !pending(board) and !failed(board)
+    after(board.behind, renewBoard)
+  resource tabState = exactPage() as shape TabState
+  state dozingBoard = false
+  action dozeBoard
+    dozingBoard = true
+  task leaveBoard when current(board) and board.behind > 0 and tabState.visibilityState == "hidden"
+    after(1, dozeBoard)
+  action stirBoard
+    dozingBoard = false
+    if current(board) and board.behind > 0
+      restingBoard = true
+      seen = ""
+  task meetBoard when dozingBoard and tabState.visibilityState != "hidden"
+    after(1, stirBoard)
   action restBoard
     restingBoard = true
     seen = ""
@@ -1412,9 +1430,9 @@ component WorkBoard
         if !paned
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and (board.behind or board.incomplete)
+          if ready and (board.behind > 0 or board.incomplete)
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
-              text (board.behind ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.")) font="type.row" color="ink.amber" flex=1 min-width=160
+              text (board.behind > 0 ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.")) font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
@@ -1474,9 +1492,9 @@ component WorkBoard
         column class=Island flex=1
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and (board.behind or board.incomplete)
+          if ready and (board.behind > 0 or board.incomplete)
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
-              text (board.behind ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.")) font="type.row" color="ink.amber" flex=1 min-width=160
+              text (board.behind > 0 ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.")) font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
@@ -1865,8 +1883,22 @@ component WorkRecord
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false), "show") when recordId != "" and !restingInfo as shape WorkQueue else empty()
   action renewInfo
     refresh info
-  task catchUpInfo when current(info) and info.held and !info.away and !pending(info) and !failed(info)
+  task catchUpInfo when current(info) and info.held and !info.away and !pending(info) and !failed(info) and info.behind < 2
     after(1, renewInfo)
+  task waitInfo when current(info) and info.behind > 1 and !pending(info) and !failed(info)
+    after(info.behind, renewInfo)
+  resource tabState = exactPage() as shape TabState
+  state dozingInfo = false
+  action dozeInfo
+    dozingInfo = true
+  task leaveInfo when current(info) and info.behind > 0 and tabState.visibilityState == "hidden"
+    after(1, dozeInfo)
+  action stirInfo
+    dozingInfo = false
+    if current(info) and info.behind > 0
+      restingInfo = true
+  task meetInfo when dozingInfo and tabState.visibilityState != "hidden"
+    after(1, stirInfo)
   action restInfo
     restingInfo = true
   task letGoInfo when current(info) and !pending(info) and (info.away or (failed(info) and info.held))
@@ -2043,9 +2075,9 @@ component WorkRecord
                           image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=(t("Back to") + " " + title) title=t("Back to queue overview") testId="back-to-list" background-color="surface.well"
                         image glyph("close") class=IconControl aria-hidden=true
-              if info.behind or info.incomplete
+              if info.behind > 0 or info.incomplete
                 row gap=10 align-items="center" flex-wrap="wrap" role="status" testId="record-incomplete"
-                  text (info.behind ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Refresh before making a change.")) color="ink.amber" font="type.row" flex=1 min-width=160
+                  text (info.behind > 0 ? t("These records keep changing, so this may not be up to date. It is being read again.") : t("Some records are unavailable. Refresh before making a change.")) color="ink.amber" font="type.row" flex=1 min-width=160
                   button class=WorkButton press=reread disabled=pending(info) testId="record-incomplete-refresh"
                     image glyph("refresh") class=IconControl aria-hidden=true
                     text t("Refresh")

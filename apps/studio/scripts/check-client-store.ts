@@ -146,7 +146,7 @@ async function checkReturn() {
   }
 }
 
-type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean; behind?: boolean }
+type Fact = { pin: string; record: string; version: number; sent: number; usable: boolean; landed: number; era: number; held?: boolean; away?: boolean; behind?: number }
 
 class Moved extends Error {}
 
@@ -170,11 +170,12 @@ async function run(seed: number, steps: number) {
   type End = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
   const end = (other: () => End): End => ({ postMessage: message => { other().onmessage?.({ data: message } as never) }, onmessage: null })
   const channel: End = end(() => far), far: End = end(() => channel), storm = pick(5) === 0
-  const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
+  const alarms: { at: number; ring: () => void }[] = [], owing: { from: number; done: boolean; first?: number | undefined }[] = [], replies = new Map<string, number>(), newestLoad = new Map<string, symbol>(), overdue = new Set<string>()
   let vouched = -Infinity, replied = -Infinity, movedAge = -1, movedAt = 0, provenAt = 0, behinds = 0
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick },
     wait: ms => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) }) })
   const peer = createClientStore({ now: () => clock, channel: far, wait: () => new Promise(() => {}) })
+  const marked = new Map<string, number>()
   const eras = [0, 0, 0], lags = [2, 2, 2], carried = [0, 0, 0]
   const versionOf = (record: number) => versions[record]! - (lags[record]! > 0 && pick(4) === 0 && lags[record]!-- ? 1 : 0)
   const change = (record: number, version: number) => {
@@ -281,7 +282,7 @@ async function run(seed: number, steps: number) {
   const ask = (owner: string, record: number) => ({ key: [record], owner, load: () => load(owner, record)().catch(error => {
     if (!(error instanceof Moved)) seen.delete(owner + "/" + record)
     throw error
-  }), unsettled: (error: unknown) => error instanceof Moved, mark: (value: Fact, kept: boolean, away: boolean, behind: boolean) => ({ ...value, held: kept, away, behind }),
+  }), unsettled: (error: unknown) => error instanceof Moved, mark: (value: Fact, kept: boolean, away: boolean, behind: number) => ({ ...value, held: kept, away, behind }),
     keeps: (value: Fact) => value.usable, versions: (value: Fact) => ({ [value.record]: value.version }) })
   const inspect = (owner: string, record: number, from: number, value: Fact) => {
     if (value.away) return
@@ -293,13 +294,22 @@ async function run(seed: number, steps: number) {
       held++
       if (ageOf(value.pin) < movedAge) say(`an answer for ${value.pin} was kept after the rights or definitions changed`)
       if (value.behind && movedAt > provenAt) say("an old answer stayed before the account answered again")
-      if (value.behind) behinds++
+      const place = JSON.stringify([owner, record]), first = value.behind ? marked.get(place) ?? clock : undefined
+      if (first === undefined) marked.delete(place)
+      else {
+        behinds++
+        marked.set(place, first)
+        if (clock - first >= 60_000) say("an old answer was shown for more than a minute")
+      }
       if (value.sent < wrote) say(`an answer from step ${value.sent} was kept over the change at step ${wrote}`)
       if (clock - value.landed >= 300_000) say("an answer was kept for more than five minutes")
       if (ageOf(value.pin) < known.age) say(`an answer for ${value.pin} was kept after ${known.pin} was known`)
       if (!value.usable) say("an unusable answer was kept")
       if (clock - vouched >= 20_000) say("a kept answer was shown without a recent account answer")
-    } else landed++
+    } else {
+      landed++
+      marked.delete(JSON.stringify([owner, record]))
+    }
     const key = owner + "/" + record, since = Math.max(cleared, required, wrote), before = seen.get(key)
     if (from !== since || !value.usable) return void seen.delete(key)
     if (before?.since === since && before.era === value.era && clock - before.landed < 300_000 && value.version < before.version) say(`version ${value.version} replaced version ${before.version}`)
@@ -316,14 +326,14 @@ async function run(seed: number, steps: number) {
       if (shown instanceof Promise) all.push(shown.then(value => inspect(owner, record, from, value), () => {}))
       else {
         inspect(owner, record, from, shown)
-        if (shown.held && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
-        if (shown.held) {
+        if (shown.held && !shown.away && overdue.has(JSON.stringify([owner, record, shown.landed]))) say("a kept answer was shown again after it was taken away")
+        if (shown.held && !shown.away) {
           if (pick(2)) {
             moving = 1
             target = "/data/" + record
             calm = pick(2) * 20
           }
-          const owe = { from: clock, done: false }, again = store.show(ask(owner, record)), reading = newestLoad.get(JSON.stringify([owner, record]))
+          const owe = { from: clock, done: false, first: shown.behind ? marked.get(JSON.stringify([owner, record])) : undefined }, again = store.show(ask(owner, record)), reading = newestLoad.get(JSON.stringify([owner, record]))
           owing.push(owe)
           if (again instanceof Promise) all.push(again.then(value => {
             owe.done = true
@@ -332,7 +342,7 @@ async function run(seed: number, steps: number) {
               return inspect(owner, record, from, value)
             }
             overdue.add(JSON.stringify([owner, record, shown.landed]))
-            if (from === Math.max(cleared, required, wrote) && reading === newestLoad.get(JSON.stringify([owner, record])) && clock - Math.max(owe.from, replies.get(JSON.stringify([owner, record])) ?? 0) < 5_000 && clock - vouched < 20_000)
+            if (!shown.behind && from === Math.max(cleared, required, wrote) && reading === newestLoad.get(JSON.stringify([owner, record])) && clock - Math.max(owe.from, replies.get(JSON.stringify([owner, record])) ?? 0) < 5_000 && clock - vouched < 20_000)
               say("a page was taken away while the server was still answering")
           }, () => { owe.done = true }))
           else if (again.held) say("a kept answer was shown twice")
@@ -365,6 +375,7 @@ async function run(seed: number, steps: number) {
     await settle()
     for (const owe of owing.splice(0)) if (!owe.done) {
       if (clock - Math.max(owe.from, replied) >= 5_000) say("a kept answer stayed for more than five seconds after the last reply")
+      else if (owe.first !== undefined && clock - owe.first >= 60_000) say("an old answer stayed for more than a minute")
       else if (clock - vouched >= 20_000) say("a kept answer stayed for more than twenty seconds after the last account answer")
       else owing.push(owe)
     }
@@ -480,15 +491,15 @@ async function checkMoved() {
       if (path === "/api/me") return moving && change === "unanswered" ? Response.json({}, { status: 503 }) : Response.json(given())
       return Response.json({ code: change === "changed" ? "definitions.changed" : "object.snapshot_moved" }, { status: !moving ? 200 : change === "broken" ? 500 : 409, headers: tagged ? { [accountTag]: "a" } : {} })
     })
-    type Page = { version: number; held: boolean; behind: boolean }
+    type Page = { version: number; held: boolean; behind: number }
     const ask = (name: string) => ({ key: [name], owner: "a", load: async () => {
       const read = store.reader(send)
       await read("/api/me", {})
       const { ok, status } = await read("/data/" + name, {})
       await read("/api/me", {})
       if (!ok) throw Error(status === 409 ? "moved" : "broken")
-      return { version, held: false, behind: false }
-    }, mark: ({ version }: Page, held: boolean, _: boolean, behind: boolean) => ({ version, held, behind }), unsettled: (error: unknown) => error instanceof Error && error.message === "moved" })
+      return { version, held: false, behind: 0 }
+    }, mark: ({ version }: Page, held: boolean, _: boolean, behind: number) => ({ version, held, behind }), unsettled: (error: unknown) => error instanceof Error && error.message === "moved" })
     await store.show(ask("page"))
     await store.show(ask("other"))
     moving = true
@@ -506,6 +517,7 @@ async function checkMoved() {
       if (!next?.held || !next.behind || next.version !== 1) say("the old answer was not marked as behind")
       const again = store.show(ask("page"))
       if (again instanceof Promise || !again.held) say("the old answer was not read again")
+      else if (!again.behind) say("the old answer lost its mark while it was read again")
     }
     const other = store.show(ask("other"))
     if (!(other instanceof Promise)) { if (change !== "broken") say("another page kept its answer") }
@@ -524,6 +536,76 @@ async function checkMoved() {
   }
 }
 
+async function checkPauses() {
+  for (const calm of [99, 0, 1, 2, 3]) {
+    let clock = 1, moving = false, reads = 0, version = 1
+    const alarms: { at: number; ring: () => void }[] = [], rounds: number[] = [], say = (text: string) => fault(`constant changes, ${calm} rounds: ${text}`)
+    const wait = (ms: number) => new Promise<void>(ring => { alarms.push({ at: clock + ms, ring }) })
+    const store = createClientStore({ now: () => clock, wait }), send = store.watch(async path => path === "/api/me" ? Response.json({}) : Response.json({ code: "object.snapshot_moved" }, { status: moving ? 409 : 200 }))
+    type Page = { version: number; held: boolean; away: boolean; behind: number }
+    const ask = { key: ["page"], owner: "a", load: async () => {
+      const read = store.reader(send), until = clock + 5_000
+      reads++
+      await read("/api/me", {})
+      for (;;) {
+        if ((await read("/data/page", {})).ok) return { version, held: false, away: false, behind: 0 }
+        await read("/api/me", {})
+        if (clock >= until) throw Error("moved")
+        await wait(200)
+      }
+    }, mark: ({ version }: Page, held: boolean, away: boolean, behind: number) => ({ version, held, away, behind }), unsettled: () => true }
+    const pass = async (until: () => boolean) => {
+      for (let turn = 0; turn < 2_000; turn++) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (until()) return
+        const next = alarms.toSorted((a, b) => a.at - b.at)[0]
+        if (!next) return say("nothing more happened")
+        alarms.splice(alarms.indexOf(next), 1)
+        clock = Math.max(clock, next.at)
+        next.ring()
+      }
+    }
+    const landed = async (found: Page | Promise<Page>) => {
+      let done = false, value: Page | undefined
+      void Promise.resolve(found).then(answer => { value = answer }, () => {}).finally(() => { done = true })
+      await pass(() => done)
+      return value
+    }
+    await store.show(ask)
+    moving = true
+    version = 2
+    const start = clock, first = reads
+    let page = await landed(store.show(ask)), gone = 0
+    while (page && !gone) {
+      if (page.away) gone = clock - start
+      else if (page.behind > 1) {
+        if (rounds.push(page.behind) > calm) moving = false
+        const counted = reads, other = store.show({ ...ask, key: ["other", rounds.length] })
+        reads = counted
+        void Promise.resolve(other).catch(() => {})
+        await landed(wait(page.behind).then(() => page!))
+        page = await landed(store.show(ask))
+        if (page?.held && !page.away && page.behind !== 1 && moving) say("the mark was gone while the answer was read again")
+      } else if (page.held) page = await landed(store.show(ask))
+      else break
+    }
+    if (calm === 99) {
+      if (gone < 55_000 || gone > 60_000) say(`the old answer went after ${gone} ms`)
+      if (rounds.slice(0, 4).join() !== "2000,4000,8000,15000") say(`the pauses were ${rounds}`)
+      if (reads - first > 6) say(`${reads - first} rounds of reading`)
+      const last = await landed(store.show(ask))
+      if (last) say("an old answer came back after a minute")
+    } else if (page?.version !== 2 || page.held || page.behind) say("the last change did not show after the pause")
+    else {
+      moving = true
+      version = 3
+      page = await landed(store.show(ask))
+      page = await landed(store.show(ask))
+      if (page?.behind !== 2_000) say(`the first pause after a fresh answer was ${page?.behind}`)
+    }
+  }
+}
+
 async function checkLooks() {
   for (const command of looks) for (const readOnly of [true, false]) {
     const editor = form({ fields: [], terms: [], controls: [] } as unknown as Parameters<typeof form>[0])
@@ -537,6 +619,7 @@ checkReads()
 checkSends()
 await checkLooks()
 await checkMoved()
+await checkPauses()
 await checkReturn()
 await checkReset()
 for (const reply of [800, 2_000, 4_000]) await checkSlow({ reply, stops: 99, stage: 2, account: true, away: 0, fresh: reply * 3 })

@@ -307,15 +307,15 @@ guardReturn(async restored => {
 }, text => behaviorText(text, language))
 type Kept = Record<string, unknown> & { held?: boolean }
 
-function shown<T>(value: T, held: boolean, away: boolean, behind: boolean): T {
+function shown<T>(value: T, held: boolean, away: boolean, behind: number): T {
   const marks = (item: Kept) => ({ ...item, held, away, ...("behind" in item ? { behind } : {}) })
   return (Array.isArray(value) ? value.map(marks) : marks(value as Kept)) as T
 }
 
 const unsettled = (error: unknown) => error instanceof RecordsMoved
 
-function unread(error: unknown) {
-  if (unsettled(error)) return shown(unavailableQueue(), false, false, false)
+const unread = (name: string) => (error: unknown) => {
+  if (name === "workQueue" && unsettled(error)) return shown(unavailableQueue(), false, false, 0)
   throw error
 }
 
@@ -410,12 +410,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   const asked = kept.purpose ? args.slice(0, -1) : args, purpose = kept.purpose ? args.at(-1) : "show", owner = asked[kept.owner]
   if (purpose !== "show" && purpose !== "ahead" && purpose !== "live") throw Error("Unknown read purpose")
   const load = async () => told(name, asked, storage)
-  if (purpose === "live") return load().then(value => shown(value, false, false, false)).catch(unread)
+  if (purpose === "live") return load().then(value => shown(value, false, false, 0)).catch(unread(name))
   const ask: Ask<Awaited<ReturnType<typeof respond>>> = { key: [name, ...asked], owner: typeof owner === "string" ? owner : "", load,
     mark: shown, unsettled, keeps: lasting, versions: shownVersions }
   if (purpose === "ahead") return store.ahead(ask)
   const found = store.show(ask)
-  return found instanceof Promise ? found.catch(unread) : found
+  return found instanceof Promise ? found.catch(unread(name)) : found
 }
 
 function told(name: string, args: readonly unknown[], storage: Storage): ReturnType<typeof respond> {
