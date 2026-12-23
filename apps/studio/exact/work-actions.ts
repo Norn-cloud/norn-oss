@@ -201,7 +201,7 @@ async function objectActivity(work: Workspace, type: string, id: string, names: 
       const doc: unknown = JSON.parse(await response.text())
       const history = historyRows(doc, type, id)
       return { history, activity: activityFrom(history, [], names, locale), activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
-    } else if (response.status === 404 && guarded) state = "protected"
+    } else if (guarded && (response.status === 404 || response.status === 403)) state = "protected"
     else if (response.status === 403) state = "denied"
   } catch {}
   return { history: [], activity: [], activityState: state, activityMore: false }
