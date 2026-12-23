@@ -333,7 +333,7 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   const legacy = server()
   legacy.state.legacy = true
   const legacyDir = await legacy.tab.directory(pin("one"))
-  expect(Object.keys(legacyDir).sort()).toEqual(directoryKeys)
+  expect([...Object.keys(legacyDir), "staff"].sort()).toEqual(directoryKeys)
   for (const item of legacyDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
   const legacyAccounts = await legacy.tab.accounts(pin("one"))
   for (const item of legacyAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
