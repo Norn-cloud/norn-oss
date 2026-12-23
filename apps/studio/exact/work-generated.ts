@@ -381,7 +381,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
-  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), today, locale)
+  const dates = figured || state && object.path && settled ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), today, locale)
   const drawnKeys = new Set([...retold(object), ...followed(model, object) ? ["to_stage"] : [], ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : []])
   const used = new Set([...drawnKeys, ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
   const dated = days(object, row, "own", locale)
@@ -660,9 +660,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   for (const field of fields) if (action.input.some(input => input.key === field.key && input.guarded)) field.guarded = true
   const transition = transitionFor(object, action)
-  const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
   const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
   const step = action.moves.find(item => item.binding === own?.name), move = transition ? undefined : step
+  const consumed = action.bindings.filter(b => b.mode === "consume" && !(b.name === own?.name && row && step)).map(labelOf)
   const outcomes: WorkOutcome[] = [
     ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
     ...move ? [{ kind: "moves" as const, value: object.fields.find(field => field.key === move.property)?.values[move.to] ?? stageLabel(move.to), detail: "" }] : [],
