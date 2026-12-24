@@ -1,0 +1,56 @@
+use PillAction from "./controls.contract"
+use Well, tagInk from "./registry.contract"
+
+shape ViewMetric
+  id: string
+  label: string
+  value: string
+  tone: string
+
+component StudioMetrics
+  props
+    title: string
+    metrics: ViewMetric[]
+    prefix: string
+  view
+    column flex=1 min-width=0 gap=8
+      if title != ""
+        text title font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
+      row gap=10 flex-wrap="wrap" min-width=0
+        for metric in metrics key=metric.id
+          column class=Well padding=14 gap=9 flex=1 min-width=130 testId=`${prefix}metric-${metric.id}`
+            text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+
+component StudioPanes
+  props
+    narrow: bool
+    selected: string
+    thread: string
+    leftTitle: string
+    rightTitle: string
+    left: ViewMetric[]
+    right: ViewMetric[]
+    delta: string
+  state choice = ""
+  derive side = choice == "" ? selected : choice
+  derive compare = rightTitle != ""
+  action select(value: string)
+    choice = value
+  view
+    column gap=12 min-width=0
+      if thread != ""
+        text thread font="type.row" overflow-wrap="anywhere"
+      if narrow and compare
+        row gap=8 flex-wrap="wrap"
+          button class=PillAction press=select("A") aria-pressed=(side == "A") testId="pane-a"
+            text leftTitle
+          button class=PillAction press=select("B") aria-pressed=(side == "B") testId="pane-b"
+            text rightTitle
+      row gap=12 min-width=0 align-items="stretch"
+        if !narrow or !compare or side == "A"
+          StudioMetrics(title=leftTitle, metrics=left, prefix="")
+        if compare and (!narrow or side == "B")
+          StudioMetrics(title=rightTitle, metrics=right, prefix="b-")
+      if compare and delta != ""
+        text delta font="type.strong" role="status" overflow-wrap="anywhere" testId="pane-difference"

@@ -76,6 +76,9 @@ test("signed Work sessions enforce room scope, disclosure and replay",async()=>{
   const rooms = structuredClone(assignments)
   const host = await runOperationsHost({
     home,port:0,assets:home,identity:{kind:"sample"},revision:()=>"v1",
+    roomAccess:(actor,pin)=>actor==="user:first" && pin.orgId==="one" && pin.room==="chat" && pin.pin==="notes" &&
+      rooms.first.memberships.includes(pin.room)
+      ? {space:"team",edit:true,publish:false,bindings:[],actions:[],thread:"Messages"} : null,
     users:Object.keys(rooms).map(id=>({id,name:id,workspaceRoles:{one:["worker"],two:["worker"],legacy:["worker"]}})),
     workspaces:[
       {id:"one",name:"One",environmentId:"dev",practice:true,sourcePaths:{rooms:model},rooms},
@@ -90,6 +93,11 @@ test("signed Work sessions enforce room scope, disclosure and replay",async()=>{
     await success(lead.call("create_space",{space:"team"},{id:"team",title:"Team"}))
     for (const [room,mode] of [["chat","room"],["desk","helpdesk"],["news","broadcast"]] as const)
       await success(lead.call("create_room",{space:"team",room},{id:room,title:room,mode}))
+    const draft = "/v1/rooms/chat/pins/notes/draft"+scope
+    const initial = await first.request(draft)
+    expect(initial.status).toBe(200)
+    expect(initial.headers.get("x-norn-pin-sequence")).toBe("0")
+    expect((await lead.request(draft)).status).toBe(403)
     const receipt = await success(first.post("desk","alpha"))
     await success(second.post("desk","beta"))
     const alpha = first.id("alpha"), beta = second.id("beta")
@@ -169,7 +177,9 @@ test("signed Work sessions enforce room scope, disclosure and replay",async()=>{
     rooms.first.memberships=[]
     rooms.first.writers=[]
     expect((await first.read("Room")).status).toBe(409)
+    expect((await first.request(draft)).status).toBe(409)
     const removed = await signIn(host.url,"first")
+    expect((await removed.request(draft)).status).toBe(403)
     expect((await removed.read("WorkThread/"+first.id("shared"))).ok).toBe(false)
     expect((await removed.post("chat","shared")).ok).toBe(false)
     const legacy = await signIn(host.url,"first","legacy")

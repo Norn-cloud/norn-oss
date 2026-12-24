@@ -4,6 +4,7 @@ import { businessClock, confirmedMembers, selectedCashier, userSubject, workToke
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
+import { studioRooms, type RoomAccess } from "./studio-room-host.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
@@ -61,6 +62,7 @@ export type OperationsWorkspace = {
 export type OperationsHostOptions = {
   home: string
   serviceOnly?: boolean
+  roomAccess?: RoomAccess
   assets?: string
   definitions?: string
   users: OperationsHostUser[]
@@ -266,6 +268,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
+  const pinHost = options.roomAccess ? studioRooms(root,options.roomAccess) : null
   const server = Bun.serve<LiveConnection>({
     hostname: host,
     port,
@@ -435,7 +438,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!live && !allowedNativeRoute(request.method, endpoint)) return denied(404)
+        const pinRequest = pinHost && endpoint.startsWith("/v1/rooms/")
+        if (!live && !pinRequest && !allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         let roomRequest = roomRoute(endpoint)
@@ -468,6 +472,30 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return null
         }
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
+        if (pinRequest && pinHost) {
+          if (!pinned || live || managed?.testing) return denied(403)
+          const bearer = signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
+          try {
+            return await pinHost.handle(request,endpoint,bodyBytes,{
+              actor:userSubject(activeUser.id).principal,roles:userRoles,current:stillCurrent,
+              views:async ()=>({
+                catalog:await readCatalog(cell.origin,workspace,bearer),
+                pages:[...await viewPages(),...currentPages().flatMap(({id,title,source,accent,definition,widgets})=>
+                  widgets?.length ? [{id,title,source,accent,definition,widgets}] : [])],
+              }),
+              reader:{orgId:workspace.id,environmentId:workspace.environmentId,session:session.pin,revision:currentRevision,
+                send:async (path,init)=>{
+                  const target = new URL(path,cell.origin)
+                  const route = target.pathname.slice("/api/host".length)
+                  if (init.method!=="GET" || !target.pathname.startsWith("/api/host/v1/views/") ||
+                      !allowedNativeRoute("GET",route) || !scoped(target.searchParams) || await refusedRead(route) ||
+                      !await stillCurrent()) return denied(403)
+                  return fetch(cell.origin+route+target.search,{headers:{authorization:"Bearer "+bearer},
+                    cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)})
+                }},
+            })
+          } catch { return json({status:"refused"},409) }
+        }
         if (live) {
           const reader = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
           const grant: LiveGrant = {
@@ -626,6 +654,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
     project?.close()
+    pinHost?.close()
     throw error
   }
 
@@ -639,6 +668,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()
       project?.close()
+      pinHost?.close()
       sample?.clear()
     },
   }
