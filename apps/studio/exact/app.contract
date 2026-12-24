@@ -74,7 +74,8 @@ component App
   state sidebarOpen = false persist
   state peeking = false
   derive floating = viewport.width >= 820 and viewport.width < 1020
-  derive slim = floating ? !peeking : usingApps ? !sidebarOpen : narrow
+  derive hasRooms = usingApps and identity.workspaces.filter(g => g.pages.map(p => p.id).includes("queue--inbox")).length > 0
+  derive slim = floating ? !peeking : usingApps and !hasRooms ? !sidebarOpen : narrow
   derive overlay = floating and peeking
   action hideRail
     peeking = false
@@ -240,7 +241,7 @@ component App
   action toggleRail
     if floating
       peeking = !peeking
-    else if usingApps
+    else if usingApps and !hasRooms
       sidebarOpen = !sidebarOpen
     else
       narrow = !narrow
@@ -656,7 +657,7 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
+          WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex") inert=!identityShown
           for t in nav.tabs key=t.name

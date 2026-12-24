@@ -54,6 +54,8 @@ export async function copyDemo(root:string,home:string,target:string,workspaces:
   if (![root,home].every(from=>relative(from,target).startsWith(".."+sep)) || realpathSync(dirname(target))!==dirname(target))
     throw Error("Choose a new directory outside the package and previous sample")
   const databases=["operations-releases.sqlite"]
+  if (workspaces.some(workspace=>workspace.id==="collaboration" && workspace.rooms))
+    databases.push("collaboration.sqlite","room-pins.sqlite")
   const sources=new Map<string,string>()
   const directory=(path:string)=>mkdirSync(join(target,path),{recursive:true,mode:0o700})
   mkdirSync(target,{mode:0o700})

@@ -43,9 +43,9 @@ component StudioPanes
         text thread font="type.row" overflow-wrap="anywhere"
       if narrow and compare
         row gap=8 flex-wrap="wrap"
-          button class=PillAction press=select("A") aria-pressed=(side == "A") testId="pane-a"
+          button class=PillAction press=select("A") aria-label=leftTitle aria-pressed=(side == "A") testId="pane-a"
             text leftTitle
-          button class=PillAction press=select("B") aria-pressed=(side == "B") testId="pane-b"
+          button class=PillAction press=select("B") aria-label=rightTitle aria-pressed=(side == "B") testId="pane-b"
             text rightTitle
       row gap=12 min-width=0 align-items="stretch"
         if !narrow or !compare or side == "A"

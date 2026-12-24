@@ -45,6 +45,7 @@
     "lucide-static": "1.67.0",
     "oxc-parser": "0.164.0",
     "playwright-core": "1.56.1",
-    "tsrs": "7.1.0"
+    "tsrs": "7.1.0",
+    "typescript": "5.9.3"
   }
 }

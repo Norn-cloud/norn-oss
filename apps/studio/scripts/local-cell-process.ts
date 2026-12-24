@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path"
 import { homedir } from "node:os"
+import { nativeCli } from "./native-cli.ts"
 
 export async function start(dir: string, name = "cash-desk") {
   return startLocalCell(join(dir,name==="cash-desk" ? "cell.sqlite" : name+".sqlite"),"local","dev",name,join(dir,name+".ts"))
@@ -7,7 +8,7 @@ export async function start(dir: string, name = "cash-desk") {
 
 export async function startLocalCell(db:string, org:string, env:string, name:string, source?:string) {
   const token = crypto.randomUUID()
-  const binary = Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
+  const binary = nativeCli()
   const started = performance.now()
   const child = Bun.spawn([binary, "dev", "--org", org, "--env", env, "--bind", "127.0.0.1:0",
     ...(source ? ["--source",source] : []), "--db", db], {
