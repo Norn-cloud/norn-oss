@@ -4,6 +4,7 @@ import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { roomLive, roomPane, roomChange, type RoomChange } from "./studio-assembly.ts"
 import { roomAction, type RoomMutation, type RoomQuery } from "./studio-rooms.ts"
 import { loadThreads, loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -365,6 +366,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
+  if (name === "roomLive") return roomLive(workSend,adapters,...args as [string,string])
+  if (name === "roomPane") return roomPane(workSend,adapters,...args as [string,string,string])
+  if (name === "roomChange") return roomChange(workSend,adapters,...args as RoomChange)
   if (name === "roomInbox") return loadThreads(workSend,adapters,...args as RoomQuery)
   if (name === "roomAction") return roomAction(workSend,adapters,...args as RoomMutation)
   if (name === "workDirectory") return workDirectory(workSend,adapters,...args as [string,string,string,boolean])

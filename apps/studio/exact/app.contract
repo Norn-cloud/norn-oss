@@ -74,7 +74,8 @@ component App
   state sidebarOpen = false persist
   state peeking = false
   derive floating = viewport.width >= 820 and viewport.width < 1020
-  derive slim = floating ? !peeking : usingApps ? !sidebarOpen : narrow
+  derive hasRooms = usingApps and identity.workspaces.filter(g => g.pages.map(p => p.id).includes("queue--inbox")).length > 0
+  derive slim = floating ? !peeking : usingApps and !hasRooms ? !sidebarOpen : narrow
   derive overlay = floating and peeking
   action hideRail
     peeking = false
@@ -240,7 +241,7 @@ component App
   action toggleRail
     if floating
       peeking = !peeking
-    else if usingApps
+    else if usingApps and !hasRooms
       sidebarOpen = !sidebarOpen
     else
       narrow = !narrow

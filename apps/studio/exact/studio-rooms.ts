@@ -37,6 +37,8 @@ export async function roomIndex(send:Send,active:Active):Promise<RoomIndex | und
     const post = !!(mode==="room" ? grants.room_writers : mode==="helpdesk" ? grants.room_requests : grants.room_publishers)?.includes(id)
     return {id,title:field(row,"label"),mode,space,desk,post,reply:post || desk,vote:mode==="broadcast" && !!grants.room_voters?.includes(id)}
   })
+  const live = active.rooms.live
+  if (live) rooms.sort((a,b)=>Number(b.id===live)-Number(a.id===live))
   return {spaces,rooms}
 }
 
@@ -109,7 +111,7 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
     .then(body=>threadActivity(JSON.parse(body),selected)).catch(()=>undefined) : []
   await currentWork(send,adapters,pin)
   const offset = Math.min(start,Math.max(0,Math.ceil(orderedThreads.length/pageSize)-1)*pageSize)
-  return {key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",room:room?.id ?? "",post:room?.post ?? false,detail,entries,
+  return {live:!!room && active.rooms?.live===room.id,key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",room:room?.id ?? "",post:room?.post ?? false,detail,entries,
     rows:orderedThreads.slice(offset,offset+pageSize),total:orderedThreads.length,
     previous:Math.max(0,offset-pageSize),start:offset,next:offset+pageSize}
 }

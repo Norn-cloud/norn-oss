@@ -56,7 +56,7 @@ async function readProfile(send: Send, sample = false) {
         }
       }
     }
-    if (response.ok) data = await response.clone().json()
+    if (response.ok && response.status !== 204) data = await response.clone().json()
     return response
   })
   const { accessMode: _accessMode, ...base } = "accessMode" in profile ? profile : { accessMode: "", ...profile }
@@ -77,11 +77,13 @@ async function workEntry(send:Send,profile: Profile, data: Record<string,unknown
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = workSession(data,adapters)
+  const rooms = await roomIndex(send,active)
+  const shared = rooms?.rooms.find(r=>r.id===active.rooms?.live)?.space
+  const space = rooms?.spaces.find(s=>s.id===shared)?.title ?? "Finance"
   const listed = active.pages.map(({id,title,accent}) => {
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? space,icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
   })
-  const rooms = await roomIndex(send,active)
   const navigation = workNavigation(listed,designer,rooms)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))

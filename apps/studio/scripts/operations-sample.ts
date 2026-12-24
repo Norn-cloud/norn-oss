@@ -2,6 +2,11 @@ import { randomBytes } from "node:crypto"
 import type { OperationsHostUser, OperationsWorkspace } from "./operations-host.ts"
 import type { StudioSession } from "./studio-session.ts"
 
+import { installedAction } from "../exact/installed.ts"
+import type { Send } from "../exact/work-session.ts"
+import { roomPrefix, type RoomDirectory } from "./studio-rooms-host.ts"
+import type { RoomAccess } from "./studio-room-host.ts"
+
 const cookie = "norn_sample"
 const token = () => randomBytes(32).toString("base64url")
 const lifetime = 8 * 60 * 60
@@ -58,4 +63,65 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     return reply({ activeOrganizationId: next.id })
   }
   return { handle, read, clear: () => sessions.clear() }
+}
+
+const member = {spaces:["team"],memberships:["operations"],writers:["operations"]}
+const requester = {...member,requests:["desk"],audience:["news"],voters:["news"]}
+export const sampleRooms:RoomDirectory = {
+  sam:requester,alex:requester,
+  kim:{...member,desks:["desk"],publishers:["news"],steward:true},
+}
+
+export const samplePin = {orgId:"collaboration",environmentId:"local",room:"operations",pin:"brief"}
+export const sampleAccess:RoomAccess = (actor,pin)=>{
+  if (pin.orgId!==samplePin.orgId || pin.environmentId!==samplePin.environmentId ||
+      pin.room!==samplePin.room || pin.pin!==samplePin.pin || !actor.startsWith("user:") ||
+      !sampleRooms[actor.slice(5)]?.writers?.includes(pin.room)) return null
+  return {space:"team",thread:"Shift plan",actions:[],edit:true,publish:true,
+    bindings:["list","gallery"].map(id=>({id,page:id,index:0,view:"planning.coverage"}))}
+}
+
+export function sampleViews(definition:string) {
+  const page = {definition,source:"planning.ScheduleEntry",accent:"indigo"}
+  return [
+    {...page,id:"list",title:"Staffing",widgets:[{kind:"chart",view:"planning.coverage",label:"period",value:"slots"}]},
+    {...page,id:"gallery",title:"Stations",widgets:[{kind:"gallery",view:"planning.coverage",title:"period",image:"station"}]},
+  ]
+}
+
+export type SampleSend = (user:string,rooms:boolean)=>Send
+export async function seedCollaboration(send:SampleSend) {
+  async function commit(user:string,action:string,ids:Record<string,string>,input:Parameters<typeof installedAction>[3]) {
+    const key = ["sample",user,action,...Object.values(ids)].join("-")
+    const result = await installedAction(send(user,action.startsWith("rooms.")),action,ids,input,key)
+    if (result.kind!=="committed") throw Error("Could not seed "+action+" ("+result.code+")")
+  }
+  await commit("kim","rooms.create_space",{space:"team"},{id:"team",title:"Operations"})
+  for (const [room,mode,title] of [
+    ["operations","room","Operations Room"],["desk","helpdesk","Staff Helpdesk"],["news","broadcast","Announcements"],
+  ] as const) await commit("kim","rooms.create_room",{space:"team",room},{id:room,title,mode})
+  for (const [user,room,key,title,attention] of [
+    ["sam","operations","handoff","Review the shift handoff","inbox"],
+    ["kim","operations","coverage","Arrange afternoon coverage","working"],
+    ["sam","operations","check","Check tomorrow’s roster","snoozed"],
+    ["kim","operations","archive","Archive last week’s notes","settled"],
+    ["sam","desk","badge","Replace my access badge","inbox"],
+    ["alex","desk","locker","Reset my locker code","inbox"],
+    ["kim","news","hours","New opening hours start Monday","inbox"],
+  ] as const) {
+    const thread = roomPrefix(user)+key
+    await commit(user,"rooms.post",{room,thread},{id:thread,title})
+    if (attention!=="inbox") for (const reader of Object.keys(sampleRooms))
+      await commit(reader,"rooms.mark",{thread,state:roomPrefix(reader)+key},{attention,important_pin:false,
+        snooze_until:attention==="snoozed" ? "2099-01-01T08:00:00Z" : null})
+  }
+  await commit("kim","rooms.reply",{thread:roomPrefix("sam")+"handoff",entry:roomPrefix("kim")+"notes"},
+    {body:"The afternoon team needs one more person. Check the plan before confirming."})
+  for (const [period,station,slots] of [["Morning","Reception",4],["Afternoon","Dispatch",3]] as const)
+    await commit("sam","planning.schedule",{shift:period.toLowerCase()},{period,station,slots})
+  const receivable = "order-24"
+  await commit("sam","receivables.open_receivable",{receivable},
+    {order_ref:receivable,customer:"Dispatch",account_ref:"desk-1",currency:"USD",amount_minor:24000})
+  await commit("sam","receivables.record_report",{receivable,report:"report-24"},
+    {report_code:"report-24",reported_minor:24000,report_reference:"deposit-24"})
 }

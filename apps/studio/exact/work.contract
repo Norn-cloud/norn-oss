@@ -1,3 +1,4 @@
+use StudioPanes, ViewMetric from "./studio-panes.contract"
 use glyph, iconSource, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
@@ -432,7 +433,7 @@ component WorkspacePicker
             column
               for option in options key=option.id
                 view class=WorkRule
-                EntryOption(title=(sample ? option.managed ? option.name : option.practice ? "Try sample data" : "Start with an empty sample" : option.name), note=(!sample ? "" : option.managed ? "Build apps in Studio or use the ones published for you." : option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing files into a separate workspace."), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), item=option.id, tid=`choose-${option.id}`, busy=false, choose=enter)
+                EntryOption(title=(sample ? option.id == "collaboration" ? option.name : option.managed ? option.name : option.practice ? "Try sample data" : "Start with an empty sample" : option.name), note=(!sample ? "" : option.id == "collaboration" ? "Open the action inbox, shared plan and staff helpdesk." : option.managed ? "Build apps in Studio or use the ones published for you." : option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing files into a separate workspace."), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), item=option.id, tid=`choose-${option.id}`, busy=false, choose=enter)
 
 component WorkSpace
   props
@@ -549,6 +550,8 @@ component WorkSpace
                   WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
 
 shape RoomThread
+  at: string
+  mark: string
   id: string
   page: string
   title: string
@@ -569,6 +572,8 @@ shape RoomEntry
   at: string
 
 shape RoomPage
+  room: string
+  live: bool
   key: string
   title: string
   post: bool
@@ -656,6 +661,8 @@ component RoomPanel
         WorkLoadingRows(label="Loading threads")
       else
         if selected == ""
+          if threads.live
+            LiveRoom(room=threads.room, pin=pin, visit=visit)
           if threads.post
             row gap=8 align-items="center"
               input class=WorkInput value=draft input=edit aria-label="Thread title" placeholder="Start a thread" flex=1 min-width=0 disabled=busy
@@ -798,7 +805,7 @@ component WorkInbox
         if !compact or reviewing == ""
           column class=WorkDirectory
             row gap=8 padding="11px 0" padding-inline="20 15" align-items="center"
-              text (collaboration ? "Action Inbox" : "My work") font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
+              text (collaboration ? "Unified Action Inbox" : "My work") font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
               button class=WorkIcon press=retry disabled=pending(inboxes) testId="inbox-refresh" title="Refresh" aria-label="Refresh"
                 image glyph("refresh") font-size=15 aria-hidden=true
             view class=WorkRule
@@ -2062,3 +2069,193 @@ component ImportResults
                   else
                     text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 text line.status font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
+
+shape LiveState
+  expires: number
+  stamp: string
+  fork: string
+  author: string
+  task: string
+  lease: string
+  note: string
+  sequence: number
+  revision: number
+  poll: StreamPoll
+  decision: StreamDecision
+  evidence: ReviewSource
+  anchors: StreamAnchor[]
+
+shape LiveChange
+  id: string
+  description: string
+
+shape LiveResult
+  message: string
+  receipt: string
+  digest: string
+  changes: LiveChange[]
+
+shape LivePanes
+  leftTitle: string
+  rightTitle: string
+  left: ViewMetric[]
+  right: ViewMetric[]
+  delta: string
+
+shape RoomViewport
+  width: number
+
+component LiveRoom
+  props
+    pin: string
+    room: string
+    visit: action
+  state mode = "list"
+  state draft = ""
+  state editing = false
+  state marked = ""
+  state message = ""
+  state receipt = ""
+  state operation = ""
+  state reviewed = ""
+  state editSequence = 0
+  state editRevision = 0
+  resource viewport = exactViewport() as shape RoomViewport
+  resource live = roomLive(pin, room) as shape LiveState else empty()
+  resource panes = roomPane(pin, room, mode) as shape LivePanes else empty()
+  resource queue = workQueue("receivables", pin, "", "", 0, "all") as shape WorkQueue else empty()
+  mutation saved as shape LiveResult then finish
+  derive busy = pending(saved) or pending(live)
+  action reread
+    refresh live
+  task sync when !editing and !busy and !failed(live)
+    every(8000, reread)
+  action select(value: string)
+    mode = value
+  action edit
+    draft = live.note
+    editSequence = live.sequence
+    editRevision = live.revision
+    editing = true
+  action update(value: string)
+    draft = value
+  action cancel
+    editing = false
+    refresh live
+  action changeRoom(op: string, value: string, version: number, key: string)
+    if !busy and current(live)
+      operation = op
+      message = ""
+      receipt = ""
+      reviewed = live.fork
+      send saved = roomChange(pin, room, op, value, version, key)
+  action vote(id: string, version: number, value: string)
+    if id == live.poll.id
+      changeRoom("vote", value, version, live.stamp)
+  action decide(id: string, version: number, value: string)
+    if id == live.decision.id
+      changeRoom("decide", value, version, live.stamp)
+  action finish
+    match saved
+      case some(result)
+        message = result.message
+        receipt = result.receipt
+        if operation == "publish"
+          editing = false
+        if operation == "merge"
+          refresh panes
+        refresh live
+      case none
+        message = "Couldn’t save. Refresh the room and check for changes."
+  action point(id: string)
+    marked = id
+  action jump(id: string)
+    scrollIntoView("room-" + id, block="nearest", behavior="instant")
+  action openRecord(id: string)
+    visit("receivables", id)
+  action done(result: string, hash: string, after: string, status: string)
+    message = result
+    receipt = hash
+    refresh queue
+  view
+    column gap=14 min-width=0
+      if failed(live)
+        button class=WorkButton press=reread
+          text "Reload shared plan"
+      else if live.stamp == ""
+        WorkLoadingRows(label="Loading shared plan")
+      else
+        column class=WorkSection
+          row align-items="center" gap=8 flex-wrap="wrap"
+            text "Pinned plan" font="type.strong" role="heading" aria-level=2
+            text ("Live · Loro · v" + live.revision.toString()) font="type.meta" color="ink.muted" flex=1
+            if !editing
+              button class=WorkButton press=edit disabled=busy
+                text "Edit pin"
+          if editing
+            textarea class=WorkInput rows=2 value=draft input=update aria-label="Pinned note" disabled=busy
+            row gap=8
+              button class=WorkPrimary press=changeRoom("publish", draft, editSequence, editRevision.toString()) disabled=(busy or draft.trim() == "" or draft.length > 4096)
+                text "Pin changes"
+              button class=WorkButton press=cancel disabled=busy
+                text "Cancel"
+          else
+            text live.note font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"
+          row gap=6 flex-wrap="wrap"
+            button class=WorkButton press=select("list") aria-pressed=(mode == "list") background-color=(mode == "list" ? "viz.indigo.soft" : "surface.island") color=(mode == "list" ? "ink.indigo" : "ink.primary")
+              text "List"
+            button class=WorkButton press=select("gallery") aria-pressed=(mode == "gallery") background-color=(mode == "gallery" ? "viz.indigo.soft" : "surface.island") color=(mode == "gallery" ? "ink.indigo" : "ink.primary")
+              text "Gallery"
+            button class=WorkButton press=select("compare") aria-pressed=(mode == "compare") background-color=(mode == "compare" ? "viz.indigo.soft" : "surface.island") color=(mode == "compare" ? "ink.indigo" : "ink.primary")
+              text "Compare"
+          if failed(panes)
+            text "Plan unavailable" role="alert" font="type.row"
+          else if current(panes)
+            if mode == "list"
+              for item in panes.left key=item.id
+                row gap=12 padding="5px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+                  text item.label font="type.row" flex=1
+                  text item.value font="type.strong"
+            else
+              StudioPanes(narrow=(viewport.width < 820), selected="A", thread="", leftTitle=panes.leftTitle, rightTitle=panes.rightTitle, left=panes.left, right=panes.right, delta=panes.delta)
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text "What-if fork" font="type.strong" flex=1
+            if live.fork == ""
+              button class=WorkButton press=changeRoom("fork", "", 0, live.stamp) disabled=busy
+                text "Create fork"
+            else
+              button class=WorkButton press=changeRoom("inspect", "", 0, live.fork) disabled=busy
+                text "Inspect"
+              button class=WorkButton press=changeRoom("discard", "", 0, live.fork) disabled=busy
+                text "Discard"
+          match saved
+            case some(result)
+              if result.digest != "" and reviewed == live.fork
+                for item in result.changes key=item.id
+                  text item.description font="type.row"
+                button class=WorkPrimary press=changeRoom("merge", result.digest, 0, live.fork) disabled=busy align-self="flex-start"
+                  text "Merge"
+            case none
+              view height=0
+        if message != ""
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text message role="status" font="type.row"
+            if receipt != ""
+              text shortHash(receipt) font="type.meta" color="ink.muted"
+        if current(queue) and queue.available
+          column class=WorkSection gap=8
+            text "Intent-1" font="type.strong"
+            StreamComposer(page="receivables", pin=pin, labels=queue.labels, openRecord=openRecord, done=done)
+        row align-items="flex-start" gap=12
+          column flex=1 min-width=0 gap=12
+            column class=WorkSection
+              text live.author font="type.strong"
+              text (live.task + " · " + live.lease) font="type.meta" color="ink.muted"
+            column class=WorkSection id="room-poll"
+              InlinePoll(poll=live.poll, vote=vote, busy=busy)
+            column class=WorkSection id="room-decision"
+              InlineConfirmation(item=live.decision, decide=decide, busy=busy)
+          EdgeScrubber(anchors=live.anchors, jump=jump)
+        EvidenceMap(region="room-evidence", source=live.evidence, title="Intake", status="OCR", emptyTitle="No fields", emptyHint="", marks=true, selected=marked, point=point)
+          view height=0
+        text "Threads" font="type.strong" role="heading" aria-level=2

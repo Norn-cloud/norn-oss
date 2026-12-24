@@ -179,6 +179,14 @@ The first command checks the files against the manifest, re-admits the installed
 
 Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
 
+### Try collaboration
+
+Choose **Sam → Team workspace → Operations Room**. Vote on the shift time, edit the pinned plan and select **Compare**. Choose **Inspect** to review the evening shift, then merge it or discard the fork. The initial fork belongs to Sam and expires after 15 minutes. A new fork starts from the current plan.
+
+Type `Request evidence @Dispatch` under **Intent-1**, choose the matching record and review the action. The shift log uses a synthetic source image and a saved OCR reading. Select **Evidence** to see where the value came from.
+
+Open **Staff Helpdesk**. Sam sees the badge request. Use the workspace menu to change sample person. Alex sees the locker request and Kim sees both. Return to **Operations Room** to see the shared vote, confirmation and pinned note. Start with a fresh data directory to repeat the original scenario.
+
 ### Reopen an older local sample
 
 Stop the old sample first. If the launcher reports a source change, use the new package to copy the sample into a new directory.
@@ -188,7 +196,7 @@ bun work.js copy-demo "$HOME/.local/share/norn/work-demo" "$HOME/.local/share/no
 bun work.js demo "$HOME/.local/share/norn/work-next"
 ```
 
-This command requires the original sample configuration and matching compiled definitions for both fixed workspaces. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
+This command requires the original sample configuration and matching compiled definitions for each installed sample workspace. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
 
 ## Try the installed finance apps
 

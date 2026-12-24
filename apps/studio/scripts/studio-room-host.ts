@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util"
 import { join } from "node:path"
 import { composePanes, pinnedPanes, spaceShortcuts, type PaneContext } from "./studio-dynamic-panes.ts"
 import { openPinnedArtifacts } from "./studio-pinned-crdt.ts"
-import type { Pin } from "../exact/studio-pinned-artifact.ts"
+import { PinnedArtifact, type Pin } from "../exact/studio-pinned-artifact.ts"
 
 type RoomGrant = Pick<PaneContext,"bindings"|"thread"|"space"|"actions"> & { edit:boolean; publish:boolean }
 export type RoomAccess = (actor:string,pin:Pin)=>RoomGrant | null
@@ -20,7 +20,7 @@ export function studioRooms(home:string,access:RoomAccess) {
     return !!grant && (permission==="read" || grant[permission]===true)
   })
   async function handle(request:Request,endpoint:string,body:Uint8Array | undefined,context:RequestContext) {
-    const route = /^\/v1\/rooms\/([\w.-]+)\/pins\/([\w.-]+)\/(draft|published|panes|shortcuts|preview)$/.exec(endpoint)
+    const route = /^\/v1\/rooms\/([\w.-]+)\/pins\/([\w.-]+)\/(draft|published|panes|shortcuts|preview|note)$/.exec(endpoint)
     if (!route || !["GET","POST"].includes(request.method)) return denied()
     const {actor,reader} = context
     const {orgId,environmentId} = reader
@@ -59,6 +59,18 @@ export function studioRooms(home:string,access:RoomAccess) {
     }
     if (body && type!=="application/json") return denied()
     const input = body ? JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(body)) : null
+    if (action==="note") {
+      const state = service.sync()
+      const doc = new PinnedArtifact(pin,state.bytes ? [state.bytes] : [])
+      const note = doc.projection().note
+      if (!input) return reply({note,sequence:state.sessionSeq,revision:state.revision})
+      if (!grant.publish || input.sequence!==state.sessionSeq || input.revision!==state.revision ||
+          typeof input.note!=="string" || !input.note.trim() || input.note.length>4096) return denied()
+      const update = doc.edit(0,note.length,input.note)
+      const {sessionSeq,projection} = service.update([update])
+      const saved = service.publish({operation:crypto.randomUUID(),expectedRevision:state.revision,sessionSeq,projection})
+      return reply({receipt:saved.sealDigest})
+    }
     if (action==="published") {
       if (!body) return reply(service.published())
       if (!grant.publish || Object.keys(input).sort().join()!=="expectedRevision,operation,projection,sessionSeq") return denied()
@@ -83,5 +95,5 @@ export function studioRooms(home:string,access:RoomAccess) {
     shortcuts.visit(pane,input.code)
     return reply({...result,shortcuts:shortcuts.list(pane)})
   }
-  return {handle,close:pins.close}
+  return {handle,connect:pins.connect,close:pins.close}
 }

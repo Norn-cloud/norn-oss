@@ -25,7 +25,9 @@ component InlinePoll
     column role="group" aria-label=poll.question
       text poll.question font="type.strong"
       for item in poll.options key=item.id
-        button class=ReviewRailItem press=vote(poll.id, poll.version, item.id) aria-pressed=item.selected disabled=(busy or !poll.canVote or poll.closed)
+        button class=ReviewRailItem press=vote(poll.id, poll.version, item.id) aria-pressed=item.selected background-color=(item.selected ? "viz.indigo.soft" : "transparent") disabled=(busy or !poll.canVote or poll.closed)
+          if item.selected
+            image glyph("checkmark") font-size=14 aria-hidden=true
           text item.label font="type.row" flex=1
           text item.count.toString() font="type.meta"
       if poll.closed

@@ -130,6 +130,11 @@ export class StudioBoard {
     }).immediate()
   }
 
+  leaseStatus(thread:string) {
+    return this.db.query<Pick<Lease,"owner"|"expires">,[string,string,number]>(
+      "SELECT owner,expires FROM board_lease WHERE scope=? AND thread=? AND expires>?").get(this.key,thread,this.clock())
+  }
+
   claimReadyTask(thread:string,owner:string,ttl = leaseMs) {
     return this.lease(thread,owner,ttl)
   }

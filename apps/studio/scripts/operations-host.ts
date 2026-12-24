@@ -10,7 +10,9 @@ import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
-import { sampleSessions } from "./operations-sample.ts"
+import { liveAssembly } from "./studio-live-assembly.ts"
+import { scopedPath } from "../exact/installed.ts"
+import { sampleSessions, samplePin, sampleViews, type SampleSend } from "./operations-sample.ts"
 import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
 import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -64,6 +66,7 @@ export type OperationsHostOptions = {
   home: string
   serviceOnly?: boolean
   roomAccess?: RoomAccess
+  collaboration?: boolean
   assets?: string
   definitions?: string
   users: OperationsHostUser[]
@@ -271,6 +274,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const pinHost = options.roomAccess ? studioRooms(root,options.roomAccess) : null
+  let assembly:Awaited<ReturnType<typeof liveAssembly>> | undefined
   const server = Bun.serve<LiveConnection>({
     hostname: host,
     port,
@@ -319,6 +323,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (profile || gateway || authoring) {
         try { session = await readSession(request, readPin) }
         catch (error) { return denied(error instanceof MembershipChanged ? 403 : 503) }
+        if (!session && sample && profile && request.headers.get("x-norn-session-projection")==="1") return denied(204)
         if (!session) return denied(401)
       }
       const activeUser = session && userById.get(session.user.id)
@@ -409,7 +414,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
-          ...(rooms ? {rooms:{prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
+          ...(rooms ? {rooms:{...(assembly && workspace?.id===samplePin.orgId && rooms.attributes.room_memberships?.includes(samplePin.room) ? {live:samplePin.room} : {}),prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
           searchEnabled: options.searchEnabled === true,
           revision: currentRevision,
           sessionPin: session.pin,
@@ -466,12 +471,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           bodyBytes = roomCommand(endpoint,activeUser.id,bodyBytes)
           if (!bodyBytes) return denied()
         }
-        const refusedRead = async (endpoint: string) => {
+        const collaboration = assembly && workspace.id===samplePin.orgId && rooms?.attributes.room_memberships?.includes(samplePin.room)
+        const refusedRead = async (endpoint: string,extra:readonly {widgets:readonly {view:string}[]}[]=[]) => {
           if (roomRoute(endpoint)) return !live && rooms && pinned ? null : denied()
           if (invalidRoomRoute(endpoint)) return denied()
           if (endpoint.startsWith("/v1/views/")) {
             const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
-            if (!currentPages().some(page=>page.widgets?.some(links))) {
+            if (![...currentPages(),...extra].some(page=>page.widgets?.some(links))) {
               const pages=await viewPages().catch(()=>null)
               if (!releaseCurrent()) return json({status:"stale"},409)
               if (!pages) return denied(503)
@@ -484,20 +490,33 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (pinRequest && pinHost) {
           if (!pinned || live || managed?.testing) return denied(403)
           const bearer = signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
+          let mounted:ReturnType<typeof sampleViews> = []
           try {
+            if (endpoint==="/v1/rooms/operations/stream") {
+              if (!assembly || !collaboration || !await stillCurrent()) return denied()
+              const actor = userSubject(activeUser.id).principal
+              if (request.method==="GET") return json(assembly.snapshot(actor))
+              if (!bodyBytes || request.headers.get("content-type")!=="application/json") return denied()
+              const {op,value,version,key} = JSON.parse(new TextDecoder().decode(bodyBytes))
+              if (typeof op!=="string" || typeof value!=="string" || !Number.isSafeInteger(version) ||
+                  typeof key!=="string" || key.length>128 || !await stillCurrent()) return denied()
+              const answer = await assembly.change(actor,op,value,version,key)
+              return await stillCurrent() ? json(answer) : denied()
+            }
             return await pinHost.handle(request,endpoint,bodyBytes,{
               actor:userSubject(activeUser.id).principal,roles:userRoles,current:stillCurrent,
-              views:async ()=>({
-                catalog:await readCatalog(cell.origin,workspace,bearer),
-                pages:[...await viewPages(),...currentPages().flatMap(({id,title,source,accent,definition,widgets})=>
-                  widgets?.length ? [{id,title,source,accent,definition,widgets}] : [])],
-              }),
+              views:async ()=>{
+                const catalog = await readCatalog(cell.origin,workspace,bearer)
+                mounted = collaboration ? sampleViews(catalog.receiptSha256) : []
+                return {catalog,pages:[...mounted,...await viewPages(),...currentPages().flatMap(({id,title,source,accent,definition,widgets})=>
+                  widgets?.length ? [{id,title,source,accent,definition,widgets}] : [])]}
+              },
               reader:{orgId:workspace.id,environmentId:workspace.environmentId,session:session.pin,revision:currentRevision,
                 send:async (path,init)=>{
                   const target = new URL(path,cell.origin)
                   const route = target.pathname.slice("/api/host".length)
                   if (init.method!=="GET" || !target.pathname.startsWith("/api/host/v1/views/") ||
-                      !allowedNativeRoute("GET",route) || !scoped(target.searchParams) || await refusedRead(route) ||
+                      !allowedNativeRoute("GET",route) || !scoped(target.searchParams) || await refusedRead(route,mounted) ||
                       !await stillCurrent()) return denied(403)
                   return fetch(cell.origin+route+target.search,{headers:{authorization:"Bearer "+bearer},
                     cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)})
@@ -671,9 +690,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
-      const scheme = ext === "html" ? /<script data-exact-scheme>([^<]*)<\/script>/.exec(body.toString("utf8"))?.[1] : ""
-      const schemeHash = scheme ? " 'sha256-" + createHash("sha256").update(scheme).digest("base64") + "'" : ""
-      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + schemeHash + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      const scriptHashes = ext === "html" ? Array.from(body.toString("utf8").matchAll(/<script(?: data-exact-scheme)?>([\s\S]*?)<\/script>/g),
+        ([,source])=>" 'sha256-"+createHash("sha256").update(source!).digest("base64")+"'").join("") : ""
+      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + scriptHashes + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     },
   })
 
@@ -687,6 +706,21 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!Object.keys(workspace.sourcePaths).every(namespace => safeSegment(namespace))) throw Error("Invalid typed source registry")
       const cell = await launchCell(options,workspace,issuer,binary)
       cells.set(workspace.id,cell)
+      if (sample && options.collaboration && pinHost && workspace.id===samplePin.orgId) {
+        const query = new URLSearchParams({orgId:workspace.id,environmentId:workspace.environmentId}).toString()
+        const send:SampleSend = (id,room)=>(path,init)=>{
+          const person = userById.get(id)!
+          const roles = person.workspaceRoles[workspace.id]!
+          const session:StudioSession = {user:{id,name:person.name,email:""},organization:null,
+            environmentId:workspace.environmentId,amr:"password",pin:""}
+          const bearer = signJwt(privateKey,issuer,workspace,session,roles,tokenLifetime,false,
+            room ? roomClaims(workspace.rooms,id) : undefined)
+          const headers = new Headers(init.headers)
+          headers.set("authorization","Bearer "+bearer)
+          return fetch(cell.origin+scopedPath(path,query),{...init,headers,redirect:"error",signal:AbortSignal.timeout(10000)})
+        }
+        assembly = await liveAssembly(root,send,pinHost.connect("user:sam",samplePin),()=>reserve(cell.origin,true),options.revision)
+      }
       if (workspace.studio) {
         const recovery: StudioSession = {
           user:{id:"studio-recovery",name:"Studio",email:""}, organization:null,
@@ -709,6 +743,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
+    await assembly?.close()
     project?.close()
     pinHost?.close()
     throw error
@@ -723,6 +758,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       for (const cell of cells.values()) cell.child.kill()
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()
+      await assembly?.close()
       project?.close()
       pinHost?.close()
       sample?.clear()

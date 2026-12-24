@@ -3,6 +3,7 @@ import { decodeStrict } from "./studio-schema.ts"
 
 const grant = Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(64)))
 const session = Schema.Struct({
+  live: Schema.optionalKey(Schema.String),
   prefix: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+_$/)),
   grants: Schema.Struct({
     room_spaces:grant, room_memberships:grant, room_writers:grant, room_requests:grant,

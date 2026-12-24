@@ -759,7 +759,7 @@ component SpaceRail
               button class=RailView press=browseSpaces aria-label="Switch space" title=title aria-expanded=choosing
                 image glyph("layers") class=IconControl color="space.caption" aria-hidden=true
                 if !narrow
-                  text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text (space == "inbox" ? t("Spaces") : title) font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   image glyph("more") class=IconSmall color="space.caption" aria-hidden=true
             else
               if !narrow
@@ -808,7 +808,7 @@ component SpaceRail
                 if !narrow
                   text item.label font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   if collaboration and item.owner.startsWith("room--")
-                    text item.short font="type.meta" color="space.caption" padding="2px 5px" border-radius=6 background-color="rail.wash"
+                    text (item.short == "Shared" ? "m:m" : item.short == "Desk m:1" ? "m:1" : "1:m") font="type.meta" color="space.caption" padding="2px 5px" border-radius=6 background-color="rail.wash"
             if !narrow and query == "" and shortcuts.length > 0
               row gap=8 align-items="center" padding="5px 8px 0"
                 view flex=1 height=1 background-color="rail.rule"

@@ -16,7 +16,9 @@ import { admitWorkPage } from "./work-admission.ts"
 import { installedView, projectWidgets } from "./view-access.ts"
 import { checkFiles, matchesPageRelease, pageRelease } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
+import { sampleAccess, sampleRooms } from "./operations-sample.ts"
 
+declare const samplePlanSource:string
 const root = dirname(realpathSync(process.argv[1]!))
 const dir = join(root,"definitions")
 const assets = join(root,"web")
@@ -57,13 +59,21 @@ function sample(adapters:ReturnType<typeof installedAdapters>): Config {
   }
 }
 
-function sampleDirectory(adapters:ReturnType<typeof installedAdapters>) {
+function sampleDirectory(adapters:ReturnType<typeof installedAdapters>,home:string,boot=false) {
   const {users,workspaces}=sample(adapters)
+  const planning = join(home,"planning.norn.ts")
+  if (boot || existsSync(join(home,"cells","collaboration","workspace.json"))) {
+    if (!existsSync(planning)) writeFileSync(planning,samplePlanSource,{flag:"wx",mode:0o600})
+    if (!lstatSync(planning).isFile() || readFileSync(planning,"utf8")!==samplePlanSource) throw Error("Sample plan changed")
+    for (const user of users) user.workspaceRoles.collaboration = ["planner",user.id==="kim" ? "reviewer" : "collector"]
+    workspaces.unshift({id:"collaboration",name:"Team workspace",environmentId:"local",practice:true,apps:["receivables"]})
+  }
   return {users,workspaces:workspaces.map(workspace=>({
-    ...workspace,sourcePaths:Object.fromEntries(workspace.apps.map(id=>{
+    ...workspace,...(workspace.id==="collaboration" ? {rooms:sampleRooms} : {}),
+    sourcePaths:{...(workspace.id==="collaboration" ? {rooms:join(dir,"studio-ui/exact/rooms.norn.ts"),planning} : {}),...Object.fromEntries(workspace.apps.map(id=>{
       const adapter=adapters.find(app=>app.id===id)!
       return [adapter.namespace,workModule(dir,id,adapter).domainPath]
-    })),
+    }))},
   }))}
 }
 
@@ -146,9 +156,9 @@ async function main([command, data, ...args]: string[]) {
     if (!stat.isFile() || stat.size !== Buffer.byteLength(expected) || readFileSync(configuration,"utf8") !== expected)
       throw Error("Sample accounts are available only in the original sample workspace")
     if (command === "copy-demo")
-      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory(adapters).workspaces,expected))
+      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory(adapters,home).workspaces,expected))
   }
-  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory(adapters)
+  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory(adapters,home,command==="demo")
   if (release.origin && command === "inspect")
     return print({interface:policy.receipt,workspaces:workspaces.map(({id,environmentId,practice})=>({id,environmentId,practice}))})
   const releases = release.origin ? undefined : openReleases(home,dir,adapters)
@@ -167,7 +177,7 @@ async function main([command, data, ...args]: string[]) {
       searchEnabled: process.env.NORN_SEARCH_ENABLED === "true",
       home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
-      ...(releases ? {pages: (workspaceId:string,roles:readonly string[]) => {
+      ...(releases ? {collaboration:true,roomAccess:sampleAccess,pages: (workspaceId:string,roles:readonly string[]) => {
         const workspace = workspaces.find(w => w.id === workspaceId)
         const pages = releases.pages()
         return adapters.filter(a => workspace?.apps.includes(a.id)).map(adapter => {
