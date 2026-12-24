@@ -331,7 +331,7 @@ fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
     accepted: &AcceptedSet,
 ) -> Result<Vec<RefusalDiagnostic>, Refusal> {
-    let mut diagnostics = crate::provision::placed(&accepted.admitted().diagnostics, tenant);
+    let mut diagnostics = crate::provision::placed(accepted.admitted().diagnostics(), tenant);
     diagnostics.extend(accepted.advice().map_err(Refusal::host)?);
     Ok(diagnostics)
 }
@@ -352,7 +352,7 @@ fn candidate<E: SqlEngine>(
         .as_ref()
         .map(|_| now_ms.max(active.installed_at.saturating_add(1)));
     let dates = as_of
-        .map(|at| norn_cell::store::DefinitionSnapshot::law_dates(&admitted.canonical_set, at))
+        .map(|at| norn_cell::store::DefinitionSnapshot::law_dates(admitted.canonical_set(), at))
         .transpose()
         .map_err(Refusal::from_compute)?
         .unwrap_or_default();
@@ -361,7 +361,7 @@ fn candidate<E: SqlEngine>(
         actor,
         &request,
         &active,
-        (&admitted.receipt_sha256, &dates),
+        (admitted.receipt_sha256(), &dates),
         mode,
     )?;
     let mut prepared = prepare_change(host, active, &accepted, &tenant, mode.advisory(), as_of)
@@ -393,11 +393,11 @@ fn prepare_change<E: SqlEngine>(
     as_of: Option<u64>,
 ) -> Result<Candidate, Refusal> {
     let admitted = accepted.admitted();
-    host.check_pack_seal(&active, &admitted.canonical_set)?;
+    host.check_pack_seal(&active, admitted.canonical_set())?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
-        kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
+        kernel_set::retained_artifacts(admitted.canonical_set()).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
         admission_diagnostics(tenant, accepted)?
@@ -537,16 +537,7 @@ fn install_input(
     admitted: &AdmittedSet,
     active: &InstalledDefinitionSet,
 ) -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set.clone(),
-        registry: vec![],
-        receipt_sha256: admitted.receipt_sha256.clone(),
-        admission_receipt: Some(admitted.receipt.clone()),
-        readmission: None,
-        diff: serde_json::json!({}),
-        installed_at: active.installed_at.saturating_add(1),
-        layout: None,
-    }
+    crate::provision::install_input(admitted, active.installed_at.saturating_add(1))
 }
 
 #[doc = " `POST /v1/cell/definitions:plan`: what applying the submission over the"]
@@ -714,7 +705,7 @@ impl DefinitionInstall<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdmittedSet, ArtifactEnvelope, check_body_size};
+    use super::{ArtifactEnvelope, check_body_size};
     use crate::kernel_set::installed_advice;
     use crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES;
     use http::StatusCode;
@@ -739,14 +730,7 @@ mod tests {
         let submitted = make("New", json!([]));
         let after = [prior, submitted];
         let admit = |base: serde_json::Value| {
-            let admitted = AdmittedSet {
-                canonical_set: String::new(),
-                diagnostics: vec![],
-                model: norn_cell::Model::from_definitions(&[], &[]).expect("empty model"),
-                receipt: json!({"artifactSet":{"base":base}}).to_string(),
-                receipt_sha256: String::new(),
-            };
-            installed_advice(&after, &admitted)
+            installed_advice(&after, &json!({"artifactSet":{"base":base}}).to_string())
         };
         for invalid in [
             json!(null),

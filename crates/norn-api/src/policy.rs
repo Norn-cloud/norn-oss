@@ -976,13 +976,14 @@ impl ObjectAccess for PolicyObjectAccess {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
         let caller = current_actor(actor).ok_or_else(read_denied)?;
-        let principal = VerifiedPrincipal::new(
-            caller.user_id,
-            caller.actor_kind,
-            Some(scope.org_id.clone()),
-            caller.roles,
-            caller.attributes,
-        );
+        let principal = VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: caller.user_id,
+            actor_kind: caller.actor_kind,
+            agent_session_id: Some(scope.org_id.clone()),
+            roles: caller.roles,
+            attributes: caller.attributes,
+        })
+        .ok_or_else(read_denied)?;
         let key = scope.authz_key();
         let (ty, resource_id) = row.map_or((object_type, object_type), |r| {
             (r.object_type.as_str(), r.id.as_str())

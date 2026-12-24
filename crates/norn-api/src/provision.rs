@@ -434,10 +434,10 @@ pub(crate) fn placed(
 #[must_use]
 pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set.clone(),
+        canonical_set: admitted.canonical_set().to_owned(),
         registry: vec![],
-        receipt_sha256: admitted.receipt_sha256.clone(),
-        admission_receipt: Some(admitted.receipt.clone()),
+        receipt_sha256: admitted.receipt_sha256().to_owned(),
+        admission_receipt: Some(admitted.receipt().to_owned()),
         readmission: None,
         diff: serde_json::json!({}),
         installed_at,
@@ -553,8 +553,8 @@ pub fn replay<E: SqlEngine>(
         .installed_definitions(Some(1))
         .map_err(Refusal::host)?
         .ok_or_else(conflict)?;
-    if first.canonical_set != admitted.canonical_set
-        || first.receipt_sha256 != admitted.receipt_sha256
+    if first.canonical_set != admitted.canonical_set()
+        || first.receipt_sha256 != admitted.receipt_sha256()
     {
         return Err(conflict());
     }

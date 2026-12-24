@@ -115,6 +115,69 @@ mod declassify {
         Ok(docs)
     }
     #[test]
+    fn selective_views_rank_the_last_visible_match_across_the_scan_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let docs = hr_docs("band", 2)?;
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+        let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
+        let inst = retained(serde_json::to_string(&docs)?, "hr-v1", 1);
+        for count in [9_999_u64, 10_000, 10_001] {
+            let mut store = HostStore::provision_definitions(
+                NativeEngine::open_in_memory()?,
+                model.clone(),
+                &inst,
+                SCOPE,
+            )?;
+            let rows = (1..=count)
+                .map(|id| {
+                    let (dept, salary) = if id == count {
+                        ("alpha", 120_000_i64)
+                    } else if id == 1 {
+                        ("zulu", 100_000)
+                    } else {
+                        ("aardvark", 99_999)
+                    };
+                    put_row(
+                        "hr.Employee",
+                        &format!("e{id:05}"),
+                        [("dept", dept.into()), ("salary", salary.into())],
+                    )
+                })
+                .collect::<Vec<_>>();
+            for (batch, chunk) in rows.chunks(500).enumerate() {
+                store.commit(&writes(
+                    SCOPE.into(),
+                    u64::try_from(batch)?.saturating_add(2),
+                    chunk.to_vec(),
+                ))?;
+            }
+            let host = dev_host(
+                store,
+                demo_scope(),
+                Grants([[true, false, false], [false; 3]]),
+            )?;
+            let query = demo_query();
+            let run = |actor| {
+                norn_api::view_routes::query_view(
+                    &host,
+                    (&query, Some(actor)),
+                    "hr.v",
+                    Some("1"),
+                    &super::super::hosted_read::Mapping,
+                )
+            };
+            let answer = run("a").map_err(super::refused)?;
+            assert_eq!(
+                serde_json::to_value(answer.rows)?,
+                json!([{"dept":"alpha","high":true}]),
+                "{count}"
+            );
+            assert!(run("b").is_err_and(|error| error.code == "view.withheld"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn decisions_use_the_same_disclosure_boundary_as_views()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut docs: Vec<Value> = serde_json::from_str(

@@ -600,20 +600,16 @@ fn run_datafusion_view<E: SqlEngine>(
     ));
     let scope = host.scope().key();
     let publish_page = |version, table| execute(view, &scope, Arc::clone(&catalog), version, table);
-    let grouped = view
-        .select
-        .iter()
-        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }));
-    let mut aggregate = None;
+    let mut paged = None;
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
-        if !grouped || (aggregate.is_none() && examined < SCAN_BATCH) {
+        if paged.is_none() && examined < SCAN_BATCH {
             return Ok(false);
         }
-        let state = match aggregate.take() {
+        let state = match paged.take() {
             Some(state) => state,
-            None => pages::Aggregate::new(view, object, grants, limit)?,
+            None => pages::PageScan::new(view, object, grants, limit)?,
         };
-        aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
+        paged = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
         Ok(true)
     };
     let source = view.from.0.as_str();
@@ -623,7 +619,7 @@ fn run_datafusion_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let snapshot_version = scan.version;
-    let rows = if let Some(state) = aggregate {
+    let rows = if let Some(state) = paged {
         state.finish()?
     } else {
         let cache_key = scan

@@ -5,7 +5,7 @@ use norn_ir::v2::{label::LabelSet, ty::CoreType, view::ViewIrV2};
 use norn_olap_datafusion::snapshot_bus::{
     ArrowSnapshotBus, SnapshotTable, label_flows_to, label_flows_to_with_catalog, label_join,
 };
-use norn_olap_datafusion::v2_view::{GroupedView, ViewError, view_table_labelled};
+use norn_olap_datafusion::v2_view::{PagedView, ViewError, view_table_labelled};
 use serde_json::Value;
 
 use super::{DynamicMarkings, ViewObjectDescriptor, referenced_properties, view_refusal};
@@ -19,14 +19,14 @@ type Grants<'a> = (
     &'a [&'a norn_ir::MarkingId],
     &'a BTreeSet<String>,
 );
-pub(super) struct Aggregate<'a> {
+pub(super) struct PageScan<'a> {
     view: &'a ViewIrV2,
     projection: Projection,
     budget: Budget,
-    grouped: GroupedView<'a>,
+    query: PagedView<'a>,
 }
 
-impl<'a> Aggregate<'a> {
+impl<'a> PageScan<'a> {
     pub(super) fn new(
         view: &'a ViewIrV2,
         object: &ViewObjectDescriptor,
@@ -34,7 +34,7 @@ impl<'a> Aggregate<'a> {
         limit: Option<u32>,
     ) -> Result<Self, Refusal> {
         let mut projection = Projection::new(view, object, grants);
-        let grouped = GroupedView::new(
+        let query = PagedView::new(
             view,
             projection.clearance.clone(),
             std::mem::take(&mut projection.declassify_map),
@@ -46,7 +46,7 @@ impl<'a> Aggregate<'a> {
             view,
             projection,
             budget: Budget::new(),
-            grouped,
+            query,
         })
     }
 
@@ -60,15 +60,15 @@ impl<'a> Aggregate<'a> {
         let table = self
             .projection
             .table(self.view, rows, Some(&mut self.budget))?;
-        self.grouped = self
-            .grouped
+        self.query = self
+            .query
             .consume(&publish_page(table)?)
             .map_err(|err| view_refusal(&self.view.view_id, err))?;
         Ok(self)
     }
 
     pub(super) fn finish(self) -> Result<Rows, Refusal> {
-        self.grouped
+        self.query
             .finish()
             .and_then(|answer| answer.json_rows())
             .map_err(|err| view_refusal(&self.view.view_id, err))
@@ -134,8 +134,8 @@ pub(super) fn aggregate_bound_exceeded() -> Refusal {
     Refusal::new(
         http::StatusCode::PAYLOAD_TOO_LARGE,
         "object.scan_bound_exceeded",
-        "the aggregate exceeds the scan or group limit",
-        "use a smaller collection or a more compact grouping",
+        "the view exceeds the record, byte or group limit",
+        "use a smaller collection, projection or grouping",
     )
 }
 

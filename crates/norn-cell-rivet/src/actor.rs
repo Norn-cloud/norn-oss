@@ -380,6 +380,13 @@ pub(crate) fn runtime_on_slot(
     scope: CellScope,
     now: u64,
 ) -> Result<&CellRuntime<crate::engine::RivetEngine>, Refusal> {
+    if slot
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.scope() != &scope)
+    {
+        return Err(norn_api::authz::read_denied());
+    }
     if slot.runtime.is_none() {
         type Artifacts = Vec<Box<serde_json::value::RawValue>>;
         static FOUNDATION: OnceLock<serde_json::Result<Artifacts>> = OnceLock::new();
@@ -463,14 +470,15 @@ fn dispatch_on_slot(
     (resp, next_due)
 }
 
-fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
-    let Some(bound_key) = key.first() else {
-        return true;
+#[must_use]
+#[doc = "`pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool`"]
+pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
+    let Some(rivetkit::ActorKeySegment::String(value)) = key.first() else {
+        return false;
     };
-    match bound_key {
-        rivetkit::ActorKeySegment::String(value) => value == &cell_key(scope),
-        rivetkit::ActorKeySegment::Number(_) => false,
-    }
+    crate::live_delivery::names_one_cell(key.len(), value, &cell_key(scope))
+        && !scope.org_id.contains('/')
+        && !scope.environment_id.contains('/')
 }
 
 fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>> {
@@ -508,10 +516,10 @@ fn unavailable_response(message: &str) -> HttpResponse {
 }
 
 fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> {
-    match key.first()? {
-        rivetkit::ActorKeySegment::String(raw) => parse_scope_pair(raw).ok(),
-        rivetkit::ActorKeySegment::Number(_) => None,
-    }
+    let [rivetkit::ActorKeySegment::String(raw)] = key else {
+        return None;
+    };
+    parse_scope_pair(raw).ok()
 }
 
 pub(crate) fn parse_cell_header(
