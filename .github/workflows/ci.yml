@@ -17,6 +17,21 @@ concurrency:
   group: ci-${{ github.event_name == 'push' && format('{0}-push', github.ref_name) || (github.event_name == 'merge_group' || contains(fromJSON('["main","staging","ui/product-train","product/integration"]'), github.head_ref || github.ref_name)) && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.ref_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 jobs:
+  lock-diff:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo metadata --format-version 1 --all-features > /dev/null
+          git diff --exit-code -- Cargo.lock
   plan:
     name: plan
     runs-on: ubuntu-24.04
