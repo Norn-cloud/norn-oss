@@ -72,6 +72,10 @@ export const sampleRooms:RoomDirectory = {
   kim:{...member,desks:["desk"],publishers:["news"],steward:true},
 }
 
+export const sampleTopics = {
+  plan:roomPrefix("sam")+"handoff",coverage:roomPrefix("kim")+"coverage",
+  roster:roomPrefix("sam")+"check",evidence:roomPrefix("kim")+"archive",
+}
 export const samplePin = {orgId:"collaboration",environmentId:"local",room:"operations",pin:"brief"}
 export const sampleAccess:RoomAccess = (actor,pin)=>{
   if (pin.orgId!==samplePin.orgId || pin.environmentId!==samplePin.environmentId ||
@@ -100,6 +104,7 @@ export async function seedCollaboration(send:SampleSend) {
   for (const [room,mode,title] of [
     ["operations","room","Operations Room"],["desk","helpdesk","Staff Helpdesk"],["news","broadcast","Announcements"],
   ] as const) await commit("kim","rooms.create_room",{space:"team",room},{id:room,title,mode})
+  const tomorrow = new Date(Date.now()+86_400_000).toISOString()
   for (const [user,room,key,title,attention] of [
     ["sam","operations","handoff","Review the shift handoff","inbox"],
     ["kim","operations","coverage","Arrange afternoon coverage","working"],
@@ -113,11 +118,11 @@ export async function seedCollaboration(send:SampleSend) {
     await commit(user,"rooms.post",{room,thread},{id:thread,title})
     if (attention!=="inbox") for (const reader of Object.keys(sampleRooms))
       await commit(reader,"rooms.mark",{thread,state:roomPrefix(reader)+key},{attention,important_pin:false,
-        snooze_until:attention==="snoozed" ? "2099-01-01T08:00:00Z" : null})
+        snooze_until:attention==="snoozed" ? tomorrow : null})
   }
   for (const [owner,key,user,body] of [
-    ["kim","archive","kim","The shift notes are filed with last week’s reports."],
-    ["sam","check","sam","I’ll check the updated roster before the next shift."],
+    ["kim","archive","kim","I’ve attached last week’s intake log. Select the extracted count to see where it came from."],
+    ["sam","check","sam","Which handoff time works for tomorrow? Vote below and check the handoff list."],
     ["kim","coverage","kim","The morning desk is covered. We still need someone for dispatch."],
     ["kim","hours","kim","The front desk will open at 08:00 from Monday. Please check the new roster."],
     ["sam","badge","sam","The reader no longer recognizes my badge. Can I pick up a replacement before the afternoon shift?"],

@@ -1,5 +1,6 @@
 import { installedAction } from "./installed.ts"
-import { badges, queues, queuePage, roomPage, type Room, type RoomIndex } from "./studio-rooms-model.ts"
+import { choice, navigation, type Applet } from "./navigation.ts"
+import { roomKinds, queues, queuePage, roomPage, type Room, type RoomIndex } from "./studio-rooms-model.ts"
 import { record, currentWork, readRows, workRequest, type Send } from "./work-session.ts"
 import type { CellRow, WorkAdapter } from "./work-items.ts"
 
@@ -76,7 +77,7 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
   const active = await currentWork(send,adapters,pin)
   const index = await roomIndex(send,active)
   const room = index?.rooms.find(r=>roomPage(r.id)===page)
-  const queue = page==="@inbox" ? "inbox" : queues.find(q=>queuePage(q)===page)
+  const queue = page==="@inbox" ? attention ?? "inbox" : queues.find(q=>queuePage(q)===page)
   if (!index || (!room && !queue) || !Number.isSafeInteger(start) || start<0) throw Error("Unavailable room")
   const list = collection(send,active)
   const filter = room ? {property:"room_id",value:room.id} : undefined
@@ -84,7 +85,7 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
   const personal = new Map(states.map(row=>[field(row,"thread_id"),row]))
   const channels = new Map(index.rooms.map(r=>[r.id,r]))
   const now = Date.now()
-  const orderedThreads = threads.map(row=>{
+  const disclosed = threads.map(row=>{
     const channel = channels.get(field(row,"room_id"))
     if (!channel || row.id!==field(row,"thread_id") || channel.mode!==field(row,"mode") || (room && channel!==room))
       throw Error("Thread outside room")
@@ -99,13 +100,31 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
     const attention = until && Date.parse(until)<=now ? "inbox" : lane
     return {id:row.id,title:field(row,"title"),room:channel.title,page:roomPage(channel.id),at:field(row,"updated_at"),
       attention,until:attention==="snoozed" ? until : "",canTriage:channel.desk || shared!=="settled",important:source.values.important_pin===true,mark:state?.id ?? "",desk:channel.desk,
-      reply:channel.reply,vote:channel.vote,badge:badges[channel.mode]}
-  }).filter(thread=>!queue || thread.attention===queue).sort((a,b)=>Number(b.important)-Number(a.important) || ordered(a,b))
+      reply:channel.reply,vote:channel.vote}
+  })
+  const live = active.rooms?.live
+  const topics = active.rooms?.topics
+  const featured = live ? roomPage(live) : ""
+  const orderedThreads = disclosed.filter(thread=>!queue || queue==="all" || thread.attention===queue).sort((a,b)=>Number(b.important)-Number(a.important) || ordered(a,b))
   if (attention && attention!=="all" && !queues.some(q=>q===attention)) throw Error("Unknown thread filter")
-  const visible = attention && attention!=="all" ? orderedThreads.filter(t=>t.attention===attention) : orderedThreads
+  const visible = room && attention && attention!=="all" ? orderedThreads.filter(t=>t.attention===attention) : orderedThreads
   const offset = Math.min(start,Math.max(0,Math.ceil(visible.length/pageSize)-1)*pageSize)
   const rows = visible.slice(offset,offset+pageSize)
   const selected = requested || (room && attention ? (rows.find(t=>t.attention==="inbox") ?? rows[0])?.id : "") || ""
+  const focus = room && room.id===live && topics ? Object.entries(topics).find(([,id])=>id===selected)?.[0] ?? "" : ""
+  const favorites:Applet[] = []
+  if (page==="@inbox") {
+    const count = disclosed.filter(thread=>thread.attention==="inbox").length
+    favorites.push({id:"inbox",label:"Inbox",icon:"inbox",tone:"indigo",badge:count ? String(count) : "",
+      pages:[choice("Action Inbox","inbox","indigo","Inbox","@inbox")]})
+    if (topics) for (const [id,label,icon,tone,thread] of [
+      ["artifacts","Artifacts","layers","emerald",topics.plan],
+      ["agents","Agents","connections","violet",topics.coverage],
+    ] as const) {
+      if (disclosed.some(row=>row.page===featured && row.id===thread))
+        favorites.push({id,label,icon,tone,pages:[choice(label,icon,tone,label,"@thread:"+thread)]})
+    }
+  }
   const detail = selected ? orderedThreads.filter(t=>t.id===selected) : []
   if (selected && (!room || !detail.length)) throw Error("Unavailable thread")
   const entries = selected ? (await list("ThreadEntry",{property:"thread_id",value:selected})).map(row=>{
@@ -115,7 +134,8 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
   const activity = selected ? await workRequest(send,active).read("/v1/activity?objectType=rooms.WorkThread&id="+encodeURIComponent(selected)+"&limit=5")
     .then(body=>threadActivity(JSON.parse(body),selected)).catch(()=>undefined) : []
   await currentWork(send,adapters,pin)
-  return {live:!!room && active.rooms?.live===room.id,key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",topology:room ? room.mode==="room" ? "m:m" : room.mode==="helpdesk" ? "m:1" : "1:m" : "",room:room?.id ?? "",post:room?.post ?? false,detail,entries,
+  return {live:!!room && active.rooms?.live===room.id,key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",icon:room ? roomKinds[room.mode].icon : "",
+    focus,featured,favorites:navigation(...favorites).pins,room:room?.id ?? "",post:room?.post ?? false,detail,entries,
     rows,total:visible.length,
     previous:Math.max(0,offset-pageSize),start:offset,next:offset+pageSize}
 }

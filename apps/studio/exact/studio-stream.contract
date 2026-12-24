@@ -57,7 +57,7 @@ component InlineConfirmation
       image glyph("review") font-size=15 color="ink.indigo" aria-hidden=true
       text item.title font="type.strong" flex=1 min-width=145
       if item.receipt != ""
-        text (item.verdict + " · " + item.receipt) font="type.meta" overflow-wrap="anywhere" role="status"
+        text (item.verdict == "approve" ? "Approved" : "Declined") title=item.receipt font="type.strong" color=(item.verdict == "approve" ? "ink.emerald" : "ink.muted") role="status"
       else if item.canDecide
         row flex-wrap="wrap" gap=6
           button class=ReviewMinor press=decide(item.id, item.version, "decline") disabled=busy

@@ -626,8 +626,12 @@ component PinMark
   props
     pin: Applet
   view
-    column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
-      image (["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(pin.id) ? glyph(pin.id) : iconSource(pin.icon)) class=IconControl color=tagInk(pin.tone) aria-hidden=true
+    if ["inbox", "artifacts", "agents"].includes(pin.id)
+      row width=28 height=28 border-radius=9 align-items="center" justify-content="center" background-color=tagInk(pin.tone) box-shadow="shadow.control"
+        image iconSource(pin.icon) font-size=17 color="surface.island" aria-hidden=true
+    else
+      column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
+        image (["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(pin.id) ? glyph(pin.id) : iconSource(pin.icon)) class=IconControl color=tagInk(pin.tone) aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height=32 padding="0 7px" gap=7
@@ -682,11 +686,8 @@ component SpaceRail
   derive quick = spaces.length <= 4 ? spaces : spaces.slice(0, 4).map(d => d.id).includes(space) ? spaces.slice(0, 4) : spaces.slice(0, 3).concat(spaces.filter(d => d.id == space))
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
   derive flat = pins.filter(pin => pin.pageIds.length > 1).length == 0
-  derive collaboration = sectionTabs and items.map(item => item.id).includes("queue--inbox")
-  derive firstRoom = match first(items.filter(item => item.owner.startsWith("room--"))) { case some(item) => item.id, case none => "" }
-  derive favorites = pins.filter(pin => !collaboration or pin.id == "inbox" or pin.home == firstRoom or pin.id.startsWith("work-"))
-  derive favoritePage = collaboration and destination.startsWith("room--") ? firstRoom : collaboration and destination.startsWith("queue--") ? "@inbox" : destination
-  derive firstApp = match first(items.filter(item => item.owner.startsWith("work-"))) { case some(item) => item.id, case none => "" }
+  derive collaboration = sectionTabs and items.filter(item => item.id.startsWith("room--")).length > 0
+  derive favoritePage = collaboration and destination.startsWith("queue--") ? "@inbox" : destination
   derive shortcuts = recent.map(saved => items.filter(item => !flat and item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
   derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : (flat or item.owner == owner) and (!collaboration or item.id != "@inbox"))
   action search(value: string)
@@ -757,18 +758,18 @@ component SpaceRail
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
           if !choosing and query == ""
-            if !narrow
+            if !narrow and !collaboration
               button class=RailAction press=browseSpaces aria-label="Switch space" title=title aria-expanded=choosing padding="0 6px"
                 image "assets/norn.png" width=15 height=15 object-fit="contain" aria-hidden=true
                 text (space == "inbox" ? t("Spaces") : title) font="type.meta" color="space.caption" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 image glyph("more") class=IconSmall color="space.caption" aria-hidden=true
-            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=4 padding="0 0 6px"
-              for pin in favorites key=pin.id
-                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(favoritePage) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=(collaboration and pin.home == firstRoom ? "Open rooms" : `Open ${pin.label}`) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
-                  flex-basis=(narrow ? "38px" : collaboration ? pin.id.startsWith("work-") ? "78px" : "49px" : "36px") height=(collaboration and !narrow ? 58 : 36) flex-grow=(narrow ? 0 : 1) padding=0 gap=4 background-color=(pin.pageIds.includes(favoritePage) ? "surface.island" : "rail.wash") box-shadow=(pin.pageIds.includes(favoritePage) ? "shadow.control" : "none")
+            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=5 padding=(collaboration ? "10px 0 16px" : "0 0 6px")
+              for pin in pins key=pin.id
+                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(favoritePage) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
+                  flex-basis=(narrow ? "38px" : collaboration ? "54px" : "36px") height=(collaboration and !narrow ? 68 : 36) flex-grow=(narrow ? 0 : 1) padding=0 gap=6 background-color=(pin.pageIds.includes(favoritePage) ? "surface.island" : collaboration ? softColor(pin.tone) : "rail.wash") box-shadow=(collaboration or pin.pageIds.includes(favoritePage) ? "shadow.control" : "none")
                   PinMark(pin=pin)
                   if collaboration and !narrow
-                    text (pin.id == "inbox" ? "Inbox" : pin.home == firstRoom ? "Rooms" : pin.label) font="type.meta" font-size=11 color=(pin.pageIds.includes(favoritePage) ? "ink.primary" : "space.caption") max-width="94%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                    text pin.label font="type.meta" font-size=11 font-weight=500 color=tagInk(pin.tone) max-width="94%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
                   if pin.badge != ""
                     row position="absolute" top=0 inset-inline-end=0 padding="2px 5px" background-color="action.fill" border-radius=8
                       text pin.badge id=`badge-${space}-${pin.id}` aria-label=`${pin.badge} open` font="type.meta" color="action.text"
@@ -797,18 +798,12 @@ component SpaceRail
             if destinations.length == 0 and choosing
               text t("No matches") font="type.meta" color="space.caption" padding=10
           if !choosing and (!narrow or !sectionTabs or collaboration)
-            if collaboration and !narrow and query == ""
-              text "Action Inbox" font="type.meta" color="space.caption" padding="7px 8px 4px"
             for item in matches key=item.id
-              if collaboration and !narrow and query == "" and (item.id == firstRoom or item.id == firstApp)
-                text (item.id == firstRoom ? "Rooms" : "Space Shortcuts") font="type.meta" color="space.caption" padding="14px 8px 4px"
-              button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")
+              button class=RailView press=openPage(item.id) height=(collaboration ? 38 : 32) gap=(collaboration ? 10 : 7) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
                 image iconSource(item.icon) class=IconControl color=tagInk(item.tone) aria-hidden=true
                 if !narrow
                   text item.label font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                  if collaboration and item.owner.startsWith("room--")
-                    text (item.short == "Shared" ? "m:m" : item.short == "Desk m:1" ? "m:1" : "1:m") font="type.meta" color="space.caption" padding="2px 5px" border-radius=6 background-color="rail.wash"
             if !narrow and query == "" and shortcuts.length > 0
               row gap=8 align-items="center" padding="5px 8px 0"
                 view flex=1 height=1 background-color="rail.rule"

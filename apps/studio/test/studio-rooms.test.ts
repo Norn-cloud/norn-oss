@@ -149,7 +149,7 @@ test("signed Work sessions enforce room scope, disclosure and replay",async()=>{
     const identity = await studioIdentity(first.send,host.url)
     expect(identity.workHome).toBe("@inbox")
     const items = identity.workspaces[0]!.pages
-    expect(items.filter(item=>item.id.startsWith("room--")).map(item=>item.short).sort()).toEqual(["Broadcast 1:m","Desk m:1","Shared"])
+    expect(items.filter(item=>item.id.startsWith("room--")).map(item=>item.icon).sort()).toEqual(["symbol:globe","symbol:help","symbol:people"])
     const inbox = await roomInbox(first.send,adapters,identity.workPin,"@inbox","",0)
     expect(inbox.rows.map(row=>row.id).sort()).toEqual([alpha,news,first.id("shared")].sort())
     const detail = await roomInbox(first.send,adapters,identity.workPin,"room--desk",alpha,0)

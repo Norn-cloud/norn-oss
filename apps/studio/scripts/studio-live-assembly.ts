@@ -14,6 +14,7 @@ type Service = ReturnType<ReturnType<typeof studioRooms>["connect"]>
 const eligible = Object.keys(sampleRooms).map(id=>"user:"+id)
 const initialPoll:Poll = {id:"shift",version:1,question:"When should we switch shifts?",closed:false,eligible,
   options:[{id:"early",label:"14:00"},{id:"late",label:"15:00"}],votes:[]}
+const coverageDecision:Confirmation = {id:"coverage",version:1,title:"Approve the coverage request?",eligible}
 const initialDecision:Confirmation = {id:"handoff",version:1,title:"Confirm the handoff checklist",eligible}
 const evidence = evidenceMap({title:"Shift log",fields:[],readings:[],notice:""},{
   title:"Shift log · page 1",page:1,kind:"image",preview:"/shift-log.svg",
@@ -57,10 +58,11 @@ export async function liveAssembly(home:string,send:SampleSend,pin:Service,reser
   }
   try {
     db.exec("CREATE TABLE IF NOT EXISTS stream (id INTEGER PRIMARY KEY, poll TEXT, decision TEXT)")
-    if (!db.query("SELECT id FROM stream").get()) {
+    if (!db.query("SELECT id FROM stream WHERE id=1").get()) {
       await seedCollaboration(send)
       db.run("INSERT INTO stream VALUES(1,?,?)",[JSON.stringify(initialPoll),JSON.stringify(initialDecision)])
     }
+    db.run("INSERT OR IGNORE INTO stream(id,decision) VALUES(2,?)",[JSON.stringify(coverageDecision)])
     if (!pin.sync().sessionSeq) {
       const doc = new PinnedArtifact(samplePin)
       const {projection,sessionSeq} = pin.update([doc.edit(0,0,"Confirm coverage before the afternoon handoff.",{comparison:["list","gallery"]})])
@@ -73,34 +75,37 @@ export async function liveAssembly(home:string,send:SampleSend,pin:Service,reser
     throw error
   }
   const read = db.query<{poll:string;decision:string},[]>("SELECT poll,decision FROM stream WHERE id=1")
+  const coverage = db.query<{decision:string},[]>("SELECT decision FROM stream WHERE id=2")
   function state() {
     const row = read.get()!
-    return {poll:JSON.parse(row.poll) as Poll,decision:JSON.parse(row.decision) as Confirmation}
+    return {poll:JSON.parse(row.poll) as Poll,decision:JSON.parse(row.decision) as Confirmation,
+      request:JSON.parse(coverage.get()!.decision) as Confirmation}
   }
   function snapshot(actor:string) {
-    const {poll,decision} = state()
+    const {poll,decision,request} = state()
     const lease = board.leaseStatus(thread)
     const trial = trials.get(actor)
     const anchors = timelineAnchors([
       {id:"poll",visible:true,title:poll.question,openPoll:!poll.closed,day:""},
       {id:"decision",visible:true,title:decision.title,needsDecision:!decision.decision,day:""},
-      {id:"evidence",visible:true,title:evidence.title,day:"Evidence"},
     ])
-    return {poll:projectPoll(poll,actor),decision:projectConfirmation(decision,actor),evidence,anchors,
+    return {poll:projectPoll(poll,actor),decision:projectConfirmation(decision,actor),request:projectConfirmation(request,actor),evidence,anchors,
+      proposal:"Request one more person for afternoon dispatch. The desk lead will assign the shift.",
       author:bots.discover(installation).attribution.display,task:task.text,expires:lease?.expires ?? 0,
       fork:trial && trial.expires>Date.now() ? trial.id : ""}
   }
   async function change(actor:string,op:string,value:string,version:number,key:string) {
-    if (op==="vote" || op==="decide") return db.transaction(()=>{
-      const {poll,decision} = state()
+    if (op==="vote" || op==="decide" || op==="coverage") return db.transaction(()=>{
+      const {poll,decision,request} = state()
       if (op==="vote") {
         const updated = vote(poll,version,actor,value)
         db.run("UPDATE stream SET poll=? WHERE id=1",[JSON.stringify(updated)])
         return {message:"Vote recorded"}
       }
       if (value!=="approve" && value!=="decline") throw Error("Invalid decision")
-      const updated = decide(decision,{id:decision.id,actor,version,key,verdict:value},crypto.randomUUID())
-      db.run("UPDATE stream SET decision=? WHERE id=1",[JSON.stringify(updated)])
+      const block = op==="coverage" ? request : decision
+      const updated = decide(block,{id:block.id,actor,version,key,verdict:value},crypto.randomUUID())
+      db.run("UPDATE stream SET decision=? WHERE id=?",[JSON.stringify(updated),op==="coverage" ? 2 : 1])
       return {message:"Decision saved"}
     }).immediate()
     if (locks.has(actor)) throw Error("Busy")

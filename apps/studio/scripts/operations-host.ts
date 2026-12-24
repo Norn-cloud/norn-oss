@@ -12,7 +12,7 @@ import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.
 import type { StudioAccess } from "./studio-project.ts"
 import { liveAssembly } from "./studio-live-assembly.ts"
 import { scopedPath } from "../exact/installed.ts"
-import { sampleSessions, samplePin, sampleViews, type SampleSend } from "./operations-sample.ts"
+import { sampleSessions, samplePin, sampleTopics, sampleViews, type SampleSend } from "./operations-sample.ts"
 import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
 import { suggestIntent, type IntentClassifier } from "./studio-intent-host.ts"
 import { type EmbedQuery, disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
@@ -278,6 +278,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const pinHost = options.roomAccess ? studioRooms(root,options.roomAccess) : null
   let assembly:Awaited<ReturnType<typeof liveAssembly>> | undefined
+  const startup = Promise.withResolvers<boolean>()
   const server = Bun.serve<LiveConnection>({
     hostname: host,
     port,
@@ -310,6 +311,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
+      if (sample && options.collaboration && !await startup.promise) return denied(503)
       const local = sample?.handle(request, path)
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
@@ -417,7 +419,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
-          ...(rooms ? {rooms:{...(assembly && workspace?.id===samplePin.orgId && rooms.attributes.room_memberships?.includes(samplePin.room) ? {live:samplePin.room} : {}),prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
+          ...(rooms ? {rooms:{...(assembly && workspace?.id===samplePin.orgId && rooms.attributes.room_memberships?.includes(samplePin.room) ? {live:samplePin.room,topics:sampleTopics} : {}),prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
           searchEnabled: options.searchEnabled === true,
           ...(options.classifier ? {classifierEnabled:true} : {}),
           revision: currentRevision,
@@ -749,7 +751,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         runtimes.set(workspace.id,runtime)
       }
     }
+    startup.resolve(true)
   } catch (error) {
+    startup.resolve(false)
     await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
