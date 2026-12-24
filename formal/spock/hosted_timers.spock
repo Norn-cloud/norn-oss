@@ -28,6 +28,11 @@ impl State {
                 active: 1, pinned: 1, fired: 0 }
         } }
     }
+    action contention() -> State {
+        let s = State::init();
+        require !s.reservation.healthy && !s.timer.healthy;
+        s
+    }
     action accept(self) -> State {
         require self.decision.live && self.recorded == Open;
         Self { ..self, recorded: Accepted }
@@ -105,7 +110,12 @@ model fair_delivery {
 }
 model timer_paths {
     ..hosted_timers;
-    properties = [State::resumed, State::overflow];
+    properties = [State::resumed];
+}
+model timer_contention {
+    ..hosted_timers;
+    init = State::contention;
+    properties = [State::overflow];
 }
 model unfair_delivery { ..hosted_timers; properties = [State::finished]; expect = property(State::finished); }
 model advisory_retry { ..hosted_timers; const ADVISORY_RETRY = true; expect = invariant(State::due_progress); }

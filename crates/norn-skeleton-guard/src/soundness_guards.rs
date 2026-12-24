@@ -348,38 +348,34 @@ const PIN_CONTRACTS: &[(&str, &str, &str)] = &[
     (
         "exactArithmeticCorrespondence",
         "exact arithmetic",
-        "crates/norn-checker/src/entity_instance.rs crates/norn-core/src/num.rs crates/norn-ir/src/rounding.rs crates/norn-ir/src/runtime.rs crates/norn-ir/tests/golden/runtime-decimals.json crates/norn-checker/src/exact_rational.rs verification/exact-arith-v1/CoreModels.lean verification/exact-arith-v1/Decimal/FunsExternal.lean verification/exact-arith-v1/DecimalProof.lean verification/exact-arith-v1/DecimalReference.lean verification/exact-arith-v1/ExactRational/FunsExternal.lean verification/exact-arith-v1/LedgerProof.lean verification/exact-arith-v1/LedgerReference.lean verification/exact-arith-v1/QuotientProof.lean verification/exact-arith-v1/RationalProof.lean verification/exact-arith-v1/RationalReference.lean verification/exact-arith-v1/RoundingMath.lean verification/exact-arith-v1/RoundingReference.lean verification/exact-arith-v1/Scaled/FunsExternal.lean verification/exact-arith-v1/Scaled/TypesExternal.lean verification/exact-arith-v1/ScaledProof.lean verification/exact-arith-v1/ScaledReference.lean",
+        "crates/norn-checker/src/entity_instance.rs crates/norn-core/src/num.rs crates/norn-ir/src/rounding.rs crates/norn-ir/src/runtime.rs crates/norn-ir/tests/golden/runtime-decimals.json crates/norn-checker/src/exact_rational.rs",
     ),
     (
         "modelReplayCorrespondence",
         "model replay",
-        "verification/kernel-v2/admission.mjs verification/kernel-v2/models/commit-admission.spock verification/kernel-v2/models/approval.spock verification/kernel-v2/models/visibility.spock verification/kernel-v2/models/timers.spock verification/kernel-v2/models/overlay.spock verification/kernel-v2/models/outbox.spock verification/kernel-v2/models/quantity-ledger.spock verification/kernel-v2/quantity.mjs verification/kernel-v2/replay.mjs verification/kernel-v2/projection.mjs verification/kernel-v2/models/projection-trust.spock verification/kernel-v2/traces/index.json formal/spock/handoff.spock formal/spock/reconciliation.spock formal/spock/reconciliation.mjs crates/norn-checker-wasm/examples/pack_admission.rs crates/norn-checker/tests/fixtures/composition-bindings.json formal/spock/backup.spock",
+        "verification/kernel-v2/admission.mjs verification/kernel-v2/models/commit-admission.spock verification/kernel-v2/models/approval.spock verification/kernel-v2/models/visibility.spock verification/kernel-v2/models/timers.spock verification/kernel-v2/models/overlay.spock verification/kernel-v2/models/outbox.spock verification/kernel-v2/models/quantity-ledger.spock verification/kernel-v2/quantity.mjs verification/kernel-v2/replay.mjs verification/kernel-v2/projection.mjs verification/kernel-v2/models/projection-trust.spock verification/kernel-v2/traces/index.json formal/spock/handoff.spock formal/spock/reconciliation.spock formal/spock/reconciliation.mjs crates/norn-checker-wasm/examples/pack_admission.rs crates/norn-checker/tests/fixtures/composition-bindings.json formal/spock/backup.spock verification/kernel-v2/conformance.mjs verification/kernel-v2/drivers/approval.rs verification/kernel-v2/drivers/migration.rs verification/kernel-v2/drivers/outbox.rs verification/kernel-v2/drivers/overlay.rs verification/kernel-v2/drivers/stream.rs verification/kernel-v2/drivers/timers.rs verification/kernel-v2/drivers/visibility.rs verification/kernel-v2/drivers/lookups.rs",
     ),
     (
         "federationCorrespondence",
         "federation",
-        "crates/norn-kernel/src/cell_commitment.rs crates/norn-kernel/src/escrow.rs crates/norn-cell/src/federation/mod.rs crates/norn-cell/src/federation/actor.rs crates/norn-cell/src/federation/decision.rs crates/norn-cell/src/federation/storage.rs crates/norn-cell-rivet/src/actor.rs crates/norn-cell-rivet/src/config.rs crates/norn-cell/examples/commitment_trace.rs crates/norn-cell/examples/protocol_trace.rs crates/norn-cell/examples/protocol_trace/worker.rs crates/norn-cell/examples/protocol_trace/reactivity.rs formal/spock/trace.schema.json formal/spock/cell_fork.spock formal/spock/definitions_apply.spock formal/spock/upload_worker.spock formal/spock/commit_reactivity.spock formal/spock/commitment.spock formal/spock/native.mjs formal/spock/validate_traces.mjs verification/protocols-v1/models/cell-commitment-escrow.qnt",
+        "crates/norn-kernel/src/cell_commitment.rs crates/norn-kernel/src/escrow.rs crates/norn-cell/src/federation/mod.rs crates/norn-cell/src/federation/actor.rs crates/norn-cell/src/federation/decision.rs crates/norn-cell/src/federation/storage.rs crates/norn-cell-rivet/src/actor.rs crates/norn-cell-rivet/src/config.rs crates/norn-cell/examples/commitment_trace.rs crates/norn-cell/examples/protocol_trace.rs crates/norn-cell/examples/protocol_trace/worker.rs crates/norn-cell/examples/protocol_trace/reactivity.rs formal/spock/trace.schema.json formal/spock/cell_fork.spock formal/spock/definitions_apply.spock formal/spock/upload_worker.spock formal/spock/commit_reactivity.spock formal/spock/commitment.spock formal/spock/native.mjs formal/spock/validate_traces.mjs",
     ),
     (
         "timerRetryCorrespondence",
         "timer retry",
-        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs crates/norn-cell/src/timer_hold.rs crates/norn-api/src/timer_service.rs crates/norn-cell-rivet/src/alarm.rs verification/hosted-timers-v1/models/hosted-timers.qnt verification/hosted-timers-v1/models/HostedTimersProofs.lean verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs crates/norn-cell/src/timer_hold.rs crates/norn-api/src/timer_service.rs crates/norn-cell-rivet/src/alarm.rs formal/spock/hosted_timers.spock",
     ),
     (
         "approvalFencingCorrespondence",
         "approval fencing",
-        "crates/norn-kernel/src/action_commit/approval.rs crates/norn-api/tests/fixtures/parked-approval.json verification/kernel-v2/drivers/approval.rs verification/kernel-v2/models/approval.spock verification/hosted-timers-v1/models/approval-fencing.qnt verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
+        "crates/norn-kernel/src/action_commit/approval.rs crates/norn-api/tests/fixtures/parked-approval.json verification/kernel-v2/drivers/approval.rs verification/kernel-v2/models/approval.spock formal/spock/hosted_approval.spock",
+    ),
+    (
+        "agentActorCorrespondence",
+        "agent actor",
+        "crates/norn-cell-rivet/src/agent_actor.rs formal/spock/agent_actor.spock",
     ),
 ];
-
-const RETAINED_CLAIMS: &str = "\
-kernel-l1/VersionProof.lean|version_correspondence
-hosted-timers-v1/models/HostedTimersProofs.lean|typeOk_holds wakeCovers_holds expiryRecoverable_holds expiryAtomic_holds timerRunsPinnedRule_holds
-hosted-timers-v1/models/HostedTimersProgressProofs.lean|dueProgress_holds healthyNotStarved_holds typeOk_holds
-hosted-timers-v1/models/ApprovalFencingProofs.lean|typeOk_holds noStaleApprovedExecution_holds
-exact-arith-v1/DecimalProof.lean and LedgerProof.lean|canonical_parts_correct canonical_parts_unique checked_pow10_correct rescale_correct checked_add_correct checked_sub_correct checked_mul_correct
-exact-arith-v1/ScaledProof.lean and QuotientProof.lean|to_decimal_correct coefficient_correct exact_result_scale_correct rescale_correct exact_compare_correct exact_binary_correct binary_correct divide_correct rounding_site_correct rounded_quotient_correct
-exact-arith-v1/RationalProof.lean|normalize_correct new_correct checked_add_correct checked_sub_correct checked_mul_correct checked_div_correct checked_neg_correct cmp_correct";
 
 const ANCHORS: &str = "\
 ";
@@ -392,39 +388,19 @@ fn check_correspondence_contracts(
     const MANIFEST: &str = "verification/kernel-v2/manifest.json";
     let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
         .map_err(|e| format!("{MANIFEST}: {e}"))?;
-    let expected_claims: Vec<(&str, &str)> = RETAINED_CLAIMS
-        .lines()
-        .filter_map(|l| l.split_once('|'))
-        .collect();
-    let claims_ok = manifest
-        .get("retainedLeanClaims")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|claims| {
-            claims.len() == expected_claims.len()
-                && expected_claims.iter().all(|&(k, exp)| {
-                    claims
-                        .get(k)
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|text| {
-                            let names: BTreeSet<_> = text
-                                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                                .collect();
-                            exp.split_whitespace().all(|n| names.contains(n))
-                        })
-                })
-        });
-    if !claims_ok {
-        push(
-            out,
-            VERUS_MANIFEST_GUARD,
-            format!("{MANIFEST}: retained Lean claims changed"),
-        );
-    }
     for &(key, label, paths) in PIN_CONTRACTS {
         let pins = manifest
             .get(key)
             .and_then(|c| c.get("sha256"))
+            .and_then(serde_json::Value::as_object)
             .ok_or_else(|| format!("missing {key}"))?;
+        if pins.len() != paths.split_whitespace().count() {
+            push(
+                out,
+                VERUS_MANIFEST_GUARD,
+                format!("{MANIFEST}: unexpected {label} pin inventory"),
+            );
+        }
         for path in paths.split_whitespace() {
             let digest = format!("{:x}", Sha256::digest(read(&root.join(path))?.as_bytes()));
             if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str()) {

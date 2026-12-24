@@ -1,6 +1,5 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
-  "quint": "0.35.0",
   "backend": "spock-0.20.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
@@ -131,7 +130,7 @@
       "verification/kernel-v2/drivers/overlay.rs": "ebca491267ea06fcf26715897c8118d5e22a76244e0ecf31fef43c1a1307b30b",
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
       "verification/kernel-v2/drivers/timers.rs": "7c706d8adad21592d60cdee7e0a382c5a524cfe2b85ab9d6cd47ccdfd63455bc",
-      "verification/kernel-v2/drivers/visibility.rs": "98f3236ce930c60dbeff396d95a8d8db65d9e63d5cf61e06860aade2ec00fcf9",
+      "verification/kernel-v2/drivers/visibility.rs": "aa8a918c688de6324f04a3cdf8e8db688b2c305a0c1bafc3dade69a1f62da753",
       "verification/kernel-v2/drivers/lookups.rs": "c56df9e4c88fd134629da29e0cdc51e5dce2e652b7c58c89f7f1fa5851282f6f"
     }
   },
@@ -146,7 +145,7 @@
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
-    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has its own kernel-l1 contract.",
+    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has a Verus successor contract in version_check.rs.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
@@ -156,13 +155,13 @@
     }
   },
   "approvalFencingCorrespondence": {
-    "grade": "Spock checks the approval model inductively and requires the self_approval and stale_approval mutant models to fail. This does not establish hosted approval fencing.",
+    "grade": "Spock checks the kernel approval model inductively. The hosted model explores two parked calls, one definition revision, two token issues and a shared authority slot. Controls exercise unfenced replacement, incomplete digests, parked authority and reading the old slot.",
     "correspondence": {
       "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
       "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
       "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. verification/kernel-v2/drivers/approval.rs is retained as an uncompiled driver reference and is not currently linked into a test binary."
     },
-    "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Spock trace replay. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
+    "limits": "The hosted model compares execution with the parked definition and the token supplied at retry. It assumes an atomic read fence, token issuance and complete digest inputs. Runtime correspondence, command identity and clock handling remain separate.",
     "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
     "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
     "nativeReplay": null,
@@ -171,12 +170,11 @@
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
-      "verification/hosted-timers-v1/models/approval-fencing.qnt": "13484945ac90dc362de2494a864ff8135cf0c9181ec703945f589fa89445ae00",
-      "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
+      "formal/spock/hosted_approval.spock": "6c1042764fbfc0110ca82c30c91f63ec28888900ede0f80bd93438130d8e2204"
     }
   },
   "federationCorrespondence": {
-    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. A reviewed mount compares the retained law envelopes against the graph pins and rejects an omitted law. Hosted pins cover both tenant delivery routes, expiry scheduling, the configured mount, alarm dispatch, cursor and timeout handling, and acknowledgement on the cell thread. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
+    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. A reviewed mount compares the retained law envelopes against the graph pins and rejects an omitted law. Hosted pins cover both tenant delivery routes, expiry scheduling, the configured mount, alarm dispatch, cursor and timeout handling, and acknowledgement on the cell thread. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
     "sha256": {
       "crates/norn-kernel/src/cell_commitment.rs": "78fc0a338da9db06edc9513e34fed21f017f31cb78fb0f0a49796088bf0a1745",
       "crates/norn-kernel/src/escrow.rs": "828e41df48e09ac250d9caa537638a92cf97849041a83d484ae13b48f91edfab",
@@ -190,65 +188,37 @@
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
       "crates/norn-cell/examples/protocol_trace/worker.rs": "7d2d47ce5400e0c9fd07635bcb6b1da478cd6a95b23533222bd1305c2af11cf4",
       "crates/norn-cell/examples/protocol_trace/reactivity.rs": "69bba32d566aa31c2e6abe6d2770c1539b6aa424ef2870c16afa3d235a5ce6b5",
-      "formal/spock/trace.schema.json": "ce06436fc6b00d6057120985a7e34733a613d5285f80f9c739a2dbd814437ae1",
+      "formal/spock/trace.schema.json": "d016048138e09494f0b902d4a5fac01aa35b53fe88cc432b9d979dfc61e3314d",
       "formal/spock/cell_fork.spock": "3403f7a552a584a377dea5781271782cd91538eaa7366e698bc62b9844a4cc43",
       "formal/spock/definitions_apply.spock": "0b3a0b47a8fe21421f2a146c96bbdb8702232e40b777b401a9f600d70d15f845",
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
-      "formal/spock/validate_traces.mjs": "a3970798887ca9b2418aded4cc4c80f8bc226c7ea59651a5a7186ad9fe391575",
-      "verification/protocols-v1/models/cell-commitment-escrow.qnt": "646cae381b5a15c34b4acf9c4c17f63e90deebc6cf755722a957d4cfda779c21"
+      "formal/spock/validate_traces.mjs": "3e5e882c944a2df23497e80159c13cd8c1b9103594e12614a0079bf292231158"
     }
   },
   "timerRetryCorrespondence": {
-    "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
+    "scope": "The hosted model starts with three items due together, a two-item dispatch budget, one fault, one tick of scheduling lag and one tick of recovery. It checks retry backoff, wake coverage, pinned firing, first decision wins, bounded skips and lateness, and eventual healthy completion under weak fairness. SQL selection, durable alarm arming and the host scheduler remain outside the model.",
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
-      "verification/hosted-timers-v1/models/hosted-timers.qnt": "46d069260333891b2b6164a4f0bed9cafb9dc965fe58defb68440bd5f6b4fb24",
-      "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
-      "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"
+      "formal/spock/hosted_timers.spock": "473c7f75c393cead3603e9e19809007b4b5b77e91db8ebb9069776c6ed7dda59"
     }
   },
   "exactArithmeticCorrespondence": {
-    "scope": "Source drift detection only. The retained scaled proofs cover the original arithmetic model. Shared Core rounding and decimal materialization have distinct source and fixture pins and still need implementation correspondence. Replay extraction and Lean before accepting a new implementation or reference model.",
+    "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
       "crates/norn-checker/src/entity_instance.rs": "a14a00c10bbe59a43b237f131242b257c05a8619cba7cc1958e8c3ae9e74df5a",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",
       "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",
-      "crates/norn-checker/src/exact_rational.rs": "2e2490712dc2279e5c186fb811538086ea4574b3ac2c755240048eb0a46b131a",
-      "verification/exact-arith-v1/CoreModels.lean": "d3b693e0cddefc9054c72d416b34fe665e30066de765ae3f207b421c283a5af8",
-      "verification/exact-arith-v1/Decimal/FunsExternal.lean": "bf33eddf5546d035efa0f74b04aaada0209c1810824381f4abce89c5bf5180d0",
-      "verification/exact-arith-v1/DecimalProof.lean": "8fcb15739222a4904f1f1a84efb2784c0f22e44c2137f45b8c17a5da84c41f8f",
-      "verification/exact-arith-v1/DecimalReference.lean": "0449a0934cd4ae1d14e2ebdb95d204e0d3f01cb1cde4d627e315ceaaafac3e62",
-      "verification/exact-arith-v1/ExactRational/FunsExternal.lean": "bf33eddf5546d035efa0f74b04aaada0209c1810824381f4abce89c5bf5180d0",
-      "verification/exact-arith-v1/LedgerProof.lean": "b41fa49ce9ada5fa58f7909093fd370f4df4bb056b0b6c517c0c6e6a50354af3",
-      "verification/exact-arith-v1/LedgerReference.lean": "1531659970b385a42ce6681b574923718b3d6aa364cd185f3d73e46c50d4b49a",
-      "verification/exact-arith-v1/QuotientProof.lean": "b4390ff0109cc31ae913eeba805a2e2f38bbe8cbef3bf42674b9310d513f06f1",
-      "verification/exact-arith-v1/RationalProof.lean": "ad0afb9453d1ec20a219edb395f08b03cb484dfdee8a84cb68ad9a5f48f7f3dd",
-      "verification/exact-arith-v1/RationalReference.lean": "7dd906694fddbd6a231a1d892f0e2cdffff45c7fdd3e2c9cab13e43a732bb196",
-      "verification/exact-arith-v1/RoundingMath.lean": "aca878ede84b55dfcae2ac0088282aa32ddc28a0c0d25aaf67fd2ab40c15f218",
-      "verification/exact-arith-v1/RoundingReference.lean": "ea3044919b289139fa6f1bf453d7c11f84b11541a3013c1e0d6760d9a066cecb",
-      "verification/exact-arith-v1/Scaled/FunsExternal.lean": "cf5970b1c2d58301562cb35898172cd35636df0f22b3e5006210e39d9ac3bff3",
-      "verification/exact-arith-v1/Scaled/TypesExternal.lean": "3173d00f4e92586ad71bb87709e012af81d3d60dbb44512c31f7c82f5e51fbd5",
-      "verification/exact-arith-v1/ScaledProof.lean": "743c7e2f23007b52b315f4f19742fb7baabef8d67c5e35db75598fc45d7cac71",
-      "verification/exact-arith-v1/ScaledReference.lean": "002f1ee5d59d5151e97440abea71398ccbebf241add903cb8ec95a70ac6bcc29"
+      "crates/norn-checker/src/exact_rational.rs": "2e2490712dc2279e5c186fb811538086ea4574b3ac2c755240048eb0a46b131a"
     }
-  },
-  "retainedLeanClaims": {
-    "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
-    "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_eligible_timer and next_eligible_action_timer combine SQL-selected fresh and retried timer deadlines via timer_schedule::earliest; timer_schedule::retry_deadline is retained as a verified kernel helper and is not called by SQL queries. timer_hold selects timers without permission once a commit after their last try exists; seen_commit is proven to leave out only the commit that stored the refusal. The order of storing, arming and firing in the hosted alarm is not proven. The hosted alarm keeps the earliest of the next due time, the times asked for while it fired and the stored time via timer_schedule::alarm_after_firing. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",
-    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in timer delivery. Production actions::timers::run_due uses timer_schedule::dispatch_window to bound the prefix and timer_schedule::wake_after_turn to select immediate continuation on overflow. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the kernel Spock timer model do not establish fairness across turns.",
-    "hosted-timers-v1/models/ApprovalFencingProofs.lean": "typeOk_holds and noStaleApprovedExecution_holds require hosted through_gate and approval_of, definition epochs and request-token authority. Kernel bind_approved_intent checks a prepared digest and refuses clock-dependent approval. It cannot replace those fences.",
-    "exact-arith-v1/DecimalProof.lean and LedgerProof.lean": "canonical_parts_correct, canonical_parts_unique, checked_pow10_correct, rescale_correct, checked_add_correct, checked_sub_correct and checked_mul_correct belong to norn-ir/src/quantity_ledger/decimal.rs. Preserve exact refusal variants including scale loss and alignment overflow.",
-    "exact-arith-v1/ScaledProof.lean and QuotientProof.lean": "to_decimal_correct, coefficient_correct, exact_result_scale_correct, rescale_correct, exact_compare_correct, exact_binary_correct, binary_correct, divide_correct, rounding_site_correct and rounded_quotient_correct target vendor/zen/core/expression/src/scaled.rs with decimal and core models.",
-    "exact-arith-v1/RationalProof.lean": "normalize_correct, new_correct, checked_add_correct, checked_sub_correct, checked_mul_correct, checked_div_correct, checked_neg_correct and cmp_correct target norn-checker/src/exact_rational.rs with checked intermediate arithmetic. No replacement by kernel ledger traces."
   },
   "traceProfile": {
     "seeds": [
@@ -287,7 +257,8 @@
       }
     ],
     "expectedSupplementalTraces": 1,
-    "expectedSupplementalTransitions": 6
+    "expectedSupplementalTransitions": 6,
+    "historicalQuintVersion": "0.35.0"
   },
   "temporal": {
     "safety": "always(invariant), all three models; bounded safety checked through invariants",
@@ -309,5 +280,12 @@
     {
       "id": "KERNEL-V2-PROJECTION"
     }
-  ]
+  ],
+  "agentActorCorrespondence": {
+    "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
+    "sha256": {
+      "crates/norn-cell-rivet/src/agent_actor.rs": "5da5621b13c3ecdfd9dca3d13a7cc610dda0e9158779d65d8fb6490326c6280f",
+      "formal/spock/agent_actor.spock": "d70a347ff9bcaf0f2b2aede037eac60fb531c4f019ff34f7a321abc847c2a724"
+    }
+  }
 }

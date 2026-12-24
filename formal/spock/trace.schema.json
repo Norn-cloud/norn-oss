@@ -52,7 +52,7 @@
   },
   "oneOf": [
     {
-      "description": "Cell x Fork: live commits and compaction beside a fork that pins a committed prefix and serves read, replay and diff until it is discarded, expires and is tombstoned. Source: verification/protocols-v1/models/cell-fork.qnt and crates/norn-cell/src/fork.rs (ForkState, refuse_closed_fork, discard_fork, expire_fork).",
+      "description": "Cell x Fork: live commits and compaction beside a fork that pins a committed prefix and serves read, replay and diff until it is discarded, expires and is tombstoned. Source: formal/spock/cell_fork.spock and crates/norn-cell/src/fork.rs (ForkState, refuse_closed_fork, discard_fork, expire_fork).",
       "x-spock": {
         "spec": "cell_fork.spock",
         "model": "fork",
@@ -103,7 +103,7 @@
       }
     },
     {
-      "description": "Cell x UploadWorker: a launch claims the next generation under a lease; worker receipts outlive retries and Cell restarts; only the current generation's first receipt applies; an orphaned claim expires within LEASE_TTL ticks. Source: verification/protocols-v1/models/cell-upload-worker.qnt and Cell::claim_perform / complete_perform.",
+      "description": "Cell x UploadWorker: a launch claims the next generation under a lease; worker receipts outlive retries and Cell restarts; only the current generation's first receipt applies; an orphaned claim expires within LEASE_TTL ticks. Source: formal/spock/upload_worker.spock and Cell::claim_perform / complete_perform.",
       "x-spock": {
         "spec": "upload_worker.spock",
         "model": "worker",
@@ -196,7 +196,7 @@
       }
     },
     {
-      "description": "Commit x Live Reactivity: a commit raises the dirty watermark of every active subscriber whose read footprint it touches; a push captures epoch and watermark; a reconnect is a new epoch that catches up from its subscribe point. Source: verification/protocols-v1/models/commit-live-invalidation.qnt and SliceRegistry in crates/norn-cell/src/reactive.rs.",
+      "description": "Commit x Live Reactivity: a commit raises the dirty watermark of every active subscriber whose read footprint it touches; a push captures epoch and watermark; a reconnect is a new epoch that catches up from its subscribe point. Source: formal/spock/commit_reactivity.spock and SliceRegistry in crates/norn-cell/src/reactive.rs.",
       "x-spock": {
         "spec": "commit_reactivity.spock",
         "model": "live",
