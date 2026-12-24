@@ -682,6 +682,9 @@ component SpaceRail
   derive quick = spaces.length <= 4 ? spaces : spaces.slice(0, 4).map(d => d.id).includes(space) ? spaces.slice(0, 4) : spaces.slice(0, 3).concat(spaces.filter(d => d.id == space))
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
   derive flat = pins.filter(pin => pin.pageIds.length > 1).length == 0
+  derive collaboration = sectionTabs and items.map(item => item.id).includes("queue--inbox")
+  derive firstRoom = match first(items.filter(item => item.owner.startsWith("room--"))) { case some(item) => item.id, case none => "" }
+  derive firstApp = match first(items.filter(item => item.owner.startsWith("work-"))) { case some(item) => item.id, case none => "" }
   derive shortcuts = recent.map(saved => items.filter(item => !flat and item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
   derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : flat or item.owner == owner)
   action search(value: string)
@@ -752,23 +755,30 @@ component SpaceRail
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
           if !choosing and query == ""
-            if !narrow
-              row align-items="center" gap=6 padding="2px 6px 4px"
-                image "assets/norn.png" width=14 height=14 object-fit="contain" aria-hidden=true
-                text title font="type.meta" color="space.caption" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=4 padding="0 0 6px"
-              for pin in pins key=pin.id
-                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
-                  flex-basis=(narrow ? "38px" : "36px") flex-grow=(narrow ? 1 : 0) padding=0 background-color=(pin.pageIds.includes(destination) ? "surface.island" : "transparent") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
-                  PinMark(pin=pin)
-                  if pin.badge != ""
-                    row position="absolute" top=0 inset-inline-end=0 padding="1px 5px" background-color="action.fill" border-radius=8
-                      text pin.badge id=`badge-${space}-${pin.id}` aria-label=`${pin.badge} open` font="type.meta" color="action.text"
-            if !narrow
-              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
-                row gap=8 align-items="center" padding="5px 8px"
-                  view height=7 width=7 border-radius=4 background-color=vizColor(active.tone)
-                  text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
+            if collaboration
+              button class=RailView press=browseSpaces aria-label="Switch space" title=title aria-expanded=choosing
+                image glyph("layers") class=IconControl color="space.caption" aria-hidden=true
+                if !narrow
+                  text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  image glyph("more") class=IconSmall color="space.caption" aria-hidden=true
+            else
+              if !narrow
+                row align-items="center" gap=6 padding="2px 6px 4px"
+                  image "assets/norn.png" width=14 height=14 object-fit="contain" aria-hidden=true
+                  text title font="type.meta" color="space.caption" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+              row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=4 padding="0 0 6px"
+                for pin in pins key=pin.id
+                  button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
+                    flex-basis=(narrow ? "38px" : "36px") flex-grow=(narrow ? 1 : 0) padding=0 background-color=(pin.pageIds.includes(destination) ? "surface.island" : "transparent") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
+                    PinMark(pin=pin)
+                    if pin.badge != ""
+                      row position="absolute" top=0 inset-inline-end=0 padding="1px 5px" background-color="action.fill" border-radius=8
+                        text pin.badge id=`badge-${space}-${pin.id}` aria-label=`${pin.badge} open` font="type.meta" color="action.text"
+              if !narrow
+                for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
+                  row gap=8 align-items="center" padding="5px 8px"
+                    view height=7 width=7 border-radius=4 background-color=vizColor(active.tone)
+                    text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
           else
             if !narrow and !choosing and query.trim() != ""
               children
@@ -788,13 +798,17 @@ component SpaceRail
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
             if destinations.length == 0 and choosing
               text t("No matches") font="type.meta" color="space.caption" padding=10
-          if !choosing and (!narrow or !sectionTabs)
+          if !choosing and (!narrow or !sectionTabs or collaboration)
             for item in matches key=item.id
+              if collaboration and !narrow and query == "" and (item.id == firstRoom or item.id == firstApp)
+                text (item.id == firstRoom ? "Rooms" : "Space Shortcuts") font="type.meta" color="space.caption" padding="14px 8px 4px"
               button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
                 image iconSource(item.icon) class=IconControl color=tagInk(item.tone) aria-hidden=true
                 if !narrow
                   text item.label font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  if collaboration and item.owner.startsWith("room--")
+                    text item.short font="type.meta" color="space.caption" padding="2px 5px" border-radius=6 background-color="rail.wash"
             if !narrow and query == "" and shortcuts.length > 0
               row gap=8 align-items="center" padding="5px 8px 0"
                 view flex=1 height=1 background-color="rail.rule"
@@ -819,7 +833,7 @@ component SpaceRail
           button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") width=32 flex-shrink=0 padding=0 justify-content="center" testId=`preferences-${space}`
             image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" gap=(narrow ? 0 : 3) testId=`space-list-${space}` role="group" aria-label=t("Spaces")
-          if query == "" and !choosing
+          if query == "" and !choosing and !collaboration
             for destination in quick key=destination.id
               button class=RailAction press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center"
                 if sectionTabs and destination.id.startsWith("group-")

@@ -14,7 +14,7 @@ import { applyTemplateRules, templateCondition } from "./studio-template-limits.
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
-import { hash, type load } from "./screen-admission.ts"
+import { hash, uiPack, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
 
@@ -27,7 +27,7 @@ export type DefinitionsPlan = {
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
 export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
-export type Target = { id:string; environmentId:string }
+export type Target = { id:string; environmentId:string; rooms?:import("./studio-rooms-host.ts").RoomDirectory }
 
 export function typedSource(dir: string, app: CompanyObject) {
   if (app.kind === "records") return modelSource(app)
@@ -183,6 +183,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
+    if (target.rooms) module("rooms","rooms",projectFile(join(uiPack(dir),"exact","rooms.norn.ts")))
     if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))

@@ -8,6 +8,26 @@ The managed `/work/api/me` response includes a `workCatalog` with each visible o
 
 The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
+## Rooms and the Action Inbox
+
+To enable collaboration, add a `rooms` directory to a managed workspace and publish its next Studio release. This example uses three existing workspace members.
+
+```json
+{
+  "rooms": {
+    "lead": { "spaces": ["team"], "steward": true, "desks": ["support"], "publishers": ["news"] },
+    "reader": { "spaces": ["team"], "memberships": ["general"], "requests": ["support"], "audience": ["news"] },
+    "writer": { "spaces": ["team"], "memberships": ["general"], "writers": ["general"], "requests": ["support"], "audience": ["news"], "voters": ["news"] }
+  }
+}
+```
+
+Each list holds up to 64 distinct identifiers. Space grants disclose space labels. Room grants apply to individual room IDs within the workspace. Writers must be members and voters must be in the audience. Desk staff handle the whole queue. Each requester sees only their own threads. Only publishers can post and reply to broadcasts. Changing a person's grants invalidates their existing revision pin.
+
+A steward can create spaces and rooms through the signed Work gateway. Use the same organization, environment, session and revision pins as other Work actions. Submit `rooms.create_space` with `ids.space`, a matching `input.id` and `input.title`. Then submit `rooms.create_room` with `ids.space`, `ids.room`, a matching `input.id`, `input.title` and `input.mode` of `room`, `helpdesk` or `broadcast`. Use a fresh idempotency key for each command and reuse it for a retry. The steward can read the space directory. Room content still requires a room grant.
+
+The Action Inbox combines threads with assigned app groups. A reader can pin a thread or change personal attention. Staff changes apply to the shared desk queue. Settling a desk thread takes precedence over personal attention. Snoozed items return to Inbox on the first read after their deadline. Workspaces without the collaboration model keep My work.
+
 ## Signed views and report review
 
 The primary signed host supplies the installed catalog and scoped views through `/api/host/v1/definitions` and `/api/host/v1/views/{viewId}`. These reads work independently of the optional Work service. The [report reconciliation pack](packs/report-reconciliation/README.md) runs in that same catalog. Installing the pack does not create memberships or grant access.

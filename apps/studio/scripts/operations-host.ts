@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
+import { invalidRoomRoute, roomClaims, roomCommand, roomPrefix, roomRoute, type RoomDirectory } from "./studio-rooms-host.ts"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -55,6 +56,7 @@ export type OperationsWorkspace = {
   environmentId: string
   practice: boolean
   sourcePaths: Record<string, string>
+  rooms?: RoomDirectory
   studio?: StudioAccess
 }
 
@@ -97,10 +99,11 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
   }
 }
 
-function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
+function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false, rooms?: ReturnType<typeof roomClaims>) {
   const now = Math.floor(Date.now() / 1000)
   const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
   if (definitions) claims.norn.role = "admin"
+  if (rooms) Object.assign(claims.norn,{attributes:rooms.attributes,domainRoles:rooms.roles})
   return workToken(privateKey,claims)
 }
 
@@ -228,6 +231,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length)))
     throw Error("Invalid operations host identity registry")
 
+  for (const workspace of options.workspaces) {
+    if (!workspace.rooms) continue
+    if (!workspace.studio && !Object.hasOwn(workspace.sourcePaths,"rooms")) throw Error("Missing room definitions")
+    for (const id of Object.keys(workspace.rooms)) {
+      const user = userById.get(id)
+      if (!user || !(workspace.studio?.members.includes(id) || Object.hasOwn(user.workspaceRoles,workspace.id)))
+        throw Error("Unknown room member")
+      roomClaims(workspace.rooms,id)
+    }
+  }
+
   await mkdir(root, { recursive: true, mode: 0o700 })
   await chmod(root, 0o700)
   await mkdir(join(root, "cache"), { recursive: true, mode: 0o700 })
@@ -256,7 +270,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
-  const rooms = options.roomAccess ? studioRooms(root,options.roomAccess) : null
+  const pinHost = options.roomAccess ? studioRooms(root,options.roomAccess) : null
   const server = Bun.serve<LiveConnection>({
     hostname: host,
     port,
@@ -295,7 +309,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring) return denied(404)
-      const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
+      let bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
       const live = path === "/api/host" + livePath && request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket"
       if (live && request.headers.get("origin") !== browserOrigin) return denied()
@@ -312,10 +326,16 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
       const runtime = workspace && runtimes.get(workspace.id)
       const managed = runtime && session ? runtime.context(session) : null
-      const userRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
+      const baseRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
         ? activeUser.workspaceRoles[workspace.id] ?? [] : [])
-      const currentRoles = JSON.stringify(userRoles)
-      const currentRevision = managed?.revision ?? options.revision()
+      const assignments = () => workspace && activeUser && (runtime ? managed?.roomsInstalled : baseRoles.length)
+        ? roomClaims(workspace.rooms,activeUser.id) : undefined
+      let rooms
+      try { rooms = assignments() } catch { return denied() }
+      const userRoles = baseRoles.length ? baseRoles : rooms?.roles ?? []
+      const currentRoles = JSON.stringify(baseRoles)
+      const releaseRevision = managed?.revision ?? options.revision()
+      const currentRevision = rooms ? releaseRevision + "." + rooms.revision : releaseRevision
       const currentPin = session?.pin
       const sameAccount = async () => {
         if (!activeUser || !workspace) return false
@@ -351,11 +371,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const blocked=()=>runtime?.blocked() && !managed?.testing
       const releaseCurrent=()=>{
         if (!session || !workspace || !activeUser || blocked()) return false
+        try { if (assignments()?.revision !== rooms?.revision) return false } catch { return false }
         if (runtime) {
           const now=runtime.context(session)
-          return now?.revision===currentRevision && JSON.stringify(now.roles)===currentRoles
+          return now?.revision===releaseRevision && JSON.stringify(now.roles)===currentRoles
         }
-        return options.revision()===currentRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
+        return options.revision()===releaseRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
           JSON.stringify(activeUser.workspaceRoles[workspace.id])===currentRoles
       }
       const viewPages=async ()=>{
@@ -388,6 +409,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
+          ...(rooms ? {rooms:{prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
           searchEnabled: options.searchEnabled === true,
           revision: currentRevision,
           sessionPin: session.pin,
@@ -421,12 +443,32 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        const room = rooms && endpoint.startsWith("/v1/rooms/")
+        const pinRequest = pinHost && endpoint.startsWith("/v1/rooms/")
         const search = request.method === "POST" && endpoint === "/v2/search/query" && options.searchEnabled === true
-        if (!activity && !events && !live && !room && !search && !allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!activity && !events && !live && !pinRequest && !search && !allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
+        let roomRequest = roomRoute(endpoint)
+        const recordActivity = activity && (url.searchParams.has("page") || url.searchParams.has("record"))
+        if (recordActivity) {
+          if (url.searchParams.getAll("page").length !== 1 || url.searchParams.getAll("record").length !== 1 ||
+              url.searchParams.has("objectType") || url.searchParams.has("id")) return denied()
+        } else if (activity) {
+          const types = url.searchParams.getAll("objectType")
+          if (types.length !== 1 || !/^[a-z][a-z0-9_]*[.][A-Z][A-Za-z0-9_]*$/.test(types[0]!)) return denied()
+          const target = "/v1/objects/"+types[0]
+          if (invalidRoomRoute(target)) return denied()
+          roomRequest = roomRoute(target)
+          if (roomRequest ? !rooms : runtime && !managed?.allowed(target)) return denied()
+        }
+        if (roomRoute(endpoint) && request.method === "POST") {
+          if (!rooms || request.headers.get("content-type")?.split(";")[0] !== "application/json") return denied()
+          bodyBytes = roomCommand(endpoint,activeUser.id,bodyBytes)
+          if (!bodyBytes) return denied()
+        }
         const refusedRead = async (endpoint: string) => {
+          if (roomRoute(endpoint)) return !live && rooms && pinned ? null : denied()
+          if (invalidRoomRoute(endpoint)) return denied()
           if (endpoint.startsWith("/v1/views/")) {
             const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
             if (!currentPages().some(page=>page.widgets?.some(links))) {
@@ -439,11 +481,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return null
         }
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
-        if (room && rooms) {
+        if (pinRequest && pinHost) {
           if (!pinned || live || managed?.testing) return denied(403)
           const bearer = signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
           try {
-            return await rooms.handle(request,endpoint,bodyBytes,{
+            return await pinHost.handle(request,endpoint,bodyBytes,{
               actor:userSubject(activeUser.id).principal,roles:userRoles,current:stillCurrent,
               views:async ()=>({
                 catalog:await readCatalog(cell.origin,workspace,bearer),
@@ -469,7 +511,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             origin: managed?.origin ?? cell.origin,
             search: "?" + new URLSearchParams({ orgId: workspace.id, environmentId: workspace.environmentId }),
             tokenSeconds: tokenLifetime,
-            token: () => signJwt(privateKey, issuer, workspace, reader, userRoles, tokenLifetime),
+            token: () => signJwt(privateKey, issuer, workspace, reader, baseRoles, tokenLifetime),
             current: releaseCurrent,
             confirmed: sameAccount,
             permits: async (path: string) => {
@@ -507,10 +549,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (refusal) return refusal
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
-        const latestBearer = signJwt(privateKey, issuer, workspace, actor, userRoles, tokenLifetime)
+        const latestBearer = signJwt(privateKey, issuer, workspace, actor, baseRoles, tokenLifetime, false, roomRequest ? rooms : undefined)
         headers.set("authorization", "Bearer " + latestBearer)
         const origin = managed?.origin ?? cell.origin
-        if (activity) {
+        if (recordActivity) {
           const page = currentPages().find(item => item.id === url.searchParams.get("page"))
           const id = url.searchParams.get("record")
           if (!page || !id || id.length > 256 || await refusedRead("/v1/objects/" + page.source)) return denied()
@@ -668,7 +710,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
     project?.close()
-    rooms?.close()
+    pinHost?.close()
     throw error
   }
 
@@ -682,7 +724,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()
       project?.close()
-      rooms?.close()
+      pinHost?.close()
       sample?.clear()
     },
   }
