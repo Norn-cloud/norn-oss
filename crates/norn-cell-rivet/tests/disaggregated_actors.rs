@@ -38,7 +38,7 @@ use norn_cell_rivet::search_actor::{
     SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
     SearchQueryRequest, SearchTombstone,
 };
-use norn_cell_rivet::services::StorageServices;
+use norn_cell_rivet::services::{GitHosting, StorageServices};
 
 #[derive(Debug)]
 struct ToggleGovernanceBridge {
@@ -323,11 +323,13 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
         StorageServices {
             analytics: true,
             search: true,
-            git: true,
+            git: GitHosting::Governed,
+            agents: true,
         },
     ));
     for (method, path) in [
         ("POST", "/v2/search/query?orgId=org_acme&environmentId=prod"),
+        ("GET", "/v2/agents/status?orgId=org_acme&environmentId=prod"),
         (
             "GET",
             "/v2/analytics/manifest?orgId=org_acme&environmentId=prod",
@@ -1218,7 +1220,8 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let services = StorageServices {
         analytics: false,
         search: true,
-        git: true,
+        git: GitHosting::Governed,
+        agents: true,
     };
     let (client, server, issue) =
         signed::install(axum::Router::new().fallback(cell_fixture), services).await?;

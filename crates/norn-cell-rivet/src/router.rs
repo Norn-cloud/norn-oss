@@ -10,6 +10,7 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, live_updates};
+use crate::agent_actor::AGENT_ACTOR;
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::live_route::{Asked, Opening, asked, relay};
@@ -26,6 +27,8 @@ pub enum RouteTarget {
     Analytics(CellScope),
     #[doc = "`Search(CellScope)`"]
     Search(CellScope),
+    #[doc = "`Agent(CellScope)`"]
+    Agent(CellScope),
     #[doc = "`GitRepo`"]
     GitRepo {
         #[doc = "`scope: CellScope`"]
@@ -55,14 +58,18 @@ impl std::error::Error for RouteError {}
 #[doc = "`pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError>`\n\n# Errors\n\n`Result<RouteTarget, RouteError>`"]
 pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError> {
     let kind = ActorKind::for_path(path);
-    if kind == ActorKind::Git {
-        return parse_git_route_target(path);
-    }
+    let target: fn(CellScope) -> RouteTarget = match kind {
+        ActorKind::Cell => RouteTarget::Cell,
+        ActorKind::Search => RouteTarget::Search,
+        ActorKind::Analytics => RouteTarget::Analytics,
+        ActorKind::Agent => RouteTarget::Agent,
+        ActorKind::Git => return parse_git_route_target(path),
+    };
     let scope = resolve_scope(query).map_err(|message| RouteError {
         code: "request.invalid",
         message: message.to_owned(),
     })?;
-    if matches!(kind, ActorKind::Search | ActorKind::Analytics) {
+    if kind != ActorKind::Cell {
         validate_route_path(path)?;
         if !safe_route_segment(&scope.org_id, 128) || !safe_route_segment(&scope.environment_id, 64)
         {
@@ -71,13 +78,8 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
                 message: "invalid storage scope".to_owned(),
             });
         }
-        return Ok(if kind == ActorKind::Search {
-            RouteTarget::Search(scope)
-        } else {
-            RouteTarget::Analytics(scope)
-        });
     }
-    Ok(RouteTarget::Cell(scope))
+    Ok(target(scope))
 }
 
 #[doc = "`pub struct Router`"]
@@ -337,6 +339,7 @@ fn resolve_actor_dispatch(
     match target {
         RouteTarget::Cell(scope) => (CELL_ACTOR, cell_key(scope), scope.clone(), limit),
         RouteTarget::Analytics(scope) => (ANALYTICS_ACTOR, cell_key(scope), scope.clone(), limit),
+        RouteTarget::Agent(scope) => (AGENT_ACTOR, cell_key(scope), scope.clone(), limit),
         RouteTarget::Search(scope) => (SEARCH_ACTOR, cell_key(scope), scope.clone(), limit),
         RouteTarget::GitRepo { scope, repo_id } => (
             GIT_REPO_ACTOR,

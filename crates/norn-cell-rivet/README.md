@@ -16,11 +16,12 @@ operator choice.
 | --- | --- | --- |
 | `NORN_ANALYTICS_ENABLED=true` | Analytics | `/v2/analytics/` |
 | `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/` |
+| `NORN_AGENTS_ENABLED=true` | Agent | `/v2/agents/` |
 | `NORN_GIT_HOSTING_ENABLED=true` | Git repository | `/git/` |
 
 Each switch accepts only true or false. An omitted switch is off. A disabled
 route returns 404 before scope parsing or actor lookup. Enabling one service
-leaves the others off. Only Git hosting installs the governance bridge.
+leaves the others off. Only Git hosting installs the Git governance bridge.
 
 **Upgrading an existing runner** requires setting the corresponding switches
 for any search or analytics endpoints you want to keep. A lake directory alone
@@ -39,6 +40,28 @@ Search and analytics require explicit `orgId` and `environmentId`. Raw analytics
 indexing, raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
 A stale, masked, withheld or mismatched row contributes no hits.
+
+Agent requests require explicit `orgId` and `environmentId` and the rooms
+model. Members can register personal agents under their own JWT subject.
+Only admins and owners can operate workspace agents or read tenant status.
+The actor checks the caller's room on registration and reads the current
+`rooms.WorkThread` on each task request. Revocation remains available to
+the delegator after losing room access.
+
+| Endpoint under `/v2/agents/` | Request and result |
+| --- | --- |
+| `POST register` | Supply `agent_id`, `room_id` and `mode`. Use `{"kind":"workspace"}` or `{"kind":"delegated","delegator_id":"user:alice","delegation_id":"grant","revision":1}`. Keep the returned revision. |
+| `POST revoke` | Submit `agent_id`, `delegation_id` and `revision` to invalidate pending and running work. |
+| `POST wakes` | Submit `task`, a unique `delivery_key` of up to 512 bytes and optional `fork_id` and `due_ms`. A task contains `room_id`, `thread_id`, `agent_id` and `revision`. |
+| `POST leases/claim` | Submit `task` and `ttl_ms` from 1 through 3600000. The response includes the exclusive lease and at most one due dispatch. |
+| `POST proposals` | Return the unchanged `dispatch` and proposed `content`. An identical retry returns the original receipt. |
+| `POST leases/release` | Return the lease object to release the thread. |
+| `GET status` | Read tenant counts and the next alarm time. |
+
+Rivet alarms expire leases and mark deliveries ready. Workers claim ready
+work with their current credentials. No credentials are persisted. Proposals
+remain in the actor ledger until separately reviewed. Recording a proposal
+never publishes it to a room or merges a fork.
 
 When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
 `norn-code` pack. Pushes require member, admin or owner. Supply one binding

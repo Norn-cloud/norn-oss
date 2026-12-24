@@ -11,7 +11,7 @@ use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::{StorageServices, switch};
+use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -63,7 +63,7 @@ async fn main() -> Result<()> {
     let lake = std::env::var_os("NORN_LAKE_DIR").map(PathBuf::from);
     let warning = (services == StorageServices::default()
         && lake.as_ref().is_some_and(|dir| !dir.as_os_str().is_empty()))
-    .then_some("NORN_LAKE_DIR is unused because analytics, search and Git hosting are disabled");
+    .then_some("NORN_LAKE_DIR is unused because all storage services are disabled");
     let directory = services
         .directory(&endpoint, lake)
         .map_err(anyhow::Error::msg)?;
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
         let store = LocalFsBlobStore::open(dir).context("open NORN_LAKE_DIR")?;
         install_blob_store(Arc::new(store))?;
-        if services.git {
+        if services.git == GitHosting::Governed {
             install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
         }
     }
