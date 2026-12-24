@@ -2,7 +2,12 @@
   "name": "@norn/exact-studio",
   "private": true,
   "type": "module",
-  "exports": { "./screens": "./exact/screens.ts" },
+  "exports": {
+    "./screens": "./exact/screens.ts",
+    "./board": "./scripts/studio-board.ts",
+    "./bots": "./worker/studio-bots.ts",
+    "./board-tools": "./worker/studio-board-mcp.ts"
+  },
   "license": "Apache-2.0",
   "scripts": {
     "stage": "bash scripts/exact-studio.sh stage",

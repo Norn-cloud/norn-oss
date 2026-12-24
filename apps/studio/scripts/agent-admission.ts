@@ -17,12 +17,24 @@ export function agentDefinition() {
       title:"Describe dashboard", description:"Describe the components and revision of a local dashboard by its listed ID." },
     { name:"norn_preview_page", source:"previewPage", effect:"propose", input:"proposal", preview_only:true, remote:false,
       title:"Preview a dashboard for review", description:"Stage a local dashboard for human review. Only registered UI.metrics (total, received, due, unpaid), chart, orders (open, flagged, all), review, heading, note and columns are supported. Open the returned page ID. Only a person can save it." },
+    { name:"norn_board_read", source:"board", effect:"read", input:"thread", preview_only:false, remote:true,
+      title:"Read a thread", description:"Read the first 100 messages in the selected room thread." },
+    { name:"norn_board_claim", source:"board", effect:"claim", input:"thread", preview_only:false, remote:true,
+      title:"Claim a task", description:"Claim the thread exclusively for five minutes." },
+    { name:"norn_board_proposal", source:"board", effect:"propose", input:"decision", preview_only:false, remote:true,
+      title:"Propose a change", description:"Record a proposal for human confirmation. No business change is applied." },
+    { name:"norn_board_wait", source:"board", effect:"read", input:"cursor", preview_only:false, remote:true,
+      title:"Wait for a reply", description:"Wait up to ten seconds for the next message after the supplied thread cursor." },
   ] } as const
 }
 
 export type AgentTool = ReturnType<typeof agentDefinition>["tools"][number]
 
+const thread = {room:{title:"Room ID"},thread:{title:"Thread ID"}}
 const inputs = {
+  thread,
+  cursor:{...thread,after:{title:"Last message ID"}},
+  decision:{...thread,operation:{title:"Stable proposal ID"},text:{title:"Proposed change"}},
   none:{},
   destination:{destination:{title:"Page ID",description:"The exact destination ID returned by norn_pages, without a URL."}},
   query:{query:{title:"Search",description:"Part of a visible object type ID or label, up to 256 characters."}},
@@ -41,12 +53,13 @@ const actions = {
   norn_type_detail:"describeType",
   norn_dashboard:"describeDashboard",
   norn_preview_page:"proposePage",
-} satisfies Record<AgentTool["name"],string>
+} satisfies Record<Exclude<AgentTool,{source:"board"}>["name"],string>
 
 export function admitAgents(dir:string, bindings:HostBindingProjection) {
   const result = admitDefinition(dir,"agents","studio","configure_agents","AgentCatalog",agentDefinition())
   const tools = result.facts.tools
   for (const tool of tools) {
+    if (tool.source === "board") continue
     const matches = bindings.filter(b => b.id === tool.source && b.name === tool.source)
     const source = matches[0]
     if (matches.length !== 1 || !source || source.effect !== (tool.effect === "propose" ? "action" : "read") ||
@@ -58,9 +71,10 @@ export function admitAgents(dir:string, bindings:HostBindingProjection) {
 
 export function projectAgents(template:string, tools:readonly AgentTool[], preview:boolean) {
   if (/^\s*tool\s/m.test(template)) throw Error("Unadmitted Exact tool")
-  const visible = tools.filter(t => preview || !t.preview_only)
+  const exact = tools.filter(t => t.source !== "board")
+  const visible = exact.filter(t => preview || !t.preview_only)
   const faces = Object.fromEntries(visible.map(t => [t.name,{title:t.title,doors:["web"],parameters:inputs[t.input]}]))
-  for (const t of tools) {
+  for (const t of exact) {
     const handler = actions[t.name]
     const parameters = Object.keys(inputs[t.input]).map(key => key + (key === "revision" ? ": number" : ": string"))
     const signature = "  action " + handler + (parameters.length ? "(" + parameters.join(", ") + ")" : "") + "\n"
@@ -86,7 +100,7 @@ export function projectAgents(template:string, tools:readonly AgentTool[], previ
       [key,{...meta,type:"string",minLength:1,maxLength:256}]))
     return { name:t.name,title:t.title,description:t.description,
       inputSchema:{type:"object",properties,required:Object.keys(properties),additionalProperties:false},
-      annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false} }
+      annotations:{readOnlyHint:t.effect === "read",destructiveHint:false,openWorldHint:false} }
   })
   return {contract:template,faces,remote}
 }

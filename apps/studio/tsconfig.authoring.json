@@ -10,6 +10,8 @@
     "packs/*/exact/*.screen.ts",
     "exact/operations.ts",
     "scripts/studio-*.ts",
+    "worker/studio-*.ts",
+    "test/studio-board-bots.test.ts",
     "scripts/model-source.ts",
     "scripts/operations-*.ts",
     "scripts/verify-operations.ts",
