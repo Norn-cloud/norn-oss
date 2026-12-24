@@ -166,6 +166,13 @@ impl GoalContext {
         }
     }
 
+    pub(super) fn linear_goal(&self, variables: u32, rows: &[LinearInequality]) -> CertGoal {
+        self.goal(Obligation::LinearInfeasible {
+            variables,
+            inequalities: rows.to_vec(),
+        })
+    }
+
     #[must_use]
     pub fn goal(&self, obligation: Obligation) -> CertGoal {
         CertGoal::new(
@@ -394,16 +401,26 @@ pub fn certify_infeasible(
     rows: &[LinearInequality],
     budget: &CertBudget,
 ) -> Result<VerifiedCertificate, FarkasFailure> {
-    let goal = context.goal(Obligation::LinearInfeasible {
+    certify_goal(
+        &context.linear_goal(variables, rows),
         variables,
-        inequalities: rows.to_vec(),
-    });
+        rows,
+        budget,
+    )
+}
+
+pub(super) fn certify_goal(
+    goal: &CertGoal,
+    variables: u32,
+    rows: &[LinearInequality],
+    budget: &CertBudget,
+) -> Result<VerifiedCertificate, FarkasFailure> {
     let certificate = farkas_certificate(variables, rows).ok_or(FarkasFailure::NoCertificate)?;
     let bound = BoundCertificate {
         binding: goal.binding(),
         certificate,
     };
-    norn_cert::verify(&goal, &bound, budget).map_err(FarkasFailure::Rejected)
+    norn_cert::verify(goal, &bound, budget).map_err(FarkasFailure::Rejected)
 }
 
 type EliminationHistory = Vec<(usize, Vec<Affine>)>;

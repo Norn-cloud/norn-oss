@@ -15,6 +15,7 @@ use crate::ifc::v2::admission::ProgramFacts;
 use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 use crate::v2_ext::{decode, env, laws, payload_json};
 
+#[derive(Clone)]
 pub(crate) struct Declaration {
     pub(crate) pointer: String,
     pub(crate) source: Json,
@@ -97,7 +98,7 @@ impl Declaration {
         let snapshot = Invariant::snapshot(ObjectTypeName(subject.to_owned()));
         let mut rule = RulePayloadV3 {
             rule_id: source.get("id")?.as_str()?.to_owned(),
-            rule_version: Default::default(),
+            rule_version: norn_ir::v2::core::RuleVersionV3::default(),
             params: program
                 .params
                 .iter()
@@ -107,7 +108,7 @@ impl Declaration {
             slice: vec![snapshot],
             program,
             bound: None,
-            on_unknown: Default::default(),
+            on_unknown: norn_ir::v2::closure::LawPolicy::default(),
         };
         let mut combined = empty_program(&rule);
         let mut result = append(&rule, &mut combined, None)?;

@@ -113,7 +113,7 @@ impl Influence {
 
 impl Domain {
     pub(super) fn lifecycle_slice(&mut self) -> Slice {
-        let fields = read_fields(&self.kinds, &self.acts, &[]);
+        let fields = read_fields(&self.kinds, &self.acts, &self.laws);
         let mut actions = BTreeSet::new();
         for (index, act) in self.acts.iter_mut().enumerate() {
             if covers(&self.kinds, act, &fields) {

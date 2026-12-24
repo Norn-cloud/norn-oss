@@ -51,6 +51,14 @@ fn certificates_bind_exact_laws_and_survive_reordering() {
     let bundle = report.certificate(BIN, LEDGER).unwrap();
     assert!(bundle.site().covers(bundle.certificates()));
     assert!(bundle.certificates().len() >= 4);
+    assert!(bundle.site().expected_goals.len() >= 3);
+    for entry in report.law_receipts(&artifacts) {
+        let reason = entry.reason.unwrap();
+        assert!(reason.contains("runtime-enforced") || reason.contains("no v2 commit"));
+        if entry.proof == LawProofStatus::CheckedProof {
+            assert!(!reason.contains("not proved"));
+        }
+    }
     assert!(!bundle.site().covers(&bundle.certificates()[..1]));
     assert_eq!(
         report.laws[&(BIN.into(), LEDGER.into())].0,
@@ -141,6 +149,51 @@ fn upgrades_check_direction_replay_and_named_approval() {
     let unknown = check_upgrade(&before, &threshold(5, true), &no);
     assert_eq!(unknown.len(), 1);
     assert!(unknown[0].is_error() && unknown[0].message.contains("Unknown"));
+}
+
+#[test]
+fn child_override_must_preserve_the_nearest_inherited_law() {
+    let hierarchy = |minimum: Option<i64>| {
+        let entity = |name: &str, parent: Option<&str>, bound: Option<i64>| {
+            let mut item =
+                serde_json::to_value(threshold(bound.unwrap_or(0), false)).unwrap()[0].clone();
+            let ty = format!("stock.{name}");
+            let mut rule = item["payload"]["objectType"]["invariants"][0]["rule"].take();
+            rule["slice"][0]["objectType"] = json!(ty);
+            rule["ruleId"] = json!(LAW);
+            item["artifactId"] = json!(format!("{ty}.entity"));
+            item["name"] = json!(name);
+            let mut object = json!({"name":ty,"properties":[]});
+            if let Some(parent) = parent {
+                object["extends"] = json!(parent);
+            }
+            item["payload"] = json!({"entityVersion":"2.0","objectType":object});
+            if bound.is_some() {
+                item["payload"]["extensions"] = json!({"norn.v2/1.0.0":{"laws":[rule]}});
+            }
+            serde_json::from_value::<ArtifactEnvelope>(item).unwrap()
+        };
+        vec![
+            entity("Bin", None, Some(2)),
+            entity("Shelf", Some("stock.Bin"), Some(5)),
+            entity("Rack", Some("stock.Shelf"), minimum),
+        ]
+    };
+    let before = hierarchy(None);
+    let no = BTreeSet::new();
+    let findings = check_upgrade(&before, &hierarchy(Some(4)), &no);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].artifact_id.as_deref(),
+        Some("stock.Rack.entity")
+    );
+    assert!(findings[0].message.contains("Weaker"));
+    assert!(check_upgrade(&before, &hierarchy(Some(6)), &no).is_empty());
+    assert!(
+        check_upgrade(&hierarchy(Some(6)), &before, &no)[0]
+            .message
+            .contains("Weaker")
+    );
 }
 
 #[test]

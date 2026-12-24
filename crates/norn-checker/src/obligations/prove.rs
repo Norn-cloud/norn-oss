@@ -68,14 +68,17 @@ impl ProofReport {
             {
                 entry.proof = LawProofStatus::CheckedProof;
                 entry.evidence_digest = Some(digest.clone());
-                entry.reason = Some(
-                    "The admitted predicate holds for every input in its declared numeric domains."
-                        .into(),
-                );
+                let reason = entry.reason.get_or_insert_default();
+                if let Some(enforcement) = reason.strip_suffix(", not proved") {
+                    reason.truncate(enforcement.len());
+                }
+                reason.push_str(". The admitted predicate holds for every input in its declared numeric domains.");
             } else {
                 entry.proof = LawProofStatus::Unknown;
-                entry.reason =
-                    Some("No checked certificate for this predicate and artifact.".into());
+                entry
+                    .reason
+                    .get_or_insert_default()
+                    .push_str(". No checked certificate for this predicate and artifact.");
             }
         }
         entries

@@ -128,13 +128,18 @@ impl Domain {
         let Some((artifact, pointer)) = target else {
             return;
         };
-        let mut warn = |bound: BoundedIncomplete| {
+        let mut warn = |mut bound: BoundedIncomplete| {
+            bound.law_id = law.map(|law| law.id.clone());
             let subject = law.map_or("lifecycle and claims", |law| law.id.as_str());
+            let reason = match bound.maximum {
+                Some(maximum) => format!("{} limit {maximum}", bound.reason),
+                None => bound.reason.to_owned(),
+            };
             out.push(Diagnostic {
                 code: DiagnosticCode::new("verification.analysis.advisory"),
                 severity: DiagnosticSeverity::Warning,
-                message: format!("{subject}: BoundedIncomplete ({} limit {}, {} grounded steps, {} states, {} edges, depth {})",
-                    bound.limit, bound.maximum, bound.grounded_steps, bound.states_explored,
+                message: format!("{subject}: BoundedIncomplete ({reason}, {} grounded steps, {} states, {} edges, depth {})",
+                    bound.grounded_steps, bound.states_explored,
                     bound.edges_explored, bound.max_depth_reached),
                 span: Some(Span::pointer(pointer)),
                 artifact_id: Some(artifact.to_owned()),
@@ -148,8 +153,9 @@ impl Domain {
             Ok(grounded) => grounded,
             Err(grounded_steps) => {
                 warn(BoundedIncomplete {
-                    limit: "steps",
-                    maximum: MAX_STEPS,
+                    law_id: None,
+                    reason: "steps",
+                    maximum: Some(MAX_STEPS),
                     grounded_steps,
                     states_explored: 0,
                     edges_explored: 0,

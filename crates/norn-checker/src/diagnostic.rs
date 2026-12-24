@@ -209,8 +209,9 @@ pub struct Diagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedIncomplete {
-    pub limit: &'static str,
-    pub maximum: usize,
+    pub law_id: Option<String>,
+    pub reason: &'static str,
+    pub maximum: Option<usize>,
     pub grounded_steps: usize,
     pub states_explored: usize,
     pub edges_explored: usize,
@@ -518,7 +519,9 @@ impl DiagnosticWitness {
                 "verdict".to_owned(),
                 serde_json::json!({
                     "kind": "BoundedIncomplete",
-                    "limit": bound.limit,
+                    "lawId": bound.law_id,
+                    "reason": bound.reason,
+                    "limit": bound.maximum.map(|_| bound.reason),
                     "maximum": bound.maximum,
                     "groundedSteps": bound.grounded_steps,
                     "statesExplored": bound.states_explored,

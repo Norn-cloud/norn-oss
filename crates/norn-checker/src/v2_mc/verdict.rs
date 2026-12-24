@@ -14,6 +14,20 @@ use super::{
 use crate::v2_ext::SLOT;
 use crate::v2_ext::codes::{MC_CLAIM_FAULT, MC_DEADLOCK, MC_LAW_VIOLATION, MC_STRANDED_LINEAR};
 
+pub(super) fn validate_trace(
+    prepared: &PreparedModel<'_>,
+    trace: &CounterexampleTrace,
+) -> Result<(), &'static str> {
+    if trace
+        .steps
+        .iter()
+        .any(|step| !matches!(step.label, StepLabel::Action { .. }))
+    {
+        return Err("timerStep");
+    }
+    prepared.replay_trace(trace).map_err(|_error| "traceReplay")
+}
+
 impl Domain {
     pub(super) fn explore(
         &self,
@@ -23,52 +37,71 @@ impl Domain {
     ) -> Option<(Finding, CounterexampleTrace)> {
         let (initials, truncated) = self.initial_states(grounded);
         let grounded_steps = grounded.model.actions.len();
+        let mut incomplete = BoundedIncomplete {
+            law_id: None,
+            reason: "initialStates",
+            maximum: Some(MAX_INITIAL),
+            grounded_steps,
+            states_explored: 0,
+            edges_explored: 0,
+            max_depth_reached: 0,
+            initial_index: None,
+        };
         if truncated {
-            warn(BoundedIncomplete {
-                limit: "initialStates",
-                maximum: MAX_INITIAL,
-                grounded_steps,
-                states_explored: 0,
-                edges_explored: 0,
-                max_depth_reached: 0,
-                initial_index: None,
-            });
+            warn(incomplete.clone());
         }
+        incomplete.maximum = None;
         let extra_objects = initials.iter().flat_map(|state| state.keys());
-        let prepared = PreparedModel::with_universe(&grounded.model, extra_objects).ok()?;
+        let Ok(prepared) = PreparedModel::with_universe(&grounded.model, extra_objects) else {
+            warn(BoundedIncomplete {
+                reason: "modelPreparation",
+                ..incomplete
+            });
+            return None;
+        };
+        let prepared = if safety_only {
+            prepared
+        } else {
+            prepared.constrain_successors_to_laws()
+        };
         for (index, initial) in initials.into_iter().enumerate() {
             let Ok(report) = prepared.check_initial(&initial, &CONFIG, true) else {
+                warn(BoundedIncomplete {
+                    reason: "checkInitial",
+                    initial_index: Some(index),
+                    ..incomplete.clone()
+                });
                 continue;
             };
             let stats = report.stats;
-            let mut exhausted = |limit, maximum| {
+            let mut exhausted = |reason, maximum| {
                 warn(BoundedIncomplete {
-                    limit,
+                    law_id: None,
+                    reason,
                     maximum,
                     grounded_steps,
                     states_explored: stats.states_explored,
                     edges_explored: stats.edges_explored,
                     max_depth_reached: stats.max_depth_reached,
                     initial_index: Some(index),
-                })
+                });
             };
             if stats.depth_truncated {
-                exhausted("depth", CONFIG.max_depth);
+                exhausted("depth", Some(CONFIG.max_depth));
             }
             let trace = match report.outcome {
                 McOutcome::BudgetExceeded { max_states, .. } => {
-                    exhausted("states", max_states);
+                    exhausted("states", Some(max_states));
                     continue;
                 }
                 McOutcome::BoundedExhausted { .. } | McOutcome::VerifiedBounded { .. } => continue,
                 McOutcome::Violation(trace) => trace,
             };
-            if trace
-                .steps
-                .iter()
-                .any(|step| !matches!(step.label, StepLabel::Action { .. }))
-                || prepared.replay_trace(&trace).is_err()
-            {
+            if trace.steps.is_empty() && matches!(trace.violated_property, Property::Law { .. }) {
+                continue;
+            }
+            if let Err(reason) = validate_trace(&prepared, &trace) {
+                exhausted(reason, None);
                 continue;
             }
             let found = match trace.kind {
@@ -84,6 +117,16 @@ impl Domain {
             };
             if let Some(found) = found {
                 return Some((found, *trace));
+            }
+            if safety_only {
+                let reason = match trace.violated_property {
+                    Property::Claim { .. } => "claimFault",
+                    Property::Domain { .. } => "domainFault",
+                    Property::Eval { .. } => "evaluationFault",
+                    Property::Law { .. } => "unmappedLaw",
+                    Property::DeadlockFreedom | Property::Discharge { .. } => continue,
+                };
+                exhausted(reason, None);
             }
         }
         None

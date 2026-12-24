@@ -110,7 +110,12 @@ impl Domain {
                 }
             }
         }
-        if let Some(law) = target.and_then(|index| self.laws.get(index)) {
+        let selected = self
+            .laws
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| target.is_none_or(|i| i == *index));
+        for (_, law) in selected.clone() {
             mentioned
                 .entry(law.object_type.clone())
                 .or_default()
@@ -148,9 +153,7 @@ impl Domain {
                 .types
                 .insert(object.object_type.clone(), model);
         }
-        if let Some(index) = target
-            && let Some(law) = self.laws.get(index)
-        {
+        for (index, law) in selected {
             for object in universe
                 .iter()
                 .filter(|object| object.object_type == law.object_type)

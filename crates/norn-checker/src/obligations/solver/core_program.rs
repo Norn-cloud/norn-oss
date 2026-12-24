@@ -15,9 +15,7 @@ use super::super::prove::inductive::{LinearLaw, LinearSystem, certify_law};
 
 use super::super::explicit::expr::Compare;
 use super::super::explicit::linear::{Dnf, comparison, product_dnf, union_dnf};
-use super::{
-    Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
-};
+use super::{Affine, FarkasFailure, GoalContext, certify_goal, extract_integer_witness, overflow};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
@@ -410,7 +408,7 @@ pub fn prove_core_program(
     context: &GoalContext,
     budget: &CertBudget,
 ) -> CoreProofOutcome {
-    prove_with_solver(core, context, budget, None)
+    prove_with_solver(core, context, budget, None, &mut BTreeSet::new())
 }
 
 fn prove_with_solver(
@@ -418,6 +416,7 @@ fn prove_with_solver(
     context: &GoalContext,
     budget: &CertBudget,
     mut solver: Option<&mut dyn Solver>,
+    expected: &mut BTreeSet<[u8; 32]>,
 ) -> CoreProofOutcome {
     let (domains, dag, root_id) = match lower_core_to_dag(core) {
         Ok(lowered) => lowered,
@@ -448,7 +447,9 @@ fn prove_with_solver(
                 "linear constraint exceeds i64 certificate range".to_owned(),
             );
         };
-        match certify_infeasible(context, variables, &rows, budget) {
+        let goal = context.linear_goal(variables, &rows);
+        expected.insert(goal.canonical_goal_hash());
+        match certify_goal(&goal, variables, &rows, budget) {
             Ok(verified) => {
                 if let Some(oracle) = solver.as_deref_mut()
                     && !agrees(oracle, variables, &rows)
@@ -555,7 +556,8 @@ pub(crate) fn certify_core(
     let budget = CertBudget::default();
     let version = (site.semantics_version, site.arithmetic_scale);
     let context = GoalContext::for_site(&site, version.0, version.1);
-    let outcome = prove_with_solver(core, &context, &budget, Some(solver));
+    let mut expected = BTreeSet::new();
+    let outcome = prove_with_solver(core, &context, &budget, Some(solver), &mut expected);
     let CoreProofOutcome::Proved { mut certificates } = outcome else {
         return None;
     };
@@ -588,11 +590,13 @@ pub(crate) fn certify_core(
             conjuncts,
         };
         let induction = certify_law(&system, &law, &law.conjuncts, version, &budget).ok()?;
+        expected.extend(&induction.site().expected_goals);
         certificates.extend_from_slice(induction.certificates());
     }
-    site.expected_goals = certificates
-        .iter()
-        .map(|cert| cert.binding().goal_hash)
-        .collect();
+    if site.expected_goals.is_empty() {
+        site.expected_goals = expected;
+    } else if site.expected_goals != expected {
+        return None;
+    }
     LawCertificate::seal(site, certificates)
 }

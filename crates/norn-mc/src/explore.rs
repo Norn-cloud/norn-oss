@@ -32,6 +32,7 @@ pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
     pub(crate) steps: Vec<Step<'m>>,
     pub(crate) laws: Vec<CompiledLaw<'m>>,
+    constrain_successors: bool,
     pub(crate) steps_by_component: Vec<Vec<usize>>,
     pub(crate) laws_by_step: Vec<Vec<usize>>,
     pub(crate) visible: BitSet,
@@ -126,6 +127,7 @@ impl<'m> Compiled<'m> {
             model,
             steps,
             laws,
+            constrain_successors: false,
             steps_by_component,
             laws_by_step,
             visible,
@@ -255,6 +257,12 @@ impl<'m> PreparedModel<'m> {
         })
     }
 
+    #[must_use]
+    pub fn constrain_successors_to_laws(mut self) -> Self {
+        self.compiled.constrain_successors = true;
+        self
+    }
+
     pub fn check_initial(
         &self,
         initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
@@ -262,8 +270,9 @@ impl<'m> PreparedModel<'m> {
         safety_before_stuck: bool,
     ) -> Result<McReport, McError> {
         if !self.compiled.layout.contains_all(initial_overrides.keys()) {
-            let compiled =
+            let mut compiled =
                 Compiled::with_extra_universe(self.compiled.model, initial_overrides.keys())?;
+            compiled.constrain_successors = self.compiled.constrain_successors;
             let initial = compiled.materialize_initial(initial_overrides)?;
             return run_compiled(&compiled, initial, config, safety_before_stuck);
         }
@@ -561,23 +570,31 @@ impl Search<'_, '_> {
         self.config.fairness != FairnessMode::None
     }
 
-    fn fire_step(&mut self, state: &McState, step: usize) -> Result<Successor, Property> {
+    fn fire_step(&mut self, state: &McState, step: usize) -> Result<Option<Successor>, Property> {
         let next = self
             .compiled
             .fire_with_scratch(state, step, &mut self.scratch_writes)?;
+        if self.compiled.constrain_successors
+            && matches!(
+                law_violation(&self.compiled.laws, &next),
+                Some(Property::Law { .. })
+            )
+        {
+            return Ok(None);
+        }
         let mut words = vec![0_u64; self.compiled.layout.words_per_state()];
         self.compiled.layout.encode(&next, &mut words);
         let hash = hash_words(&words);
         let existing = self
             .index
             .get(&self.graph.arena, self.graph.words_per_state, &words, hash);
-        Ok(Successor {
+        Ok(Some(Successor {
             step,
             state: next,
             words,
             hash,
             existing,
-        })
+        }))
     }
 
     fn collect_all_successors(&mut self, state: &McState) -> Result<(), (usize, Property)> {
@@ -587,8 +604,9 @@ impl Search<'_, '_> {
                 .compiled
                 .enabled(state, step)
                 .map_err(|fault| (step, fault))?;
-            if enabled {
-                let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+            if enabled
+                && let Some(succ) = self.fire_step(state, step).map_err(|fault| (step, fault))?
+            {
                 self.scratch_successors.push(succ);
             }
         }
@@ -619,8 +637,10 @@ impl Search<'_, '_> {
                     .compiled
                     .enabled(state, step)
                     .map_err(|fault| (step, fault))?;
-                if enabled {
-                    let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+                if enabled
+                    && let Some(succ) =
+                        self.fire_step(state, step).map_err(|fault| (step, fault))?
+                {
                     if succ.existing.is_some() || self.compiled.visible.has(step) {
                         reducible = false;
                     }
