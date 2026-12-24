@@ -9,6 +9,8 @@
     "packs/*/src/*.norn.ts",
     "packs/*/exact/*.screen.ts",
     "exact/operations.ts",
+    "exact/studio-*.ts",
+    "test/studio-live-intent.test.ts",
     "scripts/studio-*.ts",
     "scripts/model-source.ts",
     "scripts/operations-*.ts",

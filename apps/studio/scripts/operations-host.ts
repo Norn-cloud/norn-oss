@@ -10,6 +10,7 @@ import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
+import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -69,6 +70,7 @@ export type OperationsHostOptions = {
   host?: string
   port?: number
   binary?: string
+  searchEnabled?: boolean
   tokenLifetimeSeconds?: number
 }
 
@@ -160,7 +162,7 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
   const child = Bun.spawn([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     ...(workspace.studio ? [] : ["--source", sources]), "--data-dir", data, "--oidc-issuer", issuer], {
-    env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
+    env: { ...(options.searchEnabled ? {NORN_SEARCH_ENABLED:"true"} : {}), HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -383,6 +385,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
+          searchEnabled: options.searchEnabled === true,
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
@@ -400,7 +403,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!activeUser || !workspace || !session) return denied(403)
         const revisionPin = pinOf("revision")
         const sessionPin = pinOf("session")
-        const pinned = live || revisionPin !== null || sessionPin !== null
+        const events = path === "/api/host" + livePath && request.method === "GET" && request.headers.get("accept") === "text/event-stream"
+        const activity = path === "/api/host/v1/activity" && request.method === "GET"
+        const pinned = activity || events || live || revisionPin !== null || sessionPin !== null
         if ((pinned && (revisionPin !== currentRevision || sessionPin !== session.pin)) ||
             (!["GET", "HEAD"].includes(request.method) && !pinned))
           return json({ status: "stale" }, 409)
@@ -413,7 +418,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!live && !allowedNativeRoute(request.method, endpoint)) return denied(404)
+        const search = request.method === "POST" && endpoint === "/v2/search/query" && options.searchEnabled === true
+        if (!activity && !events && !live && !search && !allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         const refusedRead = async (endpoint: string) => {
@@ -429,7 +435,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return null
         }
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
-        if (live) {
+        if (live || events) {
           const reader = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
           const grant: LiveGrant = {
             origin: managed?.origin ?? cell.origin,
@@ -443,6 +449,20 @@ export async function runOperationsHost(options: OperationsHostOptions) {
               return allowedNativeRoute("GET", target.pathname) && scoped(target.searchParams) && await refusedRead(target.pathname) === null
             },
           }
+          if (events) {
+            const page = currentPages().find(item => item.id === url.searchParams.get("page"))
+            const id = url.searchParams.get("record") ?? ""
+            if (!page || id.length > 128 || id === "." || id === "..") return denied()
+            const base = "/v1/objects/" + page.source
+            const reads = id ? [{kind:"thread" as const, path:base + "/" + encodeURIComponent(id)}] :
+              [{kind:"page" as const, path:base + "?limit=200"}]
+            for (const read of reads) {
+              if (!await grant.permits(read.path + (read.path.includes("?") ? "&" : "?") + grant.search.slice(1))) return denied()
+            }
+            if (!await stillCurrent()) return denied()
+            return studioEvents(grant, {org:workspace.id, env:workspace.environmentId, revision:currentRevision, session:session.pin},
+              reads, request.signal)
+          }
           const connection = await connectLive(grant, request.headers.get("sec-websocket-protocol"))
           if (!connection) return json({ status: "unavailable" }, 503)
           const { upstream } = connection
@@ -455,13 +475,46 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           upstream.close(1000)
           return current ? denied(400) : json({status:"stale"},409)
         }
-        const refusal = await refusedRead(endpoint)
+        const refusal = search || activity ? null : await refusedRead(endpoint)
         if (refusal) return refusal
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
         const latestBearer = signJwt(privateKey, issuer, workspace, actor, userRoles, tokenLifetime)
         headers.set("authorization", "Bearer " + latestBearer)
         const origin = managed?.origin ?? cell.origin
+        if (activity) {
+          const page = currentPages().find(item => item.id === url.searchParams.get("page"))
+          const id = url.searchParams.get("record")
+          if (!page || !id || id.length > 256 || await refusedRead("/v1/objects/" + page.source)) return denied()
+          const scope = new URLSearchParams({orgId:workspace.id, environmentId:workspace.environmentId})
+          const get = async (target:string) => {
+            const response = await fetch(origin + target, {
+              headers:{authorization:"Bearer " + latestBearer}, redirect:"error", signal:AbortSignal.timeout(5000),
+            })
+            if (!response.ok) {
+              await response.body?.cancel()
+              return null
+            }
+            return response.json()
+          }
+          const query = new URLSearchParams({objectType:page.source, id, limit:"40"})
+          const permitted = new Set(page.bindings.filter(b => b.roles.some(role => userRoles.includes(role))).map(b => b.action))
+          const timers = get("/v1/cell/timers?" + scope).then(data => overdueActions(data,permitted)).catch(() => null)
+          const changes = await get("/v1/activity?" + scope + "&" + query)
+            .then(data => disclosedActivity(data,page.source,id)).catch(() => null)
+          const overdue = await timers
+          if (!await stillCurrent()) return denied()
+          return json({available:!!changes, entries:changes?.entries ?? [], partial:changes?.partial ?? false,
+            timers:overdue?.timers ?? [], timersPartial:overdue?.partial ?? false, timersAvailable:!!overdue})
+        }
+        if (search) {
+          if (!bodyBytes || request.headers.get("content-type") !== "application/json") return denied(400)
+          const query = new URLSearchParams({orgId:workspace.id, environmentId:workspace.environmentId})
+          return searchDirectory(bodyBytes, body => fetch(origin + endpoint + "?" + query, {
+            method:"POST", headers:{authorization:"Bearer " + latestBearer, "content-type":"application/json"},
+            body, redirect:"error", signal:AbortSignal.timeout(1000),
+          }), path => !runtime || managed?.allowed(path) === true, stillCurrent)
+        }
         const target = request.method === "POST" ? revealTarget(endpoint) : null
         if (target && !versionedReveal) return denied(403)
         const registration = /^\/v2\/actions\/treasury\.register_account(?:\/|$)/.test(endpoint)
