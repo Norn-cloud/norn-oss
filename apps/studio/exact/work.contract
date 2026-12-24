@@ -940,9 +940,7 @@ component WorkInbox
                       WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap=12
-                        if collaboration and inboxes.length == 0
-                          text "Open a thread to read the conversation." font="type.row" color="ink.muted"
-                        else if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
+                        if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
                           image glyph("refresh") font-size=26 color="ink.muted" aria-hidden=true
                           text "Some apps are unavailable" font="type.stat" role="status" text-align="center"
                           button class=WorkButton press=retry
@@ -951,6 +949,9 @@ component WorkInbox
                           image glyph("link") font-size=26 color="ink.muted" aria-hidden=true
                           text "New source records" font="type.stat" role="status" text-align="center"
                           text "Choose a source to review the records before importing them." font="type.row" color="ink.muted" text-align="center"
+                        else if collaboration
+                          image glyph("layers") font-size=26 color="ink.muted" aria-hidden=true
+                          text "Open a thread to read the conversation." font="type.row" color="ink.muted" text-align="center"
                         else
                           row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius=27
                             image glyph("checkmark") font-size=20 color="ink.emerald" aria-hidden=true
