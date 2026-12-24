@@ -1,6 +1,6 @@
 import type { BoardJob, Message, Room, StudioBoard } from "../scripts/studio-board.ts"
 
-export type Capability = "read"|"claim"|"proposal"|"wait"|"activity"
+export type Capability = "read"|"claim"|"reply"|"proposal"|"wait"|"activity"
 type Scope = Room & {permissions:readonly Capability[]}
 export type Installation = Scope & {
   id:string
@@ -88,6 +88,10 @@ export class StudioBots {
       claim:(thread:string) => {
         requireOperation("claim")
         return this.board.claimReadyTask(thread,id)
+      },
+      reply:(thread:string,message:string,text:string) => {
+        const {attribution,permissions} = requireOperation("reply")
+        return disclose(this.board.reply(thread,message,text,attribution.display),permissions)
       },
       propose:(thread:string,operation:string,text:string) => {
         const {attribution,permissions} = requireOperation("proposal")
