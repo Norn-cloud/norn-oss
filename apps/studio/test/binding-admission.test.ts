@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { admitDefinition } from "../scripts/screen-admission.ts"
 import { assertHostBinding } from "../exact/bindings.ts"
 import { admitBindings, hostOperations } from "../scripts/binding-admission.ts"
 
@@ -9,7 +8,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostOperations)
-  expect(result.projection.length).toBe(57)
+  expect(result.projection.length).toBe(61)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -18,16 +17,16 @@ test("all Exact host bindings receive native Norn admission and round trip", () 
 test("native admission denies publishing local dashboard write bindings to the web", () => {
   for (const name of ["previewPage","compose","keepPage"]) {
     const operations = hostOperations.map(op => op.name === name ? {...op,surfaces:["preview","web"]} : op)
-    expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
+    expect(() => admitBindings(dir,operations))
       .toThrow("Native admission refused")
   }
 },15000)
 
 test("native view admission refuses unsigned reads or a save described as a read", () => {
-  for (const name of ["reportEvidence","saveReport","roomInbox","roomAction"]) {
+  for (const name of ["reportEvidence","saveReport","roomInbox","roomAction","workStream","workDirectory","workActivity"]) {
     const operations = hostOperations.map(op => op.name !== name ? op : name === "saveReport" || name === "roomAction"
       ? {...op,effect:"read"} : {...op,surfaces:["preview"]})
-    expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
+    expect(() => admitBindings(dir,operations))
       .toThrow("Native admission refused")
   }
 },15000)

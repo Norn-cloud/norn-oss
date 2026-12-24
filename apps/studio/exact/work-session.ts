@@ -121,7 +121,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     ids.add(page.id)
     viewPages.push(page)
   }
-  return { rooms:roomSession(me.rooms), pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
+  return { rooms:roomSession(me.rooms), pin, org, env, actor, roles, revision, session, versionedReveal, searchEnabled:me.searchEnabled === true, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed }
 
 }

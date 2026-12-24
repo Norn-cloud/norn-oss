@@ -2,6 +2,7 @@ import { purchasingRead, scopedPath } from "../exact/installed.ts"
 import { projectOntology } from "../exact/objects.ts"
 import { sessionSources } from "../exact/navigation.ts"
 import { installedCatalog, purchasingAvailable, purchasingViews, requireCurrentViews } from "../exact/installed-views.ts"
+import { boardSession, boardTool, nativeToolLimit, type ResolveBoard } from "./studio-board-mcp.ts"
 import type { admitInterface } from "../scripts/interface-admission.ts"
 
 type Host = { fetch(request:Request):Promise<Response> }
@@ -14,7 +15,8 @@ function toolInput(catalog:Catalog, name:unknown, args:unknown) {
   if (!tool || !object(args) || Object.keys(args).length !== tool.inputSchema.required.length ||
       !tool.inputSchema.required.every(key => {
         const value = args[key]
-        return Object.hasOwn(args,key) && typeof value === "string" && value.trim() && value.length <= 256
+        return Object.hasOwn(args,key) && typeof value === "string" && value.trim() &&
+          value.length <= (tool.inputSchema.properties[key]?.maxLength ?? 0)
       })) throw Error("Invalid Studio tool arguments")
   return {tool,args}
 }
@@ -55,7 +57,7 @@ function unavailable(category:"invalid"|"internal"|"visibility") {
       "Check the selected workspace and refresh the available tools.",retryable:false,reason:null}
 }
 
-export function withStudioTools(host:Host, catalog:Catalog):Host {
+export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:ResolveBoard):Host {
   return {async fetch(request) {
     const url = new URL(request.url)
     if (url.origin !== "https://norn-host" || url.pathname !== "/v1/mcp" || request.method !== "POST")
@@ -95,7 +97,7 @@ export function withStudioTools(host:Host, catalog:Catalog):Host {
     }
     async function probe() {
       const response = await host.fetch(new Request(request.url,{method:"POST",headers,redirect:"error",signal:request.signal,
-        body:JSON.stringify({jsonrpc:"2.0",id,method:"tools/list",params:{limit:100}})}))
+        body:JSON.stringify({jsonrpc:"2.0",id,method:"tools/list",params:{limit:nativeToolLimit}})}))
       if (response.status !== 200 && !response.redirected) return response
       if (response.redirected || !response.headers.get("content-type")?.includes("application/json")) {
         await response.body?.cancel()
@@ -108,7 +110,8 @@ export function withStudioTools(host:Host, catalog:Catalog):Host {
       if (!Array.isArray(tools) || typeof catalogDigest !== "string" || !catalogDigest ||
           tools.some(t=>!object(t) || typeof t.name !== "string" || !t.name))
         throw Error("Unexpected native tools")
-      const canExtend = !nextCursor && tools.every(t=>!catalog.tools.some(s=>s.name === t.name))
+      const canExtend = tools.length <= nativeToolLimit && nextCursor == null &&
+        new Set(tools.map(t=>t.name)).size === tools.length && tools.every(t=>!catalog.tools.some(s=>s.name === t.name))
       return {tools,catalogDigest,canExtend}
     }
     const base = await probe().catch(()=>refuse(-32603))
@@ -126,7 +129,11 @@ export function withStudioTools(host:Host, catalog:Catalog):Host {
       if (body === null) return null
       try { return installedCatalog(body,org,env) } catch { return null }
     }
-    const confirm = async (defs:Installed|null) => {
+    const session = () => {
+      try { return boardSession(resolveBoard,request,org,env,base.catalogDigest) }
+      catch { return undefined }
+    }
+    const confirm = async (defs:Installed|null,identity?:string) => {
       const now = await read()
       if (defs && now) requireCurrentViews(defs,now,purchasingViews(defs) ?? [])
       else if (defs !== now) throw Error("Changed Studio catalog")
@@ -135,33 +142,46 @@ export function withStudioTools(host:Host, catalog:Catalog):Host {
         await current.body?.cancel()
         throw Error("Studio access unavailable")
       }
-      if (!current.canExtend || current.catalogDigest !== base.catalogDigest) throw Error("Studio access changed")
+      if (!current.canExtend || current.catalogDigest !== base.catalogDigest ||
+          (identity !== undefined && session()?.identity !== identity)) throw Error("Studio access changed")
     }
     let called = false
     try {
       const defs = await read()
       const available = !!defs && !!purchasingViews(defs)
+      const needsCatalog = method === "tools/list" || boardTool(name) || params.catalogDigest !== undefined
+      let board = defs && needsCatalog ? session() : undefined
       if (method === "tools/list") {
-        const tools = defs ? [...base.tools,...catalog.tools.filter(t=>available || t.name !== "norn_order_metrics")] : base.tools
-        let catalogDigest = base.catalogDigest
-        if (defs) {
-          const binding = [org,env,base.catalogDigest,defs.version,defs.receipt,catalog.pages,tools]
-          const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(binding)))
-          catalogDigest = Array.from(new Uint8Array(hash),n => n.toString(16).padStart(2,"0")).join("")
-        }
+        await confirm(defs)
+        if (board && session()?.identity !== board.identity) board = undefined
+      }
+      const extra = defs ? catalog.tools.filter(t => boardTool(t.name) ? board?.allows(t.name) :
+        available || t.name !== "norn_order_metrics") : []
+      const tools = [...base.tools,...extra]
+      let catalogDigest = base.catalogDigest
+      if (defs && needsCatalog) {
+        const binding = [org,env,base.catalogDigest,defs.version,defs.receipt,catalog.pages,tools,board?.identity]
+        const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(binding)))
+        catalogDigest = Array.from(new Uint8Array(hash),n => n.toString(16).padStart(2,"0")).join("")
+      }
+      if (method === "tools/list") {
         const offset = typeof cursor === "string" ? Number(cursor.split(":")[1]) : 0
         if (cursor !== undefined && (!Number.isInteger(offset) || offset <= 0 || offset >= tools.length ||
             cursor !== catalogDigest + ":" + offset)) return refuse(-32602)
         const end = offset + limit
-        await confirm(defs)
         return reply({tools:tools.slice(offset,end),catalogDigest,
+          ...(board ? {boardTools:extra.map(t=>t.name).filter(boardTool)} : {}),
           ...(end < tools.length ? {nextCursor:catalogDigest + ":" + end} : {})})
       }
-      if (!defs || (name === "norn_order_metrics" && !available)) return refuse(-32602)
+      if (!defs || !extra.some(t=>t.name === name) ||
+          ((boardTool(name) || params.catalogDigest !== undefined) && params.catalogDigest !== catalogDigest))
+        return refuse(-32602)
       called = true
       const input = toolInput(catalog,name,params.arguments === undefined ? {} : params.arguments)
-      const result = await readStudioTool(catalog,input,defs,get,org+"/"+env)
-      await confirm(defs)
+      const recheck = () => confirm(defs,boardTool(name) ? board?.identity : undefined)
+      const result = board && boardTool(name) ? await board.call(name,input.args,recheck)
+        : await readStudioTool(catalog,input,defs,get,org+"/"+env)
+      if (!boardTool(name)) await recheck()
       return reply({structuredContent:result,content:[{type:"text",text:JSON.stringify(result)}],isError:false})
     } catch {
       if (!called) return refuse(-32603)

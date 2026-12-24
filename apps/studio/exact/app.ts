@@ -11,6 +11,7 @@ import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
 import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSummary } from "./record-history.ts"
+import { workActivity, workStream, workDirectory, intentHints } from "./studio-work-stream.ts"
 import { reviewLookup } from "./lookup.ts"
 import { installedWork } from "./installed-views.ts"
 import { viewPage } from "./view-present.ts"
@@ -366,6 +367,11 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "roomInbox") return loadThreads(workSend,adapters,...args as RoomQuery)
   if (name === "roomAction") return roomAction(workSend,adapters,...args as RoomMutation)
+  if (name === "workDirectory") return workDirectory(workSend,adapters,...args as [string,string,string,boolean])
+  if (name === "workActivity") return workActivity(workSend,adapters,...args as [string,string,string])
+  if (name === "workStream") return workStream(workSend,adapters,...args as [string,string,string])
+  if (name === "intentHints" && typeof args[0] === "string" && Array.isArray(args[1]) && args[1].every(v => typeof v === "string"))
+    return intentHints(args[0],args[1])
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
   if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])

@@ -136,8 +136,8 @@ test("ViewPage companion admits standalone and with full studio-ui pack without 
   expect(packReport.admitted).toBe(true)
   expect(packReport.anchoringSummary.total).toBe(0)
   expect(packReport.ontologyLintSummary.total).toBe(0)
-  expect(packReport.lawHonestySummary.total).toBe(118)
-  expect(packReport.lawHonestySummary.byEnforcement.enforced).toBe(118)
+  expect(packReport.lawHonestySummary.total).toBe(122)
+  expect(packReport.lawHonestySummary.byEnforcement.enforced).toBe(122)
   expect((packReport.ruleFuelRisks ?? []).some((r: { artifactId?: string }) => r.artifactId === "studio.ViewPage.entity")).toBe(false)
 }, 20_000)
 

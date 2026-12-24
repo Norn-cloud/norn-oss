@@ -6,6 +6,7 @@ import { runOperationsHost } from "../scripts/operations-host.ts"
 import { roomClaims, type RoomDirectory } from "../scripts/studio-rooms-host.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
 import { roomAction, roomInbox, threadActivity } from "../exact/studio-rooms.ts"
+import { workActivity } from "../exact/studio-work-stream.ts"
 import { loadInbox } from "../exact/work-actions.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 
@@ -219,6 +220,17 @@ test.each([true,false])("managed Work preserves assigned pages with rooms enable
     expect(identity.workHome).toBe("@inbox")
     expect(identity.workApps.map(app=>app.id)).toEqual(["notes"])
     expect((await loadInbox(user.send,adapters,identity.workPin)).map(group=>group.id)).toEqual(["notes"])
+    await user.act("","create-record",{reference:"note-1",name:"Planning"},"","notes")
+    const record = (await user.queue("","notes")).rows[0]!.id
+    const history = await workActivity(user.send,adapters,"notes",identity.workPin,record)
+    expect(history.available).toBe(true)
+    expect(history.entries[0]?.label).toBe("Created")
+    const me = await user.me()
+    const mixed = new URLSearchParams({orgId:"company",environmentId:"dev",page:"notes",record,objectType:"rooms.WorkThread"})
+    const response = await user.send("/api/host/v1/activity?"+mixed,{
+      headers:{"x-norn-session":me.sessionPin,"x-norn-revision":me.revision},
+    })
+    expect(response.status).toBe(403)
     await host.close()
     host = await start()
     const reopened = await login(host,"second")

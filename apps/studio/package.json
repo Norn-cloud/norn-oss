@@ -2,7 +2,12 @@
   "name": "@norn/exact-studio",
   "private": true,
   "type": "module",
-  "exports": { "./screens": "./exact/screens.ts" },
+  "exports": {
+    "./screens": "./exact/screens.ts",
+    "./board": "./scripts/studio-board.ts",
+    "./bots": "./worker/studio-bots.ts",
+    "./board-tools": "./worker/studio-board-mcp.ts"
+  },
   "license": "Apache-2.0",
   "scripts": {
     "stage": "bash scripts/exact-studio.sh stage",
@@ -28,6 +33,7 @@
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource-variable/manrope": "5.3.2",
     "@norn/authoring": "file:../../tools/norn-ts",
+    "@norn/sdk": "file:../../packages/norn-sdk",
     "@openuidev/lang-core": "1.4.2",
     "effect": "4.2.2",
     "loro-crdt": "1.21.2"

@@ -67,8 +67,11 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
   const action = definition(actionId + ".action")?.action
   const policy = definition(action?.access + ".policy")?.access
   const scope = ["org","environment"]
+  const designer = actionId === "studio.configure_agents"
+    ? !policy?.roles && isDeepStrictEqual(policy?.grants,{designer:[actionId]})
+    : isDeepStrictEqual(policy?.roles,["designer"])
   if (action?.contract.actionId !== actionId || !action.access || policy?.policyId !== action.access ||
-    !isDeepStrictEqual(policy.roles,["designer"]) || !isDeepStrictEqual(action.scope,scope) ||
+    !designer || !isDeepStrictEqual(action.scope,scope) ||
     !isDeepStrictEqual(definition(objectType + ".entity")?.object?.scope,scope) ||
     !isDeepStrictEqual(action.contract.bindings,[{ mode:"produce",name:"change",objectType }]))
     throw Error("Invalid Studio catalog binding " + actionId)
@@ -102,7 +105,7 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
     for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","admit_view_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 118 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 122 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   const reachability = checked.featureReachabilitySummary

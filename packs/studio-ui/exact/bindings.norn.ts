@@ -50,6 +50,11 @@ export const BindingCatalog = Norn.object(studio, {
         ? op.effect === "read" && E.eq(E.len(op.surfaces), 1) &&
           E.fold(op.surfaces, true, (web, surface) => web && surface === "web")
         : true)),
+    stream_operations: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
+      ok && (op.name === "workDirectory" || op.name === "workStream" || op.name === "workActivity" || op.name === "intentHints"
+        ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
+          (op.name === "intentHints" ? op.effect === "local" : op.effect === "read")
+        : true)),
     effect_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
       ok && E.or(E.ne(operation.effect, "action"), E.gt(operation.arity, 0))),
   },

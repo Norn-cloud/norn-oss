@@ -30,6 +30,12 @@ export const hostBindings: CoveredBinding[] = [
     covers:render("route:GET /v1/activity","wire:Attribution/recorded","wire:Attribution/none","wire:Attribution/unclear",
       "wire:ChangeKind/created","wire:ChangeKind/changed")},
   {id:"roomAction",name:"roomAction",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
+  {id:"workDirectory",name:"workDirectory",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,b],surfaces:web,covers:[]},
+  {id:"workActivity",name:"workActivity",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,
+    covers:render("route:GET /v1/activity","route:GET /v1/cell/timers","wire:Attribution/recorded","wire:Attribution/none",
+      "wire:Attribution/unclear","wire:ChangeKind/created","wire:ChangeKind/changed")},
+  {id:"workStream",name:"workStream",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
+  {id:"intentHints",name:"intentHints",effect:"local",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
   {id:"workInbox",name:"workInbox",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"workQueue",name:"workQueue",effect:"read",arity:queueArity,min_arity:queueArity,arguments:[t,t,t,t,n,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
@@ -90,8 +96,13 @@ export function coverageSurfaces(projection:readonly HostBinding[] = hostOperati
     renderers:[{binding:"installedViews",families:["model.view"],kinds:renderedKinds}] }
 }
 
-export function admitBindings(dir:string) {
-  const facts = { operations:hostOperations }
-  const admitted = admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",facts)
-  return { ...admitted, projection:admitted.facts.operations as HostBinding[] }
+export function admitBindings(dir:string, operations = hostOperations) {
+  if (!operations.length || operations.length > 64 || new Set(operations.map(op => op.id)).size !== operations.length)
+    throw Error("Invalid binding catalog")
+  const batch = (rows:HostBinding[]) => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations:rows})
+  const first = batch(operations.slice(0,32))
+  const batches = operations.length > 32 ? [first,batch(operations.slice(32))] : [first]
+  if (batches.some(item => item.policy !== first.policy)) throw Error("Binding policy changed")
+  return {policy:first.policy, laws:first.laws, receipt:batches.map(item => item.receipt),
+    projection:batches.flatMap(item => item.facts.operations)}
 }

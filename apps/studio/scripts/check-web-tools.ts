@@ -33,7 +33,7 @@ async function invoke(page:Page,name:string,input:Record<string,string|number> =
 function valueText(value:unknown) { return JSON.stringify(value) }
 
 export async function checkBrowserTools(page:Page,pack:boolean) {
-  const expected = agentDefinition().tools.filter(t => (pack || !t.preview_only) && t.source !== "ontology").map(t => t.name).sort()
+  const expected = agentDefinition().tools.filter(t => (pack || !t.preview_only) && t.source !== "ontology" && t.source !== "board").map(t => t.name).sort()
   await page.waitForFunction(async names => {
     const context = (document as DocumentWithModelContext).modelContext
     if (!context) return false

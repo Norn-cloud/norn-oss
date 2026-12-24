@@ -164,6 +164,7 @@ async function main([command, data, ...args]: string[]) {
     const definitions=new Map<string,ReturnType<typeof load>>()
     const views=new Map<string,ReturnType<typeof installedView>["permits"]>()
     const host = await runOperationsHost({
+      searchEnabled: process.env.NORN_SEARCH_ENABLED === "true",
       home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
       ...(releases ? {pages: (workspaceId:string,roles:readonly string[]) => {

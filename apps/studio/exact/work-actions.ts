@@ -1,5 +1,6 @@
 export { roomInbox as loadThreads } from "./studio-rooms.ts"
-import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
+import { evidenceMap, projectConfirmation, projectPoll, timelineAnchors } from "./studio-stream-blocks.ts"
+import { reviewChoices, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
@@ -58,7 +59,7 @@ export function permit(work: Workspace, action: string, scope: WorkScope) {
       action.endsWith(".create") && work.page.source.endsWith(".Record"))))
 }
 
-function comparison(values: Fact[]) {
+function comparison(values: Fact[], original:WorkItem["original"]) {
   const readings: ReviewReading[] = []
   const fields: ReviewValue[] = []
   for (const [index, fact] of values.entries()) {
@@ -66,11 +67,27 @@ function comparison(values: Fact[]) {
     if (fact.reading) readings.push({ ...row, tone: "indigo", icon: "symbol:document", record: fact.reading })
     else fields.push({ ...row, tone: "neutral" })
   }
-  return readings.length ? [reviewSummary({
+  return original || readings.length ? [evidenceMap({
     title: "Recorded values",
     notice: "These values come from the records you can read. No original document is attached here.",
     readings, fields,
-  })] : []
+  },original)] : []
+}
+
+function streamBlocks(row:WorkItem, work:Workspace) {
+  const polls = (row.polls ?? []).map(item => projectPoll(item,work.active.actor))
+  const confirmations = (row.confirmations ?? []).map(item => projectConfirmation(item,work.active.actor))
+  const ids = [...polls,...confirmations].map(block => block.id)
+  if (new Set(ids).size !== ids.length) throw Error("Duplicate stream block")
+  const accepts = (id:string, values:string[]) => {
+    const offers = row.offers.filter(o => o.id === id && !o.recovery && permit(work,o.action,"record"))
+    const choices = offers[0]?.choices
+    return !work.incomplete && offers.length === 1 && choices?.length === values.length &&
+      values.every(value => choices.some(choice => choice.id === value))
+  }
+  for (const poll of polls) poll.canVote &&= accepts(poll.id,poll.options.map(o => o.id))
+  for (const item of confirmations) item.canDecide &&= accepts(item.id,["approve","decline"])
+  return {polls,confirmations}
 }
 
 function people(choices: Offer["choices"]) {
@@ -137,7 +154,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
+export async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
   const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
   return digest([work.active.pin, work.page, current])
@@ -209,7 +226,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 }
 
 export function unavailableQueue() {
-  return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { labels:[], available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
@@ -246,9 +263,12 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const selector = origin?.views?.find(view=>view.key===design?.feed?.view)
   const linkedSource = origin && permit(work,work.adapter.namespace+".create","import")
     ? origin.title + (selector ? " · " + selector.label : "") : ""
-  const history = selected && design?.history && design.kind === "records" ?
+  const history:WorkEvent[] = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
+  const activity = events(history)
+  const blocks = selected ? streamBlocks(selected,work) : {polls:[],confirmations:[]}
   const result = {
+    labels:[...new Set(list.rows.flatMap(row => row.offers.filter(o => !o.recovery && permit(work,o.action,"record")).map(o => o.label)))],
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
@@ -259,7 +279,11 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
-      evidence: comparison(selected.facts), history: events(history) }] : [],
+      ...blocks, evidence: comparison(selected.facts,selected.original), history:activity,
+      anchors:timelineAnchors(activity.map(({id,at,label},index) => {
+        const {unread,pinned,needsDecision,openPoll} = history[index]!
+        return {id,visible:true,day:at.split(",")[0]!,title:label,unread:!!unread,pinned:!!pinned,needsDecision:!!needsDecision,openPoll:!!openPoll}
+      })) }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -297,6 +321,11 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
       (offer.choices && !offer.choices.some(item => item.id === value))) throw Error("Unavailable input")
   const scope = row ? "record" : "setup"
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
+  if (row && (row.polls || row.confirmations)) {
+    const blocks = streamBlocks(row,work)
+    if (blocks.polls.some(p => p.id === key && !p.canVote) || blocks.confirmations.some(c => c.id === key && !c.canDecide))
+      throw Error("Unavailable action")
+  }
   const command = offer.commandFields ? offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = bindCommand(work.page, scope, command)
