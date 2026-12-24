@@ -37,6 +37,10 @@ export class StudioBoard {
       CREATE TABLE IF NOT EXISTS board_lease (
         scope TEXT, thread TEXT, owner TEXT, token TEXT, expires INTEGER, PRIMARY KEY(scope,thread)
       );
+      CREATE TABLE IF NOT EXISTS board_turn (
+        scope TEXT, thread TEXT, owner TEXT, authority TEXT, session TEXT, operation TEXT, token TEXT,
+        done INTEGER DEFAULT 0, PRIMARY KEY(scope,thread,owner,authority,operation)
+      );
       CREATE TABLE IF NOT EXISTS board_watch (
         scope TEXT, installation TEXT, revision TEXT, thread TEXT, PRIMARY KEY(scope,installation)
       );
@@ -145,6 +149,31 @@ export class StudioBoard {
   releaseLease({thread,owner,token}:Lease) {
     if (!this.db.run("DELETE FROM board_lease WHERE scope=? AND thread=? AND owner=? AND token=? AND expires>?",
       [this.key,thread,owner,token,this.clock()]).changes) throw Error("Task unavailable")
+  }
+
+  bindTurn(lease:Lease,authority:string,operation:string,newSession:()=>string) {
+    return this.db.transaction(() => {
+      const current = this.renewLease(lease)
+      const key = [this.key,lease.thread,lease.owner,requireValue(authority)]
+      const prior = this.db.query<{session:string},string[]>(`SELECT session FROM board_turn
+        WHERE scope=? AND thread=? AND owner=? AND authority=? LIMIT 1`).get(...key)
+      const session = prior?.session ?? requireValue(newSession())
+      const row = this.db.query<{done:number},string[]>(`INSERT INTO board_turn
+        (scope,thread,owner,authority,session,operation,token) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(scope,thread,owner,authority,operation) DO UPDATE SET token=excluded.token
+        RETURNING done`).get(...key,session,requireValue(operation),current.token)!
+      return {lease:current,session,done:row.done === 1}
+    }).immediate()
+  }
+
+  completeTurn(lease:Lease,session:string,operation:string,publish:()=>void) {
+    this.db.transaction(() => {
+      this.releaseLease(lease)
+      if (!this.db.run(`UPDATE board_turn SET done=1
+        WHERE scope=? AND thread=? AND owner=? AND session=? AND operation=? AND token=? AND done=0`,
+        [this.key,lease.thread,lease.owner,session,operation,lease.token]).changes) throw Error("Stale turn")
+      publish()
+    }).immediate()
   }
 
   tail({installation,revision,thread}:Watch) {
