@@ -15,7 +15,8 @@ function toolInput(catalog:Catalog, name:unknown, args:unknown) {
   if (!tool || !object(args) || Object.keys(args).length !== tool.inputSchema.required.length ||
       !tool.inputSchema.required.every(key => {
         const value = args[key]
-        return Object.hasOwn(args,key) && typeof value === "string" && value.trim() && value.length <= 256
+        return Object.hasOwn(args,key) && typeof value === "string" && value.trim() &&
+          value.length <= (tool.inputSchema.properties[key]?.maxLength ?? 0)
       })) throw Error("Invalid Studio tool arguments")
   return {tool,args}
 }
@@ -128,7 +129,10 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
       if (body === null) return null
       try { return installedCatalog(body,org,env) } catch { return null }
     }
-    const session = () => boardSession(resolveBoard,request,org,env,base.catalogDigest)
+    const session = () => {
+      try { return boardSession(resolveBoard,request,org,env,base.catalogDigest) }
+      catch { return undefined }
+    }
     const confirm = async (defs:Installed|null,identity?:string) => {
       const now = await read()
       if (defs && now) requireCurrentViews(defs,now,purchasingViews(defs) ?? [])
@@ -139,18 +143,23 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
         throw Error("Studio access unavailable")
       }
       if (!current.canExtend || current.catalogDigest !== base.catalogDigest ||
-          (defs && session()?.identity !== identity)) throw Error("Studio access changed")
+          (identity !== undefined && session()?.identity !== identity)) throw Error("Studio access changed")
     }
     let called = false
     try {
       const defs = await read()
       const available = !!defs && !!purchasingViews(defs)
-      const board = defs ? session() : undefined
+      const needsCatalog = method === "tools/list" || boardTool(name) || params.catalogDigest !== undefined
+      let board = defs && needsCatalog ? session() : undefined
+      if (method === "tools/list") {
+        await confirm(defs)
+        if (board && session()?.identity !== board.identity) board = undefined
+      }
       const extra = defs ? catalog.tools.filter(t => boardTool(t.name) ? board?.allows(t.name) :
         available || t.name !== "norn_order_metrics") : []
       const tools = [...base.tools,...extra]
       let catalogDigest = base.catalogDigest
-      if (defs) {
+      if (defs && needsCatalog) {
         const binding = [org,env,base.catalogDigest,defs.version,defs.receipt,catalog.pages,tools,board?.identity]
         const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(binding)))
         catalogDigest = Array.from(new Uint8Array(hash),n => n.toString(16).padStart(2,"0")).join("")
@@ -160,7 +169,6 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
         if (cursor !== undefined && (!Number.isInteger(offset) || offset <= 0 || offset >= tools.length ||
             cursor !== catalogDigest + ":" + offset)) return refuse(-32602)
         const end = offset + limit
-        await confirm(defs,board?.identity)
         return reply({tools:tools.slice(offset,end),catalogDigest,
           ...(board ? {boardTools:extra.map(t=>t.name).filter(boardTool)} : {}),
           ...(end < tools.length ? {nextCursor:catalogDigest + ":" + end} : {})})
@@ -170,7 +178,7 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
         return refuse(-32602)
       called = true
       const input = toolInput(catalog,name,params.arguments === undefined ? {} : params.arguments)
-      const recheck = () => confirm(defs,board?.identity)
+      const recheck = () => confirm(defs,boardTool(name) ? board?.identity : undefined)
       const result = board && boardTool(name) ? await board.call(name,input.args,recheck)
         : await readStudioTool(catalog,input,defs,get,org+"/"+env)
       if (!boardTool(name)) await recheck()

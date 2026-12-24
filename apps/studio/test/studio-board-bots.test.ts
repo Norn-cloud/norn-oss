@@ -20,9 +20,9 @@ const room = {orgId:"org",environmentId:"dev",room:"support"}
 const scope = {...room,permissions:["read","claim","proposal","activity","wait"] as const}
 const args = {room:room.room,thread:"root"}
 
-function fixture() {
+function fixture(clock:()=>number = Date.now) {
   const db = new Database(":memory:")
-  const board = new StudioBoard(db,room)
+  const board = new StudioBoard(db,room,clock)
   board.post("root","Investigate","member")
   const access:BotAccess = {
     installation:{...scope,id:"personal",bot:"helper",kind:"personal",human:"sam",grant:"grant",
@@ -163,24 +163,29 @@ test("tail queues matching events once and fences concurrent and repeated delive
 })
 
 test("watcher delivery rechecks authority on retry and after the worker yields",async () => {
-  const {board,bots,access,proposals} = fixture()
+  let now = 0
+  const {board,bots,access,proposals} = fixture(()=>now)
   board.tail({installation:"personal",revision:"1"})
   board.post("next","Task","member")
   const job = board.pending()[0]!
   let calls = 0
   const execute = async () => { calls++; access.delegation!.active=false; return "Denied" }
   await expect(bots.run(job,execute)).rejects.toThrow()
+  expect(await bots.run(job,execute)).toBe(false)
+  now += 30_000
   await expect(bots.run(job,execute)).rejects.toThrow()
   expect(calls).toBe(1)
   expect(proposals()).toEqual([])
   access.delegation!.active = true
+  now += 30_000
   await expect(bots.run(job,async () => { board.unwatch("personal"); return "Stale" })).rejects.toThrow()
   expect(proposals()).toEqual([])
   expect(board.pending()).toEqual([])
 })
 
 test("serverless wake routes a message only to its current registration and respects a competing lease",async () => {
-  const {board,bots,proposals} = fixture()
+  let now = 0
+  const {board,bots,proposals} = fixture(()=>now)
   board.tail({installation:"personal",revision:"1"})
   board.reply("root","r","Match","member")
   const lease = board.claimReadyTask("root","other")
@@ -188,12 +193,68 @@ test("serverless wake routes a message only to its current registration and resp
   await expect(bots.wake("r",execute)).rejects.toThrow()
   expect(proposals()).toEqual([])
   board.releaseLease(lease)
+  now += 30_000
   expect(await bots.wake("r",execute)).toEqual([true])
   expect(await bots.wake("r",execute)).toEqual([])
   expect(proposals()).toMatchObject([{proposal:"Review by personal"}])
   board.post("another","Next","member")
   board.tail({installation:"personal",revision:"1",thread:"root"})
   expect(await bots.wake("another",execute)).toEqual([])
+})
+
+test("a revoked backlog yields to valid work even when recovery runs after the retry deadline",async () => {
+  let now = 0
+  const {board,access,proposals} = fixture(()=>now)
+  const bots = new StudioBots(board,(_,id) => id === "personal" ? access : undefined)
+  board.tail({installation:"removed",revision:"1",thread:"root"})
+  for (let i=0;i<100;i++) board.reply("root","blocked-"+i,"Blocked","member")
+  board.tail({installation:"personal",revision:"1"})
+  board.post("ready","Ready","member")
+  const jobs = board.pending()
+  expect(jobs).toHaveLength(100)
+  let calls = 0
+  const execute = async () => { calls++; return "Review" }
+  const rejected = await Promise.allSettled(jobs.map(job=>bots.run(job,execute)))
+  expect(rejected.every(result=>result.status === "rejected")).toBe(true)
+  expect(calls).toBe(0)
+  expect(board.pending().map(job=>job.message)).toEqual(["ready"])
+  now += 60_000
+  const ready = board.pending().find(job=>job.installation === "personal")
+  expect(ready?.message).toBe("ready")
+  expect(await bots.run(ready!,execute)).toBe(true)
+  expect(proposals()).toHaveLength(1)
+})
+
+test("maximum length message IDs produce bounded, replayable delivery keys isolated by room",async () => {
+  let now = 0
+  const {db,board,bots,access,proposals} = fixture(()=>now)
+  const id = "m".repeat(4096)
+  const watch = {installation:"personal",revision:"1"}
+  board.tail(watch)
+  board.post(id,"Task","member")
+  const keys:string[] = []
+  const execute = async (_event:unknown,key:string) => {
+    keys.push(key)
+    if (keys.length === 1) throw Error("Retry")
+    return "Review"
+  }
+  const job = board.pending()[0]!
+  await expect(bots.run(job,execute)).rejects.toThrow("Retry")
+  now += 30_000
+  expect(await bots.run(job,execute)).toBe(true)
+  expect(await bots.run(job,execute)).toBe(false)
+  expect(keys[0]).toMatch(/^[a-f0-9]{64}$/)
+  expect(keys[1]).toBe(keys[0]!)
+  const other = new StudioBoard(db,{...room,room:"other"},()=>now)
+  other.tail(watch)
+  other.post(id,"Task","member")
+  const otherBots = new StudioBots(other,scope => ({
+    ...access,installation:{...access.installation,...scope},policy:{...access.policy,...scope},
+    actor:{...access.actor,...scope},delegation:{...access.delegation!,...scope},
+  }))
+  expect(await otherBots.run(other.pending()[0]!,execute)).toBe(true)
+  expect(keys[2]).not.toBe(keys[0]!)
+  expect(proposals()).toHaveLength(2)
 })
 
 test("a reply arriving after role loss is withheld from a pending waiter",async () => {
@@ -225,7 +286,7 @@ test("connector routes stay private, labels advance and only explicit local repl
     reply:{id:"local",text:"Thanks",author:"member"}}])
 })
 
-function bridge() {
+function bridge(onDefinitions?:(access:BotAccess)=>void) {
   const state = fixture()
   const native = {tools:[{name:"native"}],digest:"native",change:false,enabled:true}
   const {orgId,environmentId} = room
@@ -234,6 +295,7 @@ function bridge() {
     const {pathname} = new URL(request.url)
     if (pathname === "/v1/definitions") {
       if (native.change) native.digest = "changed"
+      onDefinitions?.(state.access)
       return Response.json({scope:workspace,admitted:true,version:1,receiptSha256:"a".repeat(64),
         artifacts:[{scope:workspace,kind:"entity",payload:{objectType:{name:"sample.Item",properties:[],links:[]}}}]})
     }
@@ -250,6 +312,62 @@ function bridge() {
   const call = (name:string,input:unknown,catalogDigest:string) => rpc("tools/call",{name,arguments:input,catalogDigest})
   return {...state,native,list,call,rpc}
 }
+
+test("MCP accepts long board IDs and synced reply cursors within their declared limits",async () => {
+  const {rpc,call,board} = bridge()
+  const target = {connector:"gateway",kind:"ticket" as const,externalId:"42"}
+  const root = board.sync(target,{revision:1,text:"Question",state:"open"})
+  board.sync(target,{revision:2,text:"Answer",state:"open",replyId:"r".repeat(240)})
+  board.reply(root.id,"follow","Next","member")
+  const {catalogDigest,tools} = (await rpc("tools/list",{})).result
+  const wait = tools.find((tool:{name:string})=>tool.name==="norn_board_wait")
+  expect(wait.inputSchema.properties.after.maxLength).toBe(4096)
+  const input = {...args,thread:root.id}
+  const after = (await call("norn_board_read",input,catalogDigest)).result.structuredContent.messages[1].id
+  expect(after.length).toBeGreaterThan(256)
+  expect((await call("norn_board_wait",{...input,after},catalogDigest)).result.structuredContent.message.id).toBe("follow")
+  const thread = "t".repeat(4096)
+  board.post(thread,"Long","member")
+  board.reply(thread,"last","End","member")
+  expect((await call("norn_board_wait",{...args,thread,after:thread},catalogDigest)).result.structuredContent.message.id).toBe("last")
+  expect((await call("norn_search_types",{query:"q".repeat(257)},catalogDigest)).result.isError).toBe(true)
+})
+
+test("unavailable board identities leave ordinary Studio discovery and calls usable",async () => {
+  for (const disable of [
+    (a:BotAccess)=>{a.delegation!.active=false},
+    (a:BotAccess)=>{a.installation.enabled=false},
+    (a:BotAccess)=>{a.catalogDigest=a.installation.catalogDigest="stale"},
+  ]) {
+    const {rpc,access,call,proposals} = bridge()
+    const before = (await rpc("tools/list",{})).result
+    disable(access)
+    const result = (await rpc("tools/list",{})).result
+    expect(result.boardTools).toBeUndefined()
+    expect(result.tools.map((tool:{name:string})=>tool.name)).toEqual(["native","norn_pages","norn_search_types","norn_type_detail"])
+    expect((await call("norn_pages",{},result.catalogDigest)).result.structuredContent).toEqual({pages:[]})
+    expect((await rpc("tools/call",{name:"norn_pages"})).result.isError).toBe(false)
+    expect((await call("norn_board_proposal",{...args,operation:"op",text:"Denied"},before.catalogDigest)).error.code).toBe(-32602)
+    expect(proposals()).toEqual([])
+  }
+})
+
+test("losing a grant during discovery removes board tools and losing it during a proposal prevents the write",async () => {
+  let reads = 0
+  const {rpc,call,access,proposals} = bridge(current => {
+    if (++reads === 2) current.delegation!.active = false
+  })
+  const revoked = (await rpc("tools/list",{})).result
+  expect(revoked.boardTools).toBeUndefined()
+  expect((await call("norn_pages",{},revoked.catalogDigest)).result.isError).toBe(false)
+  access.delegation!.active = true
+  const restored = (await rpc("tools/list",{})).result
+  expect(restored.boardTools).toContain("norn_board_proposal")
+  reads = 0
+  const result = await call("norn_board_proposal",{...args,operation:"op",text:"Denied"},restored.catalogDigest)
+  expect(result.result.isError).toBe(true)
+  expect(proposals()).toEqual([])
+})
 
 test("JSON-RPC refuses a stale digest before any claim or proposal, also during revalidation",async () => {
   const {list,call,native,board,proposals} = bridge()

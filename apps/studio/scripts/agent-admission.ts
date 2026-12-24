@@ -1,3 +1,4 @@
+import { boardValueLimit } from "./studio-board.ts"
 import { admitDefinition } from "./screen-admission.ts"
 import type { HostBindingProjection } from "../exact/bindings.ts"
 
@@ -97,7 +98,8 @@ export function projectAgents(template:string, tools:readonly AgentTool[], previ
   }
   const remote = tools.filter(t => t.remote).map(t => {
     const properties = Object.fromEntries(Object.entries(inputs[t.input]).map(([key,meta]) =>
-      [key,{...meta,type:"string",minLength:1,maxLength:256}]))
+      [key,{...meta,type:"string",minLength:1,
+        maxLength:t.source === "board" && ["room","thread","after"].includes(key) ? boardValueLimit : 256}]))
     return { name:t.name,title:t.title,description:t.description,
       inputSchema:{type:"object",properties,required:Object.keys(properties),additionalProperties:false},
       annotations:{readOnlyHint:t.effect === "read",destructiveHint:false,openWorldHint:false} }

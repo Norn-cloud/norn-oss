@@ -297,10 +297,11 @@ Register a room or thread watcher with
 `board.tail({installation, revision, thread})`. Omit `thread` for the whole room.
 Posts and replies enqueue matching jobs in the message transaction. On event
 delivery call `bots.wake(message.id, execute)`. Recover undelivered jobs with
-`board.pending()` and `bots.run(job, executeJob)`. The worker returns proposed
-text. Successful completion and the proposal share one transaction. A crash
-or expired job lease can repeat computation, so use the supplied delivery key
-for external deduplication.
+`board.pending()` and `bots.run(job, executeJob)`. Failed jobs become eligible
+again after 30 seconds. Recovery selects the oldest eligible jobs first.
+The worker returns proposed text. Successful completion and the proposal share
+one transaction. A crash or expired job lease can repeat computation, so use
+the supplied delivery key for external deduplication.
 
 Use `board.sync(target, update)` on authenticated connector input. Targets
 identify a channel, ticket or pull request. Increasing revisions replace root

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
 
 export type Room = Readonly<{orgId:string; environmentId:string; room:string}>
@@ -10,9 +11,11 @@ export interface SyncGateway {
   send(target:ExternalThread, reply:{id:string; text:string; author:string}):Promise<void>
 }
 
+export const boardValueLimit = 4096
 const leaseMs = 300_000
+const retryDelayMs = 30_000
 function requireValue(value:string) {
-  if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.length > 4096)
+  if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.length > boardValueLimit)
     throw Error("Invalid board value")
   return value
 }
@@ -72,9 +75,9 @@ export class StudioBoard {
       }
       this.db.run("INSERT INTO board_message(scope,id,thread,text,author) VALUES(?,?,?,?,?)",
         [this.key,requireValue(id),thread,requireValue(text),requireValue(author)])
-      this.db.run(`INSERT INTO board_job(scope,installation,revision,message)
-        SELECT scope,installation,revision,? FROM board_watch WHERE scope=? AND (thread IS NULL OR thread=?)`,
-        [id,this.key,thread])
+      this.db.run(`INSERT INTO board_job(scope,installation,revision,message,expires)
+        SELECT scope,installation,revision,?,? FROM board_watch WHERE scope=? AND (thread IS NULL OR thread=?)`,
+        [id,this.clock(),this.key,thread])
       return this.message(id)!
     }).immediate()
   }
@@ -167,7 +170,7 @@ export class StudioBoard {
     return this.db.query<BoardJob,[string,number,string|null,string|null]>(`SELECT scope,installation,revision,message FROM board_job
       JOIN board_watch USING(scope,installation,revision)
       WHERE scope=? AND done=0 AND (expires IS NULL OR expires<=?) AND (? IS NULL OR message=?)
-      ORDER BY board_job.rowid LIMIT 100`).all(this.key,this.clock(),message ?? null,message ?? null)
+      ORDER BY expires,board_job.rowid LIMIT 100`).all(this.key,this.clock(),message ?? null,message ?? null)
   }
 
   async run(job:BoardJob,execute:(message:Message,key:string)=>Promise<()=>void>) {
@@ -182,7 +185,8 @@ export class StudioBoard {
       [token,now+leaseMs,...key,now])
     if (!claimed.changes) return false
     try {
-      const complete = await execute(this.message(message)!,JSON.stringify(key))
+      const delivery = createHash("sha256").update(JSON.stringify(key)).digest("hex")
+      const complete = await execute(this.message(message)!,delivery)
       this.db.transaction(() => {
         if (!this.db.run(`UPDATE board_job SET done=1 WHERE ${active} AND token=? AND expires>?`,
           [...key,token,this.clock()]).changes) throw Error("Stale watcher")
@@ -190,7 +194,8 @@ export class StudioBoard {
       }).immediate()
       return true
     } catch (error) {
-      this.db.run("UPDATE board_job SET expires=0 WHERE scope=? AND token=?",[this.key,token])
+      this.db.run(`UPDATE board_job SET expires=?,token=NULL WHERE ${active} AND token=?`,
+        [this.clock()+retryDelayMs,...key,token])
       throw error
     }
   }
