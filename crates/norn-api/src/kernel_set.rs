@@ -14,11 +14,11 @@ pub(crate) use accepted::installed_advice;
 pub(crate) use accepted::{AcceptedSet, AcceptedSets};
 pub use norn_checker::admission_analysis::scope_reports;
 
-#[doc = r#"```compile_fail,E0616
+#[doc = r"```compile_fail,E0616
 fn overwrite(mut admitted: norn_api::kernel_set::AdmittedSet) {
     admitted.receipt.clear();
 }
-```"#]
+```"]
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
     diagnostics: Vec<norn_checker::Diagnostic>,

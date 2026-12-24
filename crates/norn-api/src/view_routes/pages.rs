@@ -9,7 +9,7 @@ use norn_olap_datafusion::v2_view::{PagedView, ViewError, view_table_labelled};
 use serde_json::Value;
 
 use super::{DynamicMarkings, ViewObjectDescriptor, referenced_properties, view_refusal};
-use crate::object_routes::MAX_QUERY_SCAN;
+use crate::object_routes::{MAX_QUERY_SCAN, SCAN_BATCH};
 use crate::refusal::Refusal;
 
 type Rows = Vec<serde_json::Map<String, Value>>;
@@ -19,10 +19,10 @@ type Grants<'a> = (
     &'a [&'a norn_ir::MarkingId],
     &'a BTreeSet<String>,
 );
+
 pub(super) struct PageScan<'a> {
     view: &'a ViewIrV2,
     projection: Projection,
-    budget: Budget,
     query: PagedView<'a>,
 }
 
@@ -45,7 +45,6 @@ impl<'a> PageScan<'a> {
         Ok(Self {
             view,
             projection,
-            budget: Budget::new(),
             query,
         })
     }
@@ -53,13 +52,10 @@ impl<'a> PageScan<'a> {
     pub(super) fn consume(
         mut self,
         rows: &[SourceRow],
-        examined: usize,
+        budget: &mut Budget,
         publish_page: impl FnOnce(SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
     ) -> Result<Self, Refusal> {
-        self.budget.charge_records(examined)?;
-        let table = self
-            .projection
-            .table(self.view, rows, Some(&mut self.budget))?;
+        let table = self.projection.table(self.view, rows, budget)?;
         self.query = self
             .query
             .consume(&publish_page(table)?)
@@ -75,26 +71,37 @@ impl<'a> PageScan<'a> {
     }
 }
 
-struct Budget {
-    records: u32,
+pub(super) struct Budget {
+    examined: usize,
+    record_limit: u32,
     bytes: u64,
 }
 
 impl Budget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().question_limits();
         Self {
-            records: limits.max_scanned_records,
+            examined: 0,
+            record_limit: limits.max_scanned_records,
             bytes: limits.max_scanned_bytes,
         }
     }
-    fn charge_records(&mut self, count: usize) -> Result<(), Refusal> {
-        let count = u32::try_from(count).map_err(|_overflow| aggregate_bound_exceeded())?;
-        self.records = self
-            .records
-            .checked_sub(count)
+
+    pub(super) fn charge_records(&mut self, count: usize) -> Result<(), Refusal> {
+        self.examined = self
+            .examined
+            .checked_add(count)
             .ok_or_else(aggregate_bound_exceeded)?;
-        Ok(())
+        if u32::try_from(self.examined).is_ok_and(|total| total <= self.record_limit) {
+            Ok(())
+        } else {
+            Err(aggregate_bound_exceeded())
+        }
+    }
+
+    pub(super) fn cacheable_scan(&self, grouped: bool, batch: usize) -> bool {
+        batch < SCAN_BATCH
+            || (!grouped && self.examined.saturating_add(SCAN_BATCH) <= MAX_QUERY_SCAN)
     }
 
     fn charge_projection(
@@ -217,7 +224,7 @@ impl Projection {
         &mut self,
         view: &ViewIrV2,
         scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
-        budget: Option<&mut Budget>,
+        budget: &mut Budget,
     ) -> Result<SnapshotTable, Refusal> {
         let Self {
             catalog,
@@ -271,9 +278,7 @@ impl Projection {
                 *label = catalog.join(label, dynamic);
             }
         }
-        if let Some(budget) = budget {
-            budget.charge_projection(columns, &raw_rows, clearance, Some(catalog))?;
-        }
+        budget.charge_projection(columns, &raw_rows, clearance, Some(catalog))?;
         view_table_labelled(&view.from.0, row_labels, columns, &raw_rows)
             .map_err(|error| view_refusal(&view.view_id, error))
     }
@@ -289,7 +294,7 @@ pub(super) fn read(
 ) -> Result<Rows, Refusal> {
     let refused = |error: ViewError| view_refusal(&view.view_id, error);
     let mut projection = Projection::new(view, object, grants);
-    let table = projection.table(view, scanned, None)?;
+    let table = projection.table(view, scanned, &mut Budget::new())?;
     publish_page(table)?
         .query_view_with_declassify(
             view,
@@ -307,10 +312,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows()
+    -> Result<(), String> {
+        use super::SCAN_BATCH;
+        let mut budget = Budget::new();
+        for page in 1..=390 {
+            budget.charge_records(SCAN_BATCH).map_err(|e| e.code)?;
+            assert_eq!(budget.cacheable_scan(false, SCAN_BATCH), page < 39);
+            assert!(!budget.cacheable_scan(true, SCAN_BATCH));
+        }
+        budget.charge_records(160).map_err(|e| e.code)?;
+        assert_eq!(budget.examined, 100_000);
+        assert!(budget.charge_records(1).is_err_and(|e| e.status == 413));
+        Ok(())
+    }
+
+    #[test]
     fn aggregate_record_and_projected_byte_limits_are_inclusive()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut budget = Budget::new();
         let limit = norn_ir::ResourceLimitProfile::norn_limits_v1().question_limits();
+        assert_eq!(limit.max_scanned_records, 100_000);
         budget
             .charge_records(usize::try_from(limit.max_scanned_records)?)
             .map_err(|e| e.code)?;

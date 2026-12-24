@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
@@ -59,6 +60,7 @@ pub struct Probe {
     client: Client,
     directory: Option<PathBuf>,
     storage_slot: Arc<Semaphore>,
+    failing: AtomicBool,
     status: watch::Sender<Option<Instant>>,
 }
 
@@ -74,6 +76,7 @@ impl Probe {
             client,
             directory,
             storage_slot: Arc::new(Semaphore::new(1)),
+            failing: AtomicBool::new(false),
             status,
         }
     }
@@ -122,9 +125,19 @@ impl Probe {
     #[doc = "`pub async fn refresh(&self)`"]
     pub async fn refresh(&self) {
         let started = Instant::now();
-        let until = match tokio::time::timeout(TIMEOUT, self.check()).await {
-            Ok(Ok(())) => started.checked_add(FRESH_FOR),
-            Ok(Err(_)) | Err(_) => None,
+        let failure = match tokio::time::timeout(TIMEOUT, self.check()).await {
+            Ok(Ok(())) => None,
+            Ok(Err(_)) => Some("runner or storage readiness check failed"),
+            Err(_) => Some("runner or storage readiness check timed out"),
+        };
+        let was_failing = self.failing.swap(failure.is_some(), Ordering::Relaxed);
+        let until = if let Some(reason) = failure {
+            if let Some(line) = crate::ignored_rule::at_open(!was_failing, reason) {
+                tracing::warn!("{line}");
+            }
+            None
+        } else {
+            started.checked_add(FRESH_FOR)
         };
         let _previous = self.status.send_replace(until);
     }

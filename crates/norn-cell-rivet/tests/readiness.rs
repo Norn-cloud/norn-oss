@@ -8,7 +8,11 @@ use anyhow::Result;
 use axum::body::{Body, to_bytes};
 use http::{Request, StatusCode};
 use norn_api::scope::CellScope;
-use norn_cell_rivet::{actor::actor_key_matches_scope, readiness::Probe, router::Router};
+use norn_cell_rivet::{
+    actor::{actor_key_matches_scope, alarm_scope},
+    readiness::Probe,
+    router::Router,
+};
 use rivetkit::ActorKeySegment::{Number, String as Name};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
@@ -21,6 +25,10 @@ fn http_requires_one_canonical_cell_key() {
     };
     let valid = || Name("one/dev".into());
     assert!(actor_key_matches_scope(&[valid()], &scope));
+    let stored = Some(r#"["one","dev"]"#);
+    assert_eq!(alarm_scope(&[valid()], stored).as_ref(), Some(&scope));
+    assert_eq!(alarm_scope(&[valid()], None).as_ref(), Some(&scope));
+    assert!(alarm_scope(&[valid()], Some("invalid")).is_none());
     for key in [
         vec![],
         vec![Number(1.0)],
@@ -31,6 +39,10 @@ fn http_requires_one_canonical_cell_key() {
         vec![Name("one".into()), Name("dev".into())],
     ] {
         assert!(!actor_key_matches_scope(&key, &scope));
+        assert!(alarm_scope(&key, stored).is_none());
+        if key.len() != 1 {
+            assert!(alarm_scope(&key, None).is_none());
+        }
     }
 }
 

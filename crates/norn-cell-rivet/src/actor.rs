@@ -206,21 +206,8 @@ impl Handler<WakeNow> for CellActor {
 
 impl CellActor {
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
-        if let Some(raw) = self.alarm.scope(ctx).await?
-            && let Ok([org_id, environment_id]) = serde_json::from_str::<[String; 2]>(&raw)
-        {
-            let scope = CellScope {
-                org_id,
-                environment_id,
-            };
-            if scope
-                .admit(Some(&scope.org_id), Some(&scope.environment_id))
-                .is_ok()
-            {
-                return Ok(Some(scope));
-            }
-        }
-        Ok(scope_from_actor_key(ctx.key()))
+        let stored = self.alarm.scope(ctx).await?;
+        Ok(alarm_scope(ctx.key(), stored.as_deref()))
     }
 
     async fn wake_time(&self, ctx: &Ctx<Self>) -> Result<u64> {
@@ -513,6 +500,26 @@ fn unavailable_response(message: &str) -> HttpResponse {
         503,
         json!({ "code": "host.unavailable", "message": message }).to_string(),
     )
+}
+
+#[must_use]
+#[doc = "`pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope>`"]
+pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope> {
+    let scope = match stored {
+        Some(raw) => {
+            let [org_id, environment_id] = serde_json::from_str::<[String; 2]>(raw).ok()?;
+            let scope = CellScope {
+                org_id,
+                environment_id,
+            };
+            scope
+                .admit(Some(&scope.org_id), Some(&scope.environment_id))
+                .ok()?;
+            scope
+        }
+        None => scope_from_actor_key(key)?,
+    };
+    actor_key_matches_scope(key, &scope).then_some(scope)
 }
 
 fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> {

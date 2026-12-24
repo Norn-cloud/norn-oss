@@ -287,7 +287,8 @@ fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
         .unwrap_or([0_u8; 32])
 }
 
-fn grouped(view: &ViewIrV2) -> bool {
+#[must_use]
+pub fn grouped(view: &ViewIrV2) -> bool {
     !view.group_by.is_empty()
         || view
             .select

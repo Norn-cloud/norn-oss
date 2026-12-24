@@ -216,12 +216,12 @@ let input = PrincipalInput {
 };
 let _ = VerifiedPrincipal { input };
 ```"#]
-#[doc = r#"```compile_fail,E0599
+#[doc = r"```compile_fail,E0599
 use norn_authz::{PrincipalInput, VerifiedPrincipal};
 fn unchecked(input: PrincipalInput) -> VerifiedPrincipal {
     VerifiedPrincipal::from_input(input)
 }
-```"#]
+```"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPrincipal {
     input: PrincipalInput,
