@@ -9,7 +9,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostOperations)
-  expect(result.projection.length).toBe(55)
+  expect(result.projection.length).toBe(57)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -24,8 +24,8 @@ test("native admission denies publishing local dashboard write bindings to the w
 },15000)
 
 test("native view admission refuses unsigned reads or a save described as a read", () => {
-  for (const name of ["reportEvidence","saveReport"]) {
-    const operations = hostOperations.map(op => op.name !== name ? op : name === "saveReport"
+  for (const name of ["reportEvidence","saveReport","roomInbox","roomAction"]) {
+    const operations = hostOperations.map(op => op.name !== name ? op : name === "saveReport" || name === "roomAction"
       ? {...op,effect:"read"} : {...op,surfaces:["preview"]})
     expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
       .toThrow("Native admission refused")

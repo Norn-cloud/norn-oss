@@ -55,3 +55,16 @@ test("automation run rejects malformed supplied step timestamps", async () => {
   await expect(readAutomationRun(async path => path === "/api/me" ? me() : Response.json(run({ startedAtMs: "unknown" })), "run_1", pin))
     .rejects.toThrow("Run record unavailable")
 })
+
+test("timer summaries only show disclosed and well-formed overdue counts",async()=>{
+  const catalog = (timers:Response) => automationCatalog(async path=>{
+    if (path==="/api/me") return me()
+    if (path.startsWith("/api/host/v1/cell/timers?")) return timers
+    return Response.json({items:[],cursor:null})
+  },pin,"")
+  const action = {action:"ops.remind",overdue:4,refused:1,oldest:"days",note:"Permission needed"}
+  const visible = await catalog(Response.json({actions:[action],partial:true}))
+  expect(visible.timers).toEqual([{actions:[{id:action.action,overdue:4,refused:1,oldest:"days",note:action.note}],partial:true}])
+  expect((await catalog(new Response(null,{status:403}))).timers).toEqual([])
+  expect((await catalog(Response.json({actions:[{...action,refused:5}],partial:false}))).timers).toEqual([])
+})

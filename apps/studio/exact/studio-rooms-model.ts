@@ -1,0 +1,22 @@
+import * as Schema from "effect/Schema"
+import { decodeStrict } from "./studio-schema.ts"
+
+const grant = Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(64)))
+const session = Schema.Struct({
+  prefix: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+_$/)),
+  grants: Schema.Struct({
+    room_spaces:grant, room_memberships:grant, room_writers:grant, room_requests:grant,
+    room_desks:grant, room_audience:grant, room_publishers:grant, room_voters:grant,
+  }),
+})
+
+export function roomSession(value:unknown) {
+  return value === undefined ? undefined : decodeStrict(session,value)
+}
+
+export const queues = ["inbox","working","snoozed","settled"] as const
+export const badges = {room:"Shared",helpdesk:"Desk m:1",broadcast:"Broadcast 1:m"}
+export type Room = {id:string; title:string; space:string; mode:keyof typeof badges; post:boolean; reply:boolean; desk:boolean; vote:boolean}
+export type RoomIndex = {spaces:{id:string;title:string}[]; rooms:Room[]}
+export const roomPage = (id:string) => "room--"+id
+export const queuePage = (id:string) => "queue--"+id

@@ -497,7 +497,7 @@ component App
   derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
-  derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
+  derive installedPageAllowed = identity.workspaces.filter(group => group.id == "inbox" and group.pages.map(p => p.id).includes(installedPage)).length > 0
   action openPublished(page: string)
     showSpaces = false
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
@@ -651,7 +651,7 @@ component App
           if orgCanSwitch
             button class=PillAction press=openOrganizations testId="app-switch-organization"
               text t("Switch organization")
-      else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
+      else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workHome == "" and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
@@ -688,7 +688,7 @@ component App
                             OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact-explorer")
                           view flex=1
                           if identity.appPin != ""
-                            ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
+                            ShellLinks(work=(identity.workHome != ""), studio=identity.designer, open=openPublished)
                       row flex=1 min-height=0 background-color=tint
                         if exploring
                           ObjectSpace(catalog=(c.work.local or !scoped ? sampleTypes : access.index), loading=(c.work.local ? !current(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
@@ -703,7 +703,7 @@ component App
                                   OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
                                   view flex=1
                                   if identity.appPin != ""
-                                    ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
+                                    ShellLinks(work=(identity.workHome != ""), studio=identity.designer, open=openPublished)
                               if compact and c.work.local
                                 text t("Sample workspace · Local changes only") font="type.meta" color="ink.muted"
                               if !identityShown or (!current(c) and !failed(c))

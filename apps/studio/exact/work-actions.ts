@@ -1,3 +1,4 @@
+export { roomInbox as loadThreads } from "./studio-rooms.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"

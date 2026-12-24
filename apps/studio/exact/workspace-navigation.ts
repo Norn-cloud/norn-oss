@@ -1,3 +1,4 @@
+import { badges, queuePage, queues, roomPage, type RoomIndex } from "./studio-rooms-model.ts"
 import { choice, navigation, type Applet, type View } from "./navigation.ts"
 import type { Section } from "./studio-view.ts"
 
@@ -9,8 +10,9 @@ function group(id: string,label: string,icon: string,tone: string,pages: View[],
   return {id,label,icon,tone,pages:[first,...rest],...(caption ? {preview:{caption,values:[]}} : {})}
 }
 
-export function workNavigation(apps: AuthorizedApp[],designer: boolean) {
-  const inbox = choice("My work","list","indigo","My work","@inbox")
+export function workNavigation(apps: AuthorizedApp[],designer: boolean, directory?:RoomIndex) {
+  const title = directory ? "Action Inbox" : "My work"
+  const inbox = choice(title,"list","indigo",title,"@inbox")
   const spaceNames = [...new Set(apps.map(app => app.space))]
   const groups = spaceNames.map(name => {
     const pages = apps.filter(a => a.space === name)
@@ -18,13 +20,27 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean) {
     const short = Array.from(name.trim())[0]?.toUpperCase() ?? ""
     return {name,pages,home,space:choice(name,home.icon,home.accent,short,"group-" + home.id)}
   })
-  const spaces = [choice("My work","list","indigo","My work","inbox"),...groups.map(g => g.space),
+  const rooms = directory?.rooms.map(r=>group(roomPage(r.id),r.title,"layers","sky",
+    [choice(r.title,"layers","sky",badges[r.mode],roomPage(r.id))])) ?? []
+  const channels = directory?.spaces.flatMap(space=>{
+    const pins = rooms.filter(pin=>directory.rooms.some(r=>r.space===space.id && roomPage(r.id)===pin.id))
+    return pins.length ? [{id:"channels-"+space.id,title:space.title,home:pins[0]!.id,pins}] : []
+  }) ?? []
+  const lanes = directory ? queues.map((q,i)=>{
+    const label=q[0]!.toUpperCase()+q.slice(1)
+    const icon=["list","activity","timer","checkmark"][i]!
+    return group(queuePage(q),label,icon,"indigo",[choice(label,icon,"indigo",label,queuePage(q))])
+  }) : []
+  const shortcuts = groups.filter(g=>!channels.some(s=>s.title===g.name))
+  const spaces = [choice(title,"list","indigo",title,"inbox"),...channels.map(s=>choice(s.title,"layers","sky",s.title,s.id)),...shortcuts.map(g => g.space),
     ...(designer ? [choice("Studio","layers","violet","Studio","studio")] : [])]
   const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.accent,
     [choice(app.title,app.icon,app.accent,app.title,app.id)])
   const workspaces = [
-    {id:"inbox",title:"My work",home:"@inbox",...navigation(group("inbox","My work","list","indigo",[inbox]),...apps.map(applet))},
-    ...groups.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),
+    {id:"inbox",title,home:"@inbox",...navigation(group("inbox",title,"list","indigo",[inbox]),...lanes,...rooms,...apps.map(applet))},
+    ...channels.map(s=>({id:s.id,title:s.title,home:s.home,...navigation(group("inbox",title,"list","indigo",[inbox]),...lanes,...s.pins,
+      ...apps.filter(app=>app.space===s.title).map(applet))})),
+    ...shortcuts.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),
   ]
   return {spaces,workspaces}
 }

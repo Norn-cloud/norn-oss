@@ -33,19 +33,22 @@ export const BindingCatalog = Norn.object(studio, {
         ? operation.effect === "action" && E.eq(E.len(operation.surfaces), 1) &&
           E.fold(operation.surfaces, true, (local, surface) => local && surface === "preview")
         : true)),
-    signed_in_interactions: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
-      ok && (op.name === "studioAppFile" || op.name === "studioView" || op.name === "studioEdit" || op.name === "trySample" ||
-        op.name === "workInbox" || op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport" ||
-        op.name === "recordImport" || op.name === "submitStep" || op.name === "showProtected"
-        ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
-          (op.name === "studioEdit" || op.name === "trySample" || op.name === "recordImport" || op.name === "submitStep" || op.name === "showProtected"
-            ? op.effect === "action" : op.effect === "read")
+    signed_in_reads: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
+      ok && (op.name === "studioAppFile" || op.name === "studioView" || op.name === "roomInbox" ||
+        op.name === "workInbox" || op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport"
+        ? op.effect === "read" && E.eq(E.len(op.surfaces), 1) &&
+          E.fold(op.surfaces, true, (web, surface) => web && surface === "web")
+        : true)),
+    signed_in_actions: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
+      ok && (op.name === "roomAction" || op.name === "studioEdit" || op.name === "trySample" ||
+        op.name === "recordImport" || op.name === "submitStep" || op.name === "showProtected" || op.name === "saveReport"
+        ? op.effect === "action" && E.eq(E.len(op.surfaces), 1) &&
+          E.fold(op.surfaces, true, (web, surface) => web && surface === "web")
         : true)),
     signed_in_views: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
-      ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" ||
-        op.name === "checkReport" || op.name === "saveReport"
-        ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
-          (op.name === "saveReport" ? op.effect === "action" : op.effect === "read")
+      ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" || op.name === "checkReport"
+        ? op.effect === "read" && E.eq(E.len(op.surfaces), 1) &&
+          E.fold(op.surfaces, true, (web, surface) => web && surface === "web")
         : true)),
     effect_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
       ok && E.or(E.ne(operation.effect, "action"), E.gt(operation.arity, 0))),
