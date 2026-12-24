@@ -353,7 +353,7 @@ const PIN_CONTRACTS: &[(&str, &str, &str)] = &[
     (
         "modelReplayCorrespondence",
         "model replay",
-        "verification/kernel-v2/admission.mjs verification/kernel-v2/models/commit-admission.spock verification/kernel-v2/models/approval.spock verification/kernel-v2/models/visibility.spock verification/kernel-v2/models/timers.spock verification/kernel-v2/models/overlay.spock verification/kernel-v2/models/outbox.spock verification/kernel-v2/models/quantity-ledger.spock verification/kernel-v2/quantity.mjs verification/kernel-v2/replay.mjs verification/kernel-v2/projection.mjs verification/kernel-v2/models/projection-trust.spock verification/kernel-v2/traces/index.json formal/spock/handoff.spock formal/spock/reconciliation.spock formal/spock/reconciliation.mjs crates/norn-checker-wasm/examples/pack_admission.rs crates/norn-checker/tests/fixtures/composition-bindings.json formal/spock/backup.spock verification/kernel-v2/conformance.mjs verification/kernel-v2/drivers/approval.rs verification/kernel-v2/drivers/migration.rs verification/kernel-v2/drivers/outbox.rs verification/kernel-v2/drivers/overlay.rs verification/kernel-v2/drivers/stream.rs verification/kernel-v2/drivers/timers.rs verification/kernel-v2/drivers/visibility.rs verification/kernel-v2/drivers/lookups.rs",
+        "verification/kernel-v2/admission.mjs verification/kernel-v2/models/commit-admission.spock verification/kernel-v2/models/approval.spock verification/kernel-v2/models/visibility.spock verification/kernel-v2/models/timers.spock verification/kernel-v2/models/overlay.spock verification/kernel-v2/models/outbox.spock verification/kernel-v2/models/quantity-ledger.spock verification/kernel-v2/quantity.mjs verification/kernel-v2/replay.mjs verification/kernel-v2/projection.mjs verification/kernel-v2/models/projection-trust.spock verification/kernel-v2/traces/index.json formal/spock/handoff.spock formal/spock/reconciliation.spock formal/spock/reconciliation.mjs crates/norn-checker-wasm/examples/pack_admission.rs crates/norn-checker/tests/fixtures/composition-bindings.json formal/spock/backup.spock verification/kernel-v2/conformance.mjs verification/kernel-v2/drivers/approval.rs crates/norn-api/tests/fixtures/parked-approval.json verification/kernel-v2/drivers/migration.rs verification/kernel-v2/drivers/outbox.rs verification/kernel-v2/drivers/overlay.rs verification/kernel-v2/drivers/stream.rs verification/kernel-v2/drivers/timers.rs verification/kernel-v2/drivers/visibility.rs verification/kernel-v2/drivers/lookups.rs",
     ),
     (
         "federationCorrespondence",
@@ -363,12 +363,12 @@ const PIN_CONTRACTS: &[(&str, &str, &str)] = &[
     (
         "timerRetryCorrespondence",
         "timer retry",
-        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs crates/norn-cell/src/timer_hold.rs crates/norn-api/src/timer_service.rs crates/norn-cell-rivet/src/alarm.rs formal/spock/hosted_timers.spock",
+        "crates/norn-kernel/src/timer_schedule.rs crates/norn-cell/src/due_retry.rs crates/norn-cell/src/timer_hold.rs crates/norn-api/src/timer_service.rs crates/norn-cell-rivet/src/alarm.rs crates/norn-api/src/actions/timers.rs crates/norn-cell/src/host/helpers.rs formal/spock/hosted_timers.spock",
     ),
     (
         "approvalFencingCorrespondence",
         "approval fencing",
-        "crates/norn-kernel/src/action_commit/approval.rs crates/norn-api/tests/fixtures/parked-approval.json verification/kernel-v2/drivers/approval.rs verification/kernel-v2/models/approval.spock formal/spock/hosted_approval.spock",
+        "crates/norn-kernel/src/action_commit/approval.rs crates/norn-kernel/src/action_commit/review.rs crates/norn-kernel/src/action_commit/v2_exec.rs crates/norn-api/src/actions/v2/native/review.rs verification/kernel-v2/models/approval.spock formal/spock/hosted_approval.spock",
     ),
     (
         "agentActorCorrespondence",

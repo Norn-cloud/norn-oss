@@ -1,6 +1,7 @@
 const IGNORE_LEASE: Bool;
 const RECOMMIT: Bool;
 const IGNORE_BODY: Bool;
+const VOLATILE_RECEIPT: Bool;
 
 type Phase = | Idle | Received | Committed | Acknowledged | Conflict
 struct Worker { phase: Phase, lease: Int, body: Bool }
@@ -40,7 +41,8 @@ impl State {
         let bus = self.bus.next();
         require bus.agent.lease <= self.current;
         let crashed = self.bus.agent.phase == Committed && bus.agent.phase == Idle;
-        Self { ..self, bus: bus, lost: self.lost || crashed }
+        Self { ..self, bus: bus, lost: self.lost || crashed,
+            receipt: if crashed && VOLATILE_RECEIPT { 0 } else { self.receipt } }
     }
     action expire(self) -> State {
         require !self.expired;
@@ -90,6 +92,7 @@ model agent_actor {
     const IGNORE_LEASE = false;
     const RECOMMIT = false;
     const IGNORE_BODY = false;
+    const VOLATILE_RECEIPT = false;
     init = State::init;
     next = State::next;
     mailbox = [Unordered, Durable, RepeatsAllowed, Cap(2)];
@@ -99,6 +102,7 @@ model agent_actor {
     deadlock = false;
 }
 model agent_paths { ..agent_actor; properties = [State::recovered, State::late, State::stale]; }
+model lost_receipt { ..agent_actor; const VOLATILE_RECEIPT = true; expect = step_property(State::durable); }
 model stale_lease { ..agent_actor; const IGNORE_LEASE = true; expect = step_property(State::fenced); }
 model duplicate_effect { ..agent_actor; const RECOMMIT = true; expect = invariant(State::once); }
 model conflicting_replay { ..agent_actor; const IGNORE_BODY = true; expect = invariant(State::exact); }

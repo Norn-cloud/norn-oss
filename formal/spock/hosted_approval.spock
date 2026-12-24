@@ -1,82 +1,81 @@
 const UNFENCED: Bool;
 const NARROW: Bool;
-const PARKED_AUTH: Bool;
-const OLD_SLOT: Bool;
+const REUSE_GRANT: Bool;
+const SKIP_RECHECK: Bool;
+const WRONG_REPLAY: Bool;
 
-type Phase = | Parked | Approved | Checking | Executed
-type Part = | Action | Writer | Defaults | Laws | Gate | Unrelated
-struct Definition { action_id: Int, writer: Int, defaults: Int, laws: Int, gate: Int }
-struct Token { grant: Bool, generation: Int }
-struct Call {
-    phase: Phase, parked: Definition, authority: Token, matched: Bool,
-    request: Token, used: Token, ran: Definition, reparked: Bool, denied: Bool,
+type Phase = | Offered | Checking | Refused | Committed
+type Part = | Definitions | Evidence | Fact | Markings | Intent | Actor | Grant
+struct Binding {
+    definitions: Int, source: Int, fact: Int, markings: Int, intent: Int, actor: Int,
 }
 struct State {
-    active: Definition, revisions: Int, issuer: Bool, token: Token, slot: Token,
-    left: Call, right: Call,
+    phase: Phase, active: Binding, offered: Binding, checked: Binding,
+    allowed: Bool, changed: Bool, refreshed: Bool, replayed: Bool,
 }
-fn matches(a: Definition, b: Definition) -> Bool {
-    if NARROW { a.action_id == b.action_id && a.writer == b.writer } else { a == b }
-}
-fn valid(c: Call) -> Bool {
-    c.phase == Executed ==> (c.ran == c.parked && c.used.grant && c.used == c.request)
+fn matches(a: Binding, b: Binding) -> Bool {
+    if NARROW { a.definitions == b.definitions && a.source == b.source && a.intent == b.intent }
+    else { a == b }
 }
 impl State {
     action init() -> State {
-        let d = Definition { action_id: 0, writer: 0, defaults: 0, laws: 0, gate: 0 };
-        let token = Token { grant: true, generation: 0 };
-        let c = Call { phase: Parked, parked: d, authority: token, matched: false,
-            request: token, used: token, ran: d, reparked: false, denied: false };
-        State { active: d, revisions: 0, issuer: true, token: token, slot: token, left: c, right: c }
+        let b = Binding { definitions: 1, source: 1, fact: 1, markings: 1, intent: 1, actor: 1 };
+        State { phase: Offered, active: b, offered: b, checked: b,
+            allowed: true, changed: false, refreshed: false, replayed: false }
     }
     action change(self, part: Part) -> State {
-        require self.revisions < 1;
-        require UNFENCED || (self.left.phase != Checking && self.right.phase != Checking);
-        let d = self.active;
-        let next = match part {
-            Action => Definition { ..d, action_id: 1 },
-            Writer => Definition { ..d, writer: 1 },
-            Defaults => Definition { ..d, defaults: 1 },
-            Laws => Definition { ..d, laws: 1 },
-            Gate => Definition { ..d, gate: 1 },
-            Unrelated => d,
+        require !self.changed && self.phase != Committed;
+        require self.phase != Checking || (part != Actor && part != Grant && (part != Definitions || UNFENCED));
+        let b = self.active;
+        let active = match part {
+            Definitions => Binding { ..b, definitions: 2 },
+            Evidence => Binding { ..b, source: 2 },
+            Fact => Binding { ..b, fact: 2 },
+            Markings => Binding { ..b, markings: 2 },
+            Intent => Binding { ..b, intent: 2 },
+            Actor => Binding { ..b, actor: 2 },
+            Grant => b,
         };
-        Self { ..self, active: next, revisions: self.revisions + 1 }
+        Self { ..self, active: active, changed: true, allowed: part != Grant }
     }
-    action issue(self) -> State {
-        require self.token.generation < 2;
-        Self { ..self, token: Token { grant: self.issuer, generation: self.token.generation + 1 } }
+    action accept(self) -> State {
+        require self.phase == Offered;
+        let ok = (self.allowed || REUSE_GRANT) && matches(self.active, self.offered);
+        Self { ..self, checked: self.active, phase: if ok { Checking } else { Refused } }
     }
-    action advance(self, right: Bool) -> State {
-        let c = if right { self.right } else { self.left };
-        require c.phase != Executed;
-        let slot = if c.phase == Approved { self.token } else { self.slot };
-        let used = if PARKED_AUTH { c.authority } else if OLD_SLOT { self.slot } else { slot };
-        let next = if c.phase == Parked { Call { ..c, phase: Approved } }
-            else if c.phase == Approved {
-                Call { ..c, phase: Checking, matched: matches(c.parked, self.active), request: self.token, used: used }
-            } else if !c.used.grant { Call { ..c, phase: Approved, denied: true } }
-            else if !c.matched {
-                Call { ..c, phase: Parked, parked: self.active, authority: c.request, reparked: true }
-            } else { Call { ..c, phase: Executed, ran: self.active } };
-        if right { Self { ..self, right: next, slot: slot } } else { Self { ..self, left: next, slot: slot } }
+    action commit(self) -> State {
+        require self.phase == Checking;
+        let retained = Binding { ..self.active, definitions: self.checked.definitions };
+        let ok = SKIP_RECHECK || retained == self.checked;
+        Self { ..self, phase: if ok { Committed } else { Refused } }
+    }
+    action refresh(self) -> State {
+        require self.phase == Refused && self.allowed;
+        Self { ..self, phase: Offered, offered: self.active, refreshed: true }
+    }
+    action retry(self, submitted: Binding) -> State {
+        require self.phase == Committed && !self.replayed;
+        require submitted == self.checked || WRONG_REPLAY;
+        Self { ..self, offered: submitted, replayed: true }
     }
     action next(self) -> State {
-        any { any p: Part { self.change(p) }, self.issue(), Self { ..self, issuer: !self.issuer },
-            any r: Bool { self.advance(r) } }
+        any { any p: Part { self.change(p) }, self.accept(), self.commit(), self.refresh(),
+            self.retry(self.offered), self.retry(Binding { ..self.offered, intent: 0 }) }
     }
-    fn no_stale_execution(self) -> Bool { valid(self.left) && valid(self.right) }
-    fn refreshed() -> Temporal { possibly(fn(s: State) { s.left.reparked && s.left.phase == Executed }) }
-    fn restored() -> Temporal { possibly(fn(s: State) { s.left.denied && s.left.phase == Executed }) }
-    fn concurrent() -> Temporal {
-        possibly(fn(s: State) { s.left.phase == Checking && s.right.phase == Checking && s.left.request != s.right.request })
+    fn no_stale_execution(self) -> Bool {
+        self.phase == Committed ==> (self.allowed && self.active == self.offered && self.checked == self.offered)
     }
+    fn renewed() -> Temporal { possibly(fn(s: State) { s.refreshed && s.phase == Committed }) }
+    fn revoked() -> Temporal { possibly(fn(s: State) { !s.allowed && s.phase == Refused }) }
+    fn raced() -> Temporal { possibly(fn(s: State) { s.phase == Refused && s.checked.fact != s.active.fact }) }
+    fn replay() -> Temporal { possibly(fn(s: State) { s.replayed }) }
 }
 model hosted_approval {
     const UNFENCED = false;
     const NARROW = false;
-    const PARKED_AUTH = false;
-    const OLD_SLOT = false;
+    const REUSE_GRANT = false;
+    const SKIP_RECHECK = false;
+    const WRONG_REPLAY = false;
     init = State::init;
     next = State::next;
     invariants = [State::no_stale_execution];
@@ -84,9 +83,10 @@ model hosted_approval {
 }
 model hosted_approval_paths {
     ..hosted_approval;
-    properties = [State::refreshed, State::restored, State::concurrent];
+    properties = [State::renewed, State::revoked, State::raced, State::replay];
 }
 model unfenced { ..hosted_approval; const UNFENCED = true; expect = invariant(State::no_stale_execution); }
 model narrow_digest { ..hosted_approval; const NARROW = true; expect = invariant(State::no_stale_execution); }
-model parked_authority { ..hosted_approval; const PARKED_AUTH = true; expect = invariant(State::no_stale_execution); }
-model stale_slot { ..hosted_approval; const OLD_SLOT = true; expect = invariant(State::no_stale_execution); }
+model reused_grant { ..hosted_approval; const REUSE_GRANT = true; expect = invariant(State::no_stale_execution); }
+model skip_recheck { ..hosted_approval; const SKIP_RECHECK = true; expect = invariant(State::no_stale_execution); }
+model wrong_replay { ..hosted_approval; const WRONG_REPLAY = true; expect = invariant(State::no_stale_execution); }

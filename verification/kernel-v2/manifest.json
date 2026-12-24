@@ -102,7 +102,7 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement.",
+    "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement. The parked approval fixture is pinned as historical input only.",
     "sha256": {
       "verification/kernel-v2/admission.mjs": "db2211260d2b242de6a530630d90988e471cb3b16215ea84fac08cc1cc218edc",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad",
@@ -125,6 +125,7 @@
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
       "verification/kernel-v2/conformance.mjs": "440d00e42289676861120a5f54234012ec6b28d517cd7917a6ae00f2fa445d2a",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
+      "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
       "verification/kernel-v2/drivers/overlay.rs": "ebca491267ea06fcf26715897c8118d5e22a76244e0ecf31fef43c1a1307b30b",
@@ -155,22 +156,22 @@
     }
   },
   "approvalFencingCorrespondence": {
-    "grade": "Spock checks the kernel approval model inductively. The hosted model explores two parked calls, one definition revision, two token issues and a shared authority slot. Controls exercise unfenced replacement, incomplete digests, parked authority and reading the old slot.",
+    "grade": "Finite hosted review model with one offered acceptance, one intervening change, refresh after refusal and an exact or altered replay. The kernel approval model has separate inductive checks.",
     "correspondence": {
-      "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
-      "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
-      "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. verification/kernel-v2/drivers/approval.rs is retained as an uncompiled driver reference and is not currently linked into a test binary."
+      "offer": "propose_stored checks the evidence version. propose_inner binds intent, actor, source, bound facts and markings. The API wraps the acceptance with the retained definitions version and receipt.",
+      "accept": "The native review path holds definition_read, checks current authority and matches the offered handle. accept_stored proposes again, compares the digest and passes the approved intent to commit_v2_action.",
+      "replay": "The model accepts a retry of the original binding and rejects a different one. The API checks the stored replay binding and original receipt. Receipt lookup and wire encoding are outside the model.",
+      "controls": "The hosted suite removes the definition fence, narrows the binding, reuses a grant, skips the recheck and admits a wrong replay. The separate kernel approval model checks self_approval and stale_approval."
     },
-    "limits": "The hosted model compares execution with the parked definition and the token supplied at retry. It assumes an atomic read fence, token issuance and complete digest inputs. Runtime correspondence, command identity and clock handling remain separate.",
-    "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
-    "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
+    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
-      "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
-      "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
+      "crates/norn-kernel/src/action_commit/review.rs": "5e213f3350b551949274c1fbc8e60591dbd01ba656ae2f772e77641d3b3b35bd",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "2ac346fd5ed08517d52e26ac53ff9c6d4bf0a521fc200677a835491b687367bb",
+      "crates/norn-api/src/actions/v2/native/review.rs": "76af524c4e641469938031ab296bbf7e50a2bb094c398b058ca01c4f3afec77c",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
-      "formal/spock/hosted_approval.spock": "6c1042764fbfc0110ca82c30c91f63ec28888900ede0f80bd93438130d8e2204"
+      "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
   },
   "federationCorrespondence": {
@@ -195,19 +196,22 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
-      "formal/spock/validate_traces.mjs": "3e5e882c944a2df23497e80159c13cd8c1b9103594e12614a0079bf292231158"
+      "formal/spock/validate_traces.mjs": "2a23bb17567bcdabfe2d9e59e85470e3e6b188f410e15ff91371c93186a1270e"
     }
   },
   "timerRetryCorrespondence": {
-    "scope": "The hosted model starts with three items due together, a two-item dispatch budget, one fault, one tick of scheduling lag and one tick of recovery. It checks retry backoff, wake coverage, pinned firing, first decision wins, bounded skips and lateness, and eventual healthy completion under weak fairness. SQL selection, durable alarm arming and the host scheduler remain outside the model.",
+    "scope": "Three unheld action timers start due at zero. run_due selects two by eligible time and timer ID, with one extra row to detect overflow. Overflow wakes immediately, otherwise the earliest pending time wins. A failed action backs off from 5 to 60 seconds. A removed declaration consumes the timer with a refusal. Successful expiry consumes the timer with the action outcome.",
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
-      "formal/spock/hosted_timers.spock": "473c7f75c393cead3603e9e19809007b4b5b77e91db8ebb9069776c6ed7dda59"
-    }
+      "crates/norn-api/src/actions/timers.rs": "3ac2b50fe9c776065be83a4b0ad4090536cb17fb1941e65c83c0021d266a52de",
+      "crates/norn-cell/src/host/helpers.rs": "977d54023b160e9016366bb9b7478ed9f609657c730b16d66f16d467d549c92a",
+      "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
+    },
+    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only."
   },
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
@@ -285,7 +289,7 @@
     "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
     "sha256": {
       "crates/norn-cell-rivet/src/agent_actor.rs": "5da5621b13c3ecdfd9dca3d13a7cc610dda0e9158779d65d8fb6490326c6280f",
-      "formal/spock/agent_actor.spock": "d70a347ff9bcaf0f2b2aede037eac60fb531c4f019ff34f7a321abc847c2a724"
+      "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
     }
   }
 }
