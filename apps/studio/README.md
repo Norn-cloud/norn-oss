@@ -254,6 +254,48 @@ Cursors bind to the workspace, native catalog and installation revision.
 The remote interface cannot drive a browser tab, preview drafts, save pages or
 grant business permissions.
 
+### Executor sessions
+
+To offer six tools on the same endpoint, construct the emitted adapter once
+with `withStudioTools(host, resolveBoard, options)`. Set `options.principal(request)`
+to return the authenticated principal's stable ID. Keep the adapter scoped to
+one trusted gateway. Forward the `catalogDigest` from `tools/list` in the
+parameters of each `tools/call`. Rediscover on a stale digest.
+
+- `skills` lists visible operations by app and reads a named operation.
+  `search` returns paths and compact input summaries. Pass selected paths to
+  `describe` for schemas and confirmation requirements.
+- `call` takes one `{path, input}` or up to 16 in `calls`. Independent reads
+  overlap and results stay in input order. A write pauses the batch.
+- `execute` interprets a bounded JavaScript subset with local constants, JSON
+  literals, property reads, numeric operators, comparisons, awaited tool calls,
+  and array methods. Loops, imports, host globals and dynamic code are unavailable.
+  Programs have up to 10 seconds, 32 calls and 64 KiB of output.
+
+```js
+const found = await tools.search({query: "pages"})
+const details = await tools.describe({paths: [found.results[0].path]})
+const directory = await tools.studio.pages({})
+return {tool: details.tools[0].path, pages: directory.pages.slice(0, 3)}
+```
+
+The optional `options.connectors(request, path, init)` binding routes scoped
+connection checks to the authenticated Studio gateway. Only connected commands
+declared by an admitted, authorized action get connector paths. Calling a
+connector path submits the underlying action with its regular IDs and input.
+The cell dispatches the declared command through its outbox. Account credentials
+stay with the gateway.
+
+For writes, bind `options.inbox.publish(request, proposal)` to present the exact
+pending call for human review, `lookup(request, proposalId)` to read its trusted
+Studio confirmation block, and `cancel(request, proposalId)` to withdraw it.
+Without the inbox binding, writes fail closed. Use `resume` with the pause ID,
+decision and human receipt for approval. Declining requires no receipt.
+Pauses are single-use and bound to the caller, workspace and catalog. Route
+resumes to the same adapter instance. It holds up to 64 continuations for ten
+minutes each. Restarting it invalidates pending IDs. Check prior receipts before
+starting a replacement program.
+
 ### Room bots
 
 A gateway can enable board tools with `withStudioTools(host, resolveBoard)` in
