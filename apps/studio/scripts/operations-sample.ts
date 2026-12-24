@@ -115,8 +115,16 @@ export async function seedCollaboration(send:SampleSend) {
       await commit(reader,"rooms.mark",{thread,state:roomPrefix(reader)+key},{attention,important_pin:false,
         snooze_until:attention==="snoozed" ? "2099-01-01T08:00:00Z" : null})
   }
-  await commit("kim","rooms.reply",{thread:roomPrefix("sam")+"handoff",entry:roomPrefix("kim")+"notes"},
-    {body:"The afternoon team needs one more person. Check the plan before confirming."})
+  for (const [owner,key,user,body] of [
+    ["kim","archive","kim","The shift notes are filed with last week’s reports."],
+    ["sam","check","sam","I’ll check the updated roster before the next shift."],
+    ["kim","coverage","kim","The morning desk is covered. We still need someone for dispatch."],
+    ["kim","hours","kim","The front desk will open at 08:00 from Monday. Please check the new roster."],
+    ["sam","badge","sam","The reader no longer recognizes my badge. Can I pick up a replacement before the afternoon shift?"],
+    ["sam","badge","kim","Yes. Bring the old badge to the front desk after noon and we’ll exchange it."],
+    ["alex","locker","alex","My locker won’t open. Please reset the code before my next shift."],
+    ["sam","handoff","kim","The afternoon team needs one more person. Check the plan before confirming."],
+  ] as const) await commit(user,"rooms.reply",{thread:roomPrefix(owner)+key,entry:roomPrefix(user)+"note-"+key},{body})
   for (const [period,station,slots] of [["Morning","Reception",4],["Afternoon","Dispatch",3]] as const)
     await commit("sam","planning.schedule",{shift:period.toLowerCase()},{period,station,slots})
   const receivable = "order-24"

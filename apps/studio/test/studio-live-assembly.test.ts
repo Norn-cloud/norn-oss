@@ -25,7 +25,7 @@ async function enter(id:string,workspace="collaboration") {
     headers:{"x-norn-session":(await profile()).sessionPin}})).ok).toBe(true)
   const session = workSession(await profile(),adapters)
   const args = [send,adapters,session.pin,"operations"] as const
-  return {session,send,read:(page:string)=>roomInbox(send,adapters,session.pin,page,"",0),
+  return {session,send,read:(page:string,lane="all")=>roomInbox(send,adapters,session.pin,page,"",0,lane),
     stream:()=>roomLive(...args),pane:(mode:string)=>roomPane(...args,mode),
     change:(op:string,value:string,version:number,key:string)=>roomChange(...args,op,value,version,key)}
 }
@@ -55,15 +55,27 @@ test("packaged Exact Work serves a signed collaboration workspace and keeps requ
     expect(await desk(requester)).toEqual(["Replace my access badge"])
     expect(await desk(other)).toEqual(["Reset my locker code"])
     expect(await desk(staff)).toHaveLength(2)
-    for (const lane of ["inbox","working","snoozed","settled"])
+    const badge = await requester.read("room--desk")
+    expect(badge.topology).toBe("m:1")
+    expect(badge.entries.map(entry=>entry.author)).toEqual(["sam","kim"])
+    const room = await requester.read("room--operations")
+    expect(room.topology).toBe("m:m")
+    expect(room.detail[0]?.attention).toBe("inbox")
+    for (const lane of ["inbox","working","snoozed","settled"]) {
       expect((await requester.read("queue--"+lane)).total).toBeGreaterThan(0)
+      const filtered = await requester.read("room--operations",lane)
+      expect(filtered.rows.map(row=>row.attention)).toEqual([lane])
+      expect(filtered.detail[0]?.id).toBe(filtered.rows[0]?.id)
+    }
     expect((await requester.read("room--news")).rows[0]?.vote).toBe(true)
     const initial = await requester.stream()
     expect(initial.author).toContain(" via ")
     expect(initial.expires).toBeGreaterThan(Date.now())
     expect(initial.evidence.boxes[0].quote).toBe("24")
     await requester.change("vote","early",initial.poll.version,initial.stamp)
-    expect((await staff.stream()).poll.options[0].count).toBe(1)
+    const poll = (await staff.stream()).poll
+    expect(poll.total).toBe(1)
+    expect(poll.options[0].count).toBe(1)
     await expect(requester.change("vote","late",initial.poll.version,initial.stamp)).rejects.toThrow()
     await requester.change("decide","approve",initial.decision.version,initial.stamp)
     expect((await staff.stream()).decision.receipt).toBeTruthy()

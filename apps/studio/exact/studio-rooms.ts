@@ -69,10 +69,10 @@ export function threadActivity(raw:unknown,thread:string) {
   })
 }
 
-export type RoomQuery = [pin:string,page:string,selected:string,start:number]
+export type RoomQuery = [pin:string,page:string,selected:string,start:number,attention?:string]
 
 export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...query:RoomQuery) {
-  const [pin,page,selected,start] = query
+  const [pin,page,requested,start,attention] = query
   const active = await currentWork(send,adapters,pin)
   const index = await roomIndex(send,active)
   const room = index?.rooms.find(r=>roomPage(r.id)===page)
@@ -101,6 +101,11 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
       attention,until:attention==="snoozed" ? until : "",canTriage:channel.desk || shared!=="settled",important:source.values.important_pin===true,mark:state?.id ?? "",desk:channel.desk,
       reply:channel.reply,vote:channel.vote,badge:badges[channel.mode]}
   }).filter(thread=>!queue || thread.attention===queue).sort((a,b)=>Number(b.important)-Number(a.important) || ordered(a,b))
+  if (attention && attention!=="all" && !queues.some(q=>q===attention)) throw Error("Unknown thread filter")
+  const visible = attention && attention!=="all" ? orderedThreads.filter(t=>t.attention===attention) : orderedThreads
+  const offset = Math.min(start,Math.max(0,Math.ceil(visible.length/pageSize)-1)*pageSize)
+  const rows = visible.slice(offset,offset+pageSize)
+  const selected = requested || (room && attention ? (rows.find(t=>t.attention==="inbox") ?? rows[0])?.id : "") || ""
   const detail = selected ? orderedThreads.filter(t=>t.id===selected) : []
   if (selected && (!room || !detail.length)) throw Error("Unavailable thread")
   const entries = selected ? (await list("ThreadEntry",{property:"thread_id",value:selected})).map(row=>{
@@ -110,9 +115,8 @@ export async function roomInbox(send:Send,adapters:readonly WorkAdapter[],...que
   const activity = selected ? await workRequest(send,active).read("/v1/activity?objectType=rooms.WorkThread&id="+encodeURIComponent(selected)+"&limit=5")
     .then(body=>threadActivity(JSON.parse(body),selected)).catch(()=>undefined) : []
   await currentWork(send,adapters,pin)
-  const offset = Math.min(start,Math.max(0,Math.ceil(orderedThreads.length/pageSize)-1)*pageSize)
-  return {live:!!room && active.rooms?.live===room.id,key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",room:room?.id ?? "",post:room?.post ?? false,detail,entries,
-    rows:orderedThreads.slice(offset,offset+pageSize),total:orderedThreads.length,
+  return {live:!!room && active.rooms?.live===room.id,key:crypto.randomUUID(),activity:activity ?? [],historyAvailable:!!activity,title:room?.title ?? "Threads",topology:room ? room.mode==="room" ? "m:m" : room.mode==="helpdesk" ? "m:1" : "1:m" : "",room:room?.id ?? "",post:room?.post ?? false,detail,entries,
+    rows,total:visible.length,
     previous:Math.max(0,offset-pageSize),start:offset,next:offset+pageSize}
 }
 

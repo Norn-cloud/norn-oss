@@ -12,7 +12,7 @@ function group(id: string,label: string,icon: string,tone: string,pages: View[],
 
 export function workNavigation(apps: AuthorizedApp[],designer: boolean, directory?:RoomIndex) {
   const title = directory ? "Action Inbox" : "My work"
-  const inbox = choice(title,"list","indigo",title,"@inbox")
+  const inbox = choice(title,"inbox","indigo",title,"@inbox")
   const spaceNames = [...new Set(apps.map(app => app.space))]
   const groups = spaceNames.map(name => {
     const pages = apps.filter(a => a.space === name)
@@ -21,7 +21,7 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean, director
     return {name,pages,home,space:choice(name,home.icon,home.accent,short,"group-" + home.id)}
   })
   const rooms = directory?.rooms.map(r=>group(roomPage(r.id),r.title,"layers","sky",
-    [choice(r.title,"layers","sky",badges[r.mode],roomPage(r.id))])) ?? []
+    [choice(r.title,r.mode==="room" ? "people" : r.mode==="helpdesk" ? "help" : "globe","sky",badges[r.mode],roomPage(r.id))])) ?? []
   const channels = directory?.spaces.flatMap(space=>{
     const pins = rooms.filter(pin=>directory.rooms.some(r=>r.space===space.id && roomPage(r.id)===pin.id))
     return pins.length ? [{id:"channels-"+space.id,title:space.title,home:pins[0]!.id,pins}] : []
@@ -37,8 +37,8 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean, director
   const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.accent,
     [choice(app.title,app.icon,app.accent,app.title,app.id)])
   const workspaces = [
-    {id:"inbox",title,home:"@inbox",...navigation(group("inbox",title,"list","indigo",[inbox]),...lanes,...rooms,...apps.map(applet))},
-    ...channels.map(s=>({id:s.id,title:s.title,home:s.home,...navigation(group("inbox",title,"list","indigo",[inbox]),...lanes,...s.pins,
+    {id:"inbox",title,home:"@inbox",...navigation(group("inbox",title,"inbox","indigo",[inbox]),...lanes,...rooms,...apps.map(applet))},
+    ...channels.map(s=>({id:s.id,title:s.title,home:s.home,...navigation(group("inbox",title,"inbox","indigo",[inbox]),...lanes,...s.pins,
       ...apps.filter(app=>app.space===s.title).map(applet))})),
     ...shortcuts.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),
   ]

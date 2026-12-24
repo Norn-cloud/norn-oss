@@ -19,7 +19,7 @@ export function projectPoll(poll:Poll, actor:string) {
     throw Error("Invalid poll")
   const mine = poll.votes.find(vote => vote.actor === actor)
   return {
-    id:poll.id, version:poll.version, question:poll.question, closed:poll.closed,
+    id:poll.id, version:poll.version, total:poll.votes.length, question:poll.question, closed:poll.closed,
     canVote:!poll.closed && !!actor && poll.eligible.includes(actor) && !mine,
     options:poll.options.map(({id,label}) => ({
       id,label, selected:mine?.option === id, count:poll.votes.filter(vote => vote.option === id).length,

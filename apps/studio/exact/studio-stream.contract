@@ -12,6 +12,7 @@ shape StreamPoll
   id: string
   version: number
   question: string
+  total: number
   closed: bool
   canVote: bool
   options: StreamOption[]
@@ -22,16 +23,20 @@ component InlinePoll
     vote: action
     busy: bool
   view
-    column role="group" aria-label=poll.question
-      text poll.question font="type.strong"
-      for item in poll.options key=item.id
-        button class=ReviewRailItem press=vote(poll.id, poll.version, item.id) aria-pressed=item.selected background-color=(item.selected ? "viz.indigo.soft" : "transparent") disabled=(busy or !poll.canVote or poll.closed)
-          if item.selected
-            image glyph("checkmark") font-size=14 aria-hidden=true
-          text item.label font="type.row" flex=1
-          text item.count.toString() font="type.meta"
-      if poll.closed
-        text "Poll closed" font="type.meta" role="status"
+    column role="group" aria-label=poll.question gap=8
+      row align-items="center" gap=8
+        image glyph("chart") font-size=15 color="ink.indigo" aria-hidden=true
+        text poll.question font="type.strong" flex=1
+        if poll.closed
+          text "Poll closed" font="type.meta" role="status"
+      row gap=8 flex-wrap="wrap"
+        for item in poll.options key=item.id
+          button class=ReviewRailItem press=vote(poll.id, poll.version, item.id) aria-pressed=item.selected background-color=(item.selected ? "viz.indigo.soft" : "surface.well") disabled=(busy or !poll.canVote or poll.closed) flex=1 min-width=115 gap=9 padding="8px 12px" border-radius="radius.card" position="relative" overflow="hidden"
+            view width=(item.selected ? 14 : 12) height=(item.selected ? 14 : 12) border-radius=8 border-width=(item.selected ? 0 : 1) border-style="solid" border-color="line.input" background-color=(item.selected ? "viz.indigo" : "surface.island") aria-hidden=true
+            text item.label font="type.row" flex=1
+            text item.count.toString() font="type.meta"
+            if item.count > 0
+              view position="absolute" bottom=0 inset-inline-start=0 width=`${item.count * 100 / poll.total}%` height=3 background-color="viz.indigo" aria-hidden=true
 
 shape StreamDecision
   id: string
@@ -47,12 +52,13 @@ component InlineConfirmation
     decide: action
     busy: bool
   view
-    column role="group" aria-label=item.title
-      text item.title font="type.strong"
+    row role="group" aria-label=item.title gap=8 align-items="center" flex-wrap="wrap"
+      image glyph("review") font-size=15 color="ink.indigo" aria-hidden=true
+      text item.title font="type.strong" flex=1 min-width=145
       if item.receipt != ""
         text (item.verdict + " · " + item.receipt) font="type.meta" overflow-wrap="anywhere" role="status"
       else if item.canDecide
-        row flex-wrap="wrap"
+        row flex-wrap="wrap" gap=6
           button class=ReviewMinor press=decide(item.id, item.version, "decline") disabled=busy
             text "Decline"
           button class=PrimaryAction press=decide(item.id, item.version, "approve") disabled=busy
@@ -90,14 +96,14 @@ component EdgeScrubber
         currentId = ""
   view
     if anchors.length > 0
-      column role="navigation" aria-label="Timeline markers" testId="edge-scrubber" align-self="flex-start"
-        button class=ReviewMinor disabled=(before.length == 0) press=previous aria-keyshortcuts="Alt+ArrowUp" aria-label="Previous marker"
-          text "Previous"
+      column role="navigation" aria-label="Timeline markers" testId="edge-scrubber" position="absolute" inset-inline-end=1 top="38%" align-items="center"
+        button class=ReviewRailItem padding=0 width=22 height=22 min-height=22 justify-content="center" disabled=(before.length == 0) press=previous aria-keyshortcuts="Alt+ArrowUp" aria-label="Previous marker"
+          image glyph("up") font-size=11 color="ink.muted" aria-hidden=true
         for anchor in anchors key=anchor.id
-          button class=ReviewRailItem title=anchor.preview aria-label=anchor.preview aria-pressed=(anchor.id == currentId) press=select(anchor.id) testId=("anchor-" + anchor.id)
-            text anchor.label font="type.meta" color=(anchor.id == currentId ? "ink.indigo" : "ink.muted")
-        button class=ReviewMinor disabled=(ahead.length == 0) press=next aria-keyshortcuts="Alt+ArrowDown" aria-label="Next marker"
-          text "Next"
+          button class=ReviewRailItem title=anchor.preview aria-label=anchor.preview aria-pressed=(anchor.id == currentId) press=select(anchor.id) testId=("anchor-" + anchor.id) padding=0 width=22 height=24 min-height=24 justify-content="center"
+            view width=(anchor.id == currentId ? 13 : 8) height=3 border-radius=2 background-color=(anchor.id == currentId ? "viz.indigo" : "line.input")
+        button class=ReviewRailItem padding=0 width=22 height=22 min-height=22 justify-content="center" disabled=(ahead.length == 0) press=next aria-keyshortcuts="Alt+ArrowDown" aria-label="Next marker"
+          image glyph("down") font-size=11 color="ink.muted" aria-hidden=true
 
 shape WorkFormAnswer
   key: string

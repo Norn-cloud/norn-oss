@@ -29,7 +29,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"roomLive",name:"roomLive",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"roomPane",name:"roomPane",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"roomChange",name:"roomChange",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,n,t],surfaces:web,covers:[]},
-  {id:"roomInbox",name:"roomInbox",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,n],surfaces:web,
+  {id:"roomInbox",name:"roomInbox",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,n,t],surfaces:web,
     covers:render("route:GET /v1/activity","wire:Attribution/recorded","wire:Attribution/none","wire:Attribution/unclear",
       "wire:ChangeKind/created","wire:ChangeKind/changed")},
   {id:"roomAction",name:"roomAction",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
