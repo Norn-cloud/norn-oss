@@ -1,4 +1,5 @@
 import { timelineAnchors } from "./studio-stream-blocks.ts"
+import { analyticalIntent, routeIntent } from "./studio-intent-router.ts"
 import { rankedDirectory, reviewEntry } from "./lookup.ts"
 import { previewMatches, parseIntent, type IntentAction } from "./studio-intent-composer.ts"
 import { permit, stamp } from "./work-actions.ts"
@@ -10,12 +11,24 @@ function phrases(label:string) {
 }
 
 export function intentHints(text:string, labels:readonly string[]) {
-  return text.length > 750 ? [] : parseIntent(text, labels.map(label => ({id:label,phrases:phrases(label)}))).runs
+  if (text.length > 750) return {runs:[],query:""}
+  const draft = parseIntent(text,labels.map(label => ({id:label,phrases:phrases(label)})))
+  return {runs:draft.runs,query:draft.conflict || analyticalIntent(text) ? "" : draft.query}
 }
 
-export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, text:string, compose:boolean) {
-  if (!text.trim() || text.length > 750) throw Error("Invalid search")
+export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, text:string, compose:boolean, attachment?:string) {
+  if ((!text.trim() && !attachment) || text.length > 750) throw Error("Invalid search")
   const work = await openWork(send,adapters,page,pin)
+  const {active,request} = work
+  const widgets = [work.page,...active.viewPages.filter(item => item.source === work.page.source)]
+    .flatMap(item => item.widgets ?? [])
+  const binding = {request,page,widgets,searchEnabled:active.searchEnabled,classifierEnabled:active.classifierEnabled}
+  const signal = new AbortController().signal
+  if (compose && analyticalIntent(text)) {
+    const report = await routeIntent(binding,parseIntent(text,[]),[],[],signal)
+    await work.check()
+    return {matches:[],prompt:report.prompt ?? "Report unavailable"}
+  }
   const list = await work.adapter.load(work.context)
   if (work.incomplete) throw Error("Directory incomplete")
   const actions = new Map<string,IntentAction>()
@@ -28,9 +41,11 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
     return {...reviewEntry({id,title,subtitle:[status,owner].filter(Boolean).join(" · "),tone,icon:"document"},terms),
       type:work.page.source,version}
   })
-  const draft = parseIntent(text, [...actions.values()])
-  const query = compose ? draft.query : text
-  const hits = await rankedDirectory(rows,query,work.active.searchEnabled ? work.request : undefined)
+  const admitted = [...actions.values()]
+  const draft = parseIntent(text,admitted)
+  const result = compose ? await routeIntent(binding,draft,admitted,rows,signal,attachment) :
+    {matches:await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)}
+  const hits = result.matches
   const preview = previewMatches(draft,hits)
   const records = new Map(list.rows.map(row => [row.id,row]))
   const matches = await Promise.all((compose ? preview.matches : hits).slice(0,24).map(async hit => {
@@ -42,7 +57,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
       label:step?.label ?? "", stamp:step ? await stamp(work,list,row) : ""}
   }))
   await work.check()
-  return {matches, prompt:preview.prompt}
+  return {matches, prompt:result.prompt ?? preview.prompt}
 }
 
 export async function workStream(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, record:string) {
