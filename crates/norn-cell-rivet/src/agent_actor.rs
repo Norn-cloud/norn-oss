@@ -1156,7 +1156,7 @@ mod tests {
             ledger: serde_json::from_str(&encoded).map_err(|_err| AgentError::Invalid)?,
             bridge: &bridge,
         };
-        assert!(resumed.next_due_jobs(4, 1).is_empty());
+        assert_eq!(resumed.next_due_jobs(4, 1), Vec::<super::Dispatch>::new());
         assert_eq!(resumed.next_alarm_ms(), Some(22));
         let admin = CellAuthority {
             scope: &scope,

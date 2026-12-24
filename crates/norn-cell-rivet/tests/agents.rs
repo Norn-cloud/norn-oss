@@ -159,7 +159,7 @@ fn duplicate_delivery_and_backoff_do_not_starve_other_agents() -> Result<(), Age
     assert_eq!(healthy.task.agent_id, "workspace");
     service.complete_job(&healthy, 3)?;
     assert_eq!(service.next_alarm_ms(), Some(22));
-    assert!(service.next_due_jobs(21, 1).is_empty());
+    assert_eq!(service.next_due_jobs(21, 1), Vec::<Dispatch>::new());
     let retry = next(&mut service, 22)?;
     assert_eq!(service.complete_job(&failed, 22), Err(AgentError::Denied));
     service.fail_job(&retry, 22, 0)?;
