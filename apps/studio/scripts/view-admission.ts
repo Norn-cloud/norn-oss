@@ -29,7 +29,7 @@ export function boundPage(code:string,domain:string,namespace:string,source:stri
   return {id:literal(id),title:literal(title),accent:literal(accent),blocks,imports}
 }
 
-function validateWidget(widget:ViewWidget,columns:ReturnType<typeof installedView>["columns"]) {
+export function validateWidget(widget:ViewWidget,columns:ReturnType<typeof installedView>["columns"]) {
   const required=(key:string) => {
     const kind=columns.get(key)
     if (!kind) throw Error("Unknown or hidden view column "+key)
