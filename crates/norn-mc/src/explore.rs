@@ -32,7 +32,7 @@ pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
     pub(crate) steps: Vec<Step<'m>>,
     pub(crate) laws: Vec<CompiledLaw<'m>>,
-    constrain_successors: bool,
+    constraint_laws: Vec<usize>,
     pub(crate) steps_by_component: Vec<Vec<usize>>,
     pub(crate) laws_by_step: Vec<Vec<usize>>,
     pub(crate) visible: BitSet,
@@ -127,7 +127,7 @@ impl<'m> Compiled<'m> {
             model,
             steps,
             laws,
-            constrain_successors: false,
+            constraint_laws: Vec::new(),
             steps_by_component,
             laws_by_step,
             visible,
@@ -258,8 +258,15 @@ impl<'m> PreparedModel<'m> {
     }
 
     #[must_use]
-    pub fn constrain_successors_to_laws(mut self) -> Self {
-        self.compiled.constrain_successors = true;
+    pub fn constrain_successors_to_laws(mut self, is_constraint: impl Fn(&str) -> bool) -> Self {
+        self.compiled.constraint_laws = self
+            .compiled
+            .model
+            .laws
+            .iter()
+            .enumerate()
+            .filter_map(|(index, law)| is_constraint(law.name()).then_some(index))
+            .collect();
         self
     }
 
@@ -272,7 +279,9 @@ impl<'m> PreparedModel<'m> {
         if !self.compiled.layout.contains_all(initial_overrides.keys()) {
             let mut compiled =
                 Compiled::with_extra_universe(self.compiled.model, initial_overrides.keys())?;
-            compiled.constrain_successors = self.compiled.constrain_successors;
+            compiled
+                .constraint_laws
+                .clone_from(&self.compiled.constraint_laws);
             let initial = compiled.materialize_initial(initial_overrides)?;
             return run_compiled(&compiled, initial, config, safety_before_stuck);
         }
@@ -574,12 +583,10 @@ impl Search<'_, '_> {
         let next = self
             .compiled
             .fire_with_scratch(state, step, &mut self.scratch_writes)?;
-        if self.compiled.constrain_successors
-            && matches!(
-                law_violation(&self.compiled.laws, &next),
-                Some(Property::Law { .. })
-            )
-        {
+        if matches!(
+            law_violation_subset(&self.compiled.laws, &self.compiled.constraint_laws, &next),
+            Some(Property::Law { .. })
+        ) {
             return Ok(None);
         }
         let mut words = vec![0_u64; self.compiled.layout.words_per_state()];

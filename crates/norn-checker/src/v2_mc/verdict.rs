@@ -59,11 +59,8 @@ impl Domain {
             });
             return None;
         };
-        let prepared = if safety_only {
-            prepared
-        } else {
-            prepared.constrain_successors_to_laws()
-        };
+        let prepared =
+            prepared.constrain_successors_to_laws(|name| !grounded.targets.contains_key(name));
         for (index, initial) in initials.into_iter().enumerate() {
             let Ok(report) = prepared.check_initial(&initial, &CONFIG, true) else {
                 warn(BoundedIncomplete {
@@ -118,16 +115,14 @@ impl Domain {
             if let Some(found) = found {
                 return Some((found, *trace));
             }
-            if safety_only {
-                let reason = match trace.violated_property {
-                    Property::Claim { .. } => "claimFault",
-                    Property::Domain { .. } => "domainFault",
-                    Property::Eval { .. } => "evaluationFault",
-                    Property::Law { .. } => "unmappedLaw",
-                    Property::DeadlockFreedom | Property::Discharge { .. } => continue,
-                };
-                exhausted(reason, None);
-            }
+            let reason = match trace.violated_property {
+                Property::Claim { .. } => "claimFault",
+                Property::Domain { .. } => "domainFault",
+                Property::Eval { .. } => "evaluationFault",
+                Property::Law { .. } => "unmappedLaw",
+                Property::DeadlockFreedom | Property::Discharge { .. } => continue,
+            };
+            exhausted(reason, None);
         }
         None
     }
@@ -139,7 +134,7 @@ impl Domain {
         let shown = render(trace);
         match &trace.violated_property {
             Property::Law { name } => {
-                let (index, object) = grounded.laws.get(name)?;
+                let (index, object) = grounded.targets.get(name)?;
                 let law = self.laws.get(*index)?;
                 Some(Finding {
                     code: MC_LAW_VIOLATION,

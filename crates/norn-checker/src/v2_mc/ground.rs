@@ -32,7 +32,7 @@ impl Domain {
         let mut grounded = Grounded {
             model: McModel::default(),
             steps: BTreeMap::new(),
-            laws: BTreeMap::new(),
+            targets: BTreeMap::new(),
             complete: seeds.values().flatten().cloned().collect(),
             seeds: seeds.values().flatten().cloned().collect(),
         };
@@ -110,12 +110,7 @@ impl Domain {
                 }
             }
         }
-        let selected = self
-            .laws
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| target.is_none_or(|i| i == *index));
-        for (_, law) in selected.clone() {
+        for law in &self.laws {
             mentioned
                 .entry(law.object_type.clone())
                 .or_default()
@@ -153,13 +148,17 @@ impl Domain {
                 .types
                 .insert(object.object_type.clone(), model);
         }
-        for (index, law) in selected {
+        for (index, law) in self.laws.iter().enumerate() {
             for object in universe
                 .iter()
                 .filter(|object| object.object_type == law.object_type)
             {
-                let name = format!("{} on {}", law.id, show(object));
-                grounded.laws.insert(name.clone(), (index, object.clone()));
+                let name = format!("{index}: {} on {}", law.id, show(object));
+                if target == Some(index) {
+                    grounded
+                        .targets
+                        .insert(name.clone(), (index, object.clone()));
+                }
                 grounded.model.laws.push(LawSpec::WhilePresent {
                     name,
                     aliases: BTreeMap::from([(law.alias.clone(), object.clone())]),

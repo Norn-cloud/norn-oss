@@ -18,6 +18,7 @@ enum Dependency {
 
 #[derive(Default)]
 pub(super) struct Influence {
+    law_reads: BTreeMap<ObjectTypeName, BTreeSet<Dependency>>,
     writers: BTreeMap<Dependency, Vec<usize>>,
     inputs: BTreeMap<usize, BTreeSet<Dependency>>,
 }
@@ -25,6 +26,17 @@ pub(super) struct Influence {
 impl Influence {
     pub(super) fn new(domain: &Domain) -> Self {
         let mut graph = Self::default();
+        for law in &domain.laws {
+            graph
+                .law_reads
+                .entry(law.object_type.clone())
+                .or_default()
+                .extend(
+                    law.program.reads().iter().map(|path| {
+                        Dependency::Field(law.object_type.clone(), path.property.clone())
+                    }),
+                );
+        }
         for (index, act) in domain.acts.iter().enumerate() {
             let Some(exact) = &act.exact else { continue };
             let inputs = graph.inputs.entry(index).or_default();
@@ -35,7 +47,9 @@ impl Influence {
                 .collect();
             for binding in &act.bindings {
                 let key = Dependency::Present(binding.object_type.clone());
-                if binding.mode != BindingMode::Produce {
+                if binding.mode != BindingMode::Produce
+                    || graph.law_reads.contains_key(&binding.object_type)
+                {
                     inputs.insert(key.clone());
                 }
                 if binding.mode != BindingMode::Pin {
@@ -76,17 +90,16 @@ impl Influence {
 
     pub(super) fn slice(&self, domain: &Domain, index: usize, law: &Law) -> Slice {
         let mut pending = vec![Dependency::Present(law.object_type.clone())];
-        pending.extend(
-            law.program
-                .reads()
-                .iter()
-                .map(|path| Dependency::Field(law.object_type.clone(), path.property.clone())),
-        );
         let mut seen = BTreeSet::new();
         let mut actions = BTreeSet::new();
         while let Some(key) = pending.pop() {
             if !seen.insert(key.clone()) {
                 continue;
+            }
+            if let Dependency::Present(ty) = &key
+                && let Some(fields) = self.law_reads.get(ty)
+            {
+                pending.extend(fields.iter().cloned());
             }
             for &writer in self.writers.get(&key).into_iter().flatten() {
                 if actions.insert(writer)
@@ -97,7 +110,7 @@ impl Influence {
             }
         }
         let selected = actions.iter().filter_map(|&i| domain.acts.get(i));
-        let fields = read_fields(&domain.kinds, selected, std::slice::from_ref(law));
+        let fields = read_fields(&domain.kinds, selected, &domain.laws);
         actions.retain(|&i| {
             domain
                 .acts

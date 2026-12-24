@@ -121,49 +121,132 @@ fn linear_consumption_excludes_frozen_starts_and_successors() {
 }
 
 #[test]
-fn law_faults_are_incomplete_with_a_named_reason() {
+fn other_laws_constrain_starts_and_successors_without_hiding_the_target() {
+    let mut model = domain(
+        &["safe", "source"],
+        vec![action("safe", program("source", None))],
+    );
+    let candidates = BTreeSet::from(["candidate"]);
+    let mut findings = Vec::new();
+    let unconstrained = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    model.check_slice(&unconstrained, &candidates, &mut findings);
+    assert_eq!(findings[0].code, "v2.mc.law_violation");
+    findings.clear();
+
+    model.laws.push(Law {
+        artifact: "candidate".into(),
+        pointer: "/source".into(),
+        id: "source".into(),
+        object_type: name(),
+        alias: "row".into(),
+        program: program("source", None),
+    });
+    let safe = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    model.check_slice(&safe, &candidates, &mut findings);
+    assert!(findings.is_empty(), "{findings:?}");
+
+    model
+        .acts
+        .push(action("source", program("source", Some(false))));
+    let graph = Influence::new(&model);
+    let safe = graph.slice(&model, 0, &model.laws[0]);
+    model.check_slice(&safe, &candidates, &mut findings);
+    assert!(findings.is_empty(), "{findings:?}");
+    let source = graph.slice(&model, 1, &model.laws[1]);
+    model.check_slice(&source, &candidates, &mut findings);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "v2.mc.law_violation");
+    assert!(findings[0].message.starts_with("source:"));
+}
+
+#[test]
+fn bound_types_pull_in_their_law_reads_and_transitive_writers() {
+    let other = ObjectTypeName("test.Other".into());
+    let mut write = action("safe", program("safe", Some(true)));
+    write.bindings.push(ResourceBinding {
+        name: "other".into(),
+        object_type: other.clone(),
+        mode: BindingMode::Pin,
+        object_id_field: None,
+    });
+    let mut acts = vec![write];
+    for (field, input) in [
+        ("valid", "source"),
+        ("source", "source"),
+        ("noise", "noise"),
+    ] {
+        let mut writer = action(field, program(input, None));
+        writer.bindings[0].object_type = other.clone();
+        acts.push(writer);
+    }
+    let mut model = domain(&["safe"], acts);
+    let mut related = domain(&["valid", "source", "noise"], Vec::new());
+    model
+        .kinds
+        .insert(other.clone(), related.kinds.remove(&name()).unwrap());
+    model.laws.push(Law {
+        artifact: "candidate".into(),
+        pointer: "/valid".into(),
+        id: "valid".into(),
+        object_type: other,
+        alias: "row".into(),
+        program: program("valid", None),
+    });
+    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    assert_eq!(slice.actions, BTreeSet::from([0, 1, 2]));
+    let grounded = model.ground(&slice).unwrap();
+    assert_eq!(grounded.model.laws.len(), 2);
+    assert_eq!(grounded.targets.len(), 1);
+}
+
+#[test]
+fn law_and_lifecycle_faults_are_incomplete_with_a_named_reason() {
     let candidate = BTreeSet::from(["candidate"]);
     let mut model = domain(&["safe"], vec![action("safe", program("safe", Some(true)))]);
     let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
-    let mut grounded = model.ground(&slice).unwrap();
-    grounded.model.actions[0].writes[0].update = Update::Set(norn_mc::FieldValue::Int(7));
-    let mut warnings = Vec::new();
-    let found = model.explore(&grounded, true, &mut |bound| warnings.push(bound));
-    assert!(found.is_none());
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].reason, "domainFault");
-    assert_eq!(warnings[0].states_explored, 1);
+    let lifecycle = model.lifecycle_slice();
+    for current in [&slice, &lifecycle] {
+        let safety_only = current.law.is_some();
+        let mut grounded = model.ground(current).unwrap();
+        grounded.model.actions[0].writes[0].update = Update::Set(norn_mc::FieldValue::Int(7));
+        let mut warnings = Vec::new();
+        let found = model.explore(&grounded, safety_only, &mut |bound| warnings.push(bound));
+        assert!(found.is_none());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].reason, "domainFault");
+        assert_eq!(warnings[0].states_explored, 1);
 
-    let mut invalid = CoreProgram::direct_read(
-        "row",
-        "safe",
-        CoreType::Int(norn_ir::v2::ty::IntRange { lo: 1, hi: 1 }),
-    );
-    invalid.body.lets[0].op = Op::Const {
-        value: Literal::Int(1),
-    };
-    grounded.model.actions[0].guard = Some(McProgram::admit(invalid, &["row"]).unwrap());
-    warnings.clear();
-    assert!(
-        model
-            .explore(&grounded, true, &mut |bound| warnings.push(bound))
-            .is_none()
-    );
-    assert_eq!(warnings[0].reason, "evaluationFault");
+        let mut invalid = CoreProgram::direct_read(
+            "row",
+            "safe",
+            CoreType::Int(norn_ir::v2::ty::IntRange { lo: 1, hi: 1 }),
+        );
+        invalid.body.lets[0].op = Op::Const {
+            value: Literal::Int(1),
+        };
+        grounded.model.actions[0].guard = Some(McProgram::admit(invalid, &["row"]).unwrap());
+        warnings.clear();
+        assert!(
+            model
+                .explore(&grounded, safety_only, &mut |bound| warnings.push(bound))
+                .is_none()
+        );
+        assert_eq!(warnings[0].reason, "evaluationFault");
 
-    grounded.model.actions[0].guard = None;
-    grounded.model.types.get_mut(&name()).unwrap().consumption = ConsumptionMode::Linear;
-    grounded.model.actions[0]
-        .claims
-        .release
-        .insert("row".into());
-    warnings.clear();
-    assert!(
-        model
-            .explore(&grounded, true, &mut |bound| warnings.push(bound))
-            .is_none()
-    );
-    assert_eq!(warnings[0].reason, "claimFault");
+        grounded.model.actions[0].guard = None;
+        grounded.model.types.get_mut(&name()).unwrap().consumption = ConsumptionMode::Linear;
+        grounded.model.actions[0]
+            .claims
+            .release
+            .insert("row".into());
+        warnings.clear();
+        assert!(
+            model
+                .explore(&grounded, safety_only, &mut |bound| warnings.push(bound))
+                .is_none()
+        );
+        assert_eq!(warnings[0].reason, "claimFault");
+    }
     model
         .acts
         .push(action("safe", program("safe", Some(false))));

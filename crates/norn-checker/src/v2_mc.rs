@@ -74,7 +74,7 @@ struct Domain {
 struct Grounded {
     model: McModel,
     steps: BTreeMap<String, usize>,
-    laws: BTreeMap<String, (usize, ClaimRef)>,
+    targets: BTreeMap<String, (usize, ClaimRef)>,
     complete: BTreeSet<ClaimRef>,
     seeds: Vec<ClaimRef>,
 }
