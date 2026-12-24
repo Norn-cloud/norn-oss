@@ -18,10 +18,11 @@ use rivetkit::client::{Client, ClientConfig};
 use rivetkit::{EngineSpawnMode, ServeConfig, ServerlessRequest};
 use tokio_util::sync::CancellationToken;
 
-const FLAGS: [(&str, ActorKind); 3] = [
+const FLAGS: [(&str, ActorKind); 4] = [
     ("NORN_ANALYTICS_ENABLED", ActorKind::Analytics),
     ("NORN_SEARCH_ENABLED", ActorKind::Search),
     ("NORN_GIT_HOSTING_ENABLED", ActorKind::Git),
+    ("NORN_AGENTS_ENABLED", ActorKind::Agent),
 ];
 
 #[test]
@@ -118,10 +119,11 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
     );
     for analytics in [false, true] {
         for search in [false, true] {
-            for git in [false, true] {
+            for (git, agents) in [(false, false), (false, true), (true, false), (true, true)] {
                 let services = StorageServices::from_lookup(|name| match name {
                     "NORN_ANALYTICS_ENABLED" => Some(analytics.to_string().into()),
                     "NORN_SEARCH_ENABLED" => Some(search.to_string().into()),
+                    "NORN_AGENTS_ENABLED" => Some(agents.to_string().into()),
                     "NORN_GIT_HOSTING_ENABLED" => Some(git.to_string().into()),
                     _ => None,
                 })
@@ -138,6 +140,7 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                     ("analytics", analytics, "/v2/analytics/"),
                     ("search", search, "/v2/search/"),
                     ("git_repo", git, "/git/"),
+                    ("agent", agents, "/v2/agents/"),
                 ] {
                     let status = if enabled {
                         expected.insert(kind.to_owned());
@@ -155,7 +158,10 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                     let endpoints = ROUTE_TABLE
                         .iter()
                         .filter(|r| r.template.starts_with(prefix));
-                    assert_eq!(endpoints.clone().count(), 4);
+                    assert_eq!(
+                        endpoints.clone().count(),
+                        if kind == "agent" { 7 } else { 4 }
+                    );
                     for spec in endpoints {
                         let path = spec
                             .template
@@ -221,6 +227,7 @@ async fn analytics_only_authorizes_administrators_and_leaves_other_services_unav
             (Method::GET, "/v2/analytics/manifest"),
             (Method::POST, "/v2/analytics/range"),
             (Method::POST, "/v2/search/query"),
+            (Method::GET, "/v2/agents/status"),
             (Method::GET, "/git/org_acme/prod/core-repo/info/refs"),
         ] {
             let query = "orgId=org_acme&environmentId=prod";

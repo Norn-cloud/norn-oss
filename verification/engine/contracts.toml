@@ -217,7 +217,7 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/contract.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/live.rs", "crates/norn-cell-rivet/src/live_route.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-api/src/runtime/drive.rs", "crates/norn-cell-rivet/src/thread.rs"]
+sources = ["crates/norn-cell-rivet/src/agent_actor.rs", "crates/norn-cell-rivet/src/router.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/contract.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/live.rs", "crates/norn-cell-rivet/src/live_route.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-api/src/runtime/drive.rs", "crates/norn-cell-rivet/src/thread.rs"]
 units = ["crates/norn-api/src/enterprise_delivery.rs", "crates/norn-cell-rivet/src/ignored_rule.rs", "crates/norn-cell-rivet/src/live_delivery.rs"]
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
@@ -226,9 +226,9 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 "crates/norn-api/src/enterprise_delivery.rs#pending_projection" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
 "crates/norn-api/src/enterprise_delivery.rs#scoped_request" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
 "crates/norn-cell-rivet/src/live_delivery.rs#failure" = ["crates/norn-cell-rivet/src/live.rs::follow"]
-"crates/norn-cell-rivet/src/live_delivery.rs#names_one_cell" = ["crates/norn-cell-rivet/src/live_route.rs::relay"]
-"crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass"]
-"crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve"]
+"crates/norn-cell-rivet/src/live_delivery.rs#names_one_cell" = ["crates/norn-cell-rivet/src/live_route.rs::relay", "crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::save"]
+"crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass", "crates/norn-cell-rivet/src/agent_actor.rs::answer"]
+"crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve", "crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::load", "crates/norn-cell-rivet/src/agent_actor.rs::Ledger::encode"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Outlet::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
 "crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/thread.rs::CellThread::call"]
 
@@ -295,6 +295,30 @@ layer = "authority"
 unit = "crates/norn-api/src/guest/admission.rs"
 law = "default-denial"
 guard = "crate::guest::admission::permits"
+
+[mediation."crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::load -> query"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "reconnect"
+guard = "crate::live_delivery::same_cell"
+
+[mediation."crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::save -> execute"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "complete-mediation"
+guard = "crate::live_delivery::names_one_cell"
+
+[mediation."crates/norn-cell-rivet/src/agent_actor.rs::Ledger::encode -> serde_json::to_string"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "protocol-fidelity"
+guard = "crate::live_delivery::same_cell"
+
+[mediation."crates/norn-cell-rivet/src/agent_actor.rs::answer -> serde_json::to_string"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "protocol-fidelity"
+guard = "crate::live_delivery::passes"
 
 [mediation."crates/norn-cell-rivet/src/live.rs::Outlet::deliver -> send"]
 layer = "delivery"
@@ -812,6 +836,24 @@ forbid = "Hidden records affecting aggregate values, counts, ordering, or later 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "durable"]
 entries = ["GET /v2/analytics/manifest CellAuthz Reads", "POST /v2/analytics/segments CellAuthz Commits", "POST /v2/analytics/range CellAuthz Reads", "POST /v2/analytics/gc CellAuthz Commits"]
+
+[features.agent-delegation]
+role = "Workspace administrator or personal delegator"
+when = "The caller holds the matching tenant role and binds the agent to a visible room or revokes their own grant"
+success = "Register the bound identity, invalidate work under a revoked revision or return administrative counts"
+forbid = "Attribution to another delegator, restoring an old grant or exposing another tenant's state"
+profiles = ["hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["POST /v2/agents/register CellAuthz Commits", "POST /v2/agents/revoke CellAuthz Commits", "GET /v2/agents/status CellAuthz Reads"]
+
+[features.agent-work]
+role = "Authorized room worker or scheduled actor"
+when = "A tenant actor recovers, a lease or wake becomes due, or a caller requests work in a visible thread"
+success = "Recover pending deliveries, lease a thread exclusively and record a proposal once under its original attribution and fork"
+forbid = "Dispatch under stale authority, cross-room work, duplicate effects, starvation by a failed delivery or automatic publication"
+profiles = ["hosted"]
+layers = ["delivery", "authority", "external", "durable"]
+entries = ["POST /v2/agents/leases/claim CellAuthz Commits", "POST /v2/agents/leases/release CellAuthz Commits", "POST /v2/agents/wakes CellAuthz Commits", "POST /v2/agents/proposals CellAuthz Commits", "actor AgentActor.create", "actor AgentActor.on_start", "actor AgentActor.on_fetch_response", "actor AgentActor.handle"]
 
 [features.search]
 role = "Authorized search reader or index maintainer"

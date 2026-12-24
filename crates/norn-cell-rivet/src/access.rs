@@ -53,7 +53,9 @@ pub async fn authorize(
     }
     let scope = match target {
         RouteTarget::Cell(_) => return None,
-        RouteTarget::Analytics(scope) | RouteTarget::Search(scope) => scope,
+        RouteTarget::Analytics(scope) | RouteTarget::Search(scope) | RouteTarget::Agent(scope) => {
+            scope
+        }
         RouteTarget::GitRepo { scope, .. } => {
             let params = norn_api::runtime::parse_query(query);
             if params.get("orgId").is_some_and(|id| id != &scope.org_id)
@@ -67,13 +69,23 @@ pub async fn authorize(
         }
     };
     let operation = match route.template {
+        "/v2/agents/register"
+        | "/v2/agents/revoke"
+        | "/v2/agents/leases/claim"
+        | "/v2/agents/leases/release"
+        | "/v2/agents/wakes"
+        | "/v2/agents/proposals" => Operation::Decide {
+            roles: vec!["member".into(), "admin".into(), "owner".into()],
+            law: None,
+        },
         "/v2/search/query"
         | "/git/{org}/{env}/{repo}/info/refs"
         | "/git/{org}/{env}/{repo}/git-upload-pack" => Operation::QueryStorage,
         "/git/{org}/{env}/{repo}/git-receive-pack" => {
             Operation::CallAction(crate::git_actor::GIT_GOVERNANCE_ACTION.to_owned())
         }
-        "/v2/analytics/manifest"
+        "/v2/agents/status"
+        | "/v2/analytics/manifest"
         | "/v2/analytics/segments"
         | "/v2/analytics/gc"
         | "/v2/search/index"
@@ -237,7 +249,7 @@ pub(crate) async fn search_disclosure(
     }))
 }
 
-async fn read_object(
+pub(crate) async fn read_object(
     scope: &CellScope,
     headers: &HeaderMap,
     ty: &str,
