@@ -202,6 +202,29 @@ test("Clef then separately granted Clairic extract an image and PDF into review 
     {model:"clairic",fields:grant.fields,state:grant.state,images:["Yg=="],documents:["Yw=="]}]])
 })
 
+test("a throwing Clairic call preserves the authorized Clef suggestion without extracted fields", async () => {
+  const binding = classifier(async () => decision(0.98,0.02))
+  let calls = 0
+  binding.extraction = {authorize:() => grant,run:async () => { calls++; throw Error("Inference unavailable") }}
+  const options = {page:page.id,searchEnabled:false,classifierEnabled:true,request:classifyRequest(binding)}
+  const result = await routeIntent(options,parseIntent(grant.state,actions),actions,rows,signal(),"receipt")
+  expect(calls).toBe(1)
+  expect(result.suggestion).toBe("notes.send")
+  expect(result.extraction).toBeUndefined()
+})
+
+test("failed extraction cannot revive a revoked classification grant", async () => {
+  const binding = classifier(async () => decision(0.98,0.02))
+  binding.extraction = {authorize:() => grant,run:async () => {
+    binding.authorize = () => undefined
+    throw Error("Inference unavailable")
+  }}
+  const response = await classifyRequest(binding)("/v1/intent/suggest",{method:"POST",
+    body:JSON.stringify({page:page.id,text:grant.state,attachment:"receipt",actions:["notes.send"]})})
+  expect(response.status).toBe(409)
+  expect(await response.text()).toBe("")
+})
+
 test("uncertain, null and low-confidence fields stay missing, even with a guess", async () => {
   const fields = {title:{type:"text"},date:{type:"date"},time:{type:"time"},at:{type:"datetime"},
     length:{type:"duration",unit:"hours"},items:{type:"list",items:"number"}} as const

@@ -57,18 +57,25 @@ export async function suggestIntent(binding:IntentClassifier, principal:Omit<Sco
     if (!action) return reply(null)
     const extraction = binding.extraction
     if (!extraction) return reply(action)
-    const authorize = () => {
+    const currentClassification = () => {
       const plan = binding.adapter.inspect(scope,ref)
       if (plan.revision !== result.revision) return
-      const {digest} = plan.source
-      const grant = binding.authorize(scope,plan.id,digest,input)
-      if (grant?.revision !== result.decisions.intent?.revision || !grant || !Object.hasOwn(grant.actions,action)) return
-      const permission = extraction.authorize(scope,plan.id,digest,input,action)
+      const grant = binding.authorize(scope,plan.id,plan.source.digest,input)
+      if (!grant || grant.state !== text || grant.revision !== result.decisions.intent?.revision ||
+          !Object.hasOwn(grant.actions,action)) return
+      return plan
+    }
+    const authorize = () => {
+      const plan = currentClassification()
+      if (!plan) return
+      const permission = extraction.authorize(scope,plan.id,plan.source.digest,input,action)
       if (permission?.state !== text || (!attachment && (permission.images?.length || permission.documents?.length))) return
       return permission
     }
-    const draft = authorize() ? await clairic(authorize,extraction.run) : undefined
-    if (!await current()) return new Response(null,{status:409})
+    let draft:Awaited<ReturnType<typeof clairic>> | undefined
+    try { draft = await clairic(authorize,extraction.run) }
+    catch { draft = undefined }
+    if (!await current() || !currentClassification()) return new Response(null,{status:409})
     return reply(action,draft)
   } catch { return reply(null) }
 }
