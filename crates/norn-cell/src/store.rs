@@ -716,6 +716,8 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
+    pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
+    pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -1075,6 +1077,8 @@ impl<E: SqlEngine> HostStore<E> {
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
+            record_proofs: RefCell::default(),
+            kept_counts: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -1379,6 +1383,7 @@ impl<E: SqlEngine> HostStore<E> {
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
+            .with_record_proofs(&self.record_proofs)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -1760,6 +1765,7 @@ impl<E: SqlEngine> HostStore<E> {
         let installed_law_checked = Cell::new(None::<u64>);
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
+        let moved_counts = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -1962,6 +1968,10 @@ impl<E: SqlEngine> HostStore<E> {
             {
                 return Err(CellError::HistoricalValueUnproven("retained replay input differs".to_owned()).into());
             }
+            let counted = installation
+                .is_none()
+                .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
+                .flatten();
             let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
                 .with_verified_receipts(&tx_verified_receipts);
             writer.link_context = crate::link_lineage::WriterLinkContext {
@@ -2080,6 +2090,7 @@ impl<E: SqlEngine> HostStore<E> {
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
+            moved_counts.replace(counted.and_then(|before| self.groups_after_write(&writer.reader(), before)));
             if let Some(key) = self.conn.checkpoint_key() {
                 let mut next_log = self.transparency.borrow().clone();
                 if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
@@ -2130,6 +2141,7 @@ impl<E: SqlEngine> HostStore<E> {
                 Ok((admitted, CommitOutcome::Replayed(receipt)))
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
+                self.keep_counts(moved_counts.into_inner());
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

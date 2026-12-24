@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::classification::ClassificationLabel;
 use crate::engine::{DefaultEngine, SqlEngine};
+use crate::kept_count::KeptGroups;
 use crate::read::ClassifiedRecord;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, MarkingDeclassification, ObjectRecord};
 
@@ -38,6 +39,10 @@ disclosure_types! {
     pub struct DisclosedObject(DisclosedRow);
     #[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
     pub struct DisclosedRow { object_type: String, id: String, fields: BTreeMap<String, DisclosedField> }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct KeptTotal { pub listed: u64, pub held: u64 }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TotalState { Counted(KeptTotal), Counting, NotKept }
     #[derive(Debug, Clone)]
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
     pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
@@ -64,6 +69,53 @@ impl<E: SqlEngine> HostStore<E> {
             cell: Arc::clone(&self.instance_identity),
             grants,
         }
+    }
+    pub fn kept_total(
+        &self,
+        authority: &CallerAuthority,
+        reveals: &[String],
+        object_type: &str,
+        mut reads: impl FnMut(&str, &str) -> (bool, bool),
+    ) -> Result<TotalState, CellError> {
+        authority
+            .check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| {
+                CellError::ComputeRefused("disclosure.unavailable")
+            })?;
+        self.conn.read_snapshot(|| {
+            let groups = match self.kept_groups(object_type)? {
+                KeptGroups::Ready(groups) => groups,
+                KeptGroups::Counting => return Ok(TotalState::Counting),
+                KeptGroups::NotKept => return Ok(TotalState::NotKept),
+            };
+            let reader = self.read();
+            let held = reader.quarantined_object_types(object_type)?;
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog,
+                authority,
+                reveals: Some(reveals),
+                role: DisclosureRole::Read,
+            };
+            let mut decided = Vec::with_capacity(groups.len());
+            for (group, records) in groups {
+                let (counted, values) = reads(&group.object_type, &group.scope);
+                let known = projection.permits_group(&group)?;
+                let held = held.contains(&group.object_type);
+                decided.push((records, known && counted && !held, known && values && held));
+            }
+            let total = |permitted: fn(&(u64, bool, bool)) -> bool| {
+                crate::kept_count::permitted_records(
+                    decided.iter().map(|group| (group.0, permitted(group))),
+                )
+            };
+            Ok(total(|group| group.1)
+                .zip(total(|group| group.2))
+                .map_or(TotalState::NotKept, |(listed, held)| {
+                    TotalState::Counted(KeptTotal { listed, held })
+                }))
+        })
     }
     pub fn classified_for_read<'r>(
         &self,
@@ -393,6 +445,28 @@ impl<E: SqlEngine> Projection<'_, E> {
                                 &ClassificationLabel::from_marking(marking),
                             )
                     })
+        })
+    }
+
+    fn permits_group(&self, group: &crate::kept_count::RecordGroup) -> Result<bool, CellError> {
+        let record = ObjectRecord {
+            object_type: group.object_type.clone(),
+            id: String::new(),
+            scope: group.scope.clone(),
+            version: 0,
+            values: BTreeMap::new(),
+        };
+        let markings = self
+            .reader
+            .identity_properties(&group.object_type)?
+            .into_iter()
+            .map(|property| (property, Vec::new()))
+            .collect();
+        self.permits_identity(&ClassifiedRecord {
+            record: &record,
+            held: false,
+            markings: Some(markings),
+            occurrence: group.markings.clone(),
         })
     }
 

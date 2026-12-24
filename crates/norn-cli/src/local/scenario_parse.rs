@@ -534,6 +534,7 @@ fn parse_list_objects_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioSte
             sort: opt_string(obj, "sort", ctx)?,
             filter,
             after: opt_string(obj, "after", ctx)?,
+            total_pending: None,
         },
         expect: parse_expect(
             obj,

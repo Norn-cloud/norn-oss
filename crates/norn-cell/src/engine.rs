@@ -469,6 +469,7 @@ mod native {
         definitions: Arc<AtomicBool>,
         target: Arc<Mutex<Option<String>>>,
         journal_mode: Cell<Option<&'static str>>,
+        reading: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
     }
 
@@ -484,6 +485,7 @@ mod native {
         pub(crate) fn configured(mut conn: Connection) -> Result<Self, CellError> {
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
             conn.set_prepared_statement_cache_capacity(512);
             let (user_sql, definitions, target) = (
                 Arc::new(AtomicBool::new(false)),
@@ -543,6 +545,7 @@ mod native {
                 definitions,
                 target,
                 journal_mode: Cell::new(None),
+                reading: Cell::new(false),
                 checkpoint_key: None,
             })
         }
@@ -811,6 +814,14 @@ mod native {
         }
     }
 
+    struct Reading<'a>(&'a Cell<bool>);
+
+    impl Drop for Reading<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
     impl SqlEngine for NativeEngine {
         fn read_isolation(&self) -> ReadIsolation {
             ReadIsolation::Revisioned
@@ -826,7 +837,10 @@ mod native {
                 return f();
             }
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+            self.reading.set(true);
+            let reading = Reading(&self.reading);
             let out = f();
+            drop(reading);
             let ended = tx.rollback();
             let value = out?;
             ended?;
@@ -854,7 +868,7 @@ mod native {
             f()
         }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            if !self.conn.is_autocommit() {
+            if !self.conn.is_autocommit() && !self.reading.get() {
                 return Ok(None);
             }
             Ok(self

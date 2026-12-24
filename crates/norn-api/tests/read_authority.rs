@@ -647,7 +647,7 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
             assert_eq!(page().records.len(), 0);
             let hidden = grid();
             assert_eq!(hidden.records.len(), 0);
-            assert_eq!(hidden.quarantine_count, 0);
+            assert_eq!(hidden.quarantine_count, Some(0));
             assert_eq!(hidden.total.as_ref().map(|t| t.count), Some(0));
             assert_eq!(hidden.next, None);
         }
@@ -811,11 +811,12 @@ fn walk_grid(
                 sort: sort.map(str::to_owned),
                 filter: filter.map(str::to_owned),
                 after: after.clone(),
+                total_pending: None,
             },
             &Mapping,
         )
         .expect("grid page");
-        counts.push(page.quarantine_count);
+        counts.extend(page.quarantine_count);
         for row in &page.records {
             ids.push((row.id.clone(), row.withheld));
         }
@@ -859,12 +860,13 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 sort: sort.map(str::to_owned),
                 filter: filter.map(str::to_owned),
                 after: None,
+                total_pending: None,
             },
             &Mapping,
             0,
         )
         .expect("bounded claim page");
-        assert!(bounded.records.is_empty() && bounded.quarantine_count == 2);
+        assert!(bounded.records.is_empty() && bounded.quarantine_count == Some(2));
     }
     let mut writer = HostStore::open(db_path, model, StoreOptions::default()).expect("writer");
     writer
@@ -894,6 +896,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 sort: sort.map(str::to_owned),
                 filter: None,
                 after: Some(cursor),
+                total_pending: None,
             },
             &Mapping,
         )

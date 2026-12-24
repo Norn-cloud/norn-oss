@@ -112,6 +112,17 @@
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
+  "crates/norn-cell/src/count_groups.rs": {
+    "@specification": "217c1d6a53328ba771d990ed2932b54ca5c60fba7b45f0ff21572409c2b2ad9c",
+    "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
+    "counted_after_commit": "r => ensures\n    r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,\n    (r is None) == (kept.commit == u64::MAX),",
+    "counted_now": "r => ensures\n    r == (kept == now),",
+    "permitted_total": "r => ensures\n    r matches Some(total) ==> total as int == permitted_sum(groups@),",
+    "proof:a_hidden_write_changes_no_count": "proof fn a_hidden_write_changes_no_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, id: K, next: Option<G>,\n    )\n        requires\n            !records.contains_key(id) || !permitted(records[id]),\n            next matches Some(group) ==> !permitted(group),\n        ensures visible(after_write(records, id, next), permitted) == visible(records, permitted),",
+    "proof:a_write_moves_one_record": "proof fn a_write_moves_one_record<K, G>(records: Map<K, G>, id: K, next: Option<G>, group: G)\n        ensures\n            members(after_write(records, id, next), group).len() == moved_count(\n                members(records, group).len() as int, in_group(records, id, group), next == Some(group)),",
+    "proof:permitted_sum_is_the_full_count": "proof fn permitted_sum_is_the_full_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, groups: Seq<G>, kept: Seq<Counted>,\n    )\n        requires\n            groups.no_duplicates(), kept_for(records, permitted, groups, kept),\n            forall |id: K| records.contains_key(id) ==> groups.contains(#[trigger] records[id]),\n        ensures permitted_sum(kept) == visible(records, permitted).len(),",
+    "with_group": "r => ensures\n    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
@@ -135,6 +146,14 @@
     "same_slot": "r => ensures\n    r == (exact_fact(requested, stored) && subject == slot_subject),",
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
+  },
+  "crates/norn-cell/src/record_vouch.rs": {
+    "@specification": "08bf1467aa2b7cd073cd2b85b901133381a7788fbd3bc4e7075531a05b3a8da5",
+    "Vouched::admits": "r => ensures\n        r == admitted(self.vouches_for(), stored, live),",
+    "Vouched::by_receipt": "r => ensures\n        (r is Some) == same_row(stored, receipted),\n        r matches Some(vouched) ==> vouched.vouches_for() == receipted.commitment,",
+    "proof:changed_record_is_never_admitted": "proof fn changed_record_is_never_admitted<R>(\n        commit: spec_fn(R) -> Commitment, receipted: R, live: R, stored: Commitment,\n    )\n        requires collision_free(commit), live != receipted,\n        ensures !admitted(commit(receipted), stored, commit(live)),",
+    "proof:remembered_answer_is_the_history_answer": "proof fn remembered_answer_is_the_history_answer(\n        receipted: Set<Commitment>, later: Set<Commitment>, vouched: Commitment, stored: Commitment, live: Commitment,\n    )\n        requires receipted.contains(vouched), receipts_only_added(receipted, later),\n        ensures\n            admitted(vouched, stored, live) ==> proven_from_history(later, stored, live),\n            vouched == stored ==> (admitted(vouched, stored, live) <==> proven_from_history(later, stored, live)),",
+    "same_commitment": "r => ensures\n    r == (left == right),"
   },
   "crates/norn-cell/src/review_subjects.rs": {
     "@specification": "9ffa570e3ae5d80d48b0633252f78455fae3d4e4446b788dd5ee66e2ae052e2c",

@@ -465,6 +465,10 @@ impl LiveReads {
             }
         }
         drop(recent);
+        self.counted();
+    }
+
+    pub fn counted(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
