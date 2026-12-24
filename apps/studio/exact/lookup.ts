@@ -173,3 +173,32 @@ export function reviewLookup(rows: unknown, query: unknown) {
     }))
   return { hits, limit }
 }
+
+export type DirectoryRow = ReviewIndexRow & { type: string; version: number }
+type DirectorySend = (path: string, init: RequestInit) => Promise<Response>
+const directoryKey = (row: Pick<DirectoryRow,"type" | "id" | "version">) => JSON.stringify([row.type,row.id,row.version])
+
+export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
+  const versions = new Map(rows.map(row => [row.id, row]))
+  return reviewLookup(rows, query.trim().replace(/^@/, "")).hits.map(hit => versions.get(hit.id)!)
+}
+
+export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend) {
+  const hits = directoryLookup(rows, query)
+  const text = query.trim().replace(/^@/, "")
+  if (!send || !text || text.length > 200) return hits
+  const response = await send("/v2/search/query", {
+    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text}),
+  }).catch(() => undefined)
+  if (response && [401,403,409].includes(response.status)) throw Error("Directory access changed")
+  if (!response?.ok) return hits
+  const index = await response.json().catch(() => null)
+  if (!Array.isArray(index?.hits) || index.hits.length > 24) return hits
+  const rank = new Map<string,number>()
+  for (const [i, hit] of index.hits.entries()) {
+    if (!hit || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
+      return hits
+    rank.set(directoryKey(hit), i)
+  }
+  return hits.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24))
+}

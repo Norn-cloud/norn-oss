@@ -2,6 +2,7 @@ use glyph, iconSource, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
+use WorkFormAnswer, WorkFormValue, WorkResult, StreamComposer, StreamUpdate, StreamAnchor, EdgeScrubber, InlinePoll, InlineConfirmation, StreamPoll, StreamDecision from "./studio-stream.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 
@@ -41,6 +42,20 @@ shape WorkEvent
   by: string
   at: string
 
+shape OverdueAction
+  id: string
+  label: string
+  held: string
+
+shape RecordActivity
+  available: bool
+  entries: WorkEvent[]
+  anchors: StreamAnchor[]
+  partial: bool
+  timers: OverdueAction[]
+  timersPartial: bool
+  timersAvailable: bool
+
 shape WorkPhase
   id: string
   label: string
@@ -77,6 +92,9 @@ shape WorkDetail
   intake: string
   evidence: ReviewSource[]
   history: WorkEvent[]
+  polls: StreamPoll[]
+  confirmations: StreamDecision[]
+  anchors: StreamAnchor[]
 
 shape WorkFormField
   key: string
@@ -84,14 +102,6 @@ shape WorkFormField
   kind: string
   required: bool
   value: string
-
-shape WorkFormAnswer
-  key: string
-  value: string
-
-shape WorkFormValue
-  value: string
-  answers: WorkFormAnswer[]
 
 shape WorkStep
   id: string
@@ -104,13 +114,6 @@ shape WorkStep
   reveal: bool
   choices: ReviewChoices
 
-shape WorkResult
-  status: string
-  message: string
-  proof: string
-  after: string
-  receipt: string
-
 shape WorkBlock
   id: string
   kind: string
@@ -119,6 +122,7 @@ shape WorkBlock
   detail: string
 
 shape WorkQueue
+  labels: string[]
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
@@ -465,6 +469,8 @@ component WorkSpace
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
   action pick(id: string)
     visit(id, "")
+  action openCurrent(id: string)
+    visit(page, id)
   view
     match first(groups.filter(g => g.id == spaceId))
       case none
@@ -479,7 +485,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+        WorkspaceFrame(directoryPin=pin, openRecord=openCurrent, title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
           row align-items="center" gap=12 padding=0 padding-inline="11 17" min-height=54 flex-shrink=0
             @media (max-width: 819px)
               min-height=41 padding="max(4px, env(safe-area-inset-top)) 0 0" padding-inline=12 gap=6
@@ -786,9 +792,15 @@ component WorkBoard
   state outcome = ""
   state mode = ""
   state setup = ""
+  state composing = false
   state showViews = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", term, start, filter) as shape WorkQueue else empty()
+  resource changes = workStream(app.id, pin, "") as shape StreamUpdate else empty()
+  action toggleComposer
+    composing = !composing
+  task followBoard when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
+    change(reread)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
   derive autoImport = current(board) and board.available and board.all == 0 and board.imports and board.offers.length == 0
@@ -815,6 +827,7 @@ component WorkBoard
   action seeQueue
     chooseFilter(board.waiting > 0 ? "attention" : "all")
   action switchPage
+    composing = false
     query = ""
     term = ""
     last = ""
@@ -904,7 +917,7 @@ component WorkBoard
   view
     if notice != ""
       WorkNotice(message=notice, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-    if failed(board) or (current(board) and !board.available)
+    if failed(changes) or (current(changes) and changes.state == "revoked") or failed(board) or (current(board) and !board.available)
       WorkOffline(reloadApp=reloadApp)
     else
       if current(board) and board.incomplete
@@ -931,6 +944,11 @@ component WorkBoard
                 button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label background-color="surface.well" color="ink.primary" testId=`offer-${offer.id}`
                   image glyph("plus") font-size=16 aria-hidden=true
           view class=WorkRule
+          if (current(board) or composing) and board.available and !board.incomplete and board.all > 0
+            button class=WorkLink press=toggleComposer aria-expanded=composing testId="toggle-composer"
+              text (composing ? "Close composer" : "Compose") font="type.meta"
+            if composing
+              StreamComposer(page=app.id, pin=pin, labels=board.labels, openRecord=openRecord, done=done)
           if current(board) and board.available and board.offers.length > 1
             row gap=6 padding="7px 12px" flex-wrap="wrap"
               WorkOffers(steps=board.offers, choose=create)
@@ -1026,7 +1044,7 @@ component WorkBoard
               else if mode == "create"
                 match first(board.offers.filter(o => o.id == setup))
                   case some(step)
-                    WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, step=step, done=done, close=clearMode, again=reread)
+                    WorkSteps(initial="", page=app.id, pin=pin, recordId="", stamp=board.stamp, step=step, done=done, close=clearMode, again=reread)
                   case none
                     text "This action is no longer available." font="type.row" role="alert"
                     button class=WorkButton press=clearMode align-self="flex-start"
@@ -1114,7 +1132,7 @@ component WorkTimeline
     else
       column gap=0 padding="1px 16px" background-color="surface.subtle" border-radius="radius.well" border-color="line.hairline" border-width=1 border-style="solid"
         for event in entries key=event.id
-          row gap=11 align-items="flex-start" padding="13px 0" border-top-width=(event.id == "0" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
+          row id=("work-event-" + event.id) gap=11 align-items="flex-start" padding="13px 0" border-top-width=(event.id == "0" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
             view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=(event.id == "0" ? "ink.primary" : "viz.neutral") aria-hidden=true
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
@@ -1306,10 +1324,20 @@ component WorkRecord
   state tab = "overview"
   state offer = ""
   state chosenAt = ""
+  state initialChoice = ""
+  state markedField = ""
   state importing = false
   state importOutcome = ""
   resource info = workQueue(page, pin, recordId, term, start, filter) when recordId != "" as shape WorkQueue else empty()
+  resource changes = workStream(page, pin, recordId) when recordId != "" as shape StreamUpdate else empty()
+  resource activity = workActivity(page, pin, recordId) when tab == "history" and current(info) and info.available and info.detail.length == 1 as shape RecordActivity else empty()
+  task followDetail when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
+    change(reread)
+  action jumpMarker(id: string)
+    scrollIntoView("work-event-" + id, block="nearest", behavior="instant")
   action reset
+    initialChoice = ""
+    markedField = ""
     tab = "overview"
     importing = false
     offer = ""
@@ -1322,6 +1350,8 @@ component WorkRecord
     refresh info
   action reread
     refresh info
+    if tab == "history"
+      refresh activity
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
   action nextTab(id: string)
@@ -1331,7 +1361,16 @@ component WorkRecord
     scrollIntoView("work-top", block="start", behavior="instant")
   action choose(id: string)
     chosenAt = info.stamp
+    initialChoice = ""
     offer = id
+  action respond(id: string, version: number, value: string)
+    match first(info.detail)
+      case some(record)
+        if current(info) and !info.incomplete and (record.polls.filter(p => p.id == id and p.version == version and p.canVote).length == 1 or record.confirmations.filter(c => c.id == id and c.version == version and c.canDecide).length == 1)
+          choose(id)
+          initialChoice = value
+      case none
+        reread()
   action cancel
     offer = ""
     importing = false
@@ -1353,6 +1392,7 @@ component WorkRecord
       done(recordId + " · The import wasn’t confirmed. Check the record before importing again.", "", "record", "unknown")
       refresh info
   action inspectSummary(id: string)
+    markedField = id
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action complete(message: string, hash: string, after: string, status: string)
     cancel()
@@ -1373,7 +1413,7 @@ component WorkRecord
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
                 image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
-        if failed(info) or (current(info) and !info.available)
+        if failed(changes) or (current(changes) and changes.state == "revoked") or failed(info) or (current(info) and !info.available)
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
           WorkLoadingRows(label="Loading record")
@@ -1392,7 +1432,7 @@ component WorkRecord
                       button class=WorkPrimary press=intake testId="request-import"
                         text record.intake
                     if info.offers.length > 0
-                      WorkOffers(steps=info.offers, choose=choose)
+                      WorkOffers(steps=info.offers.filter(o => !record.polls.map(p => p.id).includes(o.id) and !record.confirmations.map(c => c.id).includes(o.id)), choose=choose)
                   if !compact
                     if inbox
                       button class=WorkLink press=back aria-label=("Open in " + title) title=("Open in " + title)
@@ -1404,6 +1444,10 @@ component WorkRecord
                           image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=("Back to " + title) title="Back to queue overview" testId="back-to-list" background-color="surface.well"
                         image glyph("close") font-size=13 aria-hidden=true
+              for poll in record.polls key=poll.id
+                InlinePoll(poll=poll, vote=respond, busy=(importing or (offer != "" and chosenAt == info.stamp)))
+              for item in record.confirmations key=item.id
+                InlineConfirmation(item=item, decide=respond, busy=(importing or (offer != "" and chosenAt == info.stamp)))
               if info.incomplete
                 row gap=10 align-items="center" flex-wrap="wrap" role="status" testId="record-incomplete"
                   text "Some records are unavailable. Refresh before making a change." color="ink.amber" font="type.row" flex=1 min-width=160
@@ -1419,7 +1463,7 @@ component WorkRecord
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, done=complete, close=cancel, again=reread)
+                    WorkSteps(initial=initialChoice, page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, done=complete, close=cancel, again=reread)
                   case none
                     row gap=10 align-items="center" flex-wrap="wrap"
                       text "This action is no longer available." font="type.row" role="status" flex=1 min-width=160
@@ -1441,17 +1485,44 @@ component WorkRecord
                 if tab == "evidence" and record.evidence.length > 0
                   match first(record.evidence)
                     case some(comparison)
-                      EvidenceMap(region="work-evidence", source=comparison, title="Record details", status="", emptyTitle="No other values", emptyHint="", marks=false, selected="", point=inspectSummary)
+                      EvidenceMap(region="work-evidence", source=comparison, title="Record details", status="", emptyTitle="No other values", emptyHint="", marks=(comparison.kind != "summary"), selected=markedField, point=inspectSummary)
                         view height=0
                     case none
                       view height=0
                 else if tab == "history"
-                  WorkTimeline(entries=record.history)
+                  row align-items="flex-start"
+                    column flex=1 min-width=0
+                      WorkTimeline(entries=record.history)
+                    if record.anchors.length > 1
+                      EdgeScrubber(anchors=record.anchors, jump=jumpMarker)
+                  if failed(activity)
+                    text "Activity unavailable" font="type.meta" role="status"
+                  else if current(activity)
+                    if activity.available
+                      text "Recorded changes" font="type.strong"
+                      row align-items="flex-start"
+                        column flex=1 min-width=0
+                          WorkTimeline(entries=activity.entries)
+                        if activity.anchors.length > 1
+                          EdgeScrubber(anchors=activity.anchors, jump=jumpMarker)
+                      if activity.partial
+                        text "Earlier changes may be missing." font="type.meta"
+                    else
+                      text "Activity unavailable" font="type.meta" role="status"
+                    if activity.timersAvailable and (activity.timers.length > 0 or activity.timersPartial)
+                      text "Overdue actions in this app" font="type.strong"
+                      for timer in activity.timers key=timer.id
+                        text timer.label font="type.row"
+                        if timer.held != ""
+                          text timer.held font="type.meta" color="ink.amber"
+                      if activity.timersPartial
+                        text "Only the oldest overdue actions were checked." font="type.meta"
                 else
                   WorkSummary(record=record, blocks=info.blocks.filter(b => b.kind == "instruction"), showAll=showAll)
 
 component WorkSteps
   props
+    initial: string
     page: string
     pin: string
     recordId: string
@@ -1475,7 +1546,7 @@ component WorkSteps
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
   action resetStep
     chosenAt = stamp
-    entry = ""
+    entry = initial
     answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=field.value))
     prepared = none
     applied = none

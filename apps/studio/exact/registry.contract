@@ -391,8 +391,68 @@ shape PublishedSpace
   pages: Choice[]
   pins: Applet[]
 
+shape StreamHit
+  id: string
+  title: string
+  subtitle: string
+  label: string
+  step: string
+  version: number
+  stamp: string
+
+shape StreamDirectory
+  matches: StreamHit[]
+  prompt: string
+
+component RecordQuickFind
+  props
+    page: string
+    pin: string
+    openRecord: action
+  inject
+    railQuery: string
+    closeRailSearch: action
+  state query = ""
+  state selected = ""
+  state version = 0
+  mutation fresh as shape StreamDirectory then checkSelection
+  action search
+    query = railQuery
+  action clearSelection
+    selected = ""
+    query = ""
+    fresh = none
+  task invalidate when true key=(pin + ":" + page + ":" + railQuery)
+    change(clearSelection)
+  task find when railQuery.trim() != "" and railQuery.length <= 200 key=railQuery
+    after(180, search)
+  resource records = workDirectory(page, pin, query, false) when query != "" and query == railQuery as shape StreamDirectory else empty()
+  action choose(id: string, value: number)
+    if current(records) and !pending(fresh) and railQuery == query
+      selected = id
+      version = value
+      send fresh = workDirectory(page, pin, query, false)
+  action checkSelection
+    match fresh
+      case some(result)
+        if query == railQuery and result.matches.filter(hit => hit.id == selected and hit.version == version).length == 1
+          closeRailSearch()
+          openRecord(selected)
+        else
+          refresh records
+      case none
+        refresh records
+  view
+    if current(records) and !failed(records) and railQuery == query
+      column testId="record-quick-find"
+        for hit in records.matches.slice(0, 5) key=hit.id
+          button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
+            text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+
 component WorkspaceFrame
   props
+    directoryPin: string
+    openRecord: action
     title: string
     tint: string
     space: string
@@ -442,6 +502,8 @@ component WorkspaceFrame
         if !compact
           RailDock(floating=floating, overlay=overlay, dismiss=hideSidebar)
             SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=true, readOnly=false, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=selected, space=space, pick=openView, switchSpace=openSpace)
+              if directoryPin != "" and selected != "@inbox"
+                RecordQuickFind(page=selected, pin=directoryPin, openRecord=openRecord)
         column flex=1 min-height=0 min-width=0 overflow="hidden" position="relative" z-index=1 inert=overlay
           children
       if compact and choosing

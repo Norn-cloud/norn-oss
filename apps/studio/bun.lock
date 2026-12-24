@@ -9,6 +9,7 @@
         "@fontsource-variable/geist-mono": "5.3.0",
         "@fontsource-variable/manrope": "5.3.2",
         "@norn/authoring": "file:../../tools/norn-ts",
+        "@norn/sdk": "file:../../packages/norn-sdk",
         "@openuidev/lang-core": "1.4.2",
         "effect": "4.2.2",
         "loro-crdt": "1.21.2",
@@ -31,6 +32,8 @@
     "@fontsource-variable/manrope": ["@fontsource-variable/manrope@5.3.2", "", {}, "sha512-j5bkPIJfdCdwLbeqxTn+/eCWEA5MYDC47nQTQI55OaXT6JfjjeHZpSkFpVsEVHaZC9DU63RITWnw0UDoro6raw=="],
 
     "@norn/authoring": ["@norn/authoring@file:../../tools/norn-ts", { "dependencies": { "effect": "4.2.2", "tsrs": "7.1.0" }, "devDependencies": { "@types/bun": "1.4.5" }, "bin": { "norn-ts": "./src/cli.ts" } }],
+
+    "@norn/sdk": ["@norn/sdk@file:../../packages/norn-sdk", { "devDependencies": { "@types/bun": "1.4.5", "effect": "4.2.2" }, "peerDependencies": { "effect": "^4.2.0" } }],
 
     "@openuidev/lang-core": ["@openuidev/lang-core@1.4.2", "", { "peerDependencies": { "@modelcontextprotocol/sdk": ">=1.0.0", "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/sdk"], "hasInstallScript": true }, "sha512-UJIh3wyQoa1Z0uT5VjB4uzY0EYc1AglJquTKOUIsFb12V3wL8xOroRDsq6f4yzfjYbJ2HqFdg5VbchnAvGGoJw=="],
 
