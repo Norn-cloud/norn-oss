@@ -90,17 +90,23 @@ export function previewMatches(draft:Draft, ordered:readonly DirectoryRow[]) {
 }
 
 type Candidate = { draft: Draft; row: DirectoryRow; key: string }
-export type ComposerBinding<Preview, Receipt> = {
+type Routed = {matches:DirectoryRow[]; prompt?:string; suggestion?:string}
+
+export type ComposerBinding<Preview, Receipt, Result extends Routed = Routed> = {
   actions: readonly IntentAction[]
-  lookup: (query:string) => Promise<readonly DirectoryRow[]>
+  lookup?: (query:string) => Promise<readonly DirectoryRow[]>
+  route?: (draft:Draft, actions:readonly IntentAction[], rows:readonly DirectoryRow[],
+    signal:AbortSignal, attachment?:string) => Promise<Result>
   reread: (row:DirectoryRow, action:string) => Promise<DirectoryRow | undefined>
   preflight: (candidate:Candidate) => Promise<Preview>
   submit: (candidate:Candidate, preview:Preview) => Promise<Receipt>
 }
 
-export function intentComposer<P, R>(binding: ComposerBinding<P,R>, paint: (view:ReturnType<typeof intentPreview>) => void,
+export function intentComposer<P, R, Result extends Routed = Routed>(binding: ComposerBinding<P,R,Result>, paint: (view:ReturnType<typeof intentPreview>) => void,
   debounce = 180) {
   let generation = 0
+  let pending:AbortController | undefined
+  let directory:readonly DirectoryRow[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   let draft = parseIntent("", binding.actions)
   let matches: DirectoryRow[] = []
@@ -108,12 +114,15 @@ export function intentComposer<P, R>(binding: ComposerBinding<P,R>, paint: (view
   let checked: {candidate:Candidate; preview:P} | undefined
   function reset() {
     generation++
+    pending?.abort()
+    pending = undefined
     clearTimeout(timer)
     choice = checked = undefined
     matches = []
   }
-  function edit(text:string, local:readonly DirectoryRow[] = []) {
+  function edit(text:string, local?:readonly DirectoryRow[]) {
     reset()
+    directory = local ?? []
     draft = parseIntent(text, binding.actions)
     const current = generation
     const display = (rows:readonly DirectoryRow[]) => {
@@ -122,31 +131,54 @@ export function intentComposer<P, R>(binding: ComposerBinding<P,R>, paint: (view
       matches = view.matches
       paint(view)
     }
-    display(local)
-    if (!text.trim() || draft.conflict) return
+    display(directory)
+    const lookup = binding.lookup
+    if (local || binding.route || !lookup || !text.trim() || draft.conflict) return
     timer = setTimeout(async () => {
-      try { display(await binding.lookup(draft.query)) }
+      try { display(await lookup(draft.query)) }
       catch { display([]) }
     }, debounce)
+  }
+  async function resolve(attachment?:string) {
+    if (!binding.route || (!draft.text.trim() && !attachment)) return
+    reset()
+    const current = generation
+    pending = new AbortController()
+    try {
+      const result = await binding.route(draft,binding.actions,directory,pending.signal,attachment)
+      if (current !== generation) return
+      const view = previewMatches(draft,result.matches)
+      matches = view.matches
+      paint({...view,prompt:result.prompt ?? view.prompt})
+      return result
+    } catch (error) {
+      if (current !== generation) return
+      directory = []
+      paint(intentPreview(draft,[]))
+      throw error
+    }
   }
   function choose(id:string) {
     const row = matches.find(item => item.id === id)
     if (!row || !draft.action || draft.missing.length || draft.conflict) throw Error("Incomplete choice")
     if (choice?.row === row) return
     generation++
+    pending?.abort()
     clearTimeout(timer)
     choice = {row, draft, key:crypto.randomUUID()}
     checked = undefined
+    return selected().then(() => true,() => false)
   }
   async function selected() {
     const candidate = choice
     if (!candidate) throw Error("Select a record")
     const {row, draft} = candidate
-    const fresh = await binding.reread(row,draft.action)
+    const fresh = await binding.reread(row,draft.action).catch(() => undefined)
     if (choice !== candidate) throw Error("Draft changed")
     if (!fresh || fresh.type !== row.type || fresh.id !== row.id || fresh.version !== row.version ||
       !directoryLookup([fresh], draft.query).length) {
       reset()
+      directory = []
       paint(intentPreview(draft, []))
       throw Error("Choice unavailable")
     }
@@ -170,5 +202,10 @@ export function intentComposer<P, R>(binding: ComposerBinding<P,R>, paint: (view
     if (choice !== candidate) throw Error("Draft changed")
     return receipt
   }
-  return {edit, choose, preflight, submit, close:reset}
+  function close() {
+    reset()
+    directory = []
+    draft = parseIntent("",binding.actions)
+  }
+  return {edit, resolve, choose, preflight, submit, close}
 }

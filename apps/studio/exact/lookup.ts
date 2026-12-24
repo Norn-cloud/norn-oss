@@ -175,6 +175,7 @@ export function reviewLookup(rows: unknown, query: unknown) {
 }
 
 export type DirectoryRow = ReviewIndexRow & { type: string; version: number }
+export const embeddingPin = Object.freeze({model_id:"embeddinggemma",dims:256,metric:"cosine"} as const)
 type DirectorySend = (path: string, init: RequestInit) => Promise<Response>
 const directoryKey = (row: Pick<DirectoryRow,"type" | "id" | "version">) => JSON.stringify([row.type,row.id,row.version])
 
@@ -183,20 +184,21 @@ export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
   return reviewLookup(rows, query.trim().replace(/^@/, "")).hits.map(hit => versions.get(hit.id)!)
 }
 
-export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend) {
+export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend, signal?:AbortSignal) {
   const hits = directoryLookup(rows, query)
   const text = query.trim().replace(/^@/, "")
   if (!send || !text || text.length > 200) return hits
   const response = await send("/v2/search/query", {
-    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text}),
+    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text,embedding:embeddingPin}),
+    ...(signal ? {signal} : {}),
   }).catch(() => undefined)
   if (response && [401,403,409].includes(response.status)) throw Error("Directory access changed")
   if (!response?.ok) return hits
   const index = await response.json().catch(() => null)
-  if (!Array.isArray(index?.hits) || index.hits.length > 24) return hits
+  if (!Array.isArray(index?.hits) || index.hits.length > 24 || Object.keys(index).length !== 1) return hits
   const rank = new Map<string,number>()
   for (const [i, hit] of index.hits.entries()) {
-    if (!hit || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
+    if (!hit || Object.keys(hit).length !== 3 || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
       return hits
     rank.set(directoryKey(hit), i)
   }

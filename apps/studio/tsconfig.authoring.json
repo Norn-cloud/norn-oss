@@ -11,6 +11,7 @@
     "exact/operations.ts",
     "exact/studio-*.ts",
     "test/studio-live-intent.test.ts",
+    "test/studio-intent-clef-kosha.test.ts",
     "scripts/studio-*.ts",
     "worker/studio-*.ts",
     "test/studio-board-bots.test.ts",
