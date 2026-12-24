@@ -15,17 +15,22 @@ fn attempt(j: Job, t: Int, tried: Bool) -> Job {
     }
 }
 
+type Decision = | Open | Accepted | Expired
 struct State {
     reservation: Job, timer: Job, decision: Job, now: Int, wake: Int, faults: Int,
-    skipped: Int, recorded: Bool, resolved: Bool, active: Int, pinned: Int, fired: Int,
+    skipped: Int, recorded: Decision, resolved: Decision, active: Int, pinned: Int, fired: Int,
 }
 impl State {
     action init() -> State {
         any a: Bool { any b: Bool {
             State { reservation: job(a), timer: job(b), decision: job(true),
-                now: 0, wake: 0, faults: 0, skipped: 0, recorded: false, resolved: false,
+                now: 0, wake: 0, faults: 0, skipped: 0, recorded: Open, resolved: Open,
                 active: 1, pinned: 1, fired: 0 }
         } }
+    }
+    action accept(self) -> State {
+        require self.decision.live && self.recorded == Open;
+        Self { ..self, recorded: Accepted }
     }
     action upgrade(self) -> State {
         require self.active == 1;
@@ -43,6 +48,7 @@ impl State {
         require !interrupt || run;
         let reservation = attempt(self.reservation, t, a && cut > 0);
         let timer = attempt(self.timer, t, b && (if a { cut > 1 } else { cut > 0 }));
+        let first = if run && self.recorded == Open { Expired } else { self.recorded };
         let decision = if interrupt {
             Job { ..self.decision, live: !SPLIT_EXPIRY, eligible: t + 1 }
         } else { attempt(self.decision, t, run) };
@@ -52,30 +58,31 @@ impl State {
         Self { ..self, reservation: reservation, timer: timer, decision: decision,
             now: t, wake: wake, faults: if lost || interrupt { 1 } else { self.faults },
             skipped: if run { 0 } else if !lost && due(self.decision, t) { self.skipped + 1 } else { self.skipped },
-            recorded: self.recorded || run, resolved: run && !interrupt,
+            recorded: first, resolved: if run && !interrupt { first } else { Open },
             fired: if self.timer.live && !timer.live {
                 if ACTIVE_RULE { self.active } else { self.pinned }
             } else { self.fired } }
     }
     action next(self) -> State {
-        any { self.upgrade(), any lag: 0..=1 { any cut: 0..=2 { any fault: Bool { self.round(lag, cut, fault) } } } }
+        any { self.accept(), self.upgrade(), any lag: 0..=1 { any cut: 0..=2 { any fault: Bool { self.round(lag, cut, fault) } } } }
     }
     fn wake_covers(self) -> Bool {
         self.decision.live ==> (self.wake >= self.now && self.wake <= self.now + 1)
     }
-    fn expiry_recoverable(self) -> Bool { (self.recorded && !self.resolved) ==> self.decision.live }
+    fn expiry_recoverable(self) -> Bool { (self.recorded != Open && self.resolved == Open) ==> self.decision.live }
     fn expiry_atomic(self, n: State) -> Bool {
-        (self.recorded ==> n.recorded) && (n.resolved ==> (n.recorded && !n.decision.live))
+        (self.recorded != Open ==> n.recorded == self.recorded) &&
+        (n.resolved != Open ==> (n.recorded == n.resolved && !n.decision.live))
     }
     fn pinned_rule(self) -> Bool { self.fired == 0 || self.fired == self.pinned }
     fn due_progress(self) -> Bool { self.skipped <= 2 + self.faults }
     fn healthy_not_starved(self) -> Bool { self.now <= 3 + self.faults * 3 }
     fn finished() -> Temporal {
-        eventually(fn(s: State) { s.resolved && !(s.timer.live && s.timer.healthy) &&
+        eventually(fn(s: State) { s.resolved != Open && !(s.timer.live && s.timer.healthy) &&
             !(s.reservation.live && s.reservation.healthy) })
     }
     fn resumed() -> Temporal {
-        possibly(fn(s: State) { s.recorded && !s.resolved && s.decision.live })
+        possibly(fn(s: State) { s.decision.eligible > 0 && s.resolved == Expired })
     }
     fn overflow() -> Temporal { possibly(fn(s: State) { s.skipped == 2 }) }
 }
@@ -94,7 +101,11 @@ model hosted_timers {
 model fair_delivery {
     ..hosted_timers;
     fairness = [weakly_fair(State::next)];
-    properties = [State::finished, State::resumed, State::overflow];
+    properties = [State::finished];
+}
+model timer_paths {
+    ..hosted_timers;
+    properties = [State::resumed, State::overflow];
 }
 model unfair_delivery { ..hosted_timers; properties = [State::finished]; expect = property(State::finished); }
 model advisory_retry { ..hosted_timers; const ADVISORY_RETRY = true; expect = invariant(State::due_progress); }
