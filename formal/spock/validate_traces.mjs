@@ -325,9 +325,17 @@ function selfTest(bin) {
   let failures = 0;
   const seen = new Map(Object.keys(PROTOCOLS).map((p) => [p, { valid: 0, race: 0 }]));
   if (bin) {
-    const suite = runSpock(bin, ["check", HERE], "");
+    const suite = runSpock(bin, ["check", "--no-cache", HERE], "");
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
     const required = {
+      agent_actor: ["agent_actor (ok)", "agent_paths (ok)", "stale_lease (step_property(State::fenced))",
+        "duplicate_effect (invariant(State::once))", "conflicting_replay (invariant(State::exact))"],
+      hosted_approval: ["hosted_approval (ok)", "hosted_approval_paths (ok)",
+        "unfenced (invariant(State::no_stale_execution))", "narrow_digest (invariant(State::no_stale_execution))",
+        "parked_authority (invariant(State::no_stale_execution))", "stale_slot (invariant(State::no_stale_execution))"],
+      hosted_timers: ["hosted_timers (ok)", "fair_delivery (ok)", "unfair_delivery (property(State::finished))",
+        "advisory_retry (invariant(State::due_progress))", "split_expiry (invariant(State::expiry_recoverable))",
+        "dropped_wake (invariant(State::wake_covers))", "active_rule (invariant(State::pinned_rule))"],
       cell_store: ["durable (ok)"],
       cell_write: ["conditional_write (ok)"],
       backup: ["backup (ok)", "partial_backup (invariant(State::consistent))",

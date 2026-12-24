@@ -1,0 +1,103 @@
+const ADVISORY_RETRY: Bool;
+const SPLIT_EXPIRY: Bool;
+const DROP_WAKE: Bool;
+const ACTIVE_RULE: Bool;
+
+struct Job { live: Bool, healthy: Bool, attempts: Int, eligible: Int }
+fn job(healthy: Bool) -> Job { Job { live: true, healthy: healthy, attempts: 0, eligible: 0 } }
+fn due(j: Job, t: Int) -> Bool { j.live && j.eligible <= t }
+fn attempt(j: Job, t: Int, tried: Bool) -> Job {
+    if !tried { j }
+    else if j.healthy { Job { ..j, live: false } }
+    else {
+        let delay = if j.attempts == 0 { 1 } else if j.attempts == 1 { 2 } else { 4 };
+        Job { ..j, attempts: j.attempts + 1, eligible: if ADVISORY_RETRY { t } else { t + delay } }
+    }
+}
+
+struct State {
+    reservation: Job, timer: Job, decision: Job, now: Int, wake: Int, faults: Int,
+    skipped: Int, recorded: Bool, resolved: Bool, active: Int, pinned: Int, fired: Int,
+}
+impl State {
+    action init() -> State {
+        any a: Bool { any b: Bool {
+            State { reservation: job(a), timer: job(b), decision: job(true),
+                now: 0, wake: 0, faults: 0, skipped: 0, recorded: false, resolved: false,
+                active: 1, pinned: 1, fired: 0 }
+        } }
+    }
+    action upgrade(self) -> State {
+        require self.active == 1;
+        Self { ..self, active: 2 }
+    }
+    action round(self, lag: Int, cut: Int, interrupt: Bool) -> State {
+        require self.decision.live && self.wake >= 0 && self.now <= 7;
+        let lost = cut < 2;
+        require !(lost && interrupt) && (!(lost || interrupt) || self.faults == 0);
+        let t = self.wake + lag;
+        let a = due(self.reservation, t);
+        let b = due(self.timer, t);
+        let rank = (if a { 1 } else { 0 }) + (if b { 1 } else { 0 });
+        let run = due(self.decision, t) && rank < cut;
+        require !interrupt || run;
+        let reservation = attempt(self.reservation, t, a && cut > 0);
+        let timer = attempt(self.timer, t, b && (if a { cut > 1 } else { cut > 0 }));
+        let decision = if interrupt {
+            Job { ..self.decision, live: !SPLIT_EXPIRY, eligible: t + 1 }
+        } else { attempt(self.decision, t, run) };
+        let wake = if lost { if DROP_WAKE { -1 } else { t + 1 } }
+            else if due(reservation, t) || due(timer, t) || due(decision, t) { t }
+            else { t + 1 };
+        Self { ..self, reservation: reservation, timer: timer, decision: decision,
+            now: t, wake: wake, faults: if lost || interrupt { 1 } else { self.faults },
+            skipped: if run { 0 } else if !lost && due(self.decision, t) { self.skipped + 1 } else { self.skipped },
+            recorded: self.recorded || run, resolved: run && !interrupt,
+            fired: if self.timer.live && !timer.live {
+                if ACTIVE_RULE { self.active } else { self.pinned }
+            } else { self.fired } }
+    }
+    action next(self) -> State {
+        any { self.upgrade(), any lag: 0..=1 { any cut: 0..=2 { any fault: Bool { self.round(lag, cut, fault) } } } }
+    }
+    fn wake_covers(self) -> Bool {
+        self.decision.live ==> (self.wake >= self.now && self.wake <= self.now + 1)
+    }
+    fn expiry_recoverable(self) -> Bool { (self.recorded && !self.resolved) ==> self.decision.live }
+    fn expiry_atomic(self, n: State) -> Bool {
+        (self.recorded ==> n.recorded) && (n.resolved ==> (n.recorded && !n.decision.live))
+    }
+    fn pinned_rule(self) -> Bool { self.fired == 0 || self.fired == self.pinned }
+    fn due_progress(self) -> Bool { self.skipped <= 2 + self.faults }
+    fn healthy_not_starved(self) -> Bool { self.now <= 3 + self.faults * 3 }
+    fn finished() -> Temporal {
+        eventually(fn(s: State) { s.resolved && !(s.timer.live && s.timer.healthy) &&
+            !(s.reservation.live && s.reservation.healthy) })
+    }
+    fn resumed() -> Temporal {
+        possibly(fn(s: State) { s.recorded && !s.resolved && s.decision.live })
+    }
+    fn overflow() -> Temporal { possibly(fn(s: State) { s.skipped == 2 }) }
+}
+model hosted_timers {
+    const ADVISORY_RETRY = false;
+    const SPLIT_EXPIRY = false;
+    const DROP_WAKE = false;
+    const ACTIVE_RULE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::wake_covers, State::expiry_recoverable, State::pinned_rule,
+        State::due_progress, State::healthy_not_starved];
+    step_properties = [State::expiry_atomic];
+    deadlock = false;
+}
+model fair_delivery {
+    ..hosted_timers;
+    fairness = [weakly_fair(State::next)];
+    properties = [State::finished, State::resumed, State::overflow];
+}
+model unfair_delivery { ..hosted_timers; properties = [State::finished]; expect = property(State::finished); }
+model advisory_retry { ..hosted_timers; const ADVISORY_RETRY = true; expect = invariant(State::due_progress); }
+model split_expiry { ..hosted_timers; const SPLIT_EXPIRY = true; expect = invariant(State::expiry_recoverable); }
+model dropped_wake { ..hosted_timers; const DROP_WAKE = true; expect = invariant(State::wake_covers); }
+model active_rule { ..hosted_timers; const ACTIVE_RULE = true; expect = invariant(State::pinned_rule); }

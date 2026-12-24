@@ -1,0 +1,104 @@
+const IGNORE_LEASE: Bool;
+const RECOMMIT: Bool;
+const IGNORE_BODY: Bool;
+
+type Phase = | Idle | Received | Committed | Acknowledged | Conflict
+struct Worker { phase: Phase, lease: Int, body: Bool }
+actor AgentActor(Worker) {
+    init() { Worker { phase: Idle, lease: 0, body: false } }
+    loop(self) {
+        if self.phase == Committed {
+            Worker { ..self, phase: Acknowledged }
+        } else {
+            require self.phase != Received;
+            any {
+                { send(self, Proposal(1, true)); self },
+                { send(self, Proposal(1, false)); self },
+                { send(self, Proposal(2, true)); self },
+                { send(self, Proposal(2, false)); self },
+                receive {
+                    Proposal(id: 1..=2, payload: Bool) =>
+                        Worker { phase: Received, lease: id, body: payload },
+                },
+            }
+        }
+    }
+}
+
+struct Transport { agent: AgentActor }
+struct State {
+    bus: Transport, current: Int, expired: Bool,
+    receipt: Int, stored: Bool, effects: Int, lost: Bool, replayed: Bool,
+}
+impl State {
+    action init() -> State {
+        let bus = Transport::init();
+        State { bus: bus, current: 1, expired: false,
+            receipt: 0, stored: false, effects: 0, lost: false, replayed: false }
+    }
+    action deliver(self) -> State {
+        let bus = self.bus.next();
+        require bus.agent.lease <= self.current;
+        let crashed = self.bus.agent.phase == Committed && bus.agent.phase == Idle;
+        Self { ..self, bus: bus, lost: self.lost || crashed }
+    }
+    action expire(self) -> State {
+        require !self.expired;
+        Self { ..self, expired: true }
+    }
+    action takeover(self) -> State {
+        require self.current == 1;
+        Self { ..self, current: 2, expired: false }
+    }
+    action record(self) -> State {
+        let p = self.bus.agent;
+        require p.phase == Received;
+        let fresh = self.receipt == 0 && (IGNORE_LEASE || (!self.expired && p.lease == self.current));
+        let replay = self.receipt == p.lease && (IGNORE_BODY || p.body == self.stored);
+        let write = fresh || (RECOMMIT && replay);
+        let agent = Worker { ..p, phase: if fresh || replay { Committed } else { Conflict } };
+        Self { ..self, bus: Transport { ..self.bus, agent: agent },
+            receipt: if write { p.lease } else { self.receipt },
+            stored: if write { p.body } else { self.stored },
+            effects: if write { self.effects + 1 } else { self.effects },
+            replayed: replay && self.lost }
+    }
+    action next(self) -> State { any { self.deliver(), self.expire(), self.takeover(), self.record() } }
+    fn fenced(self, n: State) -> Bool {
+        (self.receipt == 0 && n.receipt != 0) ==> (!self.expired && n.receipt == self.current)
+    }
+    fn durable(self, n: State) -> Bool {
+        self.receipt != 0 ==> (self.receipt == n.receipt && self.stored == n.stored)
+    }
+    fn once(self) -> Bool { self.effects <= 1 }
+    fn exact(self) -> Bool {
+        let p = self.bus.agent;
+        (p.phase == Committed || p.phase == Acknowledged) ==>
+            (self.receipt == p.lease && self.stored == p.body)
+    }
+    fn recovered() -> Temporal {
+        possibly(fn(s: State) { s.replayed && s.bus.agent.phase == Acknowledged && s.effects == 1 })
+    }
+    fn late() -> Temporal {
+        possibly(fn(s: State) { s.expired && s.bus.agent.lease == s.current && s.receipt == 0 && s.bus.agent.phase == Conflict })
+    }
+    fn stale() -> Temporal {
+        possibly(fn(s: State) { s.current == 2 && !s.expired && s.receipt == 0 && s.bus.agent.lease == 1 && s.bus.agent.phase == Conflict })
+    }
+}
+model agent_actor {
+    const IGNORE_LEASE = false;
+    const RECOMMIT = false;
+    const IGNORE_BODY = false;
+    init = State::init;
+    next = State::next;
+    mailbox = [Unordered, Durable, RepeatsAllowed, Cap(2)];
+    faults = [crash, duplicate, drop];
+    invariants = [State::once, State::exact];
+    step_properties = [State::fenced, State::durable];
+    deadlock = false;
+}
+model agent_paths { ..agent_actor; properties = [State::recovered, State::late, State::stale]; }
+model stale_lease { ..agent_actor; const IGNORE_LEASE = true; expect = step_property(State::fenced); }
+model duplicate_effect { ..agent_actor; const RECOMMIT = true; expect = invariant(State::once); }
+model conflicting_replay { ..agent_actor; const IGNORE_BODY = true; expect = invariant(State::exact); }

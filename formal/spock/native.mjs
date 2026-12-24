@@ -13,7 +13,7 @@ const [mode, dir, revision, bin] = process.argv.slice(2);
 assert.ok(mode === "capture" || mode === "replay");
 assert.match(revision, /^[0-9a-f]{40}$/);
 const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
-assert.equal(version, "spock 0.18.0");
+assert.equal(version, "spock 0.20.0");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
 const actors = {

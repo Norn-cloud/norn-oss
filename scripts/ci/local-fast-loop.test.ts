@@ -44,10 +44,21 @@ import {
 const CRATE_NAME = matching(/^[a-z][a-z0-9-]{1,20}$/)
 
 describe("local-fast-loop", () => {
-  test("pins match norn-skeleton-guard proofs/units.rs and ci.yml", () => {
+  test("proof tool pins agree across workflows, guard, replay scripts and manifest", () => {
     const unitsRs = readFileSync(join(REPO_ROOT, "crates/norn-skeleton-guard/src/proofs/units.rs"), "utf8")
     const ciYml = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8")
+    const nightly = readFileSync(join(REPO_ROOT, ".github/workflows/nightly.yml"), "utf8")
+    const version = SPOCK_VERSION.slice(1)
+    const manifest = readFileSync(join(REPO_ROOT, "verification/kernel-v2/manifest.json"), "utf8")
+    const backends = Array.from(manifest.matchAll(/"backend": "(.*?)"/g), match => match[1])
+    assert.deepEqual(backends, [`spock-${version}`, `spock-${version}`])
+    for (const script of ["formal/spock/native.mjs", "formal/spock/reconciliation.mjs", "verification/kernel-v2/conformance.mjs"]) {
+      assert.ok(readFileSync(join(REPO_ROOT, script), "utf8").includes(`"spock ${version}"`), script)
+    }
     const checks: readonly (readonly [string, string, string])[] = [
+      ["units.rs spock version", unitsRs, `SPOCK_VERSION: &str = "spock ${version}"`],
+      ["nightly.yml spock release", nightly, `download/${SPOCK_VERSION}/`],
+      ["nightly.yml spock digest", nightly, SPOCK_SHA256],
       ["units.rs verus version", unitsRs, `VERUS_VERSION: &str = "${VERUS_VERSION}"`],
       ["units.rs verus digest", unitsRs, `"${VERUS_SHA256}"`],
       ["units.rs spock release", unitsRs, `SPOCK_RELEASE: &str = "${SPOCK_VERSION}"`],

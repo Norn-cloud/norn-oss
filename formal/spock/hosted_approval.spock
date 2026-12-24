@@ -1,0 +1,92 @@
+const UNFENCED: Bool;
+const NARROW: Bool;
+const PARKED_AUTH: Bool;
+const OLD_SLOT: Bool;
+
+type Phase = | Parked | Approved | Checking | Executed
+type Part = | Action | Writer | Defaults | Laws | Gate | Unrelated
+struct Definition { action_id: Int, writer: Int, defaults: Int, laws: Int, gate: Int }
+struct Token { grant: Bool, generation: Int }
+struct Call {
+    phase: Phase, parked: Definition, authority: Token, matched: Bool,
+    request: Token, used: Token, ran: Definition, reparked: Bool, denied: Bool,
+}
+struct State {
+    active: Definition, revisions: Int, issuer: Bool, token: Token, slot: Token,
+    left: Call, right: Call,
+}
+fn matches(a: Definition, b: Definition) -> Bool {
+    if NARROW { a.action_id == b.action_id && a.writer == b.writer } else { a == b }
+}
+fn valid(c: Call) -> Bool {
+    c.phase == Executed ==> (c.ran == c.parked && c.used.grant && c.used == c.request)
+}
+impl State {
+    action init() -> State {
+        let d = Definition { action_id: 0, writer: 0, defaults: 0, laws: 0, gate: 0 };
+        let token = Token { grant: true, generation: 0 };
+        let c = Call { phase: Parked, parked: d, authority: token, matched: false,
+            request: token, used: token, ran: d, reparked: false, denied: false };
+        State { active: d, revisions: 0, issuer: true, token: token, slot: token, left: c, right: c }
+    }
+    action change(self, part: Part) -> State {
+        require self.revisions < 1;
+        require UNFENCED || (self.left.phase != Checking && self.right.phase != Checking);
+        let d = self.active;
+        let next = match part {
+            Action => Definition { ..d, action_id: 1 },
+            Writer => Definition { ..d, writer: 1 },
+            Defaults => Definition { ..d, defaults: 1 },
+            Laws => Definition { ..d, laws: 1 },
+            Gate => Definition { ..d, gate: 1 },
+            Unrelated => d,
+        };
+        Self { ..self, active: next, revisions: self.revisions + 1 }
+    }
+    action issue(self) -> State {
+        require self.token.generation < 2;
+        Self { ..self, token: Token { grant: self.issuer, generation: self.token.generation + 1 } }
+    }
+    action advance(self, right: Bool) -> State {
+        let c = if right { self.right } else { self.left };
+        require c.phase != Executed;
+        let slot = if c.phase == Approved { self.token } else { self.slot };
+        let used = if PARKED_AUTH { c.authority } else if OLD_SLOT { self.slot } else { slot };
+        let next = if c.phase == Parked { Call { ..c, phase: Approved } }
+            else if c.phase == Approved {
+                Call { ..c, phase: Checking, matched: matches(c.parked, self.active), request: self.token, used: used }
+            } else if !c.used.grant { Call { ..c, phase: Approved, denied: true } }
+            else if !c.matched {
+                Call { ..c, phase: Parked, parked: self.active, authority: c.request, reparked: true }
+            } else { Call { ..c, phase: Executed, ran: self.active } };
+        if right { Self { ..self, right: next, slot: slot } } else { Self { ..self, left: next, slot: slot } }
+    }
+    action next(self) -> State {
+        any { any p: Part { self.change(p) }, self.issue(), Self { ..self, issuer: !self.issuer },
+            any r: Bool { self.advance(r) } }
+    }
+    fn no_stale_execution(self) -> Bool { valid(self.left) && valid(self.right) }
+    fn refreshed() -> Temporal { possibly(fn(s: State) { s.left.reparked && s.left.phase == Executed }) }
+    fn restored() -> Temporal { possibly(fn(s: State) { s.left.denied && s.left.phase == Executed }) }
+    fn concurrent() -> Temporal {
+        possibly(fn(s: State) { s.left.phase == Checking && s.right.phase == Checking && s.left.request != s.right.request })
+    }
+}
+model hosted_approval {
+    const UNFENCED = false;
+    const NARROW = false;
+    const PARKED_AUTH = false;
+    const OLD_SLOT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_stale_execution];
+    deadlock = false;
+}
+model hosted_approval_paths {
+    ..hosted_approval;
+    properties = [State::refreshed, State::restored, State::concurrent];
+}
+model unfenced { ..hosted_approval; const UNFENCED = true; expect = invariant(State::no_stale_execution); }
+model narrow_digest { ..hosted_approval; const NARROW = true; expect = invariant(State::no_stale_execution); }
+model parked_authority { ..hosted_approval; const PARKED_AUTH = true; expect = invariant(State::no_stale_execution); }
+model stale_slot { ..hosted_approval; const OLD_SLOT = true; expect = invariant(State::no_stale_execution); }

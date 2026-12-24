@@ -1,7 +1,7 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
   "quint": "0.35.0",
-  "backend": "spock-0.18.0",
+  "backend": "spock-0.20.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -75,7 +75,7 @@
     },
     {
       "path": "models/projection-trust.spock",
-      "backend": "spock-0.18.0",
+      "backend": "spock-0.20.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": null,
@@ -105,13 +105,13 @@
   "modelReplayCorrespondence": {
     "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "3625dcd8136a2a37aa32ed5c5d9592e15134f3febd8c6659b2225c7126d11fb3",
+      "verification/kernel-v2/admission.mjs": "db2211260d2b242de6a530630d90988e471cb3b16215ea84fac08cc1cc218edc",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad",
-      "verification/kernel-v2/projection.mjs": "51348f0894fc5a14ad66791168517ff66e5a18116dbcad6bb37f3dfd8f281265",
+      "verification/kernel-v2/projection.mjs": "76d2c8ad5494bbcf7f5a2ba6b917f3b84315810a7cef1968957c71e6a96f7493",
       "verification/kernel-v2/models/projection-trust.spock": "1e034881b41f2eb1bb5c2d630a96b5e8c84d554b60760b7df3c028e537bb0c9b",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "formal/spock/handoff.spock": "21f3473e2371ecdd49a5db6b10e7aa38acbaf525e4d170db778fba4b2418a28c",
-      "formal/spock/reconciliation.mjs": "075b3deba90722b5da01063093711fbcf67bbc9d296f5dbd763ce5bb62141aba",
+      "formal/spock/reconciliation.mjs": "15265b7b87730111b21ad02e924fdee380013b2ecdd430536bc58411fda4846a",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "23ad8ca026a34c8595dd82d9d30ccb080c2c6dcceda17e0b6770850930c2e9ad",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "9ef8447752e35c034e81d87eb82c4375893ce0dc99ae54b71acf3147e49a8165",
@@ -124,7 +124,7 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "3eb8fed96514ef0f84c90dd5c1bd40ec08c1496a63c33b7a26e6e1f57fa1c07e",
+      "verification/kernel-v2/conformance.mjs": "440d00e42289676861120a5f54234012ec6b28d517cd7917a6ae00f2fa445d2a",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
@@ -196,8 +196,8 @@
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
-      "formal/spock/native.mjs": "9343457a07ef0e5be89df19657ad1f1f232a854355a92302395808f8ccb29c15",
-      "formal/spock/validate_traces.mjs": "ea56418463028fb1a261446d4a417f8d3b20d0db3e8bce137af111be6847c49b",
+      "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
+      "formal/spock/validate_traces.mjs": "c259b2f788061ed40204fd4c008fdc5d2e85ed6412e137b4873bcdeacf611786",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "646cae381b5a15c34b4acf9c4c17f63e90deebc6cf755722a957d4cfda779c21"
     }
   },
