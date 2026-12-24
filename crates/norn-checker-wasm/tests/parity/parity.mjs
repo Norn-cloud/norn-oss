@@ -74,6 +74,13 @@ for (const c of cases) {
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
   } else { output = outputResult.success }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
+  if (c.expectedProofs) {
+    for (const raw of [native, output]) {
+      const grades = JSON.parse(raw).grades;
+      assert.deepEqual(Object.fromEntries(grades.map((g) => [g.member, g.evidenceKind])), c.expectedProofs);
+      assert.ok(grades.every((g) => !g.meetsProofPolicy));
+    }
+  }
   if (c.call === "checkPolicyOverlay") {
     for (const raw of [native, output]) {
       const report = JSON.parse(raw);

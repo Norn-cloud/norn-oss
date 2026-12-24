@@ -77,9 +77,9 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use diagnostic::{
-    CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
-    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
+    BoundedIncomplete, CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode,
+    DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan,
+    Span, StructuralEvidence, WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{

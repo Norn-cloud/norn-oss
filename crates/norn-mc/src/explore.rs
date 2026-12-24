@@ -478,6 +478,7 @@ pub struct McStats {
     pub edges_explored: usize,
     pub max_depth_reached: usize,
     pub por_applied: bool,
+    pub depth_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,6 +508,7 @@ struct Search<'c, 'm> {
     por: bool,
     safety_before_stuck: bool,
     first_stuck: Option<(usize, ViolationKind, Property)>,
+    depth_truncated: bool,
     graph: Graph,
     index: StateIndex,
     scratch_writes: Vec<FieldValue>,
@@ -762,11 +764,11 @@ impl Search<'_, '_> {
                 property,
             );
         }
-        let mut complete = true;
+
         let mut node = 0;
         while node < self.graph.len() {
             match self.expand(node) {
-                Some(Explored::Done { complete: false }) => complete = false,
+                Some(Explored::Done { complete: false }) => self.depth_truncated = true,
                 Some(found @ (Explored::Violation(_) | Explored::Budget)) => return found,
                 Some(Explored::Done { complete: true }) | None => {}
             }
@@ -783,7 +785,9 @@ impl Search<'_, '_> {
                 property,
             );
         }
-        Explored::Done { complete }
+        Explored::Done {
+            complete: !self.depth_truncated,
+        }
     }
 }
 
@@ -803,6 +807,7 @@ fn run_compiled(
         por,
         safety_before_stuck,
         first_stuck: None,
+        depth_truncated: false,
         graph: Graph::new(words_per_state, track_edges),
         index: StateIndex::new(),
         scratch_writes: Vec::new(),
@@ -817,6 +822,7 @@ fn run_compiled(
         edges_explored: graph.edge_count,
         max_depth_reached: graph.depth.iter().copied().max().unwrap_or_default(),
         por_applied: por,
+        depth_truncated: search.depth_truncated,
     };
     let outcome = match explored {
         Explored::Violation(trace) => McOutcome::Violation(trace),

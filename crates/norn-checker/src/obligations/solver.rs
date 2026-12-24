@@ -1,4 +1,4 @@
-mod core_program;
+pub(crate) mod core_program;
 mod simplex;
 
 use std::cmp::Ordering;

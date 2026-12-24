@@ -7,25 +7,83 @@ use norn_mc::{
     PreparedModel, Property, StepLabel, ViolationKind,
 };
 
-use super::{Act, CONFIG, Domain, Finding, Grounded, Kind, claim, has, show, step_act};
+use super::{
+    Act, BoundedIncomplete, CONFIG, Domain, Finding, Grounded, Kind, MAX_INITIAL, claim, has, show,
+    step_act,
+};
 use crate::v2_ext::SLOT;
 use crate::v2_ext::codes::{MC_CLAIM_FAULT, MC_DEADLOCK, MC_LAW_VIOLATION, MC_STRANDED_LINEAR};
 
 impl Domain {
-    pub(super) fn explore(&self, grounded: &Grounded) -> Option<(Finding, CounterexampleTrace)> {
-        let initials = self.initial_states(grounded);
+    pub(super) fn explore(
+        &self,
+        grounded: &Grounded,
+        safety_only: bool,
+        warn: &mut dyn FnMut(BoundedIncomplete),
+    ) -> Option<(Finding, CounterexampleTrace)> {
+        let (initials, truncated) = self.initial_states(grounded);
+        let grounded_steps = grounded.model.actions.len();
+        if truncated {
+            warn(BoundedIncomplete {
+                limit: "initialStates",
+                maximum: MAX_INITIAL,
+                grounded_steps,
+                states_explored: 0,
+                edges_explored: 0,
+                max_depth_reached: 0,
+                initial_index: None,
+            });
+        }
         let extra_objects = initials.iter().flat_map(|state| state.keys());
         let prepared = PreparedModel::with_universe(&grounded.model, extra_objects).ok()?;
-        for initial in initials {
-            let Some(trace) = counterexample(&prepared, &initial) else {
+        for (index, initial) in initials.into_iter().enumerate() {
+            let Ok(report) = prepared.check_initial(&initial, &CONFIG, true) else {
                 continue;
             };
+            let stats = report.stats;
+            let mut exhausted = |limit, maximum| {
+                warn(BoundedIncomplete {
+                    limit,
+                    maximum,
+                    grounded_steps,
+                    states_explored: stats.states_explored,
+                    edges_explored: stats.edges_explored,
+                    max_depth_reached: stats.max_depth_reached,
+                    initial_index: Some(index),
+                })
+            };
+            if stats.depth_truncated {
+                exhausted("depth", CONFIG.max_depth);
+            }
+            let trace = match report.outcome {
+                McOutcome::BudgetExceeded { max_states, .. } => {
+                    exhausted("states", max_states);
+                    continue;
+                }
+                McOutcome::BoundedExhausted { .. } | McOutcome::VerifiedBounded { .. } => continue,
+                McOutcome::Violation(trace) => trace,
+            };
+            if trace
+                .steps
+                .iter()
+                .any(|step| !matches!(step.label, StepLabel::Action { .. }))
+                || prepared.replay_trace(&trace).is_err()
+            {
+                continue;
+            }
             let found = match trace.kind {
-                ViolationKind::Safety => self.safety(grounded, &trace),
-                ViolationKind::Deadlock | ViolationKind::Liveness => self.stuck(grounded, &trace),
+                ViolationKind::Safety
+                    if !safety_only || matches!(trace.violated_property, Property::Law { .. }) =>
+                {
+                    self.safety(grounded, &trace)
+                }
+                ViolationKind::Deadlock | ViolationKind::Liveness if !safety_only => {
+                    self.stuck(grounded, &trace)
+                }
+                ViolationKind::Safety | ViolationKind::Deadlock | ViolationKind::Liveness => None,
             };
             if let Some(found) = found {
-                return Some((found, trace));
+                return Some((found, *trace));
             }
         }
         None
@@ -217,24 +275,6 @@ impl Domain {
             || (kind.consumption != ConsumptionMode::Linear
                 && reach.iter().any(|at| lifecycle.allows_rest(at)))
     }
-}
-
-fn counterexample(
-    prepared: &PreparedModel<'_>,
-    initial: &std::collections::BTreeMap<
-        ClaimRef,
-        std::collections::BTreeMap<norn_ir::PropertyId, FieldValue>,
-    >,
-) -> Option<CounterexampleTrace> {
-    let report = prepared.check_initial(initial, &CONFIG, true).ok()?;
-    let McOutcome::Violation(trace) = report.outcome else {
-        return None;
-    };
-    let timed = trace
-        .steps
-        .iter()
-        .any(|step| !matches!(step.label, StepLabel::Action { .. }));
-    (!timed && prepared.replay_trace(&trace).is_ok()).then_some(*trace)
 }
 
 fn current_state(kind: &Kind, instance: &Instance) -> Option<String> {

@@ -208,7 +208,19 @@ pub struct Diagnostic {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedIncomplete {
+    pub limit: &'static str,
+    pub maximum: usize,
+    pub grounded_steps: usize,
+    pub states_explored: usize,
+    pub edges_explored: usize,
+    pub max_depth_reached: usize,
+    pub initial_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticWitness {
+    pub bounded: Option<BoundedIncomplete>,
     pub steps: Vec<WitnessStep>,
     pub counterexample: Option<Box<CounterexampleWitness>>,
 }
@@ -221,6 +233,11 @@ pub enum CounterexampleWitness {
         link_id: String,
         expected_contract: String,
         actual_contract: String,
+    },
+    LawUpgrade {
+        law_id: String,
+        verdict: &'static str,
+        assignment: BTreeMap<String, String>,
     },
     CoreLawWeakening {
         offending_artifact: String,
@@ -291,6 +308,16 @@ impl CounterexampleWitness {
                 "linkId": link_id,
                 "expectedContract": expected_contract,
                 "actualContract": actual_contract,
+            }),
+            Self::LawUpgrade {
+                law_id,
+                verdict,
+                assignment,
+            } => serde_json::json!({
+                "kind": "law_upgrade",
+                "lawId": law_id,
+                "verdict": verdict,
+                "assignment": assignment,
             }),
             Self::CoreLawWeakening {
                 offending_artifact,
@@ -366,6 +393,7 @@ impl DiagnosticWitness {
     #[must_use]
     pub const fn from_steps(steps: Vec<WitnessStep>) -> Self {
         Self {
+            bounded: None,
             steps,
             counterexample: None,
         }
@@ -380,6 +408,7 @@ impl DiagnosticWitness {
         actual_contract: impl Into<String>,
     ) -> Self {
         Self {
+            bounded: None,
             steps: Vec::new(),
             counterexample: Some(Box::new(CounterexampleWitness::CoreLink {
                 child_concept: child_concept.into(),
@@ -399,6 +428,7 @@ impl DiagnosticWitness {
         reason: impl Into<String>,
     ) -> Self {
         Self {
+            bounded: None,
             steps: Vec::new(),
             counterexample: Some(Box::new(CounterexampleWitness::CoreLawWeakening {
                 offending_artifact: offending_artifact.into(),
@@ -426,6 +456,7 @@ impl DiagnosticWitness {
         detail: impl Into<String>,
     ) -> Self {
         Self {
+            bounded: None,
             steps,
             counterexample: Some(Box::new(CounterexampleWitness::CoreLawViolation {
                 action_id: action_id.into(),
@@ -447,6 +478,7 @@ impl DiagnosticWitness {
         subject: impl Into<String>,
     ) -> Self {
         Self {
+            bounded: None,
             steps: Vec::new(),
             counterexample: Some(Box::new(CounterexampleWitness::LawSite {
                 law_id: law_id.into(),
@@ -459,6 +491,7 @@ impl DiagnosticWitness {
     #[must_use]
     pub fn from_counterexample(counterexample: CounterexampleWitness) -> Self {
         Self {
+            bounded: None,
             steps: Vec::new(),
             counterexample: Some(Box::new(counterexample)),
         }
@@ -478,6 +511,23 @@ impl DiagnosticWitness {
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
+        if let Some(bound) = &self.bounded
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(
+                "verdict".to_owned(),
+                serde_json::json!({
+                    "kind": "BoundedIncomplete",
+                    "limit": bound.limit,
+                    "maximum": bound.maximum,
+                    "groundedSteps": bound.grounded_steps,
+                    "statesExplored": bound.states_explored,
+                    "edgesExplored": bound.edges_explored,
+                    "maxDepthReached": bound.max_depth_reached,
+                    "initialIndex": bound.initial_index,
+                }),
+            );
+        }
         if let Some(counterexample) = &self.counterexample
             && let Some(object) = value.as_object_mut()
         {

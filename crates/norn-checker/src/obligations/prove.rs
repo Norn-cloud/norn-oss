@@ -1,6 +1,7 @@
 pub mod congruence;
 pub mod farkas;
 pub mod inductive;
+pub(crate) mod law;
 mod linear_solver;
 pub mod oracle;
 pub mod smt2;
@@ -9,7 +10,7 @@ pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, PropertyTypeName};
 
 use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
@@ -17,12 +18,13 @@ use crate::{EntityArtifactSetContext, TenantLayer};
 
 use super::agreement::Solver;
 use super::evidence::EvidenceIdentity;
-use super::exact_artifact_digest;
+use crate::residual_slicer::LawCertificate;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
     pub evidence: Vec<Evidence>,
+    certificates: BTreeMap<(String, String), (String, LawCertificate)>,
     pub certified_ledgers: Vec<String>,
     pub certified_quantity_actions: usize,
     evidence_index: BTreeMap<(String, String), usize>,
@@ -32,6 +34,7 @@ impl PartialEq for ProofReport {
     fn eq(&self, other: &Self) -> bool {
         self.laws == other.laws
             && self.evidence == other.evidence
+            && self.certificates == other.certificates
             && self.certified_ledgers == other.certified_ledgers
             && self.certified_quantity_actions == other.certified_quantity_actions
     }
@@ -40,6 +43,44 @@ impl PartialEq for ProofReport {
 impl Eq for ProofReport {}
 
 impl ProofReport {
+    #[must_use]
+    pub fn certificate(&self, artifact: &str, member: &str) -> Option<&LawCertificate> {
+        self.certificates
+            .get(&(artifact.to_owned(), member.to_owned()))
+            .map(|(_, cert)| cert)
+    }
+
+    #[must_use]
+    pub fn law_receipts(
+        &self,
+        artifacts: &[ArtifactEnvelope],
+    ) -> Vec<crate::law_honesty::LawReceiptEntry> {
+        let mut entries = crate::law_honesty::classify_law_honesty(artifacts);
+        let relevant = self.certificates.keys().map(|(id, _)| id.clone()).collect();
+        let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
+        for entry in &mut entries {
+            if entry.proof == LawProofStatus::Unknown {
+                continue;
+            }
+            let key = (entry.artifact_id.clone(), entry.law_id.clone());
+            if let Some((digest, _)) = self.certificates.get(&key)
+                && digests.get(&entry.artifact_id).and_then(Option::as_ref) == Some(digest)
+            {
+                entry.proof = LawProofStatus::CheckedProof;
+                entry.evidence_digest = Some(digest.clone());
+                entry.reason = Some(
+                    "The admitted predicate holds for every input in its declared numeric domains."
+                        .into(),
+                );
+            } else {
+                entry.proof = LawProofStatus::Unknown;
+                entry.reason =
+                    Some("No checked certificate for this predicate and artifact.".into());
+            }
+        }
+        entries
+    }
+
     pub fn record_law_proof(
         &mut self,
         artifact_id: &str,
@@ -161,26 +202,33 @@ pub fn prove_admitted_artifact_set(
     artifacts: &[ArtifactEnvelope],
     _base: &[ArtifactEnvelope],
     _registry: &BTreeSet<PropertyTypeName>,
-    _solver: Option<&mut dyn Solver>,
+    solver: Option<&mut dyn Solver>,
 ) -> ProofReport {
+    let mut builtin = LinearSolver;
+    let solver: &mut dyn Solver = match solver {
+        Some(solver) => solver,
+        None => &mut builtin,
+    };
     let mut report = ProofReport::default();
-    for artifact in artifacts {
-        if artifact.kind() != ArtifactKind::Law {
-            continue;
-        }
-        let Ok(value) = serde_json::to_value(artifact.payload.to_json_value()) else {
-            continue;
-        };
-        let Some(law_id) = value.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if let Ok(digest) = exact_artifact_digest(artifact) {
+    let laws = law::declarations(artifacts);
+    let relevant = laws.keys().map(|(id, _)| id.clone()).collect();
+    let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
+    for ((artifact, id), declaration) in laws {
+        if let Some(Some(digest)) = digests.get(&artifact)
+            && let Some(declaration) = declaration
+            && let Some(bundle) = declaration.certify(&id, solver)
+        {
             report.record_law_proof(
-                &artifact.artifact_id,
-                law_id,
-                LawProofStatus::Structural,
-                Some(digest),
+                &artifact,
+                &id,
+                LawProofStatus::CheckedProof,
+                Some(digest.clone()),
             );
+            report
+                .certificates
+                .insert((artifact, id), (digest.clone(), bundle));
+        } else {
+            report.record_law_proof(&artifact, &id, LawProofStatus::Unknown, None);
         }
     }
     report
