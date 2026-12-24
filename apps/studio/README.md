@@ -197,7 +197,7 @@ backend. Serve the existing account sign-in page at `/` for signed-out visits. T
 
 The [agent catalog](../../packs/studio-ui/exact/agents.norn.ts) constrains each
 tool’s source, effect, inputs and audience. Studio runs native Norn admission
-and projects that decision into Exact declarations, web intents and a read-only
+and projects that decision into Exact declarations, web intents and a scoped
 remote catalog. Page discovery follows the installed sources and session.
 A new capability needs an admitted binding and a matching handler.
 
@@ -254,6 +254,61 @@ Cursors bind to the workspace, native catalog and installation revision.
 The remote interface cannot drive a browser tab, preview drafts, save pages or
 grant business permissions.
 
+### Room bots
+
+A gateway can enable board tools with `withStudioTools(host, resolveBoard)` in
+the emitted module. Without this binding the board tools stay off. Resolve the
+authenticated request to one installation ID and a `StudioBots` instance.
+Never take the installation or principal from tool arguments. Use a
+`StudioBoard` backed by one shared SQLite database for the selected organization,
+environment and room. Only bind rooms where the actor can read every thread.
+
+Supply a server-side resolver to `new StudioBots(board, resolveAccess)`.
+It must read the current installation, room policy, actor authority and native
+catalog digest on each invocation. For personal bots it must also look up the
+active delegation grant for that person and installation. Workspace bots need
+an approved service identity. Advance the installation revision on rebinding.
+Background workers receive a projected event and delivery key. They need no
+browser credential. Keep the database, resolvers and connector credentials
+inside the gateway.
+
+Use the `catalogDigest` from `tools/list` as `params.catalogDigest` on board
+calls. Every tool requires `room` and `thread`. A stale digest requires fresh
+discovery. The gateway checks the catalog again before granting a lease or
+recording a proposal.
+
+| Tool | Result |
+| --- | --- |
+| `norn_board_read` | First 100 messages. Author fields require activity access. |
+| `norn_board_wait` | First reply after message ID `after`, or null after ten seconds. |
+| `norn_board_claim` | Exclusive five-minute lease. Renewals and handoffs replace the lease token. |
+| `norn_board_proposal` | Review receipt for `text`, replayable with the same `operation` ID. |
+
+Proposals require a separate human decision through the existing reviewed
+action flow. No board tool submits a business action. To expose the same tools
+in an opted-in tab, import `registerBoardTools` from the Studio package's
+`./board-tools` export. Pass `document.modelContext`, an authenticated transport,
+the current browser tools flag and a session abort signal. The transport's
+`list(cursor, signal)` returns the discovery result and
+`call(name, args, catalogDigest, signal)` forwards a tool call. Abort on
+workspace change, sign-out or opt-out to withdraw the registrations.
+
+Register a room or thread watcher with
+`board.tail({installation, revision, thread})`. Omit `thread` for the whole room.
+Posts and replies enqueue matching jobs in the message transaction. On event
+delivery call `bots.wake(message.id, execute)`. Recover undelivered jobs with
+`board.pending()` and `bots.run(job, executeJob)`. Failed jobs become eligible
+again after 30 seconds. Recovery selects the oldest eligible jobs first.
+The worker returns proposed text. Successful completion and the proposal share
+one transaction. A crash or expired job lease can repeat computation, so use
+the supplied delivery key for external deduplication.
+
+Use `board.sync(target, update)` on authenticated connector input. Targets
+identify a channel, ticket or pull request. Increasing revisions replace root
+status labels. A stable reply ID deduplicates inbound comments. Only call
+`board.forward(id, gateway)` after authorizing an outbound reply. The gateway
+must deduplicate sends by target and reply ID and supply its own credentials.
+
 ## Exercise a release review
 
 With a current native CLI on the path, run these checks from the Studio directory. They use synthetic inputs and disposable signed cells on loopback.
@@ -293,7 +348,7 @@ operations, preferences and screen changes. Run
 `norn check --source packs/studio-ui --foundation --strict-anchoring --forbid-structural-duplicates`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack enforces 118 structural invariants, including 15 [control rules](../../packs/studio-ui/exact/controls.norn.ts).
+The pack enforces 122 structural invariants, including 15 [control rules](../../packs/studio-ui/exact/controls.norn.ts).
 Studio checks segment radii, padding and target sizes before accepting a theme.
 Browser scenarios supply interaction evidence from the rendered controls. They
 check which panel opened, whether the subject was preserved, and whether every
