@@ -1,7 +1,6 @@
 pub(crate) mod arrow_conv;
 pub mod compose;
 pub mod datafusion;
-pub mod datalog_bridge;
 pub mod live_introspect;
 pub mod remote;
 pub(crate) mod shared_runtime;

@@ -7,11 +7,11 @@
     reason = "bounded executor fixtures fail fast"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_datalog::{
     Atom, Budget, Code, ExecBudget, Facts, Literal, Mode, Predicate, Program, RelationKind, Rule,
-    Term, Tuple, Value, Version, evaluate, surface,
+    Term, Tuple, Value, Version, evaluate,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use norn_testkit::hegel::{self, Hegel, Settings, TestCase, generators as gs};
@@ -115,83 +115,20 @@ fn graphs(tc: &TestCase) -> (norn_datalog::graph::Graph<usize>, Vec<usize>) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn check_surface(
-    prep: &surface::PreparedProgram,
-    nodes: usize,
-    edges: &[(usize, usize)],
-    starts: &[usize],
-    expected: &BTreeSet<(usize, usize)>,
-    iso: &[usize],
-) {
-    let (mut st, mut b) = (
-        surface::InMemoryStorage::new(),
-        surface::NumberedFactsBuilder::new(),
-    );
-    let (sv, iv) = (|s: &str| surface::Value::string(s), surface::Value::integer);
-    let mut put = |rel: &str, row: &[surface::Value]| {
-        st.insert_row(rel, row);
-        b.push_values(rel, row).unwrap();
-    };
-    let mut weights = BTreeMap::new();
-    for n in 0..nodes {
-        let (s, w) = (name(n), i64::try_from((n % 5) + 1).unwrap());
-        put("node", &[sv(&s)]);
-        put("weight", &[sv(&s), iv(w)]);
-        weights.insert(s, w);
-    }
-    for &s in starts {
-        put("start", &[sv(&name(s))]);
-    }
-    let mut deg: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for &(x, y) in edges {
-        let (sx, sy) = (name(x), name(y));
-        put("edge", &[sv(&sx), sv(&sy)]);
-        deg.entry(sx).or_default().insert(sy);
-    }
-    let sb = surface::Budget::default();
-    let d1 = prep.evaluate(&st, None, sb).unwrap();
-    let d2 = prep.evaluate_numbered(&b.finish(), None, sb).unwrap();
-    let pair = |&(x, y): &(usize, usize)| vec![sv(&name(x)), sv(&name(y))];
-    let wp: Vec<_> = expected.iter().map(pair).collect();
-    let wpr: Vec<_> = expected.iter().filter(|(x, y)| x != y).map(pair).collect();
-    let wi: Vec<_> = iso.iter().map(|&n| vec![sv(&name(n))]).collect();
-    let wd: Vec<_> = deg
-        .into_iter()
-        .map(|(k, v)| vec![sv(&k), iv(i64::try_from(v.len()).unwrap())])
-        .collect();
-    let wb: Vec<_> = weights
-        .iter()
-        .map(|(k, &w)| vec![sv(k), iv(w + 1)])
-        .collect();
-    assert_eq!(d1.tuples("path"), wp.as_slice());
-    assert_eq!(d2.tuples("path"), wp.as_slice());
-    assert_eq!(d1.tuples("proper"), wpr.as_slice());
-    assert_eq!(d1.tuples("isolated"), wi.as_slice());
-    assert_eq!(d1.tuples("out_deg"), wd.as_slice());
-    assert_eq!(d1.tuples("bumped"), wb.as_slice());
-    let tiny = surface::Budget::new(usize::MAX, usize::MAX, 100, 0);
-    assert!(prep.evaluate(&st, Some(&["isolated"]), tiny).is_err());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn recursion_and_negation_agree_with_graph_search() {
-    const SRC: &str = "path(A, B) :- edge(A, B). path(A, C) :- path(A, B), edge(B, C).\n\
-        proper(A, B) :- path(A, B), A != B. reached(A) :- start(A).\n\
-        reached(B) :- start(A), path(A, B). isolated(A) :- node(A), !reached(A).\n\
-        has_exit(A) :- edge(A, _). out_deg(A, count(B)) :- edge(A, B).\n\
-        bumped(A, Y) :- weight(A, W), W >= 1, Y = (W + 1), Y > 1.";
-    let prep = surface::Environment::new().parse_and_compile(SRC).unwrap();
-    let bad1 = surface::parse_program("p(X) :- n(X), !q(X). q(X) :- n(X), !p(X).").unwrap();
-    let bad2 = surface::parse_program("p(X, Y) :- n(X).").unwrap();
-    assert!(matches!(
-        bad1.strata(),
-        Err(surface::Error::NotStratifiable { .. })
+    let mut unsafe_program = reachability();
+    unsafe_program.rules.push(rule(
+        "path.unsafe",
+        over("path", &["a", "b"]),
+        vec![Literal::Positive(over("node", &["a"]))],
     ));
-    assert!(matches!(
-        bad2.strata(),
-        Err(surface::Error::UnsafeRule { .. })
-    ));
+    assert_eq!(
+        norn_datalog::validate(&unsafe_program, Budget::default())
+            .unwrap_err()
+            .code,
+        Code::UnsafeHeadVariable
+    );
     let eval = |p: &Program, f: &Facts, b: ExecBudget| evaluate(p, f, Budget::default(), b);
 
     Hegel::new(|tc| {
@@ -230,7 +167,6 @@ fn recursion_and_negation_agree_with_graph_search() {
         let iso: Vec<_> = (0..nodes).filter(|n| !reached.contains(n)).collect();
         let iso_rows: Vec<_> = iso.iter().copied().map(tv).collect();
         assert_eq!(base.tuples("isolated"), iso_rows);
-        check_surface(&prep, nodes, &graph.edges, &starts, &expected, &iso);
         let width: usize = base
             .relations
             .iter()
