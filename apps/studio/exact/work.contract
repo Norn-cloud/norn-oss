@@ -2,6 +2,7 @@ use StudioPanes, ViewMetric from "./studio-panes.contract"
 use glyph, iconSource, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
+use ReviewIndexRow from "./directory.contract"
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use WorkFormAnswer, WorkFormValue, WorkResult, StreamComposer, StreamUpdate, StreamAnchor, EdgeScrubber, InlinePoll, InlineConfirmation, StreamPoll, StreamDecision from "./studio-stream.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, shortHash from "./action.contract"
@@ -1244,7 +1245,7 @@ component WorkBoard
               button class=WorkLink press=toggleComposer aria-expanded=composing testId="toggle-composer"
                 text (composing ? "Close composer" : "Compose") font="type.meta"
               if composing
-                StreamComposer(page=app.id, pin=pin, labels=board.labels, openRecord=openRecord, done=done)
+                StreamComposer(page=app.id, pin=pin, labels=board.labels, visible=board.rows.map(r => ReviewIndexRow(id=r.id, title=r.title, subtitle=r.status, icon="document", tone=r.tone, terms=[r.id, r.owner, r.amount])), openRecord=openRecord, done=done)
             if current(board) and board.available and board.offers.length > 1
               row gap=6 padding="7px 12px" flex-wrap="wrap"
                 WorkOffers(steps=board.offers, choose=create)
@@ -2389,4 +2390,4 @@ component LiveRoom
         row gap=6 align-items="center"
           image glyph("compose") font-size=13 color="ink.muted" aria-hidden=true
           text "Intent-1" font="type.meta" color="ink.muted"
-        StreamComposer(page="receivables", pin=pin, labels=queue.labels, openRecord=openRecord, done=done)
+        StreamComposer(page="receivables", pin=pin, labels=queue.labels, visible=queue.rows.map(r => ReviewIndexRow(id=r.id, title=r.title, subtitle=r.status, icon="document", tone=r.tone, terms=[r.id, r.owner, r.amount])), openRecord=openRecord, done=done)

@@ -11,6 +11,7 @@
     "exact/operations.ts",
     "exact/studio-*.ts",
     "test/studio-live-intent.test.ts",
+    "test/studio-intent-clef-kosha.test.ts",
     "test/studio-live-assembly.test.ts",
     "scripts/sample-plan.norn.ts",
     "scripts/studio-*.ts",

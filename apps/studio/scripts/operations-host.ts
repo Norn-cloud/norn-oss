@@ -14,7 +14,8 @@ import { liveAssembly } from "./studio-live-assembly.ts"
 import { scopedPath } from "../exact/installed.ts"
 import { sampleSessions, samplePin, sampleViews, type SampleSend } from "./operations-sample.ts"
 import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
-import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
+import { suggestIntent, type IntentClassifier } from "./studio-intent-host.ts"
+import { type EmbedQuery, disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -78,6 +79,8 @@ export type OperationsHostOptions = {
   port?: number
   binary?: string
   searchEnabled?: boolean
+  embedQuery?: (scope:{org:string;environment:string;actor:string}) => EmbedQuery | undefined
+  classifier?: IntentClassifier
   tokenLifetimeSeconds?: number
 }
 
@@ -416,6 +419,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           versionedReveal,
           ...(rooms ? {rooms:{...(assembly && workspace?.id===samplePin.orgId && rooms.attributes.room_memberships?.includes(samplePin.room) ? {live:samplePin.room} : {}),prefix:roomPrefix(session.user.id),grants:rooms.attributes}} : {}),
           searchEnabled: options.searchEnabled === true,
+          ...(options.classifier ? {classifierEnabled:true} : {}),
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
@@ -450,7 +454,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const endpoint = path.slice("/api/host".length)
         const pinRequest = pinHost && endpoint.startsWith("/v1/rooms/")
         const search = request.method === "POST" && endpoint === "/v2/search/query" && options.searchEnabled === true
-        if (!activity && !events && !live && !pinRequest && !search && !allowedNativeRoute(request.method, endpoint)) return denied(404)
+        const suggest = request.method === "POST" && endpoint === "/v1/intent/suggest" && options.classifier
+        if (!activity && !events && !live && !pinRequest && !suggest && !search && !allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         let roomRequest = roomRoute(endpoint)
@@ -487,6 +492,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return null
         }
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
+        const principal = {org:workspace.id,environment:workspace.environmentId,
+          actor:userSubject(managed?.person.id ?? activeUser.id).principal}
+        if (suggest) {
+          if (!bodyBytes || request.headers.get("content-type") !== "application/json") return denied(400)
+          return suggestIntent(suggest,principal,currentPages(),baseRoles,bodyBytes,stillCurrent)
+        }
         if (pinRequest && pinHost) {
           if (!pinned || live || managed?.testing) return denied(403)
           const bearer = signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
@@ -602,7 +613,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return searchDirectory(bodyBytes, body => fetch(origin + endpoint + "?" + query, {
             method:"POST", headers:{authorization:"Bearer " + latestBearer, "content-type":"application/json"},
             body, redirect:"error", signal:AbortSignal.timeout(1000),
-          }), path => !runtime || managed?.allowed(path) === true, stillCurrent)
+          }), path => !runtime || managed?.allowed(path) === true, stillCurrent, options.embedQuery?.(principal))
         }
         const target = request.method === "POST" ? revealTarget(endpoint) : null
         if (target && !versionedReveal) return denied(403)

@@ -1,4 +1,5 @@
 use ReviewMinor, ReviewRailItem, IntentRun, IntentComposer from "./review.contract"
+use ReviewIndexRow, ReviewMatches from "./directory.contract"
 use StreamDirectory from "./registry.contract"
 use PrimaryAction, glyph from "./controls.contract"
 
@@ -124,11 +125,16 @@ shape StreamUpdate
   state: string
   sequence: number
 
+shape StreamHints
+  runs: IntentRun[]
+  query: string
+
 component StreamComposer
   props
     page: string
     pin: string
     labels: string[]
+    visible: ReviewIndexRow[]
     openRecord: action
     done: action
   state draft = ""
@@ -143,7 +149,8 @@ component StreamComposer
   mutation applied as shape WorkResult then finish
   derive busy = pending(checked) or pending(applied) or pending(fresh)
   derive proof = match checked { case some(result) => result.proof, case none => "" }
-  resource hints = intentHints(draft, labels) as shape IntentRun[] else empty()
+  resource hints = intentHints(draft, labels) as shape StreamHints else empty()
+  resource localMatches = reviewLookup(visible, hints.query) when query == "" and current(hints) and hints.query != "" as shape ReviewMatches else empty()
   resource directory = workDirectory(page, pin, query, true) when query != "" and query == draft as shape StreamDirectory else empty()
   action edit(value: string)
     draft = value
@@ -158,8 +165,11 @@ component StreamComposer
     applied = none
   action search
     query = draft
-  task lookup when draft.trim() != "" and draft.length <= 750 key=draft
-    after(180, search)
+  action resolve
+    if proof != ""
+      confirm()
+    else
+      search()
   action revise
     edit(draft)
     search()
@@ -197,7 +207,7 @@ component StreamComposer
     edit("")
   view
     column testId="stream-compose"
-      IntentComposer(value=draft, placeholder="Describe an action or find @record", label="Compose", update=edit, busy=busy, inputId="stream-draft", runs=hints, selection=selection, tokenIcon=glyph("document"), edit=revise, submit=confirm, caption=(proof == "" ? "" : "Confirm"), enabled=(proof != ""))
+      IntentComposer(value=draft, placeholder="Describe an action or find @record", label="Compose", update=edit, busy=busy, inputId="stream-draft", runs=hints.runs, selection=selection, tokenIcon=glyph("document"), edit=revise, submit=resolve, caption=(proof != "" ? "Confirm" : (selection == "" ? "Find" : "")), enabled=(proof != "" or (draft.trim() != "" and draft.length <= 750)))
       if draft.length > 750
         text "Use up to 750 characters." font="type.meta" role="alert"
       else if failed(checked) or failed(directory) or failed(fresh)
@@ -210,6 +220,9 @@ component StreamComposer
           case none
             button class=ReviewMinor press=review disabled=busy
               text (busy ? "Checking…" : "Review action")
+      else if query == "" and current(localMatches) and hints.query != ""
+        for hit in localMatches.hits.slice(0, 5) key=hit.id
+          text (hit.title + " · " + hit.subtitle) font="type.meta"
       else if current(directory) and query != "" and query == draft
         text directory.prompt font="type.meta" role="status"
         for hit in directory.matches.slice(0, 5) key=hit.id
