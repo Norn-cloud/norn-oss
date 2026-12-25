@@ -182,8 +182,6 @@ fn answers(
     if !all_along {
         let before = asked(&opened(&stored, &[])?, &["review"])?;
         for (question, value) in [
-            ("clerk record", amount),
-            ("holder record", amount),
             ("reviewer review", amount),
             ("holder reveal", cost),
             ("reviewer reveal", cost),
