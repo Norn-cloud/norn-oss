@@ -1,0 +1,21 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "demo.Contact.entity",
+  "kind": "entity",
+  "namespace": "demo",
+  "name": "Contact",
+  "version": "1.0.0",
+  "lifecycle": "draft",
+  "scope": {},
+  "dependencies": [],
+  "provenance": {
+    "source": "authoring_sdk"
+  },
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "name": "demo.Contact",
+      "conceptId": "canon.Party"
+    }
+  }
+}

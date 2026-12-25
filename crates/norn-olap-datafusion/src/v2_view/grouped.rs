@@ -253,11 +253,12 @@ impl Groups {
 
     pub(super) fn project(self, plan: &Prepared<'_>) -> Result<Vec<Vec<Cell>>, ViewError> {
         let empty = Row::new();
+        let mut scratch = norn_core::EvalScratch::new();
         self.groups
             .into_values()
             .map(|group| {
                 let first = group.first.as_ref().unwrap_or(&empty);
-                output(plan.view, &plan.computed, first, Some(&group))
+                output(plan.view, &plan.computed, first, Some(&group), &mut scratch)
             })
             .collect()
     }
@@ -328,8 +329,9 @@ impl<'a> PagedView<'a> {
         match &mut self.accumulator {
             Accumulator::Grouped(groups) => groups.extend(view, rows)?,
             Accumulator::Rows { best, bound } => {
+                let mut scratch = norn_core::EvalScratch::new();
                 for row in &rows {
-                    best.push(output(view, &self.plan.computed, row, None)?);
+                    best.push(output(view, &self.plan.computed, row, None, &mut scratch)?);
                 }
                 super::retain_page(view, best, self.limit);
                 if best.len() > *bound {

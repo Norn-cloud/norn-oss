@@ -2120,6 +2120,10 @@
     "fix": "Remove the default value from the computed property; computed properties are read-only and derive their value from their expression."
   },
   {
+    "code": "object_type.validation.concept_conflict",
+    "fix": "Reuse the same pinned owner and version. Add members through an object type extension."
+  },
+  {
     "code": "object_type.validation.default_out_of_range",
     "fix": "Change the property's default value to fall within the declared numeric or temporal range."
   },

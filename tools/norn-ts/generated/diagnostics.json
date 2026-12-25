@@ -4241,6 +4241,14 @@
       "tier": "T2"
     },
     {
+      "code": "object_type.validation.concept_conflict",
+      "fix": "Reuse the same pinned owner and version. Add members through an object type extension.",
+      "message": "concept {concept} has conflicting owners {first} and {second}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "object_type.validation.default_out_of_range",
       "fix": "Change the property's default value to fall within the declared numeric or temporal range.",
       "message": "default {value} is outside the {range} range",

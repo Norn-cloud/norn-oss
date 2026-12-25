@@ -19,7 +19,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L499) | TypeAlias | `` NornClientOptions `` |
 | [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
 | [`Comparable`](../../tools/norn-ts/src/client/index.ts#L400) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
-| [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](../../tools/norn-ts/src/client/index.ts#L25) | TypeAlias | — |
 | [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
 | [`DEFAULT_POSTHOG_HOST`](src/telemetry.ts#L4) | Variable | — |

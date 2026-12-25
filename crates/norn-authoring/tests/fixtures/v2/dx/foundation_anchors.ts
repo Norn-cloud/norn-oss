@@ -5,6 +5,7 @@ export const clerk = Norn.access(shop, { id: "clerk", roles: ["clerk"] })
 
 export const Lot = Norn.object(shop, {
   name: "Lot",
+  conceptId: "inventory.Lot",
   implements: ["core.Conversion", "canon.Catalog"],
   properties: { id: T.text({ maxBytes: 64 }), code: T.text({ maxBytes: 32 }), label: T.text({ maxBytes: 120 }), status: T.enum(["open", "closed"]) },
   distinctFrom: [{ target: "shop.Other", reason: "separate inventory boundary" }],

@@ -11,6 +11,7 @@ use crate::entity_model::{EntityContext, EntityModel, Roots};
 use crate::property_types::{self, ResolvedType, resolve_type};
 
 pub mod codes {
+    pub const CONCEPT_CONFLICT: &str = "object_type.validation.concept_conflict";
     pub const INVALID_NAME: &str = "object_type.validation.invalid_name";
     pub const DUPLICATE_NAME: &str = "object_type.validation.duplicate_name";
     pub const INVALID_PROPERTY_ID: &str = "object_type.validation.invalid_property_id";
