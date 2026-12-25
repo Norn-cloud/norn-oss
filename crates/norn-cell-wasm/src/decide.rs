@@ -452,7 +452,7 @@ fn check_law_clearance<H: CellHost + ?Sized>(
     law: &LocalLaw,
     clearance: &LabelSet,
 ) -> Result<(), Stopped> {
-    for path in law.rule.facts.admitted().read_types().keys() {
+    for path in law.rule.facts.admitted().program().read_paths() {
         let property = path.property.as_str();
         let static_label = ctx.defs.label(&row.key.object_type, property);
         if !ctx.defs.catalog.flows_to(&static_label, clearance) {
@@ -523,6 +523,14 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
                     ))
                 })?,
             );
+        }
+    }
+    for path in admitted.program().read_paths() {
+        if values
+            .get(path.property.as_str())
+            .is_some_and(|raw| *raw != RuntimeValue::Null)
+        {
+            reads.entry(path).or_insert(Value::Bool(true));
         }
     }
     let validated = ValidatedInputs::new(admitted, Vec::new(), reads)

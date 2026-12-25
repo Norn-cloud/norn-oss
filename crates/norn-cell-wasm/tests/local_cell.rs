@@ -857,6 +857,94 @@ fn unsupported_and_violated_write_laws_fail_closed() -> Res {
     Ok(())
 }
 
+#[test]
+fn a_write_law_on_whether_a_field_is_set_runs_when_an_action_clears_it() -> Res {
+    let key = SigningKey::from_bytes(&[14; 32]);
+    let (definitions, policies) = fixture(&key);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let cell = seeded()?;
+    let date = json!({ "kind": "date" });
+    let optional = json!({ "kind": "option", "inner": date });
+    for (written, ty, refusal) in [
+        (json!({ "kind": "none" }), &optional, Some("law.violated")),
+        (
+            json!({ "kind": "date", "value": "2026-12-10" }),
+            &date,
+            None,
+        ),
+    ] {
+        let mut bundle: Value = from_str(&definitions)?;
+        let authored = bundle["authoring"]["definitions"]
+            .as_array_mut()
+            .ok_or("definitions")?;
+        for definition in authored.iter_mut() {
+            if definition["binding"] == "CashShift" {
+                definition["payload"]["properties"]["opened_on"]["type"] = optional.clone();
+            }
+            if definition["binding"] == "reconcileCount" {
+                let writes = definition["payload"]["writes"]
+                    .as_array_mut()
+                    .ok_or("writes")?;
+                let mut write = writes
+                    .iter()
+                    .find(|write| write["property"] == "status")
+                    .cloned()
+                    .ok_or("status write")?;
+                write["property"] = json!("opened_on");
+                write["rule"]["ruleId"] = json!("treasury.reconcile_count.write.shift.opened_on");
+                write["rule"]["output"] = ty.clone();
+                write["rule"]["program"]["body"]["lets"] = json!([
+                    { "id": 0, "ty": ty, "op": { "kind": "const", "value": written } }
+                ]);
+                writes.push(write);
+            }
+        }
+        authored.push(json!({
+            "kind": "law",
+            "binding": "keepsItsDay",
+            "payload": {
+                "ruleId": "treasury.keeps_its_day",
+                "ruleVersion": "3",
+                "params": {},
+                "output": { "kind": "bool" },
+                "slice": [{
+                    "name": "shift",
+                    "objectType": "treasury.CashShift",
+                    "key": "triggerObject"
+                }],
+                "program": {
+                    "params": [],
+                    "body": {
+                        "lets": [{
+                            "id": 0,
+                            "ty": { "kind": "bool" },
+                            "op": {
+                                "kind": "exists",
+                                "path": { "alias": "shift", "property": "opened_on" }
+                            }
+                        }],
+                        "result": 0
+                    }
+                }
+            }
+        }));
+        let defs = Definitions::from_json(&bundle.to_string())?;
+        let ctx = Ctx {
+            defs: &defs,
+            host: &cell,
+            principal: &sup,
+            consumed: &BTreeSet::new(),
+            now_ms: 10,
+            authz: &policies,
+        };
+        let decided = wasm::decide(&ctx, &msg("reconcile_count", "keeps-its-day"));
+        let code = decided.preflight.refusal.map(|refusal| refusal.code);
+        assert_eq!(code.as_deref(), refusal);
+        assert_eq!(decided.preflight.can_run, refusal.is_none());
+    }
+    Ok(())
+}
+
 fn pii_drawer_row() -> wasm::Row {
     wasm::Row {
         object_type: norn_ir::ObjectTypeName("treasury.CashDrawer".into()),

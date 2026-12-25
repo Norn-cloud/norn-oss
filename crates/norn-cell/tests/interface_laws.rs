@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use norn_cell::{Model, SqliteCell, kernel_record_types_recording_claim_deltas};
-use norn_ir::{ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName};
+use norn_cell::{
+    CellError, HostStore, Model, SqliteCell, kernel_record_types_recording_claim_deltas,
+};
+use norn_ir::{
+    ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, RuntimeValue,
+};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -12,12 +16,19 @@ use norn_kernel::{
 };
 use serde_json::{Value, from_value, json};
 
+use crate::builders::{install_input, put_row, writes_batch};
+use crate::governed::GovernedCommit as _;
+
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
 const BIN: &str = "stock.Bin";
 const PLACE: &str = "inventory.Place";
 const LOCATION: &str = "inventory.Location";
+const GOVERNED: [(&str, &str); 2] = [
+    (LOCATION, "inventory.location.keeps_a_reserve"),
+    (PLACE, "inventory.place.keeps_a_reserve"),
+];
 const SCOPE: &str = "org_demo/dev";
 const NOW_MS: u64 = 10_000;
 
@@ -58,7 +69,7 @@ fn floor(owner: &str) -> Value {
     }})
 }
 
-fn documents(law_on_parent: bool) -> TestResult<Vec<Value>> {
+fn documents(governs: Option<&str>) -> TestResult<Vec<Value>> {
     let mut documents: Vec<Value> = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/v2/stock.json"
     ))?;
@@ -68,8 +79,8 @@ fn documents(law_on_parent: bool) -> TestResult<Vec<Value>> {
         .ok_or("location")?;
     let mut place = location.clone();
     let fields = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
-    let laws = |owner: &str, governs: bool| {
-        if governs {
+    let laws = |owner: &str| {
+        if governs == Some(owner) {
             json!([floor(owner)])
         } else {
             json!([])
@@ -79,10 +90,10 @@ fn documents(law_on_parent: bool) -> TestResult<Vec<Value>> {
         .pointer_mut("/payload/interface")
         .ok_or("interface")? = json!({
         "name": LOCATION, "extends": [PLACE], "properties": fields,
-        "invariants": laws(LOCATION, !law_on_parent)
+        "invariants": laws(LOCATION)
     });
     *place.pointer_mut("/payload/interface").ok_or("interface")? = json!({
-        "name": PLACE, "properties": fields, "invariants": laws(PLACE, law_on_parent)
+        "name": PLACE, "properties": fields, "invariants": laws(PLACE)
     });
     *place.pointer_mut("/artifactId").ok_or("id")? = json!("inventory.Place.entity");
     *place.pointer_mut("/name").ok_or("name")? = json!("Place");
@@ -90,7 +101,7 @@ fn documents(law_on_parent: bool) -> TestResult<Vec<Value>> {
     Ok(documents)
 }
 
-fn model(documents: &[Value]) -> TestResult<Model> {
+fn model(documents: &[Value], extensions: Value) -> TestResult<Model> {
     let members = |pointer: &'static str| {
         documents
             .iter()
@@ -99,12 +110,7 @@ fn model(documents: &[Value]) -> TestResult<Model> {
     let mut types = members("/payload/objectType")
         .map(from_value)
         .collect::<Result<Vec<ObjectTypeDef>, _>>()?;
-    let extension = from_value(json!({
-        "namespace": "audit", "target": BIN,
-        "properties": [{"id": "audit__note", "type": {"kind": "text"},
-            "constraints": {"nullable": true}}]
-    }))?;
-    Model::apply_extensions(&mut types, vec![extension])?;
+    Model::apply_extensions(&mut types, from_value(extensions)?)?;
     types.extend(kernel_record_types_recording_claim_deltas());
     let interfaces = members("/payload/interface")
         .map(from_value)
@@ -182,8 +188,8 @@ fn pick(
 
 #[test]
 fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
-    for law_on_parent in [false, true] {
-        let documents = documents(law_on_parent)?;
+    for (owner, law) in GOVERNED {
+        let documents = documents(Some(owner))?;
         let artifacts = documents
             .iter()
             .cloned()
@@ -196,7 +202,6 @@ fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
             .ok_or("action")?;
         let action: ActionRoot = from_value(action)?;
         let policy = V2Policy::from_artifacts(&artifacts)?;
-        let owner = if law_on_parent { PLACE } else { LOCATION };
         let bin = ObjectTypeName(BIN.to_owned());
         let governing: Vec<_> = V2Policy::interface_laws(&artifacts)?
             .remove(&bin)
@@ -206,12 +211,14 @@ fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
             .collect();
         assert_eq!(
             governing,
-            [(
-                Invariant::law_id(owner, "keeps_a_reserve"),
-                vec![Invariant::snapshot(bin)]
-            )]
+            [(law.to_owned(), vec![Invariant::snapshot(bin)])]
         );
-        let model = model(&documents)?;
+        let audit = json!([{
+            "namespace": "audit", "target": BIN,
+            "properties": [{"id": "audit__note", "type": {"kind": "text"},
+                "constraints": {"nullable": true}}]
+        }]);
+        let model = model(&documents, audit)?;
         let mut cell: Cell =
             SqliteCell::open_in_memory(model.clone(), SCOPE, |_| JsonObject::new())?;
         cell.advance_to(LogicalTime::from_millis(NOW_MS));
@@ -221,10 +228,7 @@ fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
         );
         put(&mut cell, "b1", 10)?;
         let refused = pick(&mut cell, &model, (&action, &policy), 6)?;
-        assert_eq!(
-            refused.err(),
-            Some(Invariant::law_id(owner, "keeps_a_reserve"))
-        );
+        assert_eq!(refused.err().as_deref(), Some(law));
         let key = FactKey::new(BIN, "b1");
         assert_eq!(cell.load(&key)?.version, FactVersion(1));
         let picked = pick(&mut cell, &model, (&action, &policy), 5)?;
@@ -233,6 +237,56 @@ fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
             "{picked:?}"
         );
         assert_eq!(cell.load(&key)?.version, FactVersion(2));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_live_install_refuses_rows_its_interfaces_do_not_allow() -> TestResult {
+    let set = |governs: Option<&str>, at: u64| -> TestResult<_> {
+        let mut entities = documents(governs)?;
+        entities.retain(|doc| doc["kind"] == "entity");
+        for doc in &mut entities {
+            doc["scope"] = json!({});
+        }
+        let canonical = RuntimeValue::from_json(json!(entities))?.canonical_json()?;
+        let receipt = format!("interface-laws-{at}");
+        let input = install_input(String::from_utf8(canonical)?, receipt, json!({}), at);
+        Ok((model(&entities, json!([]))?, input))
+    };
+    let stock = |on_hand: i64, at: u64| -> TestResult<_> {
+        let values = from_value(json!({"on_hand": on_hand, "reserved": 0, "blocked": false}))?;
+        Ok(writes_batch(SCOPE, at, vec![put_row(BIN, "b1", values)]))
+    };
+    for (owner, law) in GOVERNED {
+        let (before, input) = set(None, 1)?;
+        let mut store = HostStore::open_in_memory(before.clone())?;
+        store.install_definitions(before, input, Some(0), SCOPE)?;
+        store.commit(&stock(4, 2)?)?;
+        let (after, input) = set(Some(owner), 3)?;
+        let refused = store.install_definitions(after, input, Some(1), SCOPE);
+        let Err(CellError::DefinitionLawRefused {
+            findings,
+            checked: 1,
+        }) = refused
+        else {
+            return Err(format!("{owner}: {refused:?}").into());
+        };
+        let named: Vec<_> = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.id.as_str(),
+                    finding.law.as_deref(),
+                    finding.unchecked,
+                )
+            })
+            .collect();
+        assert_eq!(named, [("b1", Some(law), false)]);
+        store.commit(&stock(5, 4)?)?;
+        let (after, input) = set(Some(owner), 5)?;
+        let installed = store.install_definitions(after, input, Some(1), SCOPE)?;
+        assert_eq!(installed.version, 2);
     }
     Ok(())
 }

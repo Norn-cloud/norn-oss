@@ -6,18 +6,20 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, delete_row, put_row, writes_batch};
+use super::builders::{add_link, delete_row, install_input, put_row, writes_batch};
 use super::common::{export_all, with_gap};
 use crate::hegel_support::{TestCase, cases, draw};
-use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types};
+use norn_cell::test_door::{
+    TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
+};
 use std::collections::BTreeMap;
 
 use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CommitBatch, Consumption, EffectRow, HostStore, Model, OutboxCommand, RestoreError,
-    StoreOptions, TimerEntry,
+    CellError, CommitBatch, Consumption, EffectRow, HostStore, InstalledDefinitionInput, Model,
+    OutboxCommand, RestoreError, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -227,6 +229,118 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
     if let Err(error) = run() {
         panic!("{error}");
     }
+}
+
+fn shelf_definitions(
+    laws: &serde_json::Value,
+    at: u64,
+) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
+    let on_hand = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let interface = json!({
+        "name": "restore.Stocked", "properties": on_hand, "invariants": laws
+    });
+    let object = json!({
+        "name": "restore.Shelf", "implements": ["restore.Stocked"], "properties": on_hand
+    });
+    let mut types = norn_cell::kernel_record_types_recording_claim_deltas();
+    types.push(serde_json::from_value(object.clone())?);
+    let model = Model::from_definitions_with_interfaces(
+        &types,
+        &[],
+        &[serde_json::from_value(interface.clone())?],
+    )?;
+    let entity = |name: &str, payload: serde_json::Value| {
+        json!({
+            "artifactId": format!("restore.{name}.entity"), "kind": "entity",
+            "irVersion": "0.1", "namespace": "restore", "name": name, "version": "1.0.0",
+            "lifecycle": "draft", "scope": {}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk"}, "payload": payload
+        })
+    };
+    let set = json!([
+        entity(
+            "Stocked",
+            json!({"entityVersion": "2.0", "interface": interface})
+        ),
+        entity(
+            "Shelf",
+            json!({
+                "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": object
+            })
+        ),
+    ]);
+    let set = String::from_utf8(Value::from_json(set)?.canonical_json()?)?;
+    let input = install_input(set, format!("shelf-{at}"), json!({}), at);
+    Ok((model, input))
+}
+
+#[test]
+fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let law = json!([{
+        "id": "keeps_a_reserve", "classification": "integrity",
+        "message": "a shelf keeps five units", "rule": {
+            "ruleId": "keeps_a_reserve", "ruleVersion": "3", "params": {},
+            "output": {"kind": "bool"},
+            "slice": [{"name": "self", "objectType": "restore.Stocked", "key": "triggerObject"}],
+            "program": {"params": [], "body": {"result": 2, "lets": [
+                {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
+                 "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}},
+                {"id": 1, "ty": {"kind": "int", "lo": 5, "hi": 5},
+                 "op": {"kind": "const", "value": {"kind": "int", "value": 5}}},
+                {"id": 2, "ty": {"kind": "bool"},
+                 "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
+            ]}}
+        }
+    }]);
+    let (first, first_input) = shelf_definitions(&json!([]), 1)?;
+    let (second, second_input) = shelf_definitions(&law, 3)?;
+    let mut store = HostStore::open_in_memory(first.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    let on_hand = BTreeMap::from([("on_hand".to_owned(), Value::from(4_i64))]);
+    let row = put_row("restore.Shelf", "low", on_hand);
+    store.commit(&writes_batch(scope, 2, vec![row]))?;
+    let live = store.install_definitions(second.clone(), second_input.clone(), Some(1), scope);
+    let Err(CellError::DefinitionLawRefused {
+        findings,
+        checked: 1,
+    }) = live
+    else {
+        return Err(format!("a live install checks stored rows: {live:?}").into());
+    };
+    let named: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.id.as_str(), finding.law.as_deref()))
+        .collect();
+    assert_eq!(named, [("low", Some("restore.stocked.keeps_a_reserve"))]);
+    with_earlier_install_checks(|| {
+        store.install_definitions(second.clone(), second_input, Some(1), scope)
+    })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let target = dir.path().join("restored.sqlite");
+        let report = super::common::restore_with_source_identity(
+            &mut exporter,
+            &target,
+            second.clone(),
+            scope,
+        )
+        .await?;
+        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+        let restored = HostStore::open(&target, second, StoreOptions::default())?;
+        assert_eq!(
+            restored.read().dump()?,
+            with_gap(store.read().dump()?, &report)
+        );
+        Ok(())
+    })
 }
 
 fn check_restore(count: u64) {
