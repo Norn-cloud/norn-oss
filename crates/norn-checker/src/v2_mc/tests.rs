@@ -8,6 +8,22 @@ use norn_mc::{FieldDomain, McProgram, Update};
 
 use super::{Act, CONFIG, Domain, Exact, Influence, Kind, Law, MAX_STEPS};
 
+fn first_slice(model: &Domain) -> super::Slice {
+    Influence::new(model).slice(model, 0, model.laws.first().expect("target law"))
+}
+
+fn first_action(grounded: &mut super::Grounded) -> &mut norn_mc::ActionModel {
+    grounded.model.actions.first_mut().expect("grounded action")
+}
+
+fn verdict(finding: &crate::Diagnostic) -> serde_json::Value {
+    finding
+        .to_json()
+        .pointer_mut("/witness/verdict")
+        .expect("bounded verdict")
+        .take()
+}
+
 fn name() -> ObjectTypeName {
     ObjectTypeName("test.Row".into())
 }
@@ -23,11 +39,11 @@ fn path(field: &str) -> ReadPath {
 fn program(field: &str, value: Option<bool>) -> McProgram {
     let mut core = CoreProgram::direct_read("row", field, CoreType::Bool);
     if let Some(flag) = value {
-        core.body.lets[0].op = Op::Const {
+        core.body.lets.first_mut().expect("read binding").op = Op::Const {
             value: Literal::Bool(flag),
         };
     }
-    McProgram::admit(core, &["row"]).unwrap()
+    McProgram::admit(core, &["row"]).expect("valid row program")
 }
 
 fn action(field: &str, update: McProgram) -> Act {
@@ -82,13 +98,13 @@ fn linear_consumption_excludes_frozen_starts_and_successors() {
     use norn_ir::v2::idx::{Idx, ValueId};
 
     let mut consume = action("consume", program("frozen", None));
-    consume.bindings[0].mode = BindingMode::Consume;
+    consume.bindings.first_mut().expect("row binding").mode = BindingMode::Consume;
     consume.exact = Some(Exact {
         refusals: vec![program("frozen", None)],
         ..Exact::default()
     });
     let mut model = domain(&["frozen"], vec![consume]);
-    model.kinds.get_mut(&name()).unwrap().consumption = ConsumptionMode::Linear;
+    model.kinds.get_mut(&name()).expect("row type").consumption = ConsumptionMode::Linear;
     let mut core = CoreProgram::direct_read("row", "frozen", CoreType::Bool);
     let id = ValueId::from_raw(1);
     core.body.lets.push(Let {
@@ -100,7 +116,8 @@ fn linear_consumption_excludes_frozen_starts_and_successors() {
         },
     });
     core.body.result = id;
-    model.laws[0].program = McProgram::admit(core, &["row"]).unwrap();
+    model.laws.first_mut().expect("target law").program =
+        McProgram::admit(core, &["row"]).expect("valid row program");
     let candidates = BTreeSet::from(["candidate"]);
     let mut findings = Vec::new();
     let lifecycle = model.lifecycle_slice();
@@ -113,7 +130,7 @@ fn linear_consumption_excludes_frozen_starts_and_successors() {
     assert_eq!(lifecycle.actions.len(), 2);
     model.check_slice(&lifecycle, &candidates, &mut findings);
     assert!(findings.is_empty(), "{findings:?}");
-    let target = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let target = first_slice(&model);
     model.check_slice(&target, &candidates, &mut findings);
     assert!(findings.iter().any(|d| d.code == "v2.mc.law_violation"));
     model.laws.clear();
@@ -132,13 +149,16 @@ fn other_laws_constrain_starts_and_successors_without_hiding_the_target() {
     );
     let candidates = BTreeSet::from(["candidate"]);
     let mut findings = Vec::new();
-    let unconstrained = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let unconstrained = first_slice(&model);
     model.check_slice(&unconstrained, &candidates, &mut findings);
-    assert_eq!(findings[0].code, "v2.mc.law_violation");
+    assert_eq!(
+        findings.first().expect("diagnostic").code,
+        "v2.mc.law_violation"
+    );
     findings.clear();
 
     model.laws.push(flag_law("source"));
-    let safe = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let safe = first_slice(&model);
     model.check_slice(&safe, &candidates, &mut findings);
     assert!(findings.is_empty(), "{findings:?}");
 
@@ -146,14 +166,23 @@ fn other_laws_constrain_starts_and_successors_without_hiding_the_target() {
         .acts
         .push(action("source", program("source", Some(false))));
     let graph = Influence::new(&model);
-    let safe = graph.slice(&model, 0, &model.laws[0]);
+    let safe = graph.slice(&model, 0, model.laws.first().expect("target law"));
     model.check_slice(&safe, &candidates, &mut findings);
     assert!(findings.is_empty(), "{findings:?}");
-    let source = graph.slice(&model, 1, &model.laws[1]);
+    let source = graph.slice(&model, 1, model.laws.get(1).expect("source law"));
     model.check_slice(&source, &candidates, &mut findings);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].code, "v2.mc.law_violation");
-    assert!(findings[0].message.starts_with("source:"));
+    assert_eq!(
+        findings.first().expect("diagnostic").code,
+        "v2.mc.law_violation"
+    );
+    assert!(
+        findings
+            .first()
+            .expect("diagnostic")
+            .message
+            .starts_with("source:")
+    );
 }
 
 #[test]
@@ -162,7 +191,7 @@ fn one_step_breaking_two_laws_reports_each_target_in_either_order() {
     write
         .exact
         .as_mut()
-        .unwrap()
+        .expect("exact action")
         .writes
         .push((path("source"), program("source", Some(false))));
     let mut model = domain(&["safe", "source"], vec![write]);
@@ -182,7 +211,10 @@ fn one_step_breaking_two_laws_reports_each_target_in_either_order() {
             assert_eq!(finding.code, "v2.mc.law_violation");
             assert!(finding.is_error());
             assert!(finding.message.starts_with(&format!("{}:", law.id)));
-            assert_eq!(finding.span.as_ref().unwrap().pointer, law.pointer);
+            assert_eq!(
+                finding.span.as_ref().expect("violation span").pointer,
+                law.pointer
+            );
         }
         model.laws.reverse();
     }
@@ -195,17 +227,26 @@ fn illegal_starts_do_not_use_the_sixteen_initial_slots() {
         vec![action("safe", program("safe", Some(false)))],
     );
     model.laws.extend(["a", "b", "c", "d"].map(flag_law));
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
-    let grounded = model.ground(&slice).unwrap();
-    let prepared = norn_mc::PreparedModel::with_universe(&grounded.model, &grounded.seeds).unwrap();
+    let slice = first_slice(&model);
+    let grounded = model.ground(&slice).expect("groundable slice");
+    let prepared = norn_mc::PreparedModel::with_universe(&grounded.model, &grounded.seeds)
+        .expect("valid model");
     let (states, limit) = model.initial_states(&grounded, &prepared);
     assert_eq!(limit, None);
     assert_eq!(states.len(), 1);
-    assert_eq!(prepared.initial_violation(&states[0]).unwrap(), None);
+    assert_eq!(
+        prepared
+            .initial_violation(states.first().expect("legal start"))
+            .expect("valid start"),
+        None
+    );
     let mut findings = Vec::new();
     model.check_slice(&slice, &BTreeSet::from(["candidate"]), &mut findings);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].code, "v2.mc.law_violation");
+    assert_eq!(
+        findings.first().expect("diagnostic").code,
+        "v2.mc.law_violation"
+    );
 }
 
 #[test]
@@ -219,15 +260,18 @@ fn initial_candidate_scan_is_bounded_even_for_sparse_valid_states() {
     model
         .laws
         .extend(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"].map(flag_law));
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let slice = first_slice(&model);
     let mut findings = Vec::new();
     model.check_slice(&slice, &BTreeSet::from(["candidate"]), &mut findings);
     assert_eq!(findings.len(), 1);
-    let verdict = &findings[0].to_json()["witness"]["verdict"];
-    assert_eq!(verdict["kind"], "BoundedIncomplete");
-    assert_eq!(verdict["lawId"], "safe");
-    assert_eq!(verdict["limit"], "initialCandidates");
-    assert_eq!(verdict["maximum"], CONFIG.max_states);
+    let verdict = verdict(findings.first().expect("incomplete search"));
+    assert_eq!(verdict.get("kind").expect("kind"), "BoundedIncomplete");
+    assert_eq!(verdict.get("lawId").expect("lawId"), "safe");
+    assert_eq!(verdict.get("limit").expect("limit"), "initialCandidates");
+    assert_eq!(
+        verdict.get("maximum"),
+        Some(&serde_json::json!(CONFIG.max_states))
+    );
 }
 
 #[test]
@@ -247,14 +291,19 @@ fn bound_types_pull_in_their_law_reads_and_transitive_writers() {
         ("noise", "noise"),
     ] {
         let mut writer = action(field, program(input, None));
-        writer.bindings[0].object_type = other.clone();
+        writer
+            .bindings
+            .first_mut()
+            .expect("row binding")
+            .object_type = other.clone();
         acts.push(writer);
     }
     let mut model = domain(&["safe"], acts);
     let mut related = domain(&["valid", "source", "noise"], Vec::new());
-    model
-        .kinds
-        .insert(other.clone(), related.kinds.remove(&name()).unwrap());
+    model.kinds.insert(
+        other.clone(),
+        related.kinds.remove(&name()).expect("related type"),
+    );
     model.laws.push(Law {
         artifact: "candidate".into(),
         pointer: "/valid".into(),
@@ -263,9 +312,9 @@ fn bound_types_pull_in_their_law_reads_and_transitive_writers() {
         alias: "row".into(),
         program: program("valid", None),
     });
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let slice = first_slice(&model);
     assert_eq!(slice.actions, BTreeSet::from([0, 1, 2]));
-    let grounded = model.ground(&slice).unwrap();
+    let grounded = model.ground(&slice).expect("groundable slice");
     assert_eq!(grounded.model.laws.len(), 2);
     assert_eq!(grounded.targets.len(), 1);
 }
@@ -274,39 +323,53 @@ fn bound_types_pull_in_their_law_reads_and_transitive_writers() {
 fn law_and_lifecycle_faults_are_incomplete_with_a_named_reason() {
     let candidate = BTreeSet::from(["candidate"]);
     let mut model = domain(&["safe"], vec![action("safe", program("safe", Some(true)))]);
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let slice = first_slice(&model);
     let lifecycle = model.lifecycle_slice();
     for current in [&slice, &lifecycle] {
         let safety_only = current.law.is_some();
-        let mut grounded = model.ground(current).unwrap();
-        grounded.model.actions[0].writes[0].update = Update::Set(norn_mc::FieldValue::Int(7));
+        let mut grounded = model.ground(current).expect("groundable slice");
+        first_action(&mut grounded)
+            .writes
+            .first_mut()
+            .expect("field write")
+            .update = Update::Set(norn_mc::FieldValue::Int(7));
         let mut warnings = Vec::new();
         let found = model.explore(&grounded, safety_only, &mut |bound| warnings.push(bound));
         assert!(found.is_none());
         assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].reason, "domainFault");
-        assert_eq!(warnings[0].states_explored, 1);
+        let warning = warnings.first().expect("fault warning");
+        assert_eq!(warning.reason, "domainFault");
+        assert_eq!(warning.states_explored, 1);
 
         let mut invalid = CoreProgram::direct_read(
             "row",
             "safe",
             CoreType::Int(norn_ir::v2::ty::IntRange { lo: 1, hi: 1 }),
         );
-        invalid.body.lets[0].op = Op::Const {
+        invalid.body.lets.first_mut().expect("read binding").op = Op::Const {
             value: Literal::Int(1),
         };
-        grounded.model.actions[0].guard = Some(McProgram::admit(invalid, &["row"]).unwrap());
+        first_action(&mut grounded).guard =
+            Some(McProgram::admit(invalid, &["row"]).expect("integer program"));
         warnings.clear();
         assert!(
             model
                 .explore(&grounded, safety_only, &mut |bound| warnings.push(bound))
                 .is_none()
         );
-        assert_eq!(warnings[0].reason, "evaluationFault");
+        assert_eq!(
+            warnings.first().expect("fault warning").reason,
+            "evaluationFault"
+        );
 
-        grounded.model.actions[0].guard = None;
-        grounded.model.types.get_mut(&name()).unwrap().consumption = ConsumptionMode::Linear;
-        grounded.model.actions[0]
+        first_action(&mut grounded).guard = None;
+        grounded
+            .model
+            .types
+            .get_mut(&name())
+            .expect("row type")
+            .consumption = ConsumptionMode::Linear;
+        first_action(&mut grounded)
             .claims
             .release
             .insert("row".into());
@@ -316,20 +379,29 @@ fn law_and_lifecycle_faults_are_incomplete_with_a_named_reason() {
                 .explore(&grounded, safety_only, &mut |bound| warnings.push(bound))
                 .is_none()
         );
-        assert_eq!(warnings[0].reason, "claimFault");
+        assert_eq!(
+            warnings.first().expect("fault warning").reason,
+            "claimFault"
+        );
     }
     model
         .acts
         .push(action("safe", program("safe", Some(false))));
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let slice = first_slice(&model);
     let mut findings = Vec::new();
     model.check_slice(&slice, &candidate, &mut findings);
     assert_eq!(findings.len(), 1);
-    assert!(findings[0].message.contains("safe: BoundedIncomplete"));
-    let verdict = &findings[0].to_json()["witness"]["verdict"];
-    assert_eq!(verdict["lawId"], "safe");
-    assert_eq!(verdict["reason"], "modelPreparation");
-    assert!(verdict["maximum"].is_null());
+    assert!(
+        findings
+            .first()
+            .expect("diagnostic")
+            .message
+            .contains("safe: BoundedIncomplete")
+    );
+    let verdict = verdict(findings.first().expect("incomplete search"));
+    assert_eq!(verdict.get("lawId").expect("lawId"), "safe");
+    assert_eq!(verdict.get("reason").expect("reason"), "modelPreparation");
+    assert_eq!(verdict.get("maximum"), Some(&serde_json::Value::Null));
 }
 
 #[test]
@@ -341,17 +413,20 @@ fn replay_and_timer_steps_have_distinct_incomplete_reasons() {
         &["safe"],
         vec![action("safe", program("safe", Some(false)))],
     );
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
-    let grounded = model.ground(&slice).unwrap();
-    let prepared = PreparedModel::with_universe(&grounded.model, &grounded.seeds).unwrap();
-    let (_, mut trace) = model.explore(&grounded, true, &mut |_| {}).unwrap();
+    let slice = first_slice(&model);
+    let grounded = model.ground(&slice).expect("groundable slice");
+    let prepared =
+        PreparedModel::with_universe(&grounded.model, &grounded.seeds).expect("valid model");
+    let (_, mut trace) = model
+        .explore(&grounded, true, &mut |_| {})
+        .expect("violation trace");
     assert_eq!(validate_trace(&prepared, &trace), Ok(()));
-    trace.steps[0].label = StepLabel::Action {
+    trace.steps.first_mut().expect("trace step").label = StepLabel::Action {
         name: "unavailable".into(),
     };
     assert_eq!(validate_trace(&prepared, &trace), Err("traceReplay"));
-    trace.steps[0].label = StepLabel::Tick {
-        object: grounded.seeds[0].clone(),
+    trace.steps.first_mut().expect("trace step").label = StepLabel::Tick {
+        object: grounded.seeds.first().expect("seed").clone(),
     };
     assert_eq!(validate_trace(&prepared, &trace), Err("timerStep"));
 }
@@ -359,9 +434,9 @@ fn replay_and_timer_steps_have_distinct_incomplete_reasons() {
 #[test]
 fn invalid_initial_values_do_not_hide_a_failed_law_search() {
     let mut model = domain(&["safe"], vec![action("safe", program("safe", Some(true)))]);
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
-    let grounded = model.ground(&slice).unwrap();
-    model.kinds.get_mut(&name()).unwrap().lifecycle = Some(norn_mc::LifecycleModel {
+    let slice = first_slice(&model);
+    let grounded = model.ground(&slice).expect("groundable slice");
+    model.kinds.get_mut(&name()).expect("row type").lifecycle = Some(norn_mc::LifecycleModel {
         property: path("safe").property,
         initial: BTreeSet::from(["invalid".into()]),
         resting: BTreeSet::new(),
@@ -374,8 +449,14 @@ fn invalid_initial_values_do_not_hide_a_failed_law_search() {
             .explore(&grounded, true, &mut |bound| warnings.push(bound))
             .is_none()
     );
-    assert_eq!(warnings[0].reason, "checkInitial");
-    assert_eq!(warnings[0].initial_index, Some(0));
+    assert_eq!(
+        warnings.first().expect("fault warning").reason,
+        "checkInitial"
+    );
+    assert_eq!(
+        warnings.first().expect("fault warning").initial_index,
+        Some(0)
+    );
 }
 
 #[test]
@@ -384,7 +465,7 @@ fn law_follows_writes_and_refusals_before_grounding() {
     write
         .exact
         .as_mut()
-        .unwrap()
+        .expect("exact action")
         .refusals
         .push(program("blocked", None));
     let mut acts = vec![
@@ -398,7 +479,7 @@ fn law_follows_writes_and_refusals_before_grounding() {
         acts.push(unrelated);
     }
     let mut model = domain(&["safe", "source", "blocked", "noise"], acts);
-    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let slice = first_slice(&model);
     assert_eq!(slice.actions, BTreeSet::from([0, 1, 2]));
     let mut findings = Vec::new();
     let candidates = BTreeSet::from(["candidate"]);
@@ -407,14 +488,17 @@ fn law_follows_writes_and_refusals_before_grounding() {
     let lifecycle = model.lifecycle_slice();
     assert_eq!(lifecycle.actions.len(), model.acts.len());
     model.check_slice(&lifecycle, &candidates, &mut findings);
-    let warning = findings.last().unwrap();
+    let warning = findings.last().expect("budget warning");
     assert!(!warning.is_error());
-    let verdict = &warning.to_json()["witness"]["verdict"];
-    assert_eq!(verdict["kind"], "BoundedIncomplete");
-    assert_eq!(verdict["limit"], "steps");
-    assert_eq!(verdict["maximum"], MAX_STEPS);
-    assert_eq!(verdict["groundedSteps"], MAX_STEPS);
-    assert_eq!(verdict["statesExplored"], 0);
+    let verdict = verdict(warning);
+    assert_eq!(verdict.get("kind").expect("kind"), "BoundedIncomplete");
+    assert_eq!(verdict.get("limit").expect("limit"), "steps");
+    assert_eq!(verdict.get("maximum"), Some(&serde_json::json!(MAX_STEPS)));
+    assert_eq!(
+        verdict.get("groundedSteps"),
+        Some(&serde_json::json!(MAX_STEPS))
+    );
+    assert_eq!(verdict.get("statesExplored"), Some(&serde_json::json!(0)));
 }
 
 #[test]
@@ -426,17 +510,21 @@ fn depth_exhaustion_reports_the_search_counts() {
     model
         .kinds
         .get_mut(&name())
-        .unwrap()
+        .expect("counter type")
         .fields
         .insert(path("counter").property, FieldDomain::Int { lo: 0, hi: 15 });
     model.laws.clear();
     let slice = model.lifecycle_slice();
-    let mut grounded = model.ground(&slice).unwrap();
-    assert!(grounded.model.laws.is_empty());
-    grounded.model.actions[0].writes[0].update = Update::Add(1);
+    let mut grounded = model.ground(&slice).expect("groundable slice");
+    assert_eq!(grounded.model.laws, []);
+    first_action(&mut grounded)
+        .writes
+        .first_mut()
+        .expect("field write")
+        .update = Update::Add(1);
     let mut warnings = Vec::new();
     let _result = model.explore(&grounded, false, &mut |bound| warnings.push(bound));
-    let first = &warnings[0];
+    let first = warnings.first().expect("depth warning");
     assert_eq!(first.reason, "depth");
     assert_eq!(first.maximum, Some(CONFIG.max_depth));
     assert_eq!(first.max_depth_reached, 12);
@@ -457,7 +545,7 @@ fn dependent_writes_exhaust_the_state_budget() {
             write
                 .exact
                 .as_mut()
-                .unwrap()
+                .expect("exact action")
                 .writes
                 .push((path("shared"), program("shared", Some(true))));
             write

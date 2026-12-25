@@ -378,22 +378,34 @@ mod tests {
         let path = directory.path().join("cell.db");
         let mut initial = pack("1.0.0", &[rule("item", "demo.Item")]);
         let mut candidate = pack("1.1.0", &[rule("item", "demo.Item")]);
-        initial[0]["payload"]["objectType"]["invariants"] = json!([{
+        let initial_type = initial
+            .first_mut()
+            .and_then(|item| item.pointer_mut("/payload/objectType"))
+            .and_then(Value::as_object_mut)
+            .ok_or("missing initial type")?;
+        initial_type.insert("invariants".into(), json!([{
             "id":"available", "classification":"integrity", "message":"must be available",
             "rule":{"ruleId":"available","ruleVersion":"3","params":{},"output":{"kind":"bool"},
                 "program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},
                 "op":{"kind":"read","path":{"alias":"self","property":"available"}}}],"result":0}}}
-        }]);
-        for item in [&mut initial[0], &mut candidate[0]] {
-            item["payload"]["objectType"]["properties"] =
-                json!([{"id":"available","type":{"kind":"boolean"}}]);
+        }]));
+        let candidate = candidate.first_mut().ok_or("missing candidate")?;
+        let candidate_type = candidate
+            .pointer_mut("/payload/objectType")
+            .and_then(Value::as_object_mut)
+            .ok_or("missing candidate type")?;
+        for object in [initial_type, candidate_type] {
+            object.insert(
+                "properties".into(),
+                json!([{"id":"available","type":{"kind":"boolean"}}]),
+            );
         }
         let runtime = said(open_at(&path, &initial)?)?;
         let (_, scope) = runtime.startup_owner();
         let owner = LocalActor::owner("casey").attested();
         let member = LocalActor::new("dana", vec!["member".to_owned()]).attested();
         let active = said(runtime.host.active_definitions())?.ok_or("no definitions")?;
-        let mut change = json!({"artifacts":[candidate[0]],"expectedVersion":active.version});
+        let mut change = json!({"artifacts":[candidate],"expectedVersion":active.version});
         let denied = runtime
             .plan_definitions(&scope, Some(&owner), &change.to_string())
             .err()
@@ -412,17 +424,30 @@ mod tests {
                 .map(|error| error.status)
         };
         assert_eq!(refusal_status(&owner, &change), Some(422));
-        change["approvedLawChanges"] = json!(["demo.item.other"]);
+        change
+            .as_object_mut()
+            .ok_or("missing change")?
+            .insert("approvedLawChanges".into(), json!(["demo.item.other"]));
         assert_eq!(refusal_status(&owner, &change), Some(422));
-        change["approvedLawChanges"] = json!(["demo.item.available"]);
+        *change
+            .get_mut("approvedLawChanges")
+            .ok_or("missing approval")? = json!(["demo.item.available"]);
         assert_eq!(refusal_status(&member, &change), Some(403));
         let unverified = LocalActor::owner("unverified");
         assert_eq!(refusal_status(&unverified, &change), Some(403));
-        change["impactContext"] = json!("c".repeat(64));
+        change
+            .as_object_mut()
+            .ok_or("missing change")?
+            .insert("impactContext".into(), json!("c".repeat(64)));
         let plan = said(runtime.plan_definitions(&scope, Some(&owner), &change.to_string()))?;
-        change["expectedSnapshot"] = json!(plan.impact_snapshot.ok_or("no snapshot")?);
+        change.as_object_mut().ok_or("missing change")?.insert(
+            "expectedSnapshot".into(),
+            json!(plan.impact_snapshot.ok_or("no snapshot")?),
+        );
         let mut changed = change.clone();
-        changed["approvedLawChanges"] = json!([]);
+        *changed
+            .get_mut("approvedLawChanges")
+            .ok_or("missing approval")? = json!([]);
         assert_eq!(refusal_status(&owner, &changed), Some(409));
         let applied = said(runtime.apply_definitions(&scope, Some(&owner), &change.to_string()))?;
         let install = said(runtime.host.cell())?
@@ -431,11 +456,14 @@ mod tests {
             .and_then(|record| record.definition_install)
             .ok_or("missing install")?;
         assert_eq!(
-            install.diff["approvedLawChanges"],
-            change["approvedLawChanges"]
+            install.diff.get("approvedLawChanges"),
+            Some(change.get("approvedLawChanges").ok_or("missing approval")?)
         );
-        assert_eq!(install.diff["approvedBy"], "casey");
-        assert_eq!(install.diff["previousReceiptSha256"], active.receipt_sha256);
+        assert_eq!(install.diff.get("approvedBy"), Some(&json!("casey")));
+        assert_eq!(
+            install.diff.get("previousReceiptSha256"),
+            Some(&json!(active.receipt_sha256))
+        );
         Ok(())
     }
 
