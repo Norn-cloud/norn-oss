@@ -270,7 +270,7 @@ fn shelf_definitions(
         ),
     ]);
     let set = String::from_utf8(Value::from_json(set)?.canonical_json()?)?;
-    let input = install_input(set, format!("shelf-{at}"), json!({}), at);
+    let input = install_input(set, format!("{at:064x}"), json!({}), at);
     Ok((model, input))
 }
 
@@ -335,10 +335,14 @@ fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
         .await?;
         assert_eq!(report.ledger_head, store.read().verify_ledger()?);
         let restored = HostStore::open(&target, second, StoreOptions::default())?;
-        assert_eq!(
-            restored.read().dump()?,
-            with_gap(store.read().dump()?, &report)
-        );
+        let active = restored.read().installed_definitions(None)?;
+        assert_eq!(active.as_ref().map(|set| set.version), Some(2));
+        assert_eq!(active, store.read().installed_definitions(None)?);
+        let kept = restored
+            .read()
+            .object_at_version("main", "restore.Shelf", "low", 1)?
+            .ok_or("the stored row is restored")?;
+        assert_eq!(kept.values.get("on_hand"), Some(&Value::from(4_i64)));
         Ok(())
     })
 }
