@@ -2,12 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Abs;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, DecimalLiteral, PropertyConstraints, SliceKey};
-use serde_json::Value;
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, DecimalLiteral, ISO_4217, Property, PropertyConstraints,
+    PropertyType, SliceKey, UnitRef,
+};
 
 use crate::ifc::v2::admission::within;
 use crate::v2_ext::{EXT, array, at, payload_json};
+
+const MAX_UTF8_BYTES: u64 = 4;
 
 struct ObjectLimits {
     parent: Option<String>,
@@ -57,19 +61,18 @@ impl FieldLimits {
                 .or_else(|| at(refined, "/extends").as_str())
                 .map(str::to_owned);
             let mut fields = BTreeMap::new();
-            for (id, property) in at(refined, "/properties").as_object().into_iter().flatten() {
-                fields.insert(
-                    id.clone(),
-                    serde_json::from_value::<CoreType>(at(property, "/type").clone()).ok(),
-                );
-            }
             for property in array(at(&payload, "/objectType/properties")) {
                 if let Some(id) = at(property, "/id").as_str() {
-                    let limit = fields
-                        .remove(id)
-                        .flatten()
-                        .and_then(|ty| outer_limit(ty, property));
-                    fields.insert(id.to_owned(), limit);
+                    let ty = at(refined, "/properties").get(id).and_then(|field| {
+                        serde_json::from_value::<CoreType>(field.get("type")?.clone()).ok()
+                    });
+                    let limit = ty
+                        .zip(serde_json::from_value::<Property>(property.clone()).ok())
+                        .and_then(|(ty, property)| outer_limit(ty, &property));
+                    fields
+                        .entry(id.to_owned())
+                        .and_modify(|field| *field = None)
+                        .or_insert(limit);
                 }
             }
             objects
@@ -94,51 +97,90 @@ impl FieldLimits {
     }
 }
 
-fn outer_limit(refined: CoreType, property: &Value) -> Option<CoreType> {
-    let mut declared = refined.clone();
-    restate(&mut declared, property)?;
-    if covers(&refined, &declared) {
+fn outer_limit(refined: CoreType, property: &Property) -> Option<CoreType> {
+    let enforced = enforced(&refined, property)?;
+    if covers(&refined, &enforced) {
         Some(refined)
     } else {
-        covers(&declared, &refined).then_some(declared)
+        covers(&enforced, &refined).then_some(enforced)
     }
 }
 
-fn restate(ty: &mut CoreType, property: &Value) -> Option<()> {
-    let constraints: Option<PropertyConstraints> =
-        serde_json::from_value(at(property, "/constraints").clone()).ok()?;
-    let (min, max) = constraints.map_or((None, None), |declared| (declared.min, declared.max));
-    if let CoreType::Option { inner } = ty {
-        restate(inner, property)?;
-    } else if let CoreType::Int(range) = ty {
-        if let Some(min) = min {
-            range.lo = min.as_str().parse().ok()?;
+fn enforced(ty: &CoreType, property: &Property) -> Option<CoreType> {
+    if matches!(ty, CoreType::Option { .. }) != property.constraints.nullable {
+        return None;
+    }
+    let limit = enforced_value(present(ty), property)?;
+    Some(if property.constraints.nullable {
+        CoreType::Option {
+            inner: Box::new(limit),
         }
-        if let Some(max) = max {
-            range.hi = max.as_str().parse().ok()?;
+    } else {
+        limit
+    })
+}
+
+fn enforced_value(ty: &CoreType, property: &Property) -> Option<CoreType> {
+    let constraints = &property.constraints;
+    match (ty, &property.property_type) {
+        (CoreType::Bool, PropertyType::Boolean {} | PropertyType::Ref { .. })
+        | (CoreType::Date, PropertyType::Date {} | PropertyType::Ref { .. })
+        | (CoreType::Instant, PropertyType::Timestamp { .. } | PropertyType::Ref { .. })
+        | (CoreType::Duration, PropertyType::Duration {} | PropertyType::Ref { .. }) => {
+            Some(ty.clone())
         }
-    } else if let CoreType::Decimal(decimal) = ty {
-        restate_decimal(decimal, min, max);
-    } else if let CoreType::Quantity(quantity) = ty {
-        restate_decimal(&mut quantity.amount, min, max);
-    } else if let CoreType::Enum { values } = ty
-        && at(property, "/type/kind").as_str() == Some("enum")
-    {
-        *values = array(at(property, "/type/values"))
+        (CoreType::Currency, PropertyType::Enum { values }) => values
             .iter()
-            .map(|entry| at(entry, "/value").as_str().map(str::to_owned))
-            .collect::<Option<_>>()?;
+            .all(|entry| ISO_4217.contains(&entry.value.as_str()))
+            .then_some(CoreType::Currency),
+        (CoreType::Enum { .. }, PropertyType::Enum { values }) => Some(CoreType::Enum {
+            values: values.iter().map(|entry| entry.value.clone()).collect(),
+        }),
+        (CoreType::Text { .. }, PropertyType::Text { .. } | PropertyType::Ref { .. }) => {
+            let bytes = constraints.max_length?.0.checked_mul(MAX_UTF8_BYTES)?;
+            Some(CoreType::Text {
+                max_bytes: u32::try_from(bytes).ok()?,
+            })
+        }
+        (CoreType::Int(_), PropertyType::Integer { .. } | PropertyType::Ref { .. }) => {
+            Some(CoreType::Int(IntRange {
+                lo: constraints.min.as_ref()?.as_str().parse().ok()?,
+                hi: constraints.max.as_ref()?.as_str().parse().ok()?,
+            }))
+        }
+        (CoreType::Decimal(spec), declared) => {
+            let amount = enforced_decimal(spec, None, declared, constraints)?;
+            Some(CoreType::Decimal(Box::new(amount)))
+        }
+        (CoreType::Quantity(spec), declared) => {
+            let amount = enforced_decimal(&spec.amount, Some(&spec.unit), declared, constraints)?;
+            Some(CoreType::Quantity(Box::new(QuantityTy {
+                amount,
+                unit: spec.unit.clone(),
+            })))
+        }
+        _ => None,
     }
-    Some(())
 }
 
-fn restate_decimal(ty: &mut DecimalTy, min: Option<DecimalLiteral>, max: Option<DecimalLiteral>) {
-    if let Some(min) = min {
-        ty.lo = min;
+fn enforced_decimal(
+    spec: &DecimalTy,
+    expected: Option<&UnitRef>,
+    declared: &PropertyType,
+    constraints: &PropertyConstraints,
+) -> Option<DecimalTy> {
+    if let PropertyType::Decimal { scale, unit, .. } = declared {
+        if scale.0 != u64::from(spec.scale) || unit.as_ref() != expected {
+            return None;
+        }
+    } else if !matches!(declared, PropertyType::Ref { .. }) {
+        return None;
     }
-    if let Some(max) = max {
-        ty.hi = max;
-    }
+    Some(DecimalTy {
+        lo: constraints.min.clone()?,
+        hi: constraints.max.clone()?,
+        ..spec.clone()
+    })
 }
 
 pub(super) fn covers(read: &CoreType, limit: &CoreType) -> bool {

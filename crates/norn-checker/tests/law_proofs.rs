@@ -229,13 +229,36 @@ fn governed(field: &str, ty: &Value, lets: &[Value]) -> Test<Vec<ArtifactEnvelop
         json!({"id":field,"type":{"kind":"integer"},
             "constraints":{"min":bound("lo"),"max":bound("hi")}})
     };
+    declared(artifacts, property)
+}
+
+fn declared(mut artifacts: Value, property: Value) -> Test<Vec<ArtifactEnvelope>> {
     let properties = artifacts
         .pointer_mut("/0/payload/objectType/properties")
         .and_then(Value::as_array_mut)
         .ok_or("missing properties")?;
-    properties.retain(|declared| declared.get("id") != Some(&json!(field)));
+    properties.retain(|declared| declared.get("id") != property.get("id"));
     properties.push(property);
     Ok(serde_json::from_value(artifacts)?)
+}
+
+fn capped_quantity(hi: i64, limited: bool) -> Vec<Value> {
+    let stock = int(1_000_000);
+    let mut lets = vec![
+        read(0, "reserved", &stock),
+        read(1, "on_hand", &stock),
+        compare(2, "le", 0, 1),
+    ];
+    if limited {
+        lets.extend([
+            read(3, "qty", &int(hi)),
+            json!({"id":4,"ty":{"kind":"int","lo":100,"hi":100},
+                "op":{"kind":"const","value":{"kind":"int","value":100}}}),
+            compare(5, "le", 3, 4),
+            compare(6, "and", 2, 5),
+        ]);
+    }
+    lets
 }
 
 fn assert_law_locked(before: &[ArtifactEnvelope], after: &[ArtifactEnvelope]) -> Test {
@@ -303,29 +326,99 @@ fn a_law_read_limit_inside_the_field_limit_is_part_of_the_law() -> Test {
 
 #[test]
 fn a_dropped_condition_is_checked_over_the_candidate_field_limit() -> Test {
-    let law = |hi: i64, limited: bool| {
-        let stock = int(1_000_000);
-        let mut lets = vec![
-            read(0, "reserved", &stock),
-            read(1, "on_hand", &stock),
-            compare(2, "le", 0, 1),
-        ];
-        if limited {
-            lets.extend([
-                read(3, "qty", &int(hi)),
-                json!({"id":4,"ty":{"kind":"int","lo":100,"hi":100},
-                    "op":{"kind":"const","value":{"kind":"int","value":100}}}),
-                compare(5, "le", 3, 4),
-                compare(6, "and", 2, 5),
-            ]);
-        }
-        governed("qty", &int(hi), &lets)
-    };
+    let law = |hi: i64, limited: bool| governed("qty", &int(hi), &capped_quantity(hi, limited));
     assert_law_locked(&law(100, true)?, &law(150, false)?)?;
     assert_eq!(
         check_upgrade(&law(100, true)?, &law(100, false)?, &BTreeSet::new()),
         []
     );
+    Ok(())
+}
+
+#[test]
+fn a_number_limit_needs_both_declared_bounds_and_matching_nullability() -> Test {
+    let law = |hi: i64, constraints: &Value| {
+        let lets = [
+            read(0, "reserved", &int(hi)),
+            read(1, "on_hand", &int(1_000_000)),
+            compare(2, "le", 0, 1),
+        ];
+        let artifacts = governed("reserved", &int(hi), &lets)?;
+        declared(
+            serde_json::to_value(artifacts)?,
+            json!({"id":"reserved","type":{"kind":"integer"},"constraints":constraints}),
+        )
+    };
+    let raised = law(200, &json!({"min":"0","max":"200"}))?;
+    let before = law(100, &json!({"min":"0","max":"100"}))?;
+    assert_eq!(check_upgrade(&before, &raised, &BTreeSet::new()), []);
+    for constraints in [
+        json!({"min":"0"}),
+        json!({"max":"100"}),
+        json!({"min":"0","max":"100","nullable":true}),
+    ] {
+        assert_law_locked(&law(100, &constraints)?, &raised)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_text_or_enum_limit_must_be_declared_by_the_field() -> Test {
+    let law = |ty: &Value, property: Value| {
+        let lets = [read(0, "label", ty), compare(1, "eq", 0, 0)];
+        let artifacts = governed("label", ty, &lets)?;
+        declared(serde_json::to_value(artifacts)?, property)
+    };
+    let text = |bytes: u32, constraints: Value| {
+        law(
+            &json!({"kind":"text","maxBytes":bytes}),
+            json!({"id":"label","type":{"kind":"text"},"constraints":constraints}),
+        )
+    };
+    let raised = text(80, json!({"maxLength":20}))?;
+    let before = text(40, json!({"maxLength":10}))?;
+    assert_eq!(check_upgrade(&before, &raised, &BTreeSet::new()), []);
+    for constraints in [json!({}), json!({"maxLength":40})] {
+        assert_law_locked(&text(40, constraints)?, &raised)?;
+    }
+    let choice = |values: &[&str]| {
+        law(
+            &json!({"kind":"enum","values":values}),
+            json!({"id":"label","type":{"kind":"text"},"constraints":{"maxLength":10}}),
+        )
+    };
+    assert_law_locked(&choice(&["a", "b"])?, &choice(&["a", "b", "c"])?)
+}
+
+#[test]
+fn an_inherited_field_limit_comes_from_the_declaring_parent() -> Test {
+    let family = |parent: i64, copy: i64, limited: bool| -> Test<Vec<ArtifactEnvelope>> {
+        let mut artifacts = governed("qty", &int(parent), &capped_quantity(parent, false))?;
+        let source = governed("qty", &int(copy), &capped_quantity(copy, limited))?;
+        let mut child = serde_json::to_value(source.first().ok_or("missing child")?)?;
+        let mut rule = child
+            .pointer_mut("/payload/objectType/invariants/0/rule")
+            .ok_or("missing rule")?
+            .take();
+        *rule
+            .pointer_mut("/slice/0/objectType")
+            .ok_or("missing slice")? = json!("stock.Shelf");
+        *rule.get_mut("ruleId").ok_or("missing rule id")? = json!(LAW);
+        *child.get_mut("artifactId").ok_or("missing artifact id")? = json!("stock.Shelf.entity");
+        *child.get_mut("name").ok_or("missing name")? = json!("Shelf");
+        *child.get_mut("payload").ok_or("missing payload")? = json!({
+            "entityVersion":"2.0",
+            "objectType":{"name":"stock.Shelf","extends":"stock.Bin","properties":[]},
+            "extensions":{"norn.v2/1.0.0":{"laws":[rule],
+                "object":{"name":"stock.Shelf","properties":{"qty":{"type":int(copy)}}}}}
+        });
+        artifacts.push(serde_json::from_value(child)?);
+        Ok(artifacts)
+    };
+    let before = family(100, 100, true)?;
+    assert_law_locked(&before, &family(150, 100, false)?)?;
+    let findings = check_upgrade(&before, &family(100, 150, false)?, &BTreeSet::new());
+    assert_eq!(findings, []);
     Ok(())
 }
 
