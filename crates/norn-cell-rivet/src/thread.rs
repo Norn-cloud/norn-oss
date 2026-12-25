@@ -21,7 +21,6 @@ pub struct Slot {
     pub runtime: Option<CellRuntime<RivetEngine>>,
     db: SqliteDb,
     handle: Handle,
-    checkpoint_key: Option<norn_cell::CheckpointKey>,
 }
 
 impl Slot {
@@ -29,7 +28,6 @@ impl Slot {
     #[doc = "`pub fn open_engine(&self) -> RivetEngine`"]
     pub fn open_engine(&self) -> RivetEngine {
         RivetEngine::new(self.db.clone(), self.handle.clone())
-            .with_checkpoint_key(self.checkpoint_key)
     }
 }
 
@@ -182,11 +180,10 @@ pub struct CellThread {
 }
 
 impl CellThread {
-    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>, resolver: Arc<PrincipalResolver>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
+    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, resolver: Arc<PrincipalResolver>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
-        checkpoint_key: Option<norn_cell::CheckpointKey>,
         resolver: Arc<PrincipalResolver>,
     ) -> std::io::Result<Self> {
         Ok(Self {
@@ -194,7 +191,6 @@ impl CellThread {
                 runtime: None,
                 db,
                 handle,
-                checkpoint_key,
             })),
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
             proving: Arc::default(),

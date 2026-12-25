@@ -86,6 +86,10 @@ A later refusal or manifest conflict can still prevent the batch from landing.
 
 ## Live updates
 
+A hosted cell checks its whole history each time it opens. It takes no
+checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and the start log says so
+when it is set.
+
 `NORN_LIVE_UPDATES_ENABLED=true` accepts `GET /v1/subscribe` as a WebSocket
 with the `norn.live.v2` protocol. The switch is off by default and takes only
 true or false. Any other protocol gets `live.unsupported_protocol`. The opening
