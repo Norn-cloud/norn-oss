@@ -111,6 +111,13 @@ fn fits(output: &CoreType, field: &CoreType) -> bool {
     Abs::of(output).is_ok_and(|output| Abs::of(field).is_ok_and(|field| within(&output, &field)))
 }
 
+fn starts(lifecycle: &Lifecycle, field: &CoreType) -> bool {
+    let CoreType::Enum { values } = field else {
+        return false;
+    };
+    lifecycle.initial.len() == 1 && lifecycle.initial.iter().all(|label| values.contains(label))
+}
+
 fn constant(rule: &RulePayloadV3) -> Option<&str> {
     let body = &rule.program.body;
     let binding = body.lets.iter().find(|binding| binding.id == body.result)?;
@@ -252,10 +259,10 @@ impl Law {
             .any(|transition| transition.trigger.is_some());
         let undefined = |step: &Step<'_>| {
             step.created
-                && self.fields.keys().any(|property| {
+                && self.fields.iter().any(|(property, field)| {
                     !step.writes.contains_key(property)
                         && !writers.lifecycles.iter().any(|lifecycle| {
-                            lifecycle.property == *property && lifecycle.initial.len() == 1
+                            lifecycle.property == *property && starts(lifecycle, field)
                         })
                 })
         };

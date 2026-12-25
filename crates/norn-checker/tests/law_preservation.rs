@@ -548,6 +548,43 @@ fn a_write_wider_than_the_law_reads_leaves_the_law_unknown() -> Test {
 }
 
 #[test]
+fn a_state_the_law_does_not_read_must_be_unreachable() -> Test {
+    for (initial, source, target, kept) in [
+        ("draft", "draft", "void", true),
+        ("draft", "held", "void", true),
+        ("held", "draft", "void", false),
+        ("draft", "draft", "held", false),
+    ] {
+        let mut set = model(&[]);
+        let lifecycle = set
+            .first_mut()
+            .and_then(|entry| entry.pointer_mut("/payload/objectType/lifecycles/0"))
+            .ok_or("missing lifecycle")?;
+        *lifecycle = json!({"property":"status","initial":[initial],"transitions":[
+            {"id":"post","from":["draft"],"to":"posted"},
+            {"id":"cancel","from":[source],"to":target}
+        ]});
+        let reached = json!({"kind":"enum","values":[target]});
+        *set.get_mut(4).ok_or("missing cancel")? = action(
+            "cancel",
+            "pin",
+            &[guard("books.closed", |code| code.read("posted", &flag()))],
+            &[write("status", &reached, |code| code.label(target))],
+        );
+        let report = prove(&set, &[], None)?;
+        for law in LAWS {
+            assert_eq!(
+                report.certificate(ENTRY, law).is_some(),
+                kept || law != LOCKED,
+                "{law} {initial} {source} {target}"
+            );
+        }
+        assert!(report.counterexample(ENTRY, LOCKED).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_conditional_write_is_proved_on_both_branches() -> Test {
     for (comparison, kept) in [("eq", true), ("ne", false)] {
         let mut set = model(&[]);
