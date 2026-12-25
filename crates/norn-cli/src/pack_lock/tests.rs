@@ -126,6 +126,7 @@ fn a_project_check_refuses_today_without_the_project_timezone() {
             r#"{"format":"norn-packs-index/1","packs":{"hr":{"path":"packs/hr","kind":"source-v2"}}}"#,
         );
         world.remote("hr.ts", &source);
+        std::fs::remove_file(world.upstream.join("packs/hr/notes.md")).unwrap();
         commit_all(&world.upstream, "daily notes");
         world.added();
         for project in ZONES {
