@@ -7,9 +7,9 @@ use norn_checker::{
     ComputedInputs, EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
 use norn_ir::{
-    DataQualityOutcome, InterfaceDef, InvariantId, InvariantOwner, JsonValue, ObjectTypeDef,
-    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef, RuntimeValue,
-    RuntimeValueError, TransitionId, lifecycle_codes,
+    DataQualityOutcome, InterfaceDef, InterfaceName, InvariantId, InvariantOwner, JsonValue,
+    ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef,
+    RuntimeValue, RuntimeValueError, TransitionId, lifecycle_codes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,7 @@ pub struct TypeCatalog<'a> {
     pub(crate) setting_artifacts: &'a [norn_ir::ArtifactEnvelope],
     types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
+    stated_interfaces: Option<&'a BTreeMap<String, BTreeSet<InterfaceName>>>,
     extensions: Vec<&'a ObjectTypeExtension>,
     property_types: &'a [PropertyTypeDef],
     work: Arc<DefinitionWork>,
@@ -77,6 +78,7 @@ impl<'a> TypeCatalog<'a> {
             law_artifacts: &[],
             setting_artifacts: &[],
             interfaces: BTreeMap::new(),
+            stated_interfaces: None,
             extensions: Vec::new(),
             property_types: &[],
             work: Arc::default(),
@@ -125,6 +127,15 @@ impl<'a> TypeCatalog<'a> {
                 .map(|interface| (interface.name.as_str(), interface)),
         );
         self.work = Arc::default();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_stated_interfaces(
+        mut self,
+        stated: &'a BTreeMap<String, BTreeSet<InterfaceName>>,
+    ) -> Self {
+        self.stated_interfaces = Some(stated);
         self
     }
 

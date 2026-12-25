@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::{
     CellError, HostStore, Model, SqliteCell, kernel_record_types_recording_claim_deltas,
 };
+use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{
     ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, RuntimeValue,
 };
@@ -288,5 +290,118 @@ fn a_live_install_refuses_rows_its_interfaces_do_not_allow() -> TestResult {
         let installed = store.install_definitions(after, input, Some(1), SCOPE)?;
         assert_eq!(installed.version, 2);
     }
+    Ok(())
+}
+
+const SHELF: &str = "stock.Shelf";
+const GOVERNED_PARENT: &str = "stock.Governed";
+const PLAIN_PARENT: &str = "stock.Plain";
+
+fn shelf_set(object: &Value, form: &Value) -> Value {
+    let stock = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let interface = |name: &str, extends: Value, laws: Value| {
+        json!({"entityVersion": "2.0", "interface": {"name": name, "extends": extends, "properties": stock,
+            "invariants": laws}})
+    };
+    let payloads = [
+        interface(PLACE, json!([]), json!([floor(PLACE)])),
+        interface(LOCATION, json!([PLACE]), json!([])),
+        json!({"entityVersion": "2.0", "objectType": {"name": GOVERNED_PARENT, "properties": stock,
+            "implements": [LOCATION]}}),
+        json!({"entityVersion": "2.0", "objectType": {"name": PLAIN_PARENT, "properties": stock}}),
+        json!({"entityVersion": "2.0", "objectType": object, "extensions": {V2_EXTENSION_SLOT: {"object": form}}}),
+    ];
+    let artifacts = payloads.iter().enumerate().map(|(index, payload)| {
+        json!({"irVersion": "0.1", "artifactId": format!("stock.part{index}.entity"),
+            "kind": "entity", "namespace": "stock", "name": format!("part{index}"),
+            "version": "1.0.0", "lifecycle": "active", "scope": {}, "dependencies": [],
+            "provenance": {"source": "system"}, "payload": payload})
+    });
+    artifacts.collect()
+}
+
+fn shelf_model(artifacts: &Value, stated: &StatedMarkings) -> TestResult<Model> {
+    let artifacts = artifacts.as_array().ok_or("artifacts")?;
+    let members = |pointer: &'static str| -> Value {
+        let found = artifacts.iter().filter_map(move |doc| doc.pointer(pointer));
+        found.cloned().collect()
+    };
+    let mut object_types: Vec<ObjectTypeDef> = from_value(members("/payload/objectType"))?;
+    object_types.extend(kernel_record_types_recording_claim_deltas());
+    let snapshot = ModelDefinitionSnapshot {
+        object_types,
+        property_types: Vec::new(),
+        interfaces: from_value(members("/payload/interface"))?,
+        binding_indexes: Vec::new(),
+        law_artifacts: Vec::new(),
+        setting_artifacts: Vec::new(),
+    };
+    Ok(Model::from_snapshot(&snapshot, stated)?)
+}
+
+#[test]
+fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
+    let lists = [
+        Value::Null,
+        json!([LOCATION]),
+        json!(LOCATION),
+        json!({LOCATION: true}),
+        json!([PLACE, "inventory.Nowhere"]),
+        json!([GOVERNED_PARENT]),
+    ];
+    let parents = [None, Some(GOVERNED_PARENT), Some(PLAIN_PARENT)];
+    let (mut refused, mut accepted) = (false, false);
+    for own in [None, Some(LOCATION)] {
+        for list in &lists {
+            for declared in parents {
+                for stated in parents.into_iter().chain([Some(LOCATION)]) {
+                    let mut object = json!({"name": SHELF, "implements": own.as_slice()});
+                    if let Some(parent) = declared {
+                        object["extends"] = json!(parent);
+                    } else {
+                        object["properties"] =
+                            json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+                    }
+                    let form = json!({"name": SHELF, "implements": list, "extends": stated});
+                    let set = shelf_set(&object, &form);
+                    let artifacts: Vec<ArtifactEnvelope> = from_value(set.clone())?;
+                    let governed = V2Policy::interface_laws(&artifacts)?
+                        .get(&ObjectTypeName(SHELF.to_owned()))
+                        .is_some_and(|laws| !laws.is_empty());
+                    let model = shelf_model(&set, &StatedMarkings::of_artifacts(&artifacts)?)?;
+                    let mut cell: Cell =
+                        SqliteCell::open_in_memory(model, SCOPE, |_| JsonObject::new())?;
+                    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+                    let mut save = |id: &str, on_hand: i64| {
+                        let key = FactKey::new(SHELF, id);
+                        let values: JsonObject = [("on_hand".to_owned(), on_hand.into())].into();
+                        cell.commit(CellCommit {
+                            writes: vec![FactWrite {
+                                key: key.clone(),
+                                expected: FactVersion::ABSENT,
+                                mutation: FactMutation::Put {
+                                    values: values.clone(),
+                                },
+                            }],
+                            events: vec![FactEvent::Created { key, values }],
+                            ..CellCommit::empty()
+                        })
+                        .map(|_| ())
+                        .map_err(|error| error.code().to_owned())
+                    };
+                    let expected = if governed {
+                        Err("commit.invariant_violation".to_owned())
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(save("low", 4), expected, "{object} {form}");
+                    assert_eq!(save("full", 5), Ok(()), "{object} {form}");
+                    refused |= governed;
+                    accepted |= !governed;
+                }
+            }
+        }
+    }
+    assert!(refused && accepted, "{refused} {accepted}");
     Ok(())
 }
