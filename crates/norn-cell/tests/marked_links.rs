@@ -1,9 +1,3 @@
-#![allow(
-    clippy::panic,
-    missing_docs,
-    reason = "a property run reports the failing case by panicking"
-)]
-
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +19,7 @@ const CRATE: &str = "yard.Crate";
 const BAY: &str = "yard.Bay";
 const COLD: &str = "yard.Cold";
 const KEPT: &str = "yard.Kept";
+const PLACE: &str = "yard.Place";
 const TYPES: [&str; 4] = [BOX, CRATE, BAY, COLD];
 const MARK: &str = "yard.private";
 const SCOPE: &str = "example/a";
@@ -38,6 +33,12 @@ struct Edition {
 }
 
 impl Edition {
+    const UNMARKED: Self = Self {
+        marks: [false; 4],
+        kept: false,
+        in_form: [false; 4],
+    };
+
     fn whole(self) -> BTreeSet<&'static str> {
         let [on_box, on_crate, on_bay, on_cold] = self.marks;
         let boxes = on_box || self.kept;
@@ -53,8 +54,10 @@ impl Edition {
     }
 
     fn objects(self) -> [(Json, Json); 4] {
-        let link = json!({"id": "bay", "target": BAY,
-            "cardinality": {"from": "many", "required": false, "to": "many"}});
+        let link = |id: &str, target: &str| {
+            json!({"id": id, "target": target,
+                "cardinality": {"from": "many", "required": false, "to": "many"}})
+        };
         let mut parts = self.marks.into_iter().zip(self.in_form);
         TYPES.map(|name| {
             let (marked, in_form) = parts.next().unwrap_or_default();
@@ -70,10 +73,14 @@ impl Edition {
             let label = json!([{"id": "label", "type": {"kind": "text"}}]);
             let more = match name {
                 BOX => {
-                    form["implements"] = json!([KEPT]);
-                    json!({"implements": [KEPT], "properties": label, "links": [link.clone()]})
+                    form["implements"] = json!([KEPT, PLACE]);
+                    json!({"implements": [KEPT, PLACE], "properties": label,
+                        "links": [link("bay", BAY), link("place", PLACE)]})
                 }
-                BAY => json!({"properties": label}),
+                BAY => {
+                    form["implements"] = json!([PLACE]);
+                    json!({"implements": [PLACE], "properties": label})
+                }
                 CRATE => json!({"extends": BOX}),
                 _ => json!({"extends": BAY}),
             };
@@ -84,18 +91,22 @@ impl Edition {
         })
     }
 
-    fn interface(self) -> Json {
+    fn interfaces(self) -> [Json; 2] {
         let marks = if self.kept { vec![MARK] } else { Vec::new() };
-        json!({"name": KEPT, "markings": marks})
+        [
+            json!({"name": KEPT, "markings": marks}),
+            json!({"name": PLACE}),
+        ]
     }
 
     fn artifacts(self) -> Vec<Json> {
         let marking = json!({"id": MARK, "label": MARK, "severity": "high",
             "category": "restricted", "mask": {"kind": "redacted"}});
-        let mut payloads = vec![
-            json!({"entityVersion": "2.0", "markings": [marking]}),
-            json!({"entityVersion": "2.0", "interface": self.interface()}),
-        ];
+        let mut payloads = vec![json!({"entityVersion": "2.0", "markings": [marking]})];
+        payloads.extend(
+            self.interfaces()
+                .map(|interface| json!({"entityVersion": "2.0", "interface": interface})),
+        );
         payloads.extend(self.objects().map(|(object, form)| {
             json!({"entityVersion": "2.0", "objectType": object,
                 "extensions": {V2_EXTENSION_SLOT: {"object": form}}})
@@ -114,7 +125,7 @@ impl Edition {
         Ok(ModelDefinitionSnapshot {
             object_types: serde_json::from_value::<Vec<ObjectTypeDef>>(json!(objects))?,
             property_types: Vec::new(),
-            interfaces: vec![serde_json::from_value::<InterfaceDef>(self.interface())?],
+            interfaces: serde_json::from_value::<Vec<InterfaceDef>>(json!(self.interfaces()))?,
             binding_indexes: Vec::new(),
             law_artifacts: Vec::new(),
             setting_artifacts: Vec::new(),
@@ -166,27 +177,35 @@ fn save(store: &mut HostStore, tc: &TestCase) -> Outcome<BTreeMap<&'static str, 
     let mut kinds = Vec::new();
     for record in 0..RECORDS {
         let pair = (kind(tc, BOX, CRATE), kind(tc, BAY, COLD));
-        for (name, prefix) in [(pair.0, "box"), (pair.1, "bay")] {
+        for name in [pair.0, pair.1] {
             let label = BTreeMap::from([("label".to_owned(), RuntimeValue::from("one"))]);
-            rows.push(put_row(name, format!("{prefix}{record}"), label));
+            rows.push(put_row(name, format!("r{record}"), label));
         }
         kinds.push(pair);
     }
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     let mut counted = BTreeMap::new();
     for (from, (source_kind, _)) in kinds.iter().enumerate() {
-        for (to, (_, target_kind)) in kinds.iter().enumerate() {
+        let ends = kinds
+            .iter()
+            .enumerate()
+            .flat_map(|(to, pair)| ["bay", "place"].map(|link| (to, pair, link)));
+        for (to, (box_kind, bay_kind), link) in ends {
             let state = draw(tc, 0..4_u8);
             if state > 1 {
                 continue;
             }
-            let (object_type, link) = (kind(tc, BOX, *source_kind), "bay".to_owned());
-            let (source, target) = (format!("box{from}"), format!("bay{to}"));
-            let target_type = [None, Some(BAY), Some(*target_kind)]
-                .into_iter()
-                .nth(draw(tc, 0..3_usize))
-                .flatten()
-                .map(str::to_owned);
+            let to_box = link == "place" && draw(tc, 0..2_u8) == 0;
+            let (base, target_kind) = if to_box {
+                (BOX, *box_kind)
+            } else {
+                (BAY, *bay_kind)
+            };
+            let (object_type, link) = (kind(tc, BOX, source_kind), link.to_owned());
+            let (source, target) = (format!("r{from}"), format!("r{to}"));
+            let named = kind(tc, base, target_kind);
+            let unnamed = link == "bay" && draw(tc, 0..2_u8) == 0;
+            let target_type = (!unnamed).then(|| named.to_owned());
             added.push(LinkChange::Add {
                 object_type: object_type.to_owned(),
                 link: link.clone(),
@@ -205,7 +224,7 @@ fn save(store: &mut HostStore, tc: &TestCase) -> Outcome<BTreeMap<&'static str, 
                 });
                 continue;
             }
-            for name in [*source_kind, *target_kind] {
+            for name in BTreeSet::from([*source_kind, target_kind]) {
                 let links: &mut u64 = counted.entry(name).or_default();
                 *links = links.saturating_add(1);
             }
@@ -236,9 +255,11 @@ fn linked_types_are_named(tc: &TestCase) -> Outcome<()> {
     };
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, before.model()?, StoreOptions::default())?;
-    before.install(&mut store, 2)?;
+    let unmarked = Edition::UNMARKED;
+    let mut store = HostStore::open(&path, unmarked.model()?, StoreOptions::default())?;
+    unmarked.install(&mut store, 2)?;
     let counted = save(&mut store, tc)?;
+    before.install(&mut store, 15)?;
 
     let candidate = after.model()?;
     let named: BTreeSet<String> = after
@@ -271,13 +292,16 @@ fn linked_types_are_named(tc: &TestCase) -> Outcome<()> {
     let bare = Model::from_snapshot(&after.snapshot()?, &StatedMarkings::default())?;
     let reopened = HostStore::open(&path, bare, StoreOptions::default())?;
     assert_eq!(markings(reopened.model())?, served, "{after:?}");
-    assert!(reopened.read().version(MAIN_WORLD, BOX, "box0")? > 0);
+    assert!(reopened.read().version(MAIN_WORLD, BOX, "r0")? > 0);
     Ok(())
 }
 
 #[test]
 fn a_type_marked_as_a_whole_is_named_exactly_when_its_records_have_links() {
     assert_hegel(48, |tc| {
-        linked_types_are_named(&tc).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            linked_types_are_named(&tc).map_err(|error| error.to_string()),
+            Ok(())
+        );
     });
 }

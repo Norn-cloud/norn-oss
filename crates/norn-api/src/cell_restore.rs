@@ -53,21 +53,25 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         |error| json!({"unreadable": error.to_string()}),
         |gaps| missing_json(&gaps),
     );
-    let linked = HostStore::links_marked_by_this_release(source).map_or_else(
-        |error| json!({"unreadable": error.to_string()}),
-        |types| {
-            types
-                .iter()
-                .map(|(object_type, links)| {
-                    json!({
-                        "objectType": object_type,
-                        "links": links,
-                        "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
+    let linked = if found.first_unproven.is_some() || found.proven_through < found.head_commit {
+        json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"})
+    } else {
+        HostStore::links_marked_by_this_release(source).map_or_else(
+            |error| json!({"unreadable": error.to_string()}),
+            |types| {
+                types
+                    .iter()
+                    .map(|(object_type, links)| {
+                        json!({
+                            "objectType": object_type,
+                            "links": links,
+                            "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
+                        })
                     })
-                })
-                .collect()
-        },
-    );
+                    .collect()
+            },
+        )
+    };
     Ok(json!({
         "format": "norn.cell.diagnosis/1",
         "newlyMarkedWithLinks": linked,

@@ -453,12 +453,15 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
             false
         }
         "links" => {
-            let marked = json!({"markings": value.clone()});
-            form["links"] = if tc.draw(gs::booleans()) {
-                json!({"to": marked})
-            } else {
-                json!({"to": {"properties": {"since": marked}}})
-            };
+            let marked = json!({"markings": value});
+            form["links"] = tc.draw(gs::sampled_from(vec![
+                json!({"to": marked}),
+                json!({"to": {"properties": {"since": marked}}}),
+                json!({"to": {"properties": {"since": [marked]}}}),
+                json!({"to": [marked]}),
+                json!([marked]),
+                value.clone(),
+            ]));
             false
         }
         _ => {

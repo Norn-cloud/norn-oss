@@ -94,7 +94,12 @@ fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
-const MARKED_LINK: &str = "marks a link or a field of a link, which isn't possible. Mark a field of the type, the type or its interface instead";
+const MARKED_LINK: &str = "marks a link or a field of a link. A marking here has no effect and doesn't hide the link. Mark a field of the type, the type or its interface instead";
+const LINKS_SHAPE: &str =
+    "needs an object of links. A marking here has no effect and doesn't hide the link";
+const LINK_SHAPE: &str = "needs an object. A marking here has no effect and doesn't hide the link";
+const LINK_FIELDS_SHAPE: &str =
+    "needs an object of properties. A marking here has no effect and doesn't hide the link";
 
 fn token(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
@@ -137,32 +142,35 @@ impl ObjectForm {
                 form.markings.guessed.insert(unreadable_marking());
             }
         }
-        for (id, link) in object
-            .get("links")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            let place = format!("/links/{}", token(id));
-            form.refuse_marks(link, &place);
-            match link.get("properties") {
-                None => {}
-                Some(Value::Object(fields)) => {
-                    for (field, declared) in fields {
-                        form.refuse_marks(declared, &format!("{place}{}", place_of(field)));
-                    }
+        match object.get("links") {
+            None => {}
+            Some(Value::Object(links)) => {
+                for (id, link) in links {
+                    form.read_link(link, &format!("/links/{}", token(id)));
                 }
-                Some(_) => form.unread(
-                    &format!("{place}/properties"),
-                    "needs an object of properties",
-                ),
             }
+            Some(_) => form.unread("/links", LINKS_SHAPE),
         }
         form
     }
 
+    fn read_link(&mut self, link: &Value, place: &str) {
+        self.refuse_marks(link, place);
+        match link.get("properties") {
+            None => {}
+            Some(Value::Object(fields)) => {
+                for (field, declared) in fields {
+                    self.refuse_marks(declared, &format!("{place}{}", place_of(field)));
+                }
+            }
+            Some(_) => self.unread(&format!("{place}/properties"), LINK_FIELDS_SHAPE),
+        }
+    }
+
     fn refuse_marks(&mut self, holder: &Value, place: &str) {
-        if holder
+        if !holder.is_object() {
+            self.unread(place, LINK_SHAPE);
+        } else if holder
             .get("markings")
             .is_some_and(|marks| *marks != Value::Array(Vec::new()))
         {

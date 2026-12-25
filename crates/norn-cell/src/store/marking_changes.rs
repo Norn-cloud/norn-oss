@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::HostStore;
-use crate::engine::{SqlEngine, params};
+use crate::engine::{SqlEngine, SqlValue, params};
 use crate::error::CellError;
 use crate::model::Model;
 use crate::read::{to_i64, to_u64};
-use crate::system::{FACT_VALUES, MARKING_OCCURRENCE, VERSIONS};
+use crate::system::{FACT_VALUES, LINK_VERSIONS, MARKING_OCCURRENCE, VERSIONS};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -107,6 +107,20 @@ fn saved_links<E: SqlEngine>(
                 WHERE r."{WORLD_COLUMN}" = {row}."{WORLD_COLUMN}" AND r."{ID_COLUMN}" = {row}."{id}")"#
         )
     };
+    let mut unrelated = Vec::new();
+    for other in model.object_types() {
+        let name = other.name.as_str();
+        if model.chain(name)?.first() != chain.first() {
+            unrelated.push(name);
+        }
+    }
+    let unrelated = crate::codec::canonical_json(&unrelated)?;
+    let to_another = format!(
+        r#"AND NOT EXISTS (SELECT 1 FROM "{LINK_VERSIONS}" AS v
+            WHERE v."world" = p."{WORLD_COLUMN}" AND v."link_table" = ?3
+            AND v."source" = p."{SOURCE_COLUMN}" AND v."target" = p."{TARGET_COLUMN}"
+            AND v."target_type" IN (SELECT value FROM json_each(?4)))"#
+    );
     let mut found = 0_u64;
     for link in &model.schema().link_tables {
         let from = ends(link.source.as_str());
@@ -118,13 +132,15 @@ fn saved_links<E: SqlEngine>(
         } else {
             String::new()
         };
-        let starting = (SOURCE_COLUMN, String::new(), String::new());
+        let shared = !model.has_type(link.target.as_str());
+        let starting = (SOURCE_COLUMN, String::new(), String::new(), false);
         let ending = (
             TARGET_COLUMN,
             format!("INDEXED BY {by_target}"),
             not_yet_counted,
+            shared,
         );
-        for (column, index, not_yet_counted) in from
+        for (column, index, not_yet_counted, shared) in from
             .then_some(starting)
             .into_iter()
             .chain(to.then_some(ending))
@@ -133,14 +149,22 @@ fn saved_links<E: SqlEngine>(
             if left == 0 {
                 return Ok(found);
             }
+            let mut values = params![object_type, to_i64(left, "link count")?].to_vec();
+            let to_another = if shared {
+                values.push(SqlValue::from(&link.table));
+                values.push(SqlValue::from(&unrelated));
+                to_another.as_str()
+            } else {
+                ""
+            };
             let rows: i64 = engine.query_row(
                 &format!(
                     r#"SELECT COUNT(*) FROM (SELECT 1 FROM {own} AS o CROSS JOIN {table} AS p {index}
                         ON p."{WORLD_COLUMN}" = o."{WORLD_COLUMN}" AND p."{column}" = o."{ID_COLUMN}"
-                        WHERE ?1 = {} {not_yet_counted} LIMIT ?2)"#,
+                        WHERE ?1 = {} {not_yet_counted} {to_another} LIMIT ?2)"#,
                     type_of("o", ID_COLUMN)
                 ),
-                params![object_type, to_i64(left, "link count")?],
+                &values,
                 |row| row.get(0),
             )?;
             found = found.saturating_add(to_u64(rows, "link count")?);

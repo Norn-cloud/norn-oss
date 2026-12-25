@@ -1,5 +1,4 @@
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(missing_docs, reason = "property checks over synthetic definitions")]
 
 use std::collections::BTreeSet;
 
@@ -14,12 +13,28 @@ const TYPES: [&str; 4] = ["yard.Box", "yard.Crate", "yard.Bay", "yard.Cold"];
 const PARENTS: [Option<usize>; 4] = [None, Some(0), None, Some(2)];
 const MARK: &str = "yard.private";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stated {
+    Type,
+    TypeAndForm,
+    Extension,
+}
+
+impl Stated {
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Type | Self::TypeAndForm => "held",
+            Self::Extension => "more__held",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Type {
     marked: bool,
     in_form: bool,
     link: Option<usize>,
-    link_in_form: bool,
+    link_in: Stated,
 }
 
 fn line(mut kind: usize) -> BTreeSet<usize> {
@@ -31,6 +46,10 @@ fn line(mut kind: usize) -> BTreeSet<usize> {
     found
 }
 
+fn put(place: &mut Value, key: &str, value: Value) {
+    place[key] = value;
+}
+
 fn documents(types: &[Type]) -> Vec<Value> {
     let marking = json!({"id": MARK, "label": MARK, "severity": "high",
         "category": "restricted", "mask": {"kind": "redacted"}});
@@ -39,22 +58,27 @@ fn documents(types: &[Type]) -> Vec<Value> {
         let mut object = json!({"name": name, "properties": []});
         let mut form = json!({"name": name, "properties": {}});
         if let Some(parent) = parent.and_then(|parent| TYPES.get(parent)) {
-            object["extends"] = json!(parent);
-            form["extends"] = json!(parent);
+            put(&mut object, "extends", json!(parent));
+            put(&mut form, "extends", json!(parent));
         }
         if ty.marked {
             let place = if ty.in_form { &mut form } else { &mut object };
-            place["markings"] = json!([MARK]);
+            put(place, "markings", json!([MARK]));
         }
         if let Some(target) = ty.link.and_then(|target| TYPES.get(target)) {
             let cardinality = json!({"from": "many", "required": false, "to": "one"});
             let link = json!({"target": target, "cardinality": cardinality});
-            if ty.link_in_form {
-                form["links"] = json!({"held": link});
+            if ty.link_in == Stated::TypeAndForm {
+                put(&mut form, "links", json!({"held": link}));
             }
             let mut listed = link;
-            listed["id"] = json!("held");
-            object["links"] = json!([listed]);
+            put(&mut listed, "id", json!(ty.link_in.id()));
+            if ty.link_in == Stated::Extension {
+                payloads.push(json!({"entityVersion": "2.0", "objectTypeExtension":
+                    {"namespace": "more", "target": name, "links": [listed]}}));
+            } else {
+                put(&mut object, "links", json!([listed]));
+            }
         }
         payloads.push(json!({"entityVersion": "2.0", "objectType": object,
             "extensions": {"norn.v2/1.0.0": {"object": form}}}));
@@ -85,7 +109,7 @@ fn expected(types: &[Type]) -> BTreeSet<String> {
                 ty.link
                     .is_some_and(|target| line.contains(owner) || line.contains(&target))
             })
-            .map(|(_, (_, owner))| format!("{owner}.held"))
+            .map(|(_, (ty, owner))| format!("{owner}.{}", ty.link_in.id()))
             .collect();
         if marked && !links.is_empty() {
             let links = links.into_iter().collect::<BTreeSet<_>>();
@@ -119,7 +143,11 @@ fn a_marked_type_is_named_with_every_link_it_can_have(tc: hegel::TestCase) {
             link: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(crate::ints(0_usize, 3))),
-            link_in_form: tc.draw(gs::booleans()),
+            link_in: tc.draw(gs::sampled_from(vec![
+                Stated::Type,
+                Stated::TypeAndForm,
+                Stated::Extension,
+            ])),
         })
         .collect();
     assert_eq!(

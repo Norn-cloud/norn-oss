@@ -254,15 +254,16 @@ fn stated_links(
     {
         let payload = serde_json::to_value(artifact.payload.to_json_value())
             .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
-        for place in [
-            "/objectType",
-            "/interface",
-            "/extensions/norn.v2~11.0.0/object",
+        for (place, named) in [
+            ("/objectType", "name"),
+            ("/objectTypeExtension", "target"),
+            ("/interface", "name"),
+            ("/extensions/norn.v2~11.0.0/object", "name"),
         ] {
             let Some(owner) = payload.pointer(place) else {
                 continue;
             };
-            let Some(name) = owner.get("name").and_then(Value::as_str) else {
+            let Some(name) = owner.get(named).and_then(Value::as_str) else {
                 continue;
             };
             let mut link = |id: Option<&str>, link: &Value| {

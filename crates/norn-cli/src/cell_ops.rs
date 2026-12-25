@@ -254,7 +254,8 @@ fn marked_lines(report: &serde_json::Value) -> String {
                 links.unwrap_or(0)
             )
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn missing_lines(report: &serde_json::Value, at: &str) -> String {

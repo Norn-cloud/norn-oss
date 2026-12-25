@@ -1,6 +1,6 @@
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
-use norn_checker::v2_ext::codes::MARKED_PARTS;
+use norn_checker::v2_ext::codes::{DEFINITION_UNREADABLE, MARKED_PARTS};
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
@@ -12,6 +12,8 @@ const STILL_STARTS: &str =
     ". The definitions already installed still work: start with their source, or without a source";
 
 const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what this names is hidden or refused until an admin or owner installs corrected definitions";
+
+const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
 
 fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
@@ -27,7 +29,14 @@ fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
     findings
         .into_iter()
         .filter(|(code, _)| MARKED_PARTS.contains(code))
-        .map(|(_, message)| format!("{message}{KEEPS_RUNNING}"))
+        .map(|(code, message)| {
+            let then = if code == DEFINITION_UNREADABLE {
+                UNREAD_KEEPS_RUNNING
+            } else {
+                KEEPS_RUNNING
+            };
+            format!("{message}{then}")
+        })
         .collect()
 }
 
@@ -120,7 +129,10 @@ impl<E: SqlEngine> CellRuntime<E> {
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use super::{CellRuntime, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS, WITHOUT_EFFECT};
+    use super::{
+        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS,
+        UNREAD_KEEPS_RUNNING, WITHOUT_EFFECT,
+    };
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
@@ -128,9 +140,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::v2_ext::codes::{
-        DECISION_MARKED, DEFINITION_UNREADABLE, IFC_FLOW, MARKING_UNKNOWN,
-    };
+    use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -938,15 +948,19 @@ mod tests {
         let told = BTreeSet::from_iter(runtime.marked_parts());
         let [.., decision] = marked;
         if decision {
-            for mandate in ["clerk", "auditor"] {
-                let (path, mut reused) = call("clerk", "three", "close", &none, "early");
-                reused["ids"]["mandate"] = json!(mandate);
-                let (status, told) = asked(&runtime, "clerk", &path, &reused)?;
+            for (role, on, mandate) in [
+                ("clerk", "three", "clerk"),
+                ("clerk", "three", "auditor"),
+                ("auditor", "two", "clerk"),
+            ] {
+                let (path, mut reused) = call(role, on, "close", &none, "early");
+                reused.pointer_mut("/ids").ok_or("no ids")?["mandate"] = json!(mandate);
+                let (status, told) = asked(&runtime, role, &path, &reused)?;
                 let code = told.pointer("/refusal/code").and_then(Value::as_str);
                 assert_eq!(
                     (status, code),
                     (403, Some("ifc.v2.flow")),
-                    "{mandate} {told}"
+                    "{role} {mandate} {told}"
                 );
             }
         }
@@ -983,6 +997,7 @@ mod tests {
         Interface(Value),
         Link(Value),
         LinkField(Value),
+        Links(Value),
     }
 
     fn linked(version: &str) -> Test<Vec<Value>> {
@@ -1026,10 +1041,14 @@ mod tests {
                 .insert("markings".to_owned(), json!(["depot.elsewhere"]));
         }
         if let Stated::Link(marks) = stated {
-            object["links"]["held"]["markings"] = marks.clone();
+            object.pointer_mut("/links/held").ok_or("no link")?["markings"] = marks.clone();
         }
         if let Stated::LinkField(marks) = stated {
-            object["links"]["held"]["properties"] = json!({"since": {"markings": marks}});
+            object.pointer_mut("/links/held").ok_or("no link")?["properties"] =
+                json!({"since": {"markings": marks}});
+        }
+        if let Stated::Links(links) = stated {
+            object["links"] = links.clone();
         }
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
@@ -1060,7 +1079,7 @@ mod tests {
         };
         let unreadable = match stated {
             Stated::ObjectType | Stated::ObjectForm => false,
-            Stated::Unnamed | Stated::Undeclared => true,
+            Stated::Unnamed | Stated::Undeclared | Stated::Links(_) => true,
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
             Stated::Link(marks) | Stated::LinkField(marks) => *marks != json!([]),
         };
@@ -1090,6 +1109,19 @@ mod tests {
             let told = runtime.marked_parts();
             let parts = if unreadable { refused_parts.len() } else { 0 };
             assert_eq!(told.len(), parts, "{told:?}");
+            let on_a_link = matches!(
+                stated,
+                Stated::Link(_) | Stated::LinkField(_) | Stated::Links(_)
+            );
+            for line in &told {
+                assert_eq!(
+                    line.contains("has no effect and doesn't hide the link"),
+                    on_a_link,
+                    "{line}"
+                );
+                assert_eq!(line.ends_with(KEEPS_RUNNING), undeclared, "{line}");
+                assert_eq!(line.ends_with(UNREAD_KEEPS_RUNNING), !undeclared, "{line}");
+            }
             let input = json!({"amount": amount, "due": "2030-01-02"});
             let (path, body) = call("clerk", id, "issue", &input, id);
             for _ in 0..2 {
@@ -1163,7 +1195,7 @@ mod tests {
         }
     }
 
-    #[hegel::test(crate::hegel_cases(20))]
+    #[hegel::test(crate::hegel_cases(24))]
     fn an_installed_pack_starts_with_a_marking_wherever_it_is_stated(tc: hegel::TestCase) {
         let stated = tc.draw(hegel::generators::sampled_from(vec![
             Stated::ObjectType,
@@ -1179,6 +1211,10 @@ mod tests {
             Stated::Link(json!("depot.private")),
             Stated::LinkField(json!([])),
             Stated::LinkField(json!(["depot.private"])),
+            Stated::Links(json!([
+                {"id": "held", "target": "depot.Mandate", "markings": ["depot.private"]}
+            ])),
+            Stated::Links(json!({"held": [{"markings": ["depot.private"]}]})),
         ]));
         let amount = tc.draw(
             hegel::generators::integers::<i64>()
