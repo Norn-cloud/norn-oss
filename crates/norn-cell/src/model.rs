@@ -352,7 +352,7 @@ struct AppliedMarkings {
     loose: Loose,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatedMarkings {
     carried: Arc<BTreeMap<String, CarriedMarkings>>,
     proven: Arc<BTreeMap<String, CarriedMarkings>>,
@@ -1018,6 +1018,16 @@ impl Model {
     ) -> Result<Self, CellError> {
         let stated = StatedMarkings::of_installed(&install.installed)?;
         Self::build_snapshot(&install.model, &stated, false)
+    }
+
+    pub(crate) fn marked_as_installed(
+        &self,
+        active: &crate::store::InstalledDefinitionSet,
+    ) -> Result<Option<Self>, CellError> {
+        let stated = StatedMarkings::of_installed(active)?;
+        (self.inner.stated_markings != stated)
+            .then(|| Self::build_snapshot(&self.definitions_snapshot(), &stated, false))
+            .transpose()
     }
 
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {

@@ -1,6 +1,6 @@
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
-use norn_checker::v2_ext::codes::MARKED_PARTS;
+use norn_checker::v2_ext::codes::{DEFINITION_UNREADABLE, MARKED_PARTS};
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
@@ -12,6 +12,8 @@ const STILL_STARTS: &str =
     ". The definitions already installed still work: start with their source, or without a source";
 
 const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what this names is hidden or refused until an admin or owner installs corrected definitions";
+
+const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
 
 fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
@@ -27,12 +29,23 @@ fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
     findings
         .into_iter()
         .filter(|(code, _)| MARKED_PARTS.contains(code))
-        .map(|(_, message)| format!("{message}{KEEPS_RUNNING}"))
+        .map(|(code, message)| {
+            let then = if code == DEFINITION_UNREADABLE {
+                UNREAD_KEEPS_RUNNING
+            } else {
+                KEEPS_RUNNING
+            };
+            format!("{message}{then}")
+        })
         .collect()
 }
 
 fn told(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
-    let changed = [codes::MARKING_ON_SAVED_RECORDS, codes::MARKING_DROPPED];
+    let changed = [
+        codes::MARKING_ON_SAVED_RECORDS,
+        codes::MARKING_ON_LINKED_RECORDS,
+        codes::MARKING_DROPPED,
+    ];
     let mut lines = marked_parts(
         diagnostics
             .iter()
@@ -56,7 +69,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
-            self.marked_parts = Some(match self.apply_definitions(&scope, Some(&owner), &body) {
+            let found = match self.apply_definitions(&scope, Some(&owner), &body) {
                 Ok(applied) => told(&applied.plan.diagnostics),
                 Err(mut refusal) => {
                     if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
@@ -68,7 +81,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                         return Err(refusal);
                     }
                 }
-            });
+            };
+            self.marked_parts = Some((self.active_definitions_version()?, found));
         }
         Ok(self)
     }
@@ -92,7 +106,11 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
-        if let Some(known) = &self.marked_parts {
+        if let Some((version, known)) = &self.marked_parts
+            && self
+                .active_definitions_version()
+                .is_ok_and(|active| active == *version)
+        {
             return known.clone();
         }
         match admit_installed(&self.host) {
@@ -111,7 +129,10 @@ impl<E: SqlEngine> CellRuntime<E> {
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use super::{CellRuntime, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS, WITHOUT_EFFECT};
+    use super::{
+        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS,
+        UNREAD_KEEPS_RUNNING, WITHOUT_EFFECT,
+    };
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
@@ -119,9 +140,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::v2_ext::codes::{
-        DECISION_MARKED, DEFINITION_UNREADABLE, IFC_FLOW, MARKING_UNKNOWN,
-    };
+    use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
         check_artifact_set_with_receipt,
@@ -928,6 +947,23 @@ mod tests {
         assert_eq!(unexpected(&runtime, marked, true)?, "");
         let told = BTreeSet::from_iter(runtime.marked_parts());
         let [.., decision] = marked;
+        if decision {
+            for (role, on, mandate) in [
+                ("clerk", "three", "clerk"),
+                ("clerk", "three", "auditor"),
+                ("auditor", "two", "clerk"),
+            ] {
+                let (path, mut reused) = call(role, on, "close", &none, "early");
+                reused.pointer_mut("/ids").ok_or("no ids")?["mandate"] = json!(mandate);
+                let (status, told) = asked(&runtime, role, &path, &reused)?;
+                let code = told.pointer("/refusal/code").and_then(Value::as_str);
+                assert_eq!(
+                    (status, code),
+                    (403, Some("ifc.v2.flow")),
+                    "{role} {mandate} {told}"
+                );
+            }
+        }
         assert_eq!(
             told.iter().any(|line| line.contains("depot.close")),
             decision,
@@ -959,10 +995,25 @@ mod tests {
         Unnamed,
         Undeclared,
         Interface(Value),
+        Link(Value),
+        LinkField(Value),
+        Links(Value),
+    }
+
+    fn linked(version: &str) -> Test<Vec<Value>> {
+        let mut pack = depot(version, OPEN)?;
+        let id = "depot.Crate.entity";
+        let cardinality = json!({"from": "many", "required": false, "to": "one"});
+        found(&mut pack, id, "/payload/objectType")?["links"] = json!([
+            {"id": "held", "target": "depot.Mandate", "cardinality": cardinality}
+        ]);
+        found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?["links"] =
+            json!({"held": {"target": "depot.Mandate", "cardinality": cardinality}});
+        Ok(pack)
     }
 
     fn stating(version: &str, stated: &Stated) -> Test<Vec<Value>> {
-        let mut pack = depot(version, OPEN)?;
+        let mut pack = linked(version)?;
         let id = "depot.Crate.entity";
         let property = found(&mut pack, id, "/payload/objectType/properties")?
             .as_array_mut()
@@ -989,12 +1040,43 @@ mod tests {
                 .ok_or("no company")?
                 .insert("markings".to_owned(), json!(["depot.elsewhere"]));
         }
+        if let Stated::Link(marks) = stated {
+            object.pointer_mut("/links/held").ok_or("no link")?["markings"] = marks.clone();
+        }
+        if let Stated::LinkField(marks) = stated {
+            object.pointer_mut("/links/held").ok_or("no link")?["properties"] =
+                json!({"since": {"markings": marks}});
+        }
+        if let Stated::Links(links) = stated {
+            object["links"] = links.clone();
+        }
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
             without(found(&mut pack, id, "/payload/objectType")?, "implements")?;
-            found(&mut pack, "depot.Boxed.entity", "/payload/interface")?["properties"] = json!([
-                {"id": "amount", "type": {"kind": "integer"}, "markings": ["depot.private"]}
+            let states = ["expired", "open", "pending"];
+            let boxed = found(&mut pack, "depot.Boxed.entity", "/payload/interface")?;
+            boxed["properties"] = json!([
+                {"id": "amount", "type": {"kind": "integer"}, "markings": ["depot.private"]},
+                {"id": "status", "type": {
+                    "kind": "enum", "values": states.map(|state| json!({"value": state}))
+                }}
             ]);
+            boxed["invariants"] = json!([{
+                "id": "never_pending", "classification": "integrity",
+                "message": "a box is never pending", "rule": {
+                    "ruleId": "never_pending", "ruleVersion": "3", "params": {},
+                    "output": {"kind": "bool"},
+                    "slice": [{"name": "self", "objectType": "depot.Boxed", "key": "triggerObject"}],
+                    "program": {"params": [], "body": {"result": 2, "lets": [
+                        {"id": 0, "ty": {"kind": "enum", "values": states},
+                         "op": {"kind": "read", "path": {"alias": "self", "property": "status"}}},
+                        {"id": 1, "ty": {"kind": "enum", "values": ["pending"]},
+                         "op": {"kind": "const", "value": {"kind": "enum", "value": "pending"}}},
+                        {"id": 2, "ty": {"kind": "bool"},
+                         "op": {"kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1}}
+                    ]}}
+                }
+            }]);
         }
         Ok(pack)
     }
@@ -1018,8 +1100,9 @@ mod tests {
         };
         let unreadable = match stated {
             Stated::ObjectType | Stated::ObjectForm => false,
-            Stated::Unnamed | Stated::Undeclared => true,
+            Stated::Unnamed | Stated::Undeclared | Stated::Links(_) => true,
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
+            Stated::Link(marks) | Stated::LinkField(marks) => *marks != json!([]),
         };
         let names_the_type = |refusal: &super::Refusal| {
             let errors = refusal.diagnostics.iter();
@@ -1039,7 +1122,7 @@ mod tests {
             assert!(!refusal.explanation.contains(STILL_STARTS));
         }
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &depot("1.0.0", OPEN)?)?)?);
+        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
         let stored = stating("1.0.1", stated)?;
         stored_as_installed(&directory, &stored)?;
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
@@ -1047,12 +1130,35 @@ mod tests {
             let told = runtime.marked_parts();
             let parts = if unreadable { refused_parts.len() } else { 0 };
             assert_eq!(told.len(), parts, "{told:?}");
+            let on_a_link = matches!(
+                stated,
+                Stated::Link(_) | Stated::LinkField(_) | Stated::Links(_)
+            );
+            for line in &told {
+                assert_eq!(
+                    line.contains("has no effect and doesn't hide the link"),
+                    on_a_link,
+                    "{line}"
+                );
+                assert_eq!(line.ends_with(KEEPS_RUNNING), undeclared, "{line}");
+                assert_eq!(line.ends_with(UNREAD_KEEPS_RUNNING), !undeclared, "{line}");
+            }
             let input = json!({"amount": amount, "due": "2030-01-02"});
             let (path, body) = call("clerk", id, "issue", &input, id);
             for _ in 0..2 {
                 let (status, told) = asked(&runtime, "clerk", &path, &body)?;
                 assert_eq!(status, 200, "{told}");
                 assert!(!holds(&told, amount), "{told}");
+            }
+            if matches!(stated, Stated::Interface(_)) {
+                let (path, body) = call("clerk", id, "arm", &json!({}), &format!("arm-{id}"));
+                let (status, told) = asked(&runtime, "clerk", &path, &body)?;
+                let code = told.pointer("/refusal/code").and_then(Value::as_str);
+                assert_eq!(
+                    (status, code),
+                    (422, Some("depot.boxed.never_pending")),
+                    "{told}"
+                );
             }
             let path = format!("/v1/objects/depot.Crate/{id}");
             for path in ["/v1/objects/depot.Crate", &path] {
@@ -1096,7 +1202,7 @@ mod tests {
             let refused = dropped.err().ok_or("the marking was dropped")?;
             assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
         }
-        let corrected = said(opened(&directory, &depot("1.0.4", OPEN)?)?)?.marked_parts();
+        let corrected = said(opened(&directory, &linked("1.0.4")?)?)?.marked_parts();
         let changes = usize::from(guessed || undeclared);
         assert_eq!(corrected.len(), changes, "{corrected:?}");
         assert_eq!(
@@ -1120,9 +1226,14 @@ mod tests {
         }
     }
 
-    #[hegel::test(crate::hegel_cases(12))]
+    #[hegel::test(crate::hegel_cases(2))]
     fn an_installed_pack_starts_with_a_marking_wherever_it_is_stated(tc: hegel::TestCase) {
-        let stated = tc.draw(hegel::generators::sampled_from(vec![
+        let amount = tc.draw(
+            hegel::generators::integers::<i64>()
+                .min_value(700)
+                .max_value(999),
+        );
+        for stated in [
             Stated::ObjectType,
             Stated::ObjectForm,
             Stated::Unnamed,
@@ -1131,16 +1242,23 @@ mod tests {
             Stated::Interface(json!("depot.Boxed")),
             Stated::Interface(json!({"first": "depot.Boxed"})),
             Stated::Interface(json!([["depot.Boxed"], 1])),
-        ]));
-        let amount = tc.draw(
-            hegel::generators::integers::<i64>()
-                .min_value(700)
-                .max_value(999),
-        );
-        assert_eq!(
-            starts_and_hides(&stated, amount).map_err(|error| error.to_string()),
-            Ok(())
-        );
+            Stated::Interface(json!({"depot.Boxed": true})),
+            Stated::Link(json!([])),
+            Stated::Link(json!(["depot.private"])),
+            Stated::Link(json!("depot.private")),
+            Stated::LinkField(json!([])),
+            Stated::LinkField(json!(["depot.private"])),
+            Stated::Links(json!([
+                {"id": "held", "target": "depot.Mandate", "markings": ["depot.private"]}
+            ])),
+            Stated::Links(json!({"held": [{"markings": ["depot.private"]}]})),
+        ] {
+            assert_eq!(
+                starts_and_hides(&stated, amount).map_err(|error| error.to_string()),
+                Ok(()),
+                "{stated:?}"
+            );
+        }
     }
 
     #[test]

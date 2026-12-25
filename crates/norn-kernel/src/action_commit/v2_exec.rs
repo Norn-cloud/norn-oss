@@ -471,6 +471,11 @@ where
             recorded,
         } => (bound, deferred, allocations, recorded),
     };
+    if let Err(refusal) = mandate::decides_on_unmarked(decl, policy, labels)
+        && !authority::repeats(&host.load(record_key).map_err(super::host_failure)?, call)
+    {
+        return Err(refusal);
+    }
     if let Some(admission) = review {
         admission.check_bound(&bound)?;
     }

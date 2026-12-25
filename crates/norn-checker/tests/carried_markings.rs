@@ -426,11 +426,13 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         json!({"of": name(0)}),
         json!(name(0)),
         json!([name(0), 7]),
+        json!({(name(0)): true}),
     ];
     let member = tc.draw(gs::sampled_from(vec![
         "object",
         "name",
         "implements",
+        "links",
         "markings",
         "named",
     ]));
@@ -449,6 +451,18 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
             if let Some(fields) = form.as_object_mut() {
                 fields.remove("name");
             }
+            false
+        }
+        "links" => {
+            let marked = json!({"markings": value});
+            form["links"] = tc.draw(gs::sampled_from(vec![
+                json!({"to": marked}),
+                json!({"to": {"properties": {"since": marked}}}),
+                json!({"to": {"properties": {"since": [marked]}}}),
+                json!({"to": [marked]}),
+                json!([marked]),
+                value.clone(),
+            ]));
             false
         }
         _ => {

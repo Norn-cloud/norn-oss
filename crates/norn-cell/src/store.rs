@@ -6,8 +6,9 @@ mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
+pub(crate) use marking_changes::links_marked_by_this_release;
 use marking_changes::marked_after_saving;
-pub use marking_changes::{DroppedMarking, MarkingChanges};
+pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -1334,7 +1335,7 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
-        let (verified, fork) = store.conn.transaction(|| {
+        let (verified, fork, installed) = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -1346,9 +1347,13 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 store.verify_history(&pass)?
             };
-            if let Some(active) = Self::read_active_definitions(&store.conn)? {
-                crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-            }
+            let installed = match Self::read_active_definitions(&store.conn)? {
+                Some(active) => {
+                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
+                    store.model.marked_as_installed(&active)?
+                }
+                None => None,
+            };
             let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
             if let Some(key) = store.conn.checkpoint_key() {
@@ -1363,8 +1368,11 @@ impl<E: SqlEngine> HostStore<E> {
                     &verified.transparency,
                 )?;
             }
-            Ok::<_, CellError>((verified, fork))
+            Ok::<_, CellError>((verified, fork, installed))
         })?;
+        if let Some(model) = installed {
+            store.model = model;
+        }
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);

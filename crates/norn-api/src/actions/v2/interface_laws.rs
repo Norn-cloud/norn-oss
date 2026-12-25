@@ -42,7 +42,7 @@ fn floor(owner: &str) -> Value {
     }}])
 }
 
-fn pack(governed: bool) -> TestResult<SharedV2Pack> {
+fn documents(governed: bool) -> TestResult<Vec<Value>> {
     let mut documents: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../norn-checker/tests/fixtures/v2/stock.json"
     ))?;
@@ -68,8 +68,27 @@ fn pack(governed: bool) -> TestResult<SharedV2Pack> {
     *place.pointer_mut("/artifactId").ok_or("id")? = json!("inventory.Place.entity");
     *place.pointer_mut("/name").ok_or("name")? = json!("Place");
     documents.push(place);
+    Ok(documents)
+}
+
+fn pack(documents: &[Value]) -> Result<SharedV2Pack, String> {
     SharedV2Pack::from_canonical_set(&json!(documents).to_string(), "receipt")?
-        .ok_or_else(|| "pack".into())
+        .ok_or_else(|| "pack".to_owned())
+}
+
+fn implementing(implements: Value) -> TestResult<Vec<Value>> {
+    let mut documents = documents(true)?;
+    let bin = documents
+        .iter_mut()
+        .find_map(|doc| doc.pointer_mut("/payload"))
+        .ok_or("bin")?;
+    bin.pointer_mut("/objectType")
+        .and_then(Value::as_object_mut)
+        .and_then(|object| object.remove("implements"))
+        .ok_or("no interfaces")?;
+    *bin.pointer_mut("/extensions/norn.v2~11.0.0/object/implements")
+        .ok_or("no form")? = implements;
+    Ok(documents)
 }
 
 fn pick(pack: &SharedV2Pack, qty: i64) -> Preflight {
@@ -127,10 +146,32 @@ fn the_browser_pack_decides_with_inherited_interface_laws() -> TestResult {
         (true, 6, Some("law.violated")),
         (false, 6, None),
     ] {
-        let preflight = pick(&pack(governed)?, qty);
+        let preflight = pick(&pack(&documents(governed)?)?, qty);
         let code = preflight.refusal.map(|refusal| refusal.code);
         assert_eq!(code.as_deref(), refusal, "{governed} {qty}");
         assert_eq!(preflight.can_run, refusal.is_none(), "{governed} {qty}");
     }
+    let known = "inventory.Location";
+    let broken = Some("law.violated");
+    for (implements, refusal) in [
+        (json!([known]), broken),
+        (json!(known), broken),
+        (json!({"first": known}), broken),
+        (json!({known: {}}), broken),
+        (json!({known: true}), broken),
+        (json!([[known], 1]), broken),
+        (json!([known, null]), broken),
+        (json!("inventory.Nowhere"), None),
+        (json!(null), None),
+        (json!(7), None),
+    ] {
+        let served = pack(&implementing(implements.clone())?)?;
+        for (qty, refusal) in [(5, None), (6, refusal)] {
+            let code = pick(&served, qty).refusal.map(|refusal| refusal.code);
+            assert_eq!(code.as_deref(), refusal, "{implements} {qty}");
+        }
+    }
+    let missing = implementing(json!([known, "inventory.Nowhere"]))?;
+    assert!(pack(&missing).is_err());
     Ok(())
 }

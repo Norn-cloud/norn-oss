@@ -59,6 +59,8 @@ mod issues;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 mod live_updates;
+#[cfg(not(target_arch = "wasm32"))]
+mod marked_links;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
