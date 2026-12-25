@@ -379,7 +379,13 @@ fn laws_found(
     saved_after: usize,
 ) -> Result<SavedRecordsUnderLaws, Box<dyn std::error::Error>> {
     let scope = "org_demo/dev";
+    let mut counted = reserve_law(("restore.Stocked", "is_counted"), &five());
+    counted["rule"]["program"]["body"] = json!({"result": 0, "lets": [
+        {"id": 0, "ty": {"kind": "bool"},
+         "op": {"kind": "exists", "path": {"alias": "self", "property": "on_hand"}}}
+    ]});
     let laws = json!([
+        counted,
         reserve_law(("restore.Stocked", "keeps_a_reserve"), &five()),
         reserve_law(
             ("restore.Stocked", "keeps_the_floor"),
@@ -469,6 +475,13 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
                 LawDecided::WhenItsFieldsChange,
                 LOW,
                 MISSING,
+            ),
+            (
+                "restore.stocked.is_counted",
+                Some("restore.Stocked"),
+                LawDecided::AtEveryAction,
+                MISSING,
+                [].as_slice(),
             ),
             (
                 "restore.stocked.keeps_the_floor",

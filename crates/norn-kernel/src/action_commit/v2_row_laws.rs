@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::admission::ProgramFacts;
+use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
@@ -53,6 +54,14 @@ pub fn needs_only_the_record(law: &RulePayloadV3) -> bool {
             .read_paths()
             .iter()
             .all(|path| path.hops.is_empty())
+}
+
+#[must_use]
+pub fn actions_decide_every_write(law: &RulePayloadV3) -> bool {
+    law.slice
+        .iter()
+        .find(|entry| matches!(entry.key, SliceKey::TriggerObject))
+        .is_none_or(|trigger| !law_flow::reads_only_its_fields(&law.program, &trigger.name))
 }
 
 pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool {

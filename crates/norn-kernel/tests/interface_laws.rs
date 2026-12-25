@@ -251,17 +251,20 @@ fn an_interface_law_decides_only_the_saves_that_change_what_it_reads() -> Res {
                 );
                 assert_eq!(saved.is_ok(), before == after || holds(after), "{saved:?}");
                 assert_eq!(refused_by_law(&saved), saved.is_err(), "{saved:?}");
+                let mut empty = Cell::new(|_| ())
+                    .with_types(types.clone())
+                    .with_interfaces(lawful.clone());
+                let new = save(&mut empty, 0, after, left);
+                assert_eq!(new.is_ok(), holds(after), "{new:?}");
+                assert_eq!(refused_by_law(&new), new.is_err(), "{new:?}");
                 let mut deleted = stored()?;
                 write(&mut deleted, 1, FactMutation::Delete)?;
                 let version = deleted.load(&FactKey::new(ASSET, "k1"))?.version.0;
-                let again = save(
-                    &mut deleted.with_interfaces(lawful.clone()),
-                    version,
-                    after,
-                    left,
+                let again = save(&mut deleted, version, after, left);
+                assert!(
+                    matches!(again, Err(CommitError::IdentityReuse)),
+                    "{again:?}"
                 );
-                assert_eq!(again.is_ok(), holds(after), "{again:?}");
-                assert_eq!(refused_by_law(&again), again.is_err(), "{again:?}");
             }
         }
     }
@@ -275,14 +278,18 @@ fn a_law_that_needs_more_than_the_record_is_left_to_the_action() -> Res {
         lets[1]["op"] = json!({"kind": "read-setting", "key": "demo.floor"});
     })?;
     let linked = direct_law(|lets| lets[0]["op"]["path"]["hops"] = json!(["held"]))?;
-    for interfaces in [setting, linked] {
+    let mut refused = Vec::new();
+    for (needs, interfaces) in [("setting", setting), ("link", linked)] {
         for direct in STATES {
             let mut cell = Cell::new(|_| ())
                 .with_types(types.clone())
                 .with_interfaces(interfaces.clone());
-            save(&mut cell, 0, direct, 0)?;
+            if let Err(error) = save(&mut cell, 0, direct, 0) {
+                refused.push((needs, direct, error));
+            }
         }
     }
+    assert!(refused.is_empty(), "{refused:#?}");
     Ok(())
 }
 

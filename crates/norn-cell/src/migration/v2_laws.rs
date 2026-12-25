@@ -4,7 +4,8 @@ use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::{InterfaceName, Invariant, ObjectTypeName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
-    RowRead, RowSettings, evaluate_row_law, needs_only_the_record, reads_settings,
+    RowRead, RowSettings, actions_decide_every_write, evaluate_row_law, needs_only_the_record,
+    reads_settings,
 };
 
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
@@ -213,7 +214,18 @@ pub enum LawDecided {
     #[default]
     WhenItsFieldsChange,
     AtEverySave,
+    AtEveryAction,
     ByActionsOnly,
+}
+
+impl LawDecided {
+    fn by_an_action(law: &RulePayloadV3) -> Self {
+        if actions_decide_every_write(law) {
+            Self::AtEveryAction
+        } else {
+            Self::WhenItsFieldsChange
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -271,7 +283,7 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
             Invariant::law_id(interface.name.as_str(), law.id.as_str()),
         );
         let decided = if needs_only_the_record(&law.rule) {
-            LawDecided::WhenItsFieldsChange
+            LawDecided::by_an_action(&law.rule)
         } else {
             LawDecided::ByActionsOnly
         };
@@ -295,7 +307,14 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
         }
         let known: BTreeSet<_> = laws.iter().map(|law| law.rule_id.clone()).collect();
         let others = policy.laws.get(object_type).into_iter().flatten();
-        laws.extend(others.filter(|law| !known.contains(&law.rule_id)).cloned());
+        for law in others.filter(|law| !known.contains(&law.rule_id)) {
+            let key = (name.to_owned(), law.rule_id.clone());
+            found.entry(key).or_insert_with(|| SavedRecordsUnderLaw {
+                decided: LawDecided::by_an_action(law),
+                ..SavedRecordsUnderLaw::default()
+            });
+            laws.push(law.clone());
+        }
         if laws.is_empty() {
             continue;
         }

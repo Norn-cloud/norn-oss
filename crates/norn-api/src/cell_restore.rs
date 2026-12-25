@@ -71,6 +71,7 @@ fn laws_json(source: &Path) -> Value {
                         "decided": match records.decided {
                             LawDecided::AtEverySave => "atEverySave",
                             LawDecided::WhenItsFieldsChange => "whenItsFieldsChange",
+                            LawDecided::AtEveryAction => "atEveryAction",
                             LawDecided::ByActionsOnly => "byActionsOnly",
                         },
                         "breaking": listed(&records.breaking),

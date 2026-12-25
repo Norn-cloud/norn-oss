@@ -276,22 +276,23 @@ fn law_lines(report: &serde_json::Value) -> String {
                 value.unwrap_or_default()
             };
             let (name, law, decided) = (text("objectType"), text("law"), text("decided"));
-            let every_save = decided == "atEverySave";
+            let writes = match decided {
+                "atEverySave" => Some("every save of such a record"),
+                "atEveryAction" | "byActionsOnly" => {
+                    Some("every action that writes such a record")
+                }
+                _ => None,
+            };
             let breaking = records_in(found, "breaking").map(|records| {
-                let saves = if every_save {
-                    "Every save of such a record is refused while it breaks the law, whatever the save changes"
-                } else {
-                    "A save that changes a field this law reads is refused while the record still breaks it"
-                };
-                format!("\n{name}: the law {law} is broken by {records}. {saves}. An install that changes {name} can be refused as well. Correct these records first")
+                let refused = writes.map_or_else(
+                    || "A save that changes a field this law reads is refused while the record still breaks it".to_owned(),
+                    |writes| format!("While the law is broken, {writes} is refused, whatever it changes"),
+                );
+                format!("\n{name}: the law {law} is broken by {records}. {refused}. An install that changes {name} can be refused as well. Correct these records first")
             });
             let undecided = records_in(found, "undecided").map(|records| {
-                let saves = if every_save {
-                    " and so is every save of these records"
-                } else {
-                    ""
-                };
-                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, an install that changes {name} can be refused{saves}")
+                let refused = writes.map(|writes| format!(", and so can {writes}")).unwrap_or_default();
+                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, an install that changes {name} can be refused{refused}")
             });
             let actions = (decided == "byActionsOnly").then(|| {
                 format!("\n{name}: the law {law} reads a setting or a link, so only actions decide it")
