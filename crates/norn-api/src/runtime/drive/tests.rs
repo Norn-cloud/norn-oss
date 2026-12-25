@@ -904,6 +904,7 @@ fn require_closed_routes(host: &DriveHost, token: &str) {
             .replace("{type}", "drive.Rename")
             .replace("{actionId}", "other")
             .replace("{viewId}", "other")
+            .replace("{goalId}", "other")
             .replace("{id}", "other")
             .replace("{org}", "org_demo")
             .replace("{env}", "dev")

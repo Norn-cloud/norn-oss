@@ -9,6 +9,7 @@ mod dx_action;
 mod dx_catalog;
 mod dx_count;
 mod dx_effects;
+mod dx_goal;
 mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
@@ -94,6 +95,7 @@ pub enum DefinitionKind {
     Access,
     NoOverlap,
     View,
+    Goal,
     Lexicon,
 }
 
@@ -111,6 +113,7 @@ pub enum Payload {
     Access(AccessDecl),
     NoOverlap(NoOverlapDecl),
     View(Box<norn_ir::v2::view::ViewIrV2>),
+    Goal(Box<norn_ir::v2::goal::GoalIr>),
     Lexicon(Box<LexiconDecl>),
 }
 
@@ -180,6 +183,7 @@ impl Output {
                 | Payload::Setting(_)
                 | Payload::Access(_)
                 | Payload::NoOverlap(_)
+                | Payload::Goal(_)
                 | Payload::Lexicon(_) => {}
             }
         }
@@ -622,6 +626,7 @@ impl Session {
             ) {
                 self.namespaced.push((declared.id.clone(), component, call));
             }
+            self.registry.locals.references.insert(&binding, &declared);
             self.record_definition(&declared, component, call);
             if self.record_modules {
                 self.output
@@ -690,6 +695,7 @@ impl Session {
                         | Payload::Access(_)
                         | Payload::NoOverlap(_)
                         | Payload::View(_)
+                        | Payload::Goal(_)
                         | Payload::Lexicon(_) => Vec::new(),
                     },
                     payload,
@@ -717,6 +723,7 @@ impl Session {
                     self.access.push((policy.clone(), call));
                 }
             }
+            Payload::Goal(goal) => self.access.push((goal.access.clone(), call)),
             Payload::Access(policy) => {
                 self.policies.insert(policy.policy_id.clone());
                 self.project_policies
@@ -947,7 +954,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Ledger
         | Builder::Access
         | Builder::NoOverlap
-        | Builder::View => true,
+        | Builder::View
+        | Builder::Goal => true,
         Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }
