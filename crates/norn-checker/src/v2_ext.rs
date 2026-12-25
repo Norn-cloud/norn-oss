@@ -10,6 +10,7 @@ pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 mod fuel;
 mod goal;
+pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 mod obligations;

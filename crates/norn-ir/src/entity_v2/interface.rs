@@ -104,25 +104,13 @@ impl InterfaceDef {
         roots: impl IntoIterator<Item = &'r InterfaceName>,
         lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
     ) -> Result<Vec<&'a Self>, InterfaceName> {
-        let find = |name: &InterfaceName| lookup(name).ok_or_else(|| name.clone());
-        let mut active = std::collections::BTreeSet::new();
-        let mut complete = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         let mut owners = Vec::new();
         for root in roots {
-            let mut pending = vec![(find(root)?, false)];
-            while let Some((current, exiting)) = pending.pop() {
-                if exiting {
-                    active.remove(&current.name);
-                    complete.insert(&current.name);
-                    owners.push(current);
-                } else if !complete.contains(&current.name) {
-                    if !active.insert(&current.name) {
-                        return Err(current.name.clone());
-                    }
-                    pending.push((current, true));
-                    for parent in current.extends.iter().rev() {
-                        pending.push((find(parent)?, false));
-                    }
+            let definition = lookup(root).ok_or_else(|| root.clone())?;
+            for owner in definition.contract_owners(&lookup) {
+                if seen.insert(&owner.name) {
+                    owners.push(owner);
                 }
             }
         }

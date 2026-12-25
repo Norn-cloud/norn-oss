@@ -161,6 +161,8 @@ fn the_browser_pack_decides_with_inherited_interface_laws() -> TestResult {
         (json!({known: true}), broken),
         (json!([[known], 1]), broken),
         (json!([known, null]), broken),
+        (json!([known, "inventory.Nowhere"]), broken),
+        (json!([known, "stock.Bin"]), broken),
         (json!("inventory.Nowhere"), None),
         (json!(null), None),
         (json!(7), None),
@@ -171,7 +173,5 @@ fn the_browser_pack_decides_with_inherited_interface_laws() -> TestResult {
             assert_eq!(code.as_deref(), refusal, "{implements} {qty}");
         }
     }
-    let missing = implementing(json!([known, "inventory.Nowhere"]))?;
-    assert!(pack(&missing).is_err());
     Ok(())
 }

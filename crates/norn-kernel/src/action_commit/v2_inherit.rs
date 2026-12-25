@@ -82,13 +82,14 @@ impl Hierarchy {
             )
             .map_err(|interface| {
                 format!(
-                    "{}: interface {} is missing or extends itself",
+                    "{}: interface {} is missing",
                     name.as_str(),
                     interface.as_str()
                 )
             })?;
             for owner in owners {
-                for invariant in &owner.invariants {
+                let laws_of = owner.invariants.iter();
+                for invariant in laws_of.filter(|law| law.governs(owner.name.as_str())) {
                     let rule = invariant
                         .integrity_on(owner.name.as_str(), name)
                         .map_err(|e| format!("{}: {e}", owner.name.as_str()))?;
@@ -164,11 +165,12 @@ pub(super) fn stated_interfaces(
     value: &JsonValue,
     known: impl Fn(&InterfaceName) -> bool,
 ) -> Vec<InterfaceName> {
-    decode(value.clone()).unwrap_or_else(|_| {
+    let named: Vec<InterfaceName> = decode(value.clone()).unwrap_or_else(|_| {
         let mut found = BTreeSet::new();
         names_in(value, &mut found);
-        found.into_iter().filter(known).collect()
-    })
+        found.into_iter().collect()
+    });
+    named.into_iter().filter(known).collect()
 }
 
 fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<Hierarchy, String> {

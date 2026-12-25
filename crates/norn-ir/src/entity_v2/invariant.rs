@@ -87,12 +87,17 @@ impl Invariant {
         }
     }
 
+    #[must_use]
+    pub fn governs(&self, owner: &str) -> bool {
+        self.rule.rule_id == self.id.as_str() && self.binds_owner(owner)
+    }
+
     pub fn integrity_on(
         &self,
         owner: &str,
         target: &crate::ObjectTypeName,
     ) -> Result<Option<RulePayloadV3>, String> {
-        if self.rule.rule_id != self.id.as_str() || !self.binds_owner(owner) {
+        if !self.governs(owner) {
             return Err(format!(
                 "invariant {} has an invalid snapshot binding",
                 self.id.as_str()

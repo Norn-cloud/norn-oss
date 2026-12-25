@@ -119,27 +119,49 @@ fn every_inherited_interface_law_governs_a_commit() -> Res {
 }
 
 #[test]
-fn an_incomplete_interface_contract_refuses_the_commit() -> Res {
+fn an_incomplete_interface_contract_keeps_its_known_laws() -> Res {
     let types = [object(ASSET, None, &[DIRECT])?];
-    for (interfaces, named) in [
-        (vec![], DIRECT),
-        (vec![interface(DIRECT, &[ROOT], "direct")?], ROOT),
-        (
-            vec![
-                interface(DIRECT, &[LEFT], "direct")?,
-                interface(LEFT, &[DIRECT], "left")?,
-            ],
-            DIRECT,
+    let refused = commit(&types, &[], ASSET, [60; 4]);
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvariantModel { interface, .. }) if interface == DIRECT
         ),
+        "{refused:?}"
+    );
+    for interfaces in [
+        vec![interface(DIRECT, &[ROOT], "direct")?],
+        vec![interface(DIRECT, &[DIRECT], "direct")?],
+        vec![
+            interface(DIRECT, &[LEFT], "direct")?,
+            interface(LEFT, &[DIRECT], "left")?,
+        ],
     ] {
-        let refused = commit(&types, &interfaces, ASSET, [60; 4]);
+        commit(&types, &interfaces, ASSET, [60; 4])?;
+        let refused = commit(&types, &interfaces, ASSET, [60, 60, 60, -1]);
         assert!(
             matches!(
                 &refused,
-                Err(CommitError::InvariantModel { interface, .. }) if interface == named
+                Err(CommitError::InvariantViolation {
+                    owner: InvariantOwner::Interface(by), ..
+                }) if by.as_str() == DIRECT
             ),
-            "{named}: {refused:?}"
+            "{refused:?}"
         );
     }
+    let circle = [
+        interface(DIRECT, &[LEFT], "direct")?,
+        interface(LEFT, &[DIRECT], "left")?,
+    ];
+    let refused = commit(&types, &circle, ASSET, [60, -1, 60, 60]);
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvariantViolation {
+                owner: InvariantOwner::Interface(by), ..
+            }) if by.as_str() == LEFT
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }
