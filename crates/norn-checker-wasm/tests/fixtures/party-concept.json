@@ -6,7 +6,7 @@
   "name": "Party",
   "version": "1.0.0",
   "lifecycle": "draft",
-  "scope": {},
+  "scope": { "orgId": "org_demo", "environmentId": "dev" },
   "dependencies": [],
   "provenance": {
     "source": "authoring_sdk"

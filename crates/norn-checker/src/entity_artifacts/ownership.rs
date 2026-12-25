@@ -3,15 +3,16 @@ use std::sync::LazyLock;
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, ConceptId, EntityRoot, ObjectTypeDef, ObjectTypeExtension,
-    ScopeRef,
+    PropertyTypeDef, PropertyTypeName, ScopeRef,
 };
 
 use super::{
-    Decoded, EntityArtifactSetContext, INVALID_PAYLOAD, ScopeKey, check_decoded_model, decode_v2,
-    finding, is_v2, scope_key, scope_visible,
+    Decoded, EntityArtifactSetContext, INVALID_PAYLOAD, check_decoded_model, decode_v2, finding,
+    is_v2, scope_key, scope_visible,
 };
 use crate::Diagnostic;
-use crate::object_types::{MEMBER_ID_GRAMMAR, codes};
+use crate::entity_scopes::scopes_overlap;
+use crate::object_types::{MEMBER_ID_GRAMMAR, Resolved, codes};
 use crate::property_types::matches_grammar;
 use crate::receipt::ArtifactRef;
 
@@ -25,7 +26,7 @@ const POINTER: &str = "/payload/objectType/conceptId";
 pub struct ConceptOwnership<'a> {
     artifacts: &'a [ArtifactEnvelope],
     context: EntityArtifactSetContext<'a>,
-    owners: BTreeMap<ScopeKey, BTreeMap<ConceptId, ArtifactRef>>,
+    owners: BTreeMap<ConceptId, Vec<(&'a ScopeRef, ArtifactRef)>>,
 }
 
 impl<'a> ConceptOwnership<'a> {
@@ -34,7 +35,11 @@ impl<'a> ConceptOwnership<'a> {
         context: &EntityArtifactSetContext<'a>,
     ) -> Result<Self, Vec<Diagnostic>> {
         let pool = context.base.iter().chain(artifacts);
-        let mut owners = BTreeMap::new();
+        let mut ownership = Self {
+            artifacts,
+            context: *context,
+            owners: BTreeMap::new(),
+        };
         if pool.clone().any(declares_concept) {
             let consumers = if artifacts.is_empty() {
                 context.base
@@ -46,9 +51,10 @@ impl<'a> ConceptOwnership<'a> {
                 .map(|a| (scope_key(&a.scope), &a.scope))
                 .collect();
             let mut roots = BTreeMap::new();
-            for artifact in pool
-                .filter(|a| is_v2(a) && scopes.values().any(|scope| scope_visible(scope, &a.scope)))
-            {
+            for artifact in pool.filter(|a| {
+                declares_concept(a)
+                    || (is_v2(a) && scopes.values().any(|scope| scope_visible(scope, &a.scope)))
+            }) {
                 let root = match decode_v2(artifact) {
                     Decoded::Root(root) => root,
                     Decoded::Invalid | Decoded::NotV2 => {
@@ -70,27 +76,71 @@ impl<'a> ConceptOwnership<'a> {
                 })?;
                 roots.entry(pin).or_insert((artifact, root));
             }
-            for (key, scope) in scopes {
+            for (pin, (artifact, root)) in &roots {
+                if let EntityRoot::V2(entity) = root.as_ref()
+                    && let Some(id) = &entity.object_type.concept_id
+                {
+                    ownership.register(artifact, id, pin)?;
+                }
+            }
+            for scope in scopes.into_values() {
                 let mut visible = Visible::default();
-                for (pin, (artifact, root)) in &roots {
+                for (artifact, root) in roots.values() {
                     if scope_visible(scope, &artifact.scope) {
-                        visible.add(pin, artifact, root)?;
+                        visible.add(artifact, root)?;
                     }
                 }
                 visible.check_members(context)?;
-                owners.insert(key, visible.owners);
             }
         }
-        Ok(Self {
-            artifacts,
-            context: *context,
-            owners,
-        })
+        Ok(ownership)
+    }
+
+    fn register(
+        &mut self,
+        artifact: &'a ArtifactEnvelope,
+        id: &ConceptId,
+        pin: &ArtifactRef,
+    ) -> Result<(), Vec<Diagnostic>> {
+        if !matches_grammar(&CONCEPT, &id.0) {
+            return Err(vec![finding(
+                codes::INVALID_NAME,
+                format!("invalid conceptId {:?}", id.0),
+                artifact,
+                POINTER,
+            )]);
+        }
+        let claims = self.owners.entry(id.clone()).or_default();
+        if let Some((_, first)) = claims
+            .iter()
+            .find(|(scope, _)| scopes_overlap(scope, &artifact.scope))
+        {
+            return Err(vec![finding(
+                codes::CONCEPT_CONFLICT,
+                format!(
+                    "concept {} has conflicting owners {}@{} ({}) and {}@{} ({})",
+                    id.0,
+                    first.artifact_id,
+                    first.version,
+                    first.sha256,
+                    pin.artifact_id,
+                    pin.version,
+                    pin.sha256
+                ),
+                artifact,
+                POINTER,
+            )]);
+        }
+        claims.push((&artifact.scope, pin.clone()));
+        Ok(())
     }
 
     #[must_use]
     pub fn owner(&self, scope: &ScopeRef, concept: &ConceptId) -> Option<&ArtifactRef> {
-        self.owners.get(&scope_key(scope))?.get(concept)
+        self.owners
+            .get(concept)?
+            .iter()
+            .find_map(|(declared, pin)| scope_visible(scope, declared).then_some(pin))
     }
 
     pub(super) fn check_model(&self) -> Vec<Diagnostic> {
@@ -108,7 +158,7 @@ fn declares_concept(artifact: &ArtifactEnvelope) -> bool {
 
 #[derive(Default)]
 struct Visible<'a> {
-    owners: BTreeMap<ConceptId, ArtifactRef>,
+    catalog: Vec<PropertyTypeDef>,
     objects: BTreeMap<&'a str, (&'a ArtifactEnvelope, &'a ObjectTypeDef)>,
     extensions: Vec<(&'a ArtifactEnvelope, &'a ObjectTypeExtension)>,
     interfaces: BTreeSet<&'a str>,
@@ -117,40 +167,12 @@ struct Visible<'a> {
 impl<'a> Visible<'a> {
     fn add(
         &mut self,
-        pin: &ArtifactRef,
         artifact: &'a ArtifactEnvelope,
         root: &'a EntityRoot,
     ) -> Result<(), Vec<Diagnostic>> {
         match root {
             EntityRoot::V2(root) => {
                 let object = &root.object_type;
-                if let Some(id) = &object.concept_id {
-                    if !matches_grammar(&CONCEPT, &id.0) {
-                        return Err(vec![finding(
-                            codes::INVALID_NAME,
-                            format!("invalid conceptId {:?}", id.0),
-                            artifact,
-                            POINTER,
-                        )]);
-                    }
-                    if let Some(first) = self.owners.insert(id.clone(), pin.clone()) {
-                        return Err(vec![finding(
-                            codes::CONCEPT_CONFLICT,
-                            format!(
-                                "concept {} has conflicting owners {}@{} ({}) and {}@{} ({})",
-                                id.0,
-                                first.artifact_id,
-                                first.version,
-                                first.sha256,
-                                pin.artifact_id,
-                                pin.version,
-                                pin.sha256
-                            ),
-                            artifact,
-                            POINTER,
-                        )]);
-                    }
-                }
                 if let Some((_, other)) = self
                     .objects
                     .insert(object.name.as_str(), (artifact, object))
@@ -170,13 +192,20 @@ impl<'a> Visible<'a> {
             EntityRoot::V2Interface(root) => {
                 self.interfaces.insert(root.interface.name.as_str());
             }
-            EntityRoot::V2Markings(_) | EntityRoot::V2PropertyTypes(_) => {}
+            EntityRoot::V2PropertyTypes(root) => {
+                self.catalog.extend_from_slice(&root.property_types);
+            }
+            EntityRoot::V2Markings(_) => {}
         }
         Ok(())
     }
 
     fn check_members(&self, context: &EntityArtifactSetContext<'_>) -> Result<(), Vec<Diagnostic>> {
-        if self.owners.is_empty() {
+        if !self
+            .objects
+            .values()
+            .any(|(_, def)| def.concept_id.is_some())
+        {
             return Ok(());
         }
         let classification = crate::inheritance::classify(
@@ -204,6 +233,37 @@ impl<'a> Visible<'a> {
                 "/payload/objectType/extends",
             )]);
         }
+        let mut governed = BTreeSet::new();
+        for &(artifact, object) in self.objects.values() {
+            let lineage: Vec<_> = self.lineage(object).collect();
+            if lineage.iter().any(|def| def.concept_id.is_some()) {
+                if let Some(parent) = lineage.last().and_then(|def| def.extends.as_ref()) {
+                    return Err(vec![finding(
+                        codes::UNKNOWN_SUPERTYPE,
+                        format!("unknown supertype {}", parent.as_str()),
+                        artifact,
+                        "/payload/objectType/extends",
+                    )]);
+                }
+                check_keys(artifact, &lineage, &self.catalog, context.registry)?;
+                governed.extend(lineage.iter().map(|def| def.name.as_str()));
+            }
+        }
+        self.check_extensions(context, &governed)
+    }
+
+    fn lineage(&self, object: &'a ObjectTypeDef) -> impl Iterator<Item = &'a ObjectTypeDef> {
+        std::iter::successors(Some(object), move |def| {
+            let parent = def.extends.as_ref()?;
+            self.objects.get(parent.as_str()).map(|(_, parent)| *parent)
+        })
+    }
+
+    fn check_extensions(
+        &self,
+        context: &EntityArtifactSetContext<'_>,
+        governed: &BTreeSet<&str>,
+    ) -> Result<(), Vec<Diagnostic>> {
         let mut added = BTreeSet::new();
         for &(artifact, ext) in &self.extensions {
             let target = ext.target.as_str();
@@ -220,6 +280,15 @@ impl<'a> Visible<'a> {
                     codes::UNKNOWN_EXTENSION_TARGET,
                     format!("unknown extension target {target}"),
                 ));
+            }
+            let forward = governed.contains(target);
+            if !forward
+                && !ext
+                    .links
+                    .iter()
+                    .any(|link| link.inverse.is_some() && governed.contains(link.target.as_str()))
+            {
+                continue;
             }
             let namespace = ext.namespace.as_str();
             if !matches_grammar(&NAMESPACE, namespace)
@@ -253,12 +322,18 @@ impl<'a> Visible<'a> {
                 }
                 Ok(())
             };
-            for property in &ext.properties {
-                add(target, property.id.as_str())?;
+            if forward {
+                for property in &ext.properties {
+                    add(target, property.id.as_str())?;
+                }
             }
             for link in &ext.links {
-                add(target, link.id.as_str())?;
                 let to = link.target.as_str();
+                if forward {
+                    add(target, link.id.as_str())?;
+                } else if !governed.contains(to) {
+                    continue;
+                }
                 if !self.objects.contains_key(to) && !self.interfaces.contains(to) {
                     return Err(reject(
                         codes::UNKNOWN_LINK_TARGET,
@@ -270,8 +345,13 @@ impl<'a> Visible<'a> {
                 }
             }
         }
+        if added.is_empty() {
+            return Ok(());
+        }
         for &(artifact, object) in self.objects.values() {
-            self.check_lineage(artifact, object, &added)?;
+            if governed.contains(object.name.as_str()) {
+                self.check_lineage(artifact, object, &added)?;
+            }
         }
         Ok(())
     }
@@ -279,34 +359,10 @@ impl<'a> Visible<'a> {
     fn check_lineage(
         &self,
         artifact: &ArtifactEnvelope,
-        object: &ObjectTypeDef,
+        object: &'a ObjectTypeDef,
         added: &BTreeSet<(&str, &str)>,
     ) -> Result<(), Vec<Diagnostic>> {
-        let reject = |code, message, member| {
-            vec![finding(
-                code,
-                message,
-                artifact,
-                &format!("/payload/objectType/{member}"),
-            )]
-        };
-        let mut lineage = vec![object];
-        let mut current = object;
-        while let Some(parent) = &current.extends {
-            let Some((_, next)) = self.objects.get(parent.as_str()) else {
-                return Err(reject(
-                    codes::UNKNOWN_SUPERTYPE,
-                    format!("unknown supertype {}", parent.as_str()),
-                    "extends",
-                ));
-            };
-            lineage.push(*next);
-            current = next;
-        }
-        if !lineage.iter().any(|def| def.concept_id.is_some()) {
-            return Ok(());
-        }
-        check_keys(artifact, &lineage)?;
+        let lineage: Vec<_> = self.lineage(object).collect();
         let mut members = BTreeSet::new();
         for def in &lineage {
             members.extend(def.properties.iter().map(|p| p.id.as_str()));
@@ -314,11 +370,12 @@ impl<'a> Visible<'a> {
         }
         for (target, id) in added {
             if lineage.iter().any(|def| def.name.as_str() == *target) && !members.insert(*id) {
-                return Err(reject(
+                return Err(vec![finding(
                     codes::DUPLICATE_PROPERTY_ID,
                     format!("extension shadows {target}.{id}"),
-                    "properties",
-                ));
+                    artifact,
+                    "/payload/objectType/properties",
+                )]);
             }
         }
         Ok(())
@@ -328,6 +385,8 @@ impl<'a> Visible<'a> {
 fn check_keys(
     artifact: &ArtifactEnvelope,
     lineage: &[&ObjectTypeDef],
+    catalog: &[PropertyTypeDef],
+    registry: &BTreeSet<PropertyTypeName>,
 ) -> Result<(), Vec<Diagnostic>> {
     let reject = |code, message| {
         vec![finding(
@@ -347,7 +406,7 @@ fn check_keys(
                 && (!crate::entity_model::interface_type_narrows(
                     &property.property_type,
                     &parent.property_type,
-                ) || property.constraints.nullable
+                ) || Resolved::new(property, catalog, registry).nullable()
                     || property.computed.is_some())
             {
                 return Err(reject(
@@ -386,8 +445,9 @@ fn check_keys(
                         format!("repeated key property {}", id.as_str()),
                     ));
                 }
-                if property.constraints.nullable || property.computed.is_some() {
-                    let code = if property.constraints.nullable {
+                let nullable = Resolved::new(property, catalog, registry).nullable();
+                if nullable || property.computed.is_some() {
+                    let code = if nullable {
                         codes::NULLABLE_KEY_COMPONENT
                     } else {
                         codes::COMPUTED_KEY_COMPONENT

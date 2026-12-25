@@ -784,14 +784,18 @@ mod tests {
                 "payload":{"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),"conceptId":"canon.Party"}}
             })
         };
-        let retained = json!([entity("Party")]).to_string();
         let receipt =
             json!({"artifactSet":{"base":[{"artifactId":"demo.Party.entity"}]}}).to_string();
-        let candidate = serde_json::from_value(entity("Contact"))?;
-        assert!(
-            matches!(admit_over(&retained, Some(&receipt), &[candidate]),
-            Err(KernelRefusal::Refused(findings)) if findings.iter().any(|d| d.code == norn_checker::object_types::codes::CONCEPT_CONFLICT))
-        );
+        let candidate: ArtifactEnvelope = serde_json::from_value(entity("Contact"))?;
+        for scope in [json!({}), json!({"orgId":"org_demo","environmentId":"dev"})] {
+            let mut party = entity("Party");
+            party["scope"] = scope;
+            let retained = json!([party]).to_string();
+            assert!(matches!(
+                admit_over(&retained, Some(&receipt), std::slice::from_ref(&candidate)),
+                Err(KernelRefusal::Refused(findings)) if findings.iter().any(|d| d.code == norn_checker::object_types::codes::CONCEPT_CONFLICT)
+            ));
+        }
         Ok(())
     }
 

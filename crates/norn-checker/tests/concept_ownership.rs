@@ -7,7 +7,9 @@ use norn_checker::{Diagnostic, EntityArtifactSetContext, TenantLayer, check_arti
 use norn_ir::{ArtifactEnvelope, ConceptId, ExtensionNamespace};
 use serde_json::{Value, json};
 
-use crate::ir_fixture::{Envelope, dependency, entity, entity_extension, primitive_property};
+use crate::ir_fixture::{
+    Envelope, demo_scope, dependency, entity, entity_extension, link, primitive_property, property,
+};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -119,8 +121,14 @@ fn visibility_includes_combined_scopes_but_keeps_workspaces_independent() -> Tes
     assert!(admit(&[left.clone(), right, unrelated], &[]).is_empty());
     let hidden = scoped("Other", json!({"workspaceId":"one"}), "canon.Party")?;
     let isolated = scoped("Isolated", json!({"workspaceId":"two"}), "canon.Party")?;
-    assert!(admit(&[isolated], &[left.clone(), hidden]).is_empty());
+    conflict(&admit(&[isolated], &[left.clone(), hidden]));
     let environment = scoped("Person", json!({"environmentId":"dev"}), "canon.Party")?;
+    let org = scoped("OrgParty", json!({"orgId":"org_demo"}), "canon.Party")?;
+    conflict(&admit(&[org.clone(), environment.clone()], &[]));
+    conflict(&admit(&[environment.clone()], &[org]));
+    let broad = scoped("GlobalParty", json!({}), "canon.Party")?;
+    let narrow = scoped("LocalParty", demo_scope(), "canon.Party")?;
+    conflict(&admit(&[broad], &[narrow]));
     let both = scoped(
         "Consumer",
         json!({"environmentId":"dev","workspaceId":"one"}),
@@ -131,10 +139,55 @@ fn visibility_includes_combined_scopes_but_keeps_workspaces_independent() -> Tes
 }
 
 #[test]
+fn a_concrete_difference_in_any_scope_dimension_separates_owners() -> Test {
+    for dimension in [
+        "orgId",
+        "tenantId",
+        "workspaceId",
+        "environmentId",
+        "businessUnitId",
+    ] {
+        let scoped = |name, value: &str| {
+            serde_json::from_value::<ArtifactEnvelope>(
+                draft(name)
+                    .scoped(json!({(dimension): value}))
+                    .payload(entity(object(name, "canon.Party"))),
+            )
+        };
+        let one = scoped("Party", "one")?;
+        let two = scoped("Contact", "two")?;
+        let other = scoped("Other", "one")?;
+        let base = [one, two];
+        assert!(admit(&[], &base).is_empty());
+        let context = EntityArtifactSetContext {
+            base: &base,
+            registry: &BTreeSet::new(),
+            tenant: None,
+        };
+        let checked = ConceptOwnership::validate(&[], &context).map_err(|d| format!("{d:?}"))?;
+        let id = ConceptId("canon.Party".into());
+        assert!(checked.owner(&norn_ir::ScopeRef::default(), &id).is_none());
+        for owner in &base {
+            assert_eq!(
+                checked.owner(&owner.scope, &id),
+                Some(&ArtifactRef::of(owner)?)
+            );
+        }
+        let [one, two] = base;
+        conflict(&admit(&[], &[two, one, other]));
+    }
+    Ok(())
+}
+
+#[test]
 fn tenant_extensions_are_additive_and_never_own_keys() -> Test {
-    let base = [serde_json::from_value(
-        draft("Party").payload(entity(object("Party", "canon.Party"))),
-    )?];
+    let base = [
+        serde_json::from_value(draft("Party").payload(entity(object("Party", "canon.Party"))))?,
+        serde_json::from_value(
+            draft("Person").payload(entity(json!({"name":"demo.Person","extends":"demo.Party"}))),
+        )?,
+        serde_json::from_value(draft("Legacy").payload(entity(json!({"name":"demo.Legacy"}))))?,
+    ];
     let context = EntityArtifactSetContext {
         registry: &BTreeSet::new(),
         base: &base,
@@ -160,6 +213,25 @@ fn tenant_extensions_are_additive_and_never_own_keys() -> Test {
     };
     assert_eq!(check(std::slice::from_ref(&valid)), vec![]);
     assert!(!check(&[valid, extension("Copy", body.clone())?]).is_empty());
+    let legacy = json!({"namespace":"local","target":"demo.Legacy","properties":[primitive_property("local__flag","text")]});
+    assert!(
+        check(&[
+            extension("First", legacy.clone())?,
+            extension("Second", legacy)?
+        ])
+        .is_empty()
+    );
+    for (target, governed) in [("demo.Legacy", false), ("demo.Person", true)] {
+        let mut relation = link("local__owner", target, "one", "many");
+        relation["inverse"] = json!("items");
+        let body = json!({"namespace":"local","target":"demo.Legacy","links":[relation]});
+        let errors = check(&[extension("Relate", body)?]);
+        if governed {
+            assert!(errors.iter().any(|d| d.code == codes::UNNAMESPACED_MEMBER));
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
     for (field, value) in [
         ("target", json!("demo.Absent")),
         ("identity", json!([])),
@@ -168,6 +240,34 @@ fn tenant_extensions_are_additive_and_never_own_keys() -> Test {
         let mut bad = body.clone();
         bad[field] = value;
         assert!(!check(&[extension("Bad", bad)?]).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn named_key_components_follow_the_visible_constraint_chain() -> Test {
+    let mut party = object("Party", "canon.Party");
+    party["properties"] = json!([property("code", json!({"kind":"ref","name":"demo.code"}))]);
+    party["identity"] = json!([{"name":"primary","properties":["code"]}]);
+    let owner = serde_json::from_value(draft("Party").payload(entity(party)))?;
+    for nullable in [false, true] {
+        let catalog = serde_json::from_value(draft("Types").payload(json!({
+            "entityVersion":"2.0","propertyTypes":[
+                {"name":"demo.code","type":{"kind":"ref","name":"demo.label"}},
+                {"name":"demo.label","type":{"kind":"text"},"constraints":{"nullable":nullable}}
+            ]
+        })))?;
+        let errors = admit(std::slice::from_ref(&owner), &[catalog]);
+        if nullable {
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.code == codes::NULLABLE_KEY_COMPONENT),
+                "{errors:?}"
+            );
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
     }
     Ok(())
 }
