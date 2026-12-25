@@ -1180,6 +1180,88 @@ fn signed_upgrade_rechecks_required_fields_after_an_empty_plan()
 }
 
 #[test]
+fn numbering_continues_after_the_project_timezone_changes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let scope = ("org_demo", "dev");
+    let issuer = TestHostIssuer::from_seed([5_u8; 32], "numbering");
+    let keys = spawn_jwks_server(issuer.jwks_json())?;
+    let host = HostTokens::new(keys.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
+        .with_environment_scope();
+    let state = ServeState::new(
+        ServeAuth {
+            token: None,
+            host: Some(host),
+        },
+        "127.0.0.1:1".parse()?,
+    );
+    let claims = jwt_claims(ISSUER, HOST_AUDIENCE, scope.0, Some(scope.1), 240);
+    let bearer = format!("Bearer {}", issuer.sign_jwt(&claims));
+    for (reset, codes) in [
+        ("yearly", ["T-2026-0001", "T-2026-0002", "T-2025-0001"]),
+        (
+            "monthly",
+            ["T-202601-0001", "T-202601-0002", "T-202512-0001"],
+        ),
+        ("none", ["T-0001", "T-0002", "T-0003"]),
+    ] {
+        let dir = TempWorkspace::new("numbering-timezone")?;
+        let db = prepare_data_dir(&dir.path().join("data"))?;
+        let pack = |name: &str, timezone: &str| {
+            let source = SERVE_V2_TS
+                .replace(r#"reset: "monthly""#, &format!(r#"reset: "{reset}""#))
+                .replace(
+                    r#"access: "serve.desk","#,
+                    &format!(r#"access: "serve.desk", {timezone}"#),
+                );
+            dir.write(name, &source).map(PackInput::Source)
+        };
+        let cell = boot_durable_cell(scope, None, &db, &[], Some(&pack("old.ts", "")?), None)
+            .map_err(boot_err)?;
+        let post = |path: &str, data: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let request = make_request("POST", path, Q_DEV, &[("authorization", &bearer)], data);
+            let response = dispatch_serve(&cell, &state, &request);
+            assert_eq!(response.status, 200, "{reset} {path}: {}", response.body);
+            Ok(response.body)
+        };
+        let stored = |code: &str| {
+            let path = format!("/v1/objects/serve.Ticket/{code}");
+            let request = make_request("GET", &path, Q_DEV, &[("authorization", &bearer)], "");
+            dispatch_serve(&cell, &state, &request).status
+        };
+        for (index, (zone, code)) in [None, Some("Africa/Cairo"), Some("America/New_York")]
+            .into_iter()
+            .zip(codes)
+            .enumerate()
+        {
+            if let Some(zone) = zone {
+                let next = pack("next.ts", &format!(r#"timezone: "{zone}","#))?;
+                let packs = super::load_boot_packs(scope.0, scope.1, &[], Some(&next), None)
+                    .map_err(boot_err)?;
+                let version = cell
+                    .active_definitions_version()
+                    .ok()
+                    .flatten()
+                    .ok_or("missing definitions")?;
+                let body = format!(
+                    r#"{{"expectedVersion":{version},"artifacts":{}}}"#,
+                    serde_json::to_string(&packs.app_artifacts)?
+                );
+                post("/v1/cell/definitions:apply", &body)?;
+            }
+            assert_ne!(stored(code), 200, "{code} existed before it was issued");
+            let request = json!({"ids": {}, "input": {"amount": "1.00"}, "idempotencyKey": format!("issue-{index}")});
+            let issued = post("/v2/actions/serve.issue", &request.to_string())?;
+            assert_eq!(
+                stored(code),
+                200,
+                "{reset} {zone:?} did not issue {code}: {issued}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let issuer = TestHostIssuer::from_seed([5_u8; 32], "receipt");
     let jwks = spawn_jwks_server(issuer.jwks_json()).unwrap();
