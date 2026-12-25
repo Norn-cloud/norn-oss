@@ -249,6 +249,7 @@ pub(super) struct CompileDirOptions<'a> {
 pub(super) struct CompileSourceOptions<'a> {
     pub(super) allow_empty: bool,
     pub(super) provenance_root: &'a Path,
+    pub(super) timezone: Option<&'a str>,
 }
 
 fn declared_sources(parsed: &Value, manifest_display: &Path) -> Result<Vec<PathBuf>, String> {
@@ -456,6 +457,7 @@ fn compile_source_dir_entries(
             env: opts.env,
             boundary_root: opts.boundary_root,
             provenance_root: opts.sources.provenance_root,
+            timezone: opts.sources.timezone,
         };
         ts::compile_ts_targets_into(
             TsCompileTarget::Directory {
@@ -512,6 +514,7 @@ fn compile_manifest_project(
         sources: CompileSourceOptions {
             allow_empty: true,
             provenance_root: opts.sources.provenance_root,
+            timezone: opts.sources.timezone,
         },
     };
     let mut out = BoundedJsonArray::new();
@@ -560,6 +563,7 @@ pub(super) fn compile_single_file_pinned(
         env: opts.env,
         boundary_root: opts.boundary_root,
         provenance_root: opts.sources.provenance_root,
+        timezone: opts.sources.timezone,
     };
     ts::compile_ts_targets(
         TsCompileTarget::SingleFile {
@@ -884,6 +888,10 @@ pub(crate) fn execute_check_source_run(
 
     let provenance_root =
         compile_scope::provenance_root(start_dir, app_root.as_ref(), req.boundary_root);
+    let timezone = match project::timezone(start_dir, app_root.as_ref(), &mut budget) {
+        Ok(timezone) => timezone,
+        Err(failure) => return failure.into_output().into(),
+    };
     let opts = CompileDirOptions {
         org: &resolved_org,
         env: &resolved_env,
@@ -891,6 +899,7 @@ pub(crate) fn execute_check_source_run(
         sources: CompileSourceOptions {
             allow_empty: false,
             provenance_root: &provenance_root,
+            timezone: timezone.as_deref(),
         },
     };
     let single_file = matches!(&target, PinnedSourceTarget::File { .. });

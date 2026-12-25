@@ -29,6 +29,7 @@ pub(super) fn compile_with_budget(
         .as_ref()
         .map_or(start_dir, |matched| matched.as_dir(start_dir));
     let provenance_root = provenance_root(start_dir, app_root.as_ref(), boundary_root);
+    let timezone = super::project::timezone(start_dir, app_root.as_ref(), budget)?;
     let (org, env) = resolve_scope(args, app_root.is_some(), root_dir, budget)?;
     validate_non_empty_scope("--org", &org)?;
     validate_non_empty_scope("--env", &env)?;
@@ -39,6 +40,7 @@ pub(super) fn compile_with_budget(
         sources: crate::authoring::CompileSourceOptions {
             allow_empty: false,
             provenance_root: &provenance_root,
+            timezone: timezone.as_deref(),
         },
     };
     match target {
@@ -169,6 +171,53 @@ mod tests {
                 .unwrap_err()
                 .contains("project path changed")
         );
+    }
+
+    #[test]
+    fn domains_without_a_timezone_take_the_project_timezone() {
+        const ZONES: [&str; 4] = ["Africa/Cairo", "America/New_York", "Asia/Tokyo", "UTC"];
+        crate::test_support::assert_hegel(16, |tc| {
+            let zone = gs::optional(gs::sampled_from(ZONES.to_vec()));
+            let (project_zone, own_zone) = (tc.draw(&zone), tc.draw(&zone));
+            let single_file = tc.draw(gs::booleans());
+            let project = tempfile::tempdir()?;
+            let root = std::fs::canonicalize(project.path())?;
+            std::fs::create_dir(root.join("src"))?;
+            let manifest = serde_json::json!({
+                "sources": ["src"],
+                "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                "timezone": project_zone,
+            });
+            std::fs::write(root.join("norn.json"), manifest.to_string())?;
+            let source = own_zone.map_or_else(
+                || TASK_V2_TS.to_owned(),
+                |own| {
+                    TASK_V2_TS.replace(
+                        "access: \"tasks.desk\"",
+                        &format!("access: \"tasks.desk\", timezone: \"{own}\""),
+                    )
+                },
+            );
+            std::fs::write(root.join("src/task.ts"), source)?;
+            let target = if single_file {
+                root.join("src/task.ts")
+            } else {
+                root
+            };
+            let compiled = execute_compile(&compile_args(target, None));
+            assert_eq!(compiled.exit_code, 0, "{}", compiled.stderr);
+            let artifacts: Vec<Value> = serde_json::from_str(&compiled.stdout)?;
+            let task = artifacts
+                .iter()
+                .find(|artifact| artifact["artifactId"] == "tasks.Task.entity")
+                .ok_or("the compiled object is missing")?;
+            assert_eq!(
+                task.pointer("/payload/extensions/norn.v2~11.0.0/object/timezone")
+                    .and_then(Value::as_str),
+                own_zone.or(project_zone)
+            );
+            Ok(())
+        });
     }
 
     #[test]

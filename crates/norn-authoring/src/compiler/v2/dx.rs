@@ -365,11 +365,7 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
     let timezone = match record.get("timezone") {
         Some(node) => {
             let tz = scope.string(node)?;
-            if tz.is_empty()
-                || tz.bytes().any(|b| !b.is_ascii_graphic())
-                || tz.starts_with('/')
-                || tz.ends_with('/')
-            {
+            if !super::is_timezone_name(tz) {
                 return Err(CompileError::new(
                     "NORN-V2-TIMEZONE",
                     "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
@@ -378,7 +374,7 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             }
             Some(tz.to_owned())
         }
-        None => None,
+        None => scope.timezone().map(str::to_owned),
     };
     Ok(DomainDecl {
         namespace: namespace.to_owned(),
