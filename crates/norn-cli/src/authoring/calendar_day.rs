@@ -47,10 +47,12 @@ pub(super) fn check(
     }
     let mut problems = Vec::new();
     if !unset.is_empty() {
-        problems.push(format!(
-            "these actions use today's date but no time zone is set: {}. Set `timezone` in norn.json, for example \"Africa/Cairo\"",
-            unset.join(", ")
-        ));
+        let actions = unset.join(", ");
+        problems.push(if timezone.is_none() {
+            format!("these actions use today's date but no time zone is set: {actions}. Set `timezone` in norn.json, for example \"Africa/Cairo\"")
+        } else {
+            format!("these compiled JSON actions use today's date but name no time zone: {actions}. JSON sources do not take `timezone` from norn.json. Compile them again in a project that sets it, or use their TypeScript source")
+        });
     }
     if !fixed.is_empty() {
         problems.push(format!(
