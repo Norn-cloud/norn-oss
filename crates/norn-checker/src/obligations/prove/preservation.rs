@@ -242,6 +242,7 @@ impl Law {
         let triggered = writers
             .lifecycles
             .iter()
+            .chain(&writers.inherited)
             .filter(governed)
             .flat_map(|lifecycle| &lifecycle.transitions)
             .any(|transition| transition.trigger.is_some());

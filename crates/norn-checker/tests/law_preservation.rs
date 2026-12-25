@@ -398,6 +398,18 @@ fn a_writer_the_proof_cannot_read_leaves_the_law_unknown() -> Test {
         "Feed",
         &json!({"mappings":[{"targetObjectKind":"books.Entry"}]}),
     ));
+    let unresolved = {
+        let mut set = sound.clone();
+        implement(&mut set, "core.Missing")?;
+        set
+    };
+    let mut unknown_sibling = sound.clone();
+    unknown_sibling
+        .get_mut(2)
+        .and_then(|post| post.pointer_mut("/payload/extensions/norn.v2~11.0.0"))
+        .and_then(Value::as_object_mut)
+        .ok_or("missing extension")?
+        .insert("laterClause".into(), json!({}));
     let mut unknown_clause = sound.clone();
     unknown_clause
         .get_mut(2)
@@ -416,6 +428,8 @@ fn a_writer_the_proof_cannot_read_leaves_the_law_unknown() -> Test {
         (child, Vec::new()),
         (feed, Vec::new()),
         (unknown_clause, Vec::new()),
+        (unknown_sibling, Vec::new()),
+        (unresolved, Vec::new()),
         (sound.clone(), vec![inherited]),
     ] {
         let report = prove(&set, &base, None)?;
@@ -426,5 +440,155 @@ fn a_writer_the_proof_cannot_read_leaves_the_law_unknown() -> Test {
         assert_eq!(report.evidence, []);
     }
     assert_eq!(prove(&sound, &[], Some(&mut Refuses))?.evidence, []);
+    Ok(())
+}
+
+fn implement(set: &mut [Value], interface: &str) -> Test {
+    set.first_mut()
+        .and_then(|entry| entry.pointer_mut("/payload/objectType"))
+        .and_then(Value::as_object_mut)
+        .ok_or("missing object type")?
+        .insert("implements".into(), json!([interface]));
+    Ok(())
+}
+
+#[test]
+fn a_timer_or_event_that_moves_a_field_leaves_its_laws_unknown() -> Test {
+    let timer = json!({"kind":"timer","millis":"1000"});
+    let event = json!({"kind":"event","event":"paid"});
+    for trigger in [None, Some(timer), Some(event)] {
+        let mut lifecycle = json!({"property":"status","initial":["draft"],
+            "transitions":[{"id":"post","from":["draft"],"to":"posted"}]});
+        let mut own = model(&[]);
+        if let Some(trigger) = &trigger {
+            for (value, pointer) in [
+                (&mut lifecycle, "/transitions/0"),
+                (
+                    own.first_mut().ok_or("missing entity")?,
+                    "/payload/objectType/lifecycles/0/transitions/0",
+                ),
+            ] {
+                value
+                    .pointer_mut(pointer)
+                    .and_then(Value::as_object_mut)
+                    .ok_or("missing transition")?
+                    .insert("trigger".into(), trigger.clone());
+            }
+        }
+        let interface = |name: &str, body: &Value| {
+            envelope(
+                "entity",
+                name,
+                &json!({"entityVersion":"2.0","interface":body}),
+            )
+        };
+        let postable = interface(
+            "Postable",
+            &json!({"name":"core.Postable","lifecycles":[lifecycle]}),
+        );
+        let document = interface(
+            "Document",
+            &json!({"name":"core.Document","extends":["core.Postable"]}),
+        );
+        let mut direct = model(&[]);
+        implement(&mut direct, "core.Postable")?;
+        direct.push(postable);
+        let mut through_parent = direct.clone();
+        implement(&mut through_parent, "core.Document")?;
+        through_parent.push(document);
+        for set in [own, direct, through_parent] {
+            let report = prove(&set, &[], None)?;
+            assert_eq!(
+                report.certificate(ENTRY, LOCKED).is_some(),
+                trigger.is_none(),
+                "{trigger:?}"
+            );
+            assert!(report.certificate(ENTRY, BALANCED).is_some());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conditional_write_is_proved_on_both_branches() -> Test {
+    for (comparison, kept) in [("eq", true), ("ne", false)] {
+        let mut set = model(&[]);
+        *set.get_mut(2).ok_or("missing post")? = action(
+            "post",
+            "pin",
+            &[],
+            &[write("posted", &flag(), |code| {
+                let debit = code.read("debit", &money());
+                let credit = code.read("credit", &money());
+                let cond = code.bin(comparison, debit, credit);
+                code.push(
+                    &flag(),
+                    &json!({"kind":"if","cond":cond,
+                        "then":{"lets":[{"id":100,"ty":flag(),
+                            "op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":100},
+                        "otherwise":{"lets":[{"id":101,"ty":flag(),
+                            "op":{"kind":"read","path":{"alias":"entry","property":"posted"}}}],"result":101}
+                    }),
+                )
+            })],
+        );
+        let report = prove(&set, &[], None)?;
+        assert_eq!(report.certificate(ENTRY, BALANCED).is_some(), kept);
+        assert_eq!(report.counterexample(ENTRY, BALANCED).is_some(), !kept);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_model_over_the_alias_or_step_limit_stays_unknown() -> Test {
+    let reopen = |name: &str| {
+        action(
+            name,
+            "pin",
+            &[],
+            &[write("posted", &flag(), |code| code.truth(false))],
+        )
+    };
+    for (aliases, kept) in [(4, true), (5, false)] {
+        let mut wide = reopen("reopen");
+        for (pointer, field) in [("/contract/bindings", "name"), ("/writes", "binding")] {
+            let items = wide
+                .pointer_mut(&format!(
+                    "/payload/extensions/norn.v2~11.0.0/action{pointer}"
+                ))
+                .and_then(Value::as_array_mut)
+                .ok_or("missing action items")?;
+            let item = items.first().ok_or("missing action item")?.clone();
+            *items = (0..aliases)
+                .map(|index| {
+                    let mut item = item.clone();
+                    if let Some(name) = item.get_mut(field) {
+                        *name = json!(format!("entry{index}"));
+                    }
+                    item
+                })
+                .collect();
+        }
+        let mut set = model(&[]);
+        set.push(wide);
+        assert_eq!(
+            prove(&set, &[], None)?
+                .certificate(ENTRY, BALANCED)
+                .is_some(),
+            kept,
+            "{aliases} aliases"
+        );
+    }
+    for (extra, kept) in [(60, true), (61, false)] {
+        let mut set = model(&[]);
+        set.extend((0..extra).map(|index| reopen(&format!("reopen{index}"))));
+        assert_eq!(
+            prove(&set, &[], None)?
+                .certificate(ENTRY, BALANCED)
+                .is_some(),
+            kept,
+            "{extra} further actions"
+        );
+    }
     Ok(())
 }

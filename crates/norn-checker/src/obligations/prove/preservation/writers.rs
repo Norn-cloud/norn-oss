@@ -31,6 +31,16 @@ const ACTION_KEYS: [&str; 22] = [
     "transfers",
     "writes",
 ];
+const EXTENSION_KEYS: [&str; 8] = [
+    "action",
+    "commands",
+    "makerChecker",
+    "noOverlap",
+    "quantityEffects",
+    "refusals",
+    "timers",
+    "unique",
+];
 const PARENT_ROWS_EFFECT: &str = "mutate_parent_with_rows";
 
 pub(super) struct Write {
@@ -51,6 +61,7 @@ pub(super) struct Action {
 
 pub(super) struct Writers {
     pub(super) lifecycles: Vec<Lifecycle>,
+    pub(super) inherited: Vec<Lifecycle>,
     pub(super) actions: Vec<Action>,
 }
 
@@ -154,6 +165,46 @@ fn types(pool: &Pool<'_>, owner: &str) -> Option<Types> {
     Some(types)
 }
 
+fn names(value: &Json) -> Option<Vec<&str>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    value.as_array()?.iter().map(Json::as_str).collect()
+}
+
+fn inherited(pool: &Pool<'_>, owner: &str) -> Option<Vec<Lifecycle>> {
+    let entities = || {
+        pool.0
+            .iter()
+            .filter(|item| item.kind == ArtifactKind::Entity)
+            .map(|item| &item.payload)
+    };
+    let object =
+        entities().find(|payload| at(payload, "/objectType/name").as_str() == Some(owner))?;
+    let mut pending = names(at(object, "/objectType/implements"))?;
+    pending.extend(names(at(at(object, EXT), "/object/implements"))?);
+    let mut seen = BTreeSet::new();
+    let mut lifecycles = Vec::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        let mut declared = entities()
+            .map(|payload| at(payload, "/interface"))
+            .filter(|interface| at(interface, "/name").as_str() == Some(name));
+        let interface = declared.next()?;
+        if declared.next().is_some() {
+            return None;
+        }
+        if let Some(own) = interface.get("lifecycles") {
+            let own: Vec<Lifecycle> = serde_json::from_value(own.clone()).ok()?;
+            lifecycles.extend(own);
+        }
+        pending.extend(names(at(interface, "/extends"))?);
+    }
+    Some(lifecycles)
+}
+
 impl Writers {
     pub(super) fn collect(pool: &Pool<'_>, owner: &str) -> Option<Self> {
         let mut types = types(pool, owner)?;
@@ -177,6 +228,7 @@ impl Writers {
         }
         Some(Self {
             lifecycles: types.remove(owner)?,
+            inherited: inherited(pool, owner)?,
             actions: actions.into_values().collect(),
         })
     }
@@ -243,9 +295,14 @@ impl Action {
         if !named || contract.preflight_only {
             return Some(Vec::new());
         }
-        let known = |key: &String| ACTION_KEYS.contains(&key.as_str());
+        let within = |value: &Json, allowed: &[&str]| {
+            value
+                .as_object()
+                .is_some_and(|fields| fields.keys().all(|key| allowed.contains(&key.as_str())))
+        };
         if !local
-            || !action.as_object()?.keys().all(known)
+            || !within(at(payload, EXT), &EXTENSION_KEYS)
+            || !within(action, &ACTION_KEYS)
             || mentions(at(action, "/ownedRows"), owner)
             || at(action, "/acceptReceipt/binding")
                 .as_str()
