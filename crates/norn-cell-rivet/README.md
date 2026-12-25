@@ -84,11 +84,13 @@ cell has moved or gone to sleep, the push fails closed. Judgment receipts
 record policy decisions.
 A later refusal or manifest conflict can still prevent the batch from landing.
 
-## Live updates
+## Opening a cell
 
 A hosted cell checks its whole history each time it opens. It takes no
 checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and the start log says so
 when it is set.
+
+## Live updates
 
 `NORN_LIVE_UPDATES_ENABLED=true` accepts `GET /v1/subscribe` as a WebSocket
 with the `norn.live.v2` protocol. The switch is off by default and takes only
