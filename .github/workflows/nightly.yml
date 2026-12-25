@@ -204,6 +204,8 @@ jobs:
           set -euo pipefail
           bun scripts/ci/test-tiers.ts verify-parity
           bun scripts/ci/rust-nextest.ts all
+          cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --features scenarios \
+            -E 'test(/^(local::scenario_tests|cli_contract|mcp|mcp_tools)::/)'
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
         if: matrix.suite == 'vopr'
         run: |

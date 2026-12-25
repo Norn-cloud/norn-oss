@@ -78,7 +78,7 @@ describe("tests run and left out", () => {
   test("every test kept back in the workspace says why", () => {
     const inventory = Effect.runSync(scanWorkspaceTests(REPO))
     const cases = new Map(casesOf(inventory).map(each => [each.id, each]))
-    const back = inventory.rustTests.filter(each => each.ignored || each.gates.includes("kernel_trace"))
+    const back = inventory.rustTests.filter(each => each.ignored || each.gates.includes("kernel_trace") || each.gates.includes('feature="scenarios"'))
     return run(checkProperty("a test kept back has a reason", constantFrom(back), each => Effect.sync(() => assert(cases.get(rustId(each))?.kept))))
   })
 })

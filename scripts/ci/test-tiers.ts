@@ -329,8 +329,11 @@ function extractIgnoreReason(rawAttrs: readonly string[]): string | null {
   return null
 }
 
-function gatesOf(attrs: readonly string[], outer: readonly string[]): readonly string[] {
-  const own = attrs.flatMap(attr => /^cfg\((\w+)\)$/.exec(attr.replaceAll(/\s+/g, ""))?.[1] ?? []).filter(gate => gate !== "test")
+function gatesOf(rawAttrs: readonly string[], outer: readonly string[]): readonly string[] {
+  const own = rawAttrs
+    .flatMap(attr => /^cfg\((?:all\(([^()]*)\)|([^(),]*))\)$/.exec(attr.replaceAll(/\s+/g, ""))?.slice(1).join("").split(",") ?? [])
+    .flatMap(term => /^\w+$/.exec(term)?.[0] ?? /^feature="[\w-]+"$/.exec(term)?.[0] ?? [])
+    .filter(gate => gate !== "test")
   return own.length === 0 ? outer : [...outer, ...own]
 }
 
@@ -403,14 +406,14 @@ function parseRustBlock(
           name: modName,
           modPath: nextModPrefix.join("::"),
           explicitPath: extractPathAttr(rawAttrs),
-          gates: gatesOf(attrs, gates),
+          gates: gatesOf(rawAttrs, gates),
         })
         i = delimIdx + 1
         continue
       }
       const closeBrace = findMatchingDelimiter(stripped, delimIdx, "{", "}")
       if (closeBrace < 0 || closeBrace >= endIdx) break
-      parseRustBlock(rawSrc, stripped, delimIdx + 1, closeBrace, nextModPrefix, outFns, outMods, outIncludes, gatesOf(attrs, gates))
+      parseRustBlock(rawSrc, stripped, delimIdx + 1, closeBrace, nextModPrefix, outFns, outMods, outIncludes, gatesOf(rawAttrs, gates))
       i = closeBrace + 1
       continue
     }
@@ -459,7 +462,7 @@ function parseRustBlock(
           isHegelAttr,
           ignored,
           ignoreReason: extractIgnoreReason(rawAttrs),
-          gates: gatesOf(attrs, gates),
+          gates: gatesOf(rawAttrs, gates),
           body: stripped.slice(bodyStart, bodyEnd + 1),
         })
         i = bodyEnd + 1

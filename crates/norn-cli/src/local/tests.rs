@@ -2,8 +2,7 @@ use super::dev_auth::DevAuth;
 use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_bind};
 use super::http_wire::{HttpRequest, HttpResponse, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
-use super::scenario::encode_action_body;
-use super::scenario_assert::values_match;
+use super::perform::encode_action_body;
 use super::serve::{DEFAULT_BIND, ServeState, dispatch_serve, finish, prepare_data_dir};
 use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_file};
 use super::serve_live::{Connection, send_live_messages};
@@ -124,27 +123,11 @@ fn percent_decoding_keeps_literal_plus_in_paths_and_spaces_in_queries() {
 }
 
 #[test]
-fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() {
+fn an_action_body_keeps_exact_decimals() {
     crate::test_support::assert_hegel(16, |tc| {
-        let int_part = rx(&tc, "[1-9][0-9]{15,19}");
-        let frac = rx(&tc, "[0-9]{3}");
-        let last = tc.draw(gs::integers::<u8>().min_value(1).max_value(8));
-        let zeros = range(&tc, 1, 4);
-        let high = format!("{int_part}.{frac}{last}");
-        let next = format!("{int_part}.{frac}{}", last.saturating_add(1));
-        let text = |s: &str| RuntimeValue::String(s.to_owned());
-        let amt = |s: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{s}}}"#));
-        let padded = amt(&format!("{high}{}", "0".repeat(zeros)))?;
-        for (l, r, same) in [
-            (text("01"), text("1.0"), false),
-            (text("01"), text("01"), true),
-            (text(&high), RuntimeValue::from_json_text(&high)?, false),
-            (amt(&high)?, padded, true),
-            (amt(&high)?, amt(&next)?, false),
-        ] {
-            assert_eq!(values_match(&l, &r), same);
-        }
-        assert!(encode_action_body(&amt(&high)?, "exact-dec-key")?.contains(&high));
+        let amount = rx(&tc, "[1-9][0-9]{15,19}[.][0-9]{3}[1-9]");
+        let input = RuntimeValue::from_json_text(format!(r#"{{"amount":{amount}}}"#))?;
+        assert!(encode_action_body(&input, "exact-dec-key")?.contains(&amount));
         Ok(())
     });
 }

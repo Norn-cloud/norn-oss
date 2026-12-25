@@ -27,6 +27,7 @@ const TS_SUITES: Readonly<Record<TsPackage, Suite>> = {
 
 export const GATED: Readonly<Record<string, string>> = {
   kernel_trace: "built only with --cfg kernel_trace, which the nightly spock-protocols job sets",
+  'feature="scenarios"': "built only with --features scenarios, which the nightly deep-property-dst job sets",
 }
 
 export const ELSEWHERE = [
