@@ -341,11 +341,12 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 6] = [
+const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
     "/git/",
     "/v1/drive/",
     "/v1/guest/",
     "/v1/subscribe",
+    "/v2/agents/",
     "/v2/analytics/",
     "/v2/search/",
 ];
@@ -384,6 +385,7 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
         ("/v1/views/{viewId}/decision", goal),
         ("/v1/mcp", plan),
         ("/v2/actions/{actionId}/apply-capacity", selection),
+        ("/v2/actions/{actionId}/open-review", evidence.clone()),
         ("/v2/actions/{actionId}/review", evidence),
         ("/v2/actions/{actionId}/accept-review", accepted),
         (
@@ -533,6 +535,7 @@ fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<A
         &directory.path().join("export"),
         None,
         StoreOptions::default(),
+        None,
     )?);
     ask(
         &opened(&restored, &[])?,
