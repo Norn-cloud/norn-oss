@@ -265,14 +265,14 @@ impl ArrowSnapshotBus {
         };
         let plan = Prepared::new(view)?;
         let (version, label, kept) = plan.rows(self, scope_key, clearance, declassify_rules)?;
-        let rows = if !grouped(view) {
-            kept.iter()
-                .map(|row| output(view, &plan.computed, row, None))
-                .collect::<Result<_, _>>()?
-        } else {
+        let rows = if grouped(view) {
             let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
             groups.extend(view, kept)?;
             groups.project(&plan)?
+        } else {
+            kept.iter()
+                .map(|row| output(view, &plan.computed, row, None))
+                .collect::<Result<_, _>>()?
         };
         let result = finish(view, rows, limit, version, label)?;
         if let Some((d_dig, v_dig)) = cache_digests {
