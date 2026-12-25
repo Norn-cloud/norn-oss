@@ -312,6 +312,7 @@ async function live(n) {
 }
 const PUBLICATIONS = 10
 const SETTLE_MS = 10000
+const PEAK_SAMPLE_MS = 5
 const company = `import { Norn, T } from "@norn/authoring/v2"
 export const depot = Norn.domain({ namespace:"depot", version:"1.0.0", scope:["org","environment"], access:"depot.floor" })
 ${Array.from(
@@ -325,7 +326,7 @@ export const count${i} = Norn.action(depot, { id:"count${i}", pins:{bin:Bin${i}}
 function resident(pid) {
   const status = readFileSync(`/proc/${pid}/status`, "utf8")
   const kib = (k) => Number(status.match(new RegExp(`^${k}:\\s+(\\d+) kB`, "m"))[1])
-  return { rssKiB: kib("VmRSS"), privateKiB: kib("RssAnon"), peakPrivateKiB: kib("VmHWM") - kib("RssFile") }
+  return { rssKiB: kib("VmRSS"), privateKiB: kib("RssAnon") }
 }
 async function publishing() {
   const secret = randomBytes(32).toString("hex")
@@ -350,6 +351,7 @@ async function publishing() {
     stderr: "pipe",
   })
   const stop = setTimeout(() => child.kill(9), 180000)
+  let watch
   try {
     let banner = "",
       base
@@ -380,6 +382,12 @@ async function publishing() {
       return JSON.parse(data)
     }
     const idle = resident(child.pid)
+    let peakPrivateKiB = idle.privateKiB,
+      peakSamples = 0
+    watch = setInterval(() => {
+      peakPrivateKiB = Math.max(peakPrivateKiB, resident(child.pid).privateKiB)
+      peakSamples++
+    }, PEAK_SAMPLE_MS)
     const times = []
     for (let i = 0; i < PUBLICATIONS; i++) {
       edited.payload.objectType.description = "Revision " + i
@@ -398,7 +406,8 @@ async function publishing() {
       })
       assert.equal(written.ok, true)
     }
-    const { peakPrivateKiB } = resident(child.pid)
+    clearInterval(watch)
+    assert.ok(peakSamples >= PUBLICATIONS * 10, "only " + peakSamples + " memory samples while publishing")
     await Bun.sleep(SETTLE_MS)
     const { privateKiB: settledPrivateKiB, rssKiB: settledRssKiB } = resident(child.pid)
     child.kill("SIGTERM")
@@ -410,11 +419,13 @@ async function publishing() {
       modelSha256: hash(company),
       idlePrivateKiB: idle.privateKiB,
       peakPrivateKiB,
+      peakSamples,
       settledPrivateKiB,
       settledRssKiB,
       publishMs: summary(times),
     }
   } finally {
+    clearInterval(watch)
     if (child.exitCode === null && !child.signalCode) child.kill(9)
     await child.exited
     clearTimeout(stop)

@@ -28,7 +28,7 @@ const metrics = {
   "Warm check median (ms)": "cli.warm.wallMs.p50",
   "Publish median (ms)": "publish.publishMs.p50",
   "Private memory before publishing (KiB)": "publish.idlePrivateKiB",
-  "Peak private memory while publishing (KiB)": "publish.peakPrivateKiB",
+  "Highest sampled private memory while publishing (KiB)": "publish.peakPrivateKiB",
   "Private memory 10 s after 10 publishes (KiB)": "publish.settledPrivateKiB",
   "Resident memory 10 s after 10 publishes (KiB)": "publish.settledRssKiB",
   "Core rule eval/s": "core.simple_rule_evaluations_per_second",
