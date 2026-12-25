@@ -13,8 +13,11 @@ const version = execFileSync(spock, ["--version"], { encoding: "utf8" }).trim();
 assert.equal(version, "spock 0.18.0");
 const hash = data => createHash("sha256").update(data).digest("hex");
 const read = file => JSON.parse(readFileSync(file, "utf8"));
-const { artifacts } = read("fixtures/ir/artifact-set/valid-retail-set.case.json");
-const [root, ...members] = artifacts.map(p => read("fixtures/" + p));
+const root = read("fixtures/ir/retail-core.business_pack.json");
+const members = read("crates/norn-checker/tests/fixtures/v2/stock.json");
+assert.ok(members.some(a => a.kind === "entity" && a.payload.entityVersion === "2.0"));
+assert.ok(members.some(a => a.kind === "action"));
+root.payload.artifacts = members.map(({ artifactId, kind, version }) => ({ artifactId, kind, version }));
 const [effect] = read("crates/norn-checker/tests/fixtures/composition-bindings.json");
 const evidence = { revision, version, model: hash(readFileSync(spec)), binary: hash(readFileSync(native)), cases: {} };
 function archive(name, bytes) {

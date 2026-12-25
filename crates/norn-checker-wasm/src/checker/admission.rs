@@ -39,11 +39,12 @@ pub fn check_artifact_set_json(
         tenant_id: &tenant.tenant_id,
         namespace: &tenant.namespace,
     });
+    let base = preflight_base.as_deref().unwrap_or_else(|| sources.base());
     let checked = check_artifact_set_with_receipt(
         &sources,
         &EntityArtifactSetContext {
             registry: &context.registry,
-            base: preflight_base.as_deref().unwrap_or_else(|| sources.base()),
+            base,
             tenant,
         },
         &limits,
@@ -85,6 +86,19 @@ pub fn check_artifact_set_json(
     output.push_str(&sha_str);
     output.push_str(",\"featureReachability\":");
     output.push_str(&feature_reachability);
+    if !checked.receipt.admitted
+        && checked
+            .diagnostics
+            .iter()
+            .any(|finding| finding.code.as_str().starts_with("core.composition."))
+    {
+        let review = norn_checker::artifact_set::review_pack_bindings(sources.artifacts(), base);
+        if !review.obligations.is_empty() {
+            let value = serde_json::to_value(review.obligations).map_err(receipt_error)?;
+            output.push_str(",\"bindingObligations\":");
+            output.push_str(&crate::abi_json(value));
+        }
+    }
     let risks = norn_checker::v2_ext::rule_fuel_risks(sources.artifacts());
     if !risks.is_empty() {
         output.push_str(",\"ruleFuelRisks\":");
