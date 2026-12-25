@@ -5,7 +5,6 @@ import type { MeasuredColumn, ViewDef } from "./view.ts"
 type GoalView = Pick<ViewDef, "kind" | "viewId" | "from" | "select"> & { readonly groupBy: readonly [] }
 type GoalLaw = Pick<DomainLaw, "kind" | "id" | "on">
 
-/** Required fields: `view`, `column`, `unit`, `per`, `direction`, `weight`, `minWeight`, `maxWeight`. */
 export type GoalObjective<V extends GoalView = GoalView> = MeasuredColumn<V["from"], V["select"]> & {
   readonly view: V
   readonly per: DecimalString

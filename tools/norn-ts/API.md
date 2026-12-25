@@ -40,8 +40,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
 | [`GlossaryLock`](src/v2/lexicon.ts#L38) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
 | [`GlossaryMode`](src/v2/lexicon.ts#L33) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
-| [`GoalDef`](src/v2/goal.ts#L19) | Interface | Required fields: `kind`, `goalId`, `constraints`, `objectives`, `access`. |
-| [`GoalObjective`](src/v2/goal.ts#L9) | TypeAlias | — |
+| [`GoalDef`](src/v2/goal.ts#L18) | Interface | Required fields: `kind`, `goalId`, `constraints`, `objectives`, `access`. |
+| [`GoalObjective`](src/v2/goal.ts#L8) | TypeAlias | — |
 | [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
@@ -161,8 +161,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
 | [`GlossaryLock`](src/v2/lexicon.ts#L38) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
 | [`GlossaryMode`](src/v2/lexicon.ts#L33) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
-| [`GoalDef`](src/v2/goal.ts#L19) | Interface | Required fields: `kind`, `goalId`, `constraints`, `objectives`, `access`. |
-| [`GoalObjective`](src/v2/goal.ts#L9) | TypeAlias | — |
+| [`GoalDef`](src/v2/goal.ts#L18) | Interface | Required fields: `kind`, `goalId`, `constraints`, `objectives`, `access`. |
+| [`GoalObjective`](src/v2/goal.ts#L8) | TypeAlias | — |
 | [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |

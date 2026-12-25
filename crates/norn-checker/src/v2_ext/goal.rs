@@ -157,8 +157,7 @@ impl Context<'_, '_> {
         let revealed = world
             .policies
             .get(&goal.access)
-            .map(|grants| world.revealed(grants))
-            .unwrap_or_default();
+            .map_or_default(|grants| world.revealed(grants));
         let label = world
             .schema(&law.payload.program, &law.slice_aliases)
             .into_values()
