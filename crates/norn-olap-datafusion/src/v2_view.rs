@@ -597,6 +597,69 @@ fn reused_row_scratch_matches_scalar_reports_and_read_errors()
     Ok(())
 }
 
+#[test]
+fn reused_branch_scratch_matches_scalar_traps_reads_and_fuel()
+-> Result<(), Box<dyn std::error::Error>> {
+    use norn_ir::v2::core::{CoreProgram, TrapKind};
+    use serde_json::json;
+    let amount = json!({"kind":"decimal","scale":2,"lo":"0.00","hi":"100.00"});
+    let source: CoreProgram = serde_json::from_value(json!({
+        "params": [],
+        "body": {"lets": [
+            {"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"split"}}},
+            {"id":1,"ty":amount,"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+            {"id":4,"ty":amount,"op":{"kind":"if","cond":0,
+                "then":{"lets":[
+                    {"id":2,"ty":{"kind":"int","lo":0,"hi":5},"op":{"kind":"read","path":{"alias":"self","property":"count"}}},
+                    {"id":3,"ty":amount,"op":{"kind":"div","num":1,"den":2,"rounding":"half_even","scale":2}}
+                ],"result":3},
+                "otherwise":{"lets":[],"result":1}
+            }}
+        ],"result":4}
+    }))?;
+    let paths = source.read_paths();
+    let core = admit_core(
+        source,
+        &CoreEnv {
+            aliases: BTreeMap::from([("self".into(), ReadSource::Snapshot)]),
+            budget: norn_core::fuel::V2_VIEW_FUEL,
+        },
+    )?;
+    let program = Program { core, paths };
+    let mut scratch = EvalScratch::new();
+    for (split, count, cents, result) in [
+        (true, 0, 500, None),
+        (true, 2, 600, Some(300)),
+        (false, 0, 701, Some(701)),
+    ] {
+        let row = Row::from([
+            (PropertyId("split".into()), Cell::Bool(split)),
+            (PropertyId("amount".into()), Cell::Dec(cents, 2)),
+            (PropertyId("count".into()), Cell::Int(count)),
+        ]);
+        let reads = program
+            .paths
+            .iter()
+            .filter_map(|path| Some((path.clone(), value(row.get(&path.property)?)?)))
+            .collect();
+        let inputs = ValidatedInputs::new(&program.core, Vec::new(), reads)?;
+        let expected = norn_core::eval(&program.core, &inputs)?;
+        let actual = evaluate_row(&program, &row, &mut scratch)?;
+        assert_eq!(actual, expected);
+        if let Some(total) = result {
+            assert_eq!(
+                actual.exit,
+                EvalExit::Value(Value::Dec(Dec::new(total, 2).ok_or("invalid decimal")?))
+            );
+        } else {
+            assert!(
+                matches!(actual.exit, EvalExit::Trap(site) if site.kind == TrapKind::DivByZero)
+            );
+        }
+    }
+    Ok(())
+}
+
 fn value(cell: &Cell) -> Option<Value> {
     match cell {
         Cell::Null => None,

@@ -3,6 +3,7 @@ use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
+const RUNTIME: &str = "crates/norn-api/src/runtime.rs";
 const ACCESS: &str = "crates/norn-cell-rivet/src/access.rs";
 const ACTOR: &str = "crates/norn-cell-rivet/src/search_actor.rs";
 const FIELDS: &str = "crates/norn-cell/src/search/types.rs";
@@ -15,6 +16,111 @@ fn exact(file: &syn::File, name: &'static str, template: &str) -> bool {
 
 fn ends_with(block: &syn::Block, template: &str) -> bool {
     syn::parse_str::<syn::Block>(template).is_ok_and(|wanted| block.stmts.ends_with(&wanted.stmts))
+}
+
+fn binds_projection_batch(file: &syn::File) -> bool {
+    syn::parse_str::<syn::Item>("pub const MAX_PROJECTION_KEYS: usize = 64;")
+        .is_ok_and(|limit| file.items.contains(&limit))
+        && exact(
+            file,
+            "valid_projection_key",
+            r#"{
+        !matches!(ty, "" | "." | "..") && !matches!(id, "" | "." | "..")
+    }"#,
+        )
+        && exact(
+            file,
+            "project_batch",
+            r#"{
+        use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
+        use crate::live::LiveCell as _;
+        let actor = actor
+            .filter(|a| a.verified && a.is_valid())
+            .ok_or_else(read_denied)?;
+        let scope = self.scope();
+        if request.query
+            != format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            )
+        {
+            return Err(read_denied());
+        }
+        with_actor(Some(actor), || {
+            PolicyEngine::new().authorize(&AccessRequest {
+                scope,
+                actor: Some(&actor.user_id),
+                operation: Operation::QueryStorage,
+            })
+        })?;
+        let keys: Vec<(String, String)> = serde_json::from_str(&request.body)
+            .map_err(|_err| Refusal::invalid("invalid projection keys"))?;
+        if keys.is_empty()
+            || keys.len() > MAX_PROJECTION_KEYS
+            || keys.iter().any(|(ty, id)| !valid_projection_key(ty, id))
+        {
+            return Err(Refusal::invalid("invalid projection batch size"));
+        }
+        let revision = || -> Result<ProjectionRevision, Refusal> {
+            let rules = self.rules();
+            let unavailable = || Refusal::host("projection revision unavailable");
+            Ok((
+                self.head_commit_seq().ok_or_else(unavailable)?,
+                rules.model.ok_or_else(unavailable)?,
+                rules.policy.ok_or_else(unavailable)?,
+            ))
+        };
+        let pin = revision()?;
+        let query = ScopeQuery {
+            org_id: Some(scope.org_id.clone()),
+            environment_id: Some(scope.environment_id.clone()),
+        };
+        let mut rows = Vec::with_capacity(keys.len());
+        for (ty, id) in keys {
+            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
+                Ok(row) => Some(row),
+                Err(error) if matches!(error.status, 403 | 404) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        if pin != revision()? {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(encode_json_result(Ok((pin, rows))))
+    }"#,
+        )
+}
+
+fn binds_projection_request(file: &syn::File) -> bool {
+    exact(
+        file,
+        "projection_request",
+        r"{
+        let mut batch = Vec::with_capacity(MAX_PROJECTION_KEYS);
+        let mut body = Vec::new();
+        body.push(b'[');
+        while let Some((key, _)) = candidates.peek() {
+            let start = body.len();
+            if !batch.is_empty() {
+                body.push(b',');
+            }
+            norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
+            if body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES {
+                body.truncate(start);
+                break;
+            }
+            batch.push(candidates.next().ok_or(())?);
+            if batch.len() == MAX_PROJECTION_KEYS {
+                break;
+            }
+        }
+        if batch.is_empty() {
+            return Err(());
+        }
+        body.push(b']');
+        Ok((batch, body))
+    }",
+    )
 }
 
 fn binds_disclosed_record(file: &syn::File) -> bool {
@@ -40,38 +146,74 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
             || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
         { return None; }
         Some(SearchDisclosure { row, restricted, version, location, })
-    }") && exact(file, "search_disclosures", r#"{
-        let mut readable = BTreeMap::new();
-        if latest.is_empty() || !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
-            return Ok(readable);
+    }") && binds_projection_request(file)
+    && exact(file, "search_disclosures", r#"{
+        let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
+        if latest.is_empty()
+            || !scope_part(&scope.org_id, 128)
+            || !scope_part(&scope.environment_id, 64)
+        {
+            return Ok(BTreeMap::new());
         }
-        let (_, client, _) = ACCESS.get().ok_or(())?;
-        let handle = client.get_or_create(CELL_ACTOR, vec![cell_key(scope)], GetOrCreateOptions::default(),)
-            .map_err(|_err| ())?;
-        let path = format!("{PROJECTIONS}?orgId={}&environmentId={}", scope.org_id, scope.environment_id);
+        let (_, client, _) = ACCESS.get().ok_or_else(unavailable)?;
+        let handle = client
+            .get_or_create(
+                CELL_ACTOR,
+                vec![cell_key(scope)],
+                GetOrCreateOptions::default(),
+            )
+            .map_err(|_err| unavailable())?;
+        let path = format!(
+            "{PROJECTIONS}?orgId={}&environmentId={}",
+            scope.org_id, scope.environment_id
+        );
         let auth = crate::git_actor::build_governance_headers(headers, scope);
         let scope_key = scope.key();
-        let mut pin = None;
-        let mut candidates = latest.into_iter().filter(|((ty, id), _)| valid_key(ty, id)).peekable();
-        while candidates.peek().is_some() {
-            let (batch, body) = projection_request(&mut candidates)?;
-            let response = handle.fetch(&path, Method::POST, auth.clone(), Some(body.into()))
-                .await.map_err(|_err| ())?;
-            if response.status() == StatusCode::FORBIDDEN { return Ok(BTreeMap::new()); }
-            if response.status() != StatusCode::OK { return Err(()); }
-            let bytes = response.bytes().await.map_err(|_err| ())?;
-            let (revision, rows): Projections = serde_json::from_slice(&bytes).map_err(|_err| ())?;
-            if rows.len() != batch.len() || pin.as_ref().is_some_and(|prior| prior != &revision) { return Err(()); }
-            pin = Some(revision);
-            for (((ty, id), live), row) in batch.into_iter().zip(rows) {
-                let Some(row) = row.filter(|r| matches_projection(r, &scope_key, &ty, &id)) else { continue; };
-                let location = (live.segment_idx, live.doc_id);
-                if let Some(disclosure) = search_disclosure(row, live.version, location, query) {
-                    readable.insert(location, disclosure);
+        'attempt: for _ in 0..3 {
+            let mut readable = BTreeMap::new();
+            let mut pin = None;
+            let mut candidates = latest
+                .iter()
+                .filter(|((ty, id), _)| valid_projection_key(ty, id))
+                .peekable();
+            while candidates.peek().is_some() {
+                let (batch, body) = projection_request(&mut candidates).map_err(|()| unavailable())?;
+                let response = handle
+                    .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
+                    .await
+                    .map_err(|_err| unavailable())?;
+                if response.status() == StatusCode::FORBIDDEN {
+                    return Ok(BTreeMap::new());
+                }
+                if response.status() == StatusCode::CONFLICT {
+                    continue 'attempt;
+                }
+                if response.status() != StatusCode::OK {
+                    return Err(unavailable());
+                }
+                let bytes = response.bytes().await.map_err(|_err| unavailable())?;
+                let (revision, rows): Projections =
+                    serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
+                if rows.len() != batch.len() {
+                    return Err(unavailable());
+                }
+                if pin.as_ref().is_some_and(|prior| prior != &revision) {
+                    continue 'attempt;
+                }
+                pin = Some(revision);
+                for (((ty, id), live), row) in batch.into_iter().zip(rows) {
+                    let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
+                        continue;
+                    };
+                    let location = (live.segment_idx, live.doc_id);
+                    if let Some(disclosure) = search_disclosure(row, live.version, location, query) {
+                        readable.insert(location, disclosure);
+                    }
                 }
             }
+            return Ok(readable);
         }
-        Ok(readable)
+        Err(SearchError::SnapshotMoved)
     }"#) && binds_exact_document_location(file)
 }
 
@@ -263,8 +405,8 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         query_vector_refusal_precedes_manifest(block) && ends_with(block, r#"{
             let segments = self.load_segment_headers(manifest).await?;
             let latest = resolve_live_doc_refs(&segments, manifest);
-            let readable = crate::access::search_disclosures(&self.scope, headers, latest, query)
-                .await.map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?;
+            let readable = crate::access::search_disclosures(&self.scope, headers, &latest, query).await?;
+            drop(latest);
             let locations: Vec<_> = readable.keys().copied().collect();
             let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
             let mut visibility = VisibilitySet::empty();
@@ -277,6 +419,13 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    if !binds_projection_batch(&parse(root, RUNTIME)?) {
+        fail(
+            findings,
+            "cell search projections",
+            "require an authorized bounded batch of disclosed objects at one cell revision",
+        );
+    }
     if !binds_disclosed_record(&parse(root, ACCESS)?) {
         fail(
             findings,
@@ -304,7 +453,10 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{binds_disclosed_locations, binds_disclosed_record, binds_fields};
+    use super::{
+        binds_disclosed_locations, binds_disclosed_record, binds_fields, binds_projection_batch,
+        binds_projection_request,
+    };
 
     fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
         assert!(check(&parsed(source)));
@@ -313,6 +465,66 @@ mod tests {
             assert_ne!(source, mutant, "missing mutation site {from}");
             assert!(!check(&parsed(&mutant)), "accepted substitution {from}");
         }
+    }
+
+    #[test]
+    fn projections_require_verified_scoped_reads_and_one_revision() {
+        let source = include_str!("../../../../../../crates/norn-api/src/runtime.rs");
+        rejects(
+            source,
+            binds_projection_batch,
+            &[
+                (
+                    "MAX_PROJECTION_KEYS: usize = 64",
+                    "MAX_PROJECTION_KEYS: usize = 65",
+                ),
+                ("a.verified && a.is_valid()", "a.is_valid()"),
+                ("if request.query", "if other.query"),
+                (
+                    "operation: Operation::QueryStorage",
+                    "operation: Operation::ReadDefinitions",
+                ),
+                ("keys.is_empty()", "false"),
+                ("keys.len() > MAX_PROJECTION_KEYS", "false"),
+                ("!valid_projection_key(ty, id)", "false"),
+                ("self.head_commit_seq().ok_or_else(unavailable)?", "0"),
+                ("rules.model.ok_or_else(unavailable)?", "0"),
+                ("rules.policy.ok_or_else(unavailable)?", "other"),
+                (
+                    "self.get_object(&query, Some(actor), &ty, &id)",
+                    "self.get_object(&query, None, &ty, &id)",
+                ),
+                ("matches!(error.status, 403 | 404)", "true"),
+                ("pin != revision()?", "false"),
+                ("Ok((pin, rows))", "Ok((pin, raw))"),
+            ],
+        );
+    }
+
+    #[test]
+    fn projection_requests_preserve_key_order_and_both_limits() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        rejects(
+            source,
+            binds_projection_request,
+            &[
+                (
+                    "meter_json_verbatim(&mut body, key)",
+                    "meter_json_verbatim(&mut body, other)",
+                ),
+                (
+                    "body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES",
+                    "false",
+                ),
+                ("body.truncate(start)", "body.clear()"),
+                (
+                    "batch.push(candidates.next().ok_or(())?)",
+                    "batch.push(stale)",
+                ),
+                ("batch.len() == MAX_PROJECTION_KEYS", "false"),
+                ("if batch.is_empty()", "if false"),
+            ],
+        );
     }
 
     #[test]
@@ -329,7 +541,10 @@ mod tests {
                 ("rows.len() != batch.len()", "false"),
                 ("prior != &revision", "false"),
                 ("pin = Some(revision)", "pin = None"),
-                ("matches_projection(r, &scope_key, &ty, &id)", "true"),
+                ("matches_projection(r, &scope_key, ty, id)", "true"),
+                ("for _ in 0..3", "for _ in 0..4"),
+                ("continue 'attempt;", "break 'attempt;"),
+                ("Err(SearchError::SnapshotMoved)", "Ok(BTreeMap::new())"),
                 ("(live.segment_idx, live.doc_id)", "(0, 0)"),
                 (
                     "search_disclosure(row, live.version, location, query)",
@@ -437,7 +652,7 @@ mod tests {
                     "cache::search_disclosures(",
                 ),
                 (
-                    "&self.scope, headers, latest, query",
+                    "&self.scope, headers, &latest, query",
                     "&other, headers, stale, query",
                 ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),

@@ -522,9 +522,9 @@ impl SearchActorService {
         }
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let readable = crate::access::search_disclosures(&self.scope, headers, latest, query)
-            .await
-            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?;
+        let readable =
+            crate::access::search_disclosures(&self.scope, headers, &latest, query).await?;
+        drop(latest);
         let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
@@ -1609,6 +1609,7 @@ fn search_error_response(err: &SearchError) -> Response {
         | SearchError::InvalidManifest(_)
         | SearchError::PinMismatch(_)
         | SearchError::Codec(_) => (400, "search.invalid_request"),
+        SearchError::SnapshotMoved => (503, "search.snapshot_moved"),
         SearchError::Storage(reason) if reason == "cell disclosure unavailable" => {
             (503, "search.cell_unavailable")
         }

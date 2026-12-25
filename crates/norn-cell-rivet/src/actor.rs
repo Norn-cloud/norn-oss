@@ -450,7 +450,8 @@ fn dispatch_on_slot(
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| {
         if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
-            crate::access::project_batch(runtime, http_req, actor)
+            runtime
+                .project_batch(http_req, actor)
                 .unwrap_or_else(|error| HttpResponse::refusal(&error))
         } else {
             runtime.dispatch(http_req, actor)

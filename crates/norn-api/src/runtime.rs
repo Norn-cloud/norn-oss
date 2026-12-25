@@ -47,6 +47,14 @@ use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
+pub const MAX_PROJECTION_KEYS: usize = 64;
+pub type ProjectionRevision = (u64, u64, (u64, String));
+
+#[must_use]
+pub fn valid_projection_key(ty: &str, id: &str) -> bool {
+    !matches!(ty, "" | "." | "..") && !matches!(id, "" | "." | "..")
+}
+
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
 
@@ -631,6 +639,68 @@ impl<E: SqlEngine> CellRuntime<E> {
         })?;
         self.refresh_policies()?;
         Ok(applied)
+    }
+
+    pub fn project_batch(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+    ) -> Result<HttpResponse, Refusal> {
+        use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
+        use crate::live::LiveCell as _;
+        let actor = actor
+            .filter(|a| a.verified && a.is_valid())
+            .ok_or_else(read_denied)?;
+        let scope = self.scope();
+        if request.query
+            != format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            )
+        {
+            return Err(read_denied());
+        }
+        with_actor(Some(actor), || {
+            PolicyEngine::new().authorize(&AccessRequest {
+                scope,
+                actor: Some(&actor.user_id),
+                operation: Operation::QueryStorage,
+            })
+        })?;
+        let keys: Vec<(String, String)> = serde_json::from_str(&request.body)
+            .map_err(|_err| Refusal::invalid("invalid projection keys"))?;
+        if keys.is_empty()
+            || keys.len() > MAX_PROJECTION_KEYS
+            || keys.iter().any(|(ty, id)| !valid_projection_key(ty, id))
+        {
+            return Err(Refusal::invalid("invalid projection batch size"));
+        }
+        let revision = || -> Result<ProjectionRevision, Refusal> {
+            let rules = self.rules();
+            let unavailable = || Refusal::host("projection revision unavailable");
+            Ok((
+                self.head_commit_seq().ok_or_else(unavailable)?,
+                rules.model.ok_or_else(unavailable)?,
+                rules.policy.ok_or_else(unavailable)?,
+            ))
+        };
+        let pin = revision()?;
+        let query = ScopeQuery {
+            org_id: Some(scope.org_id.clone()),
+            environment_id: Some(scope.environment_id.clone()),
+        };
+        let mut rows = Vec::with_capacity(keys.len());
+        for (ty, id) in keys {
+            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
+                Ok(row) => Some(row),
+                Err(error) if matches!(error.status, 403 | 404) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        if pin != revision()? {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(encode_json_result(Ok((pin, rows))))
     }
 
     pub fn get_object(
