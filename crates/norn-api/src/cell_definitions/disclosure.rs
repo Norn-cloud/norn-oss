@@ -1,16 +1,15 @@
 use norn_cell::{HostStore, engine::SqlEngine};
-use norn_ir::ArtifactEnvelope;
 
+use crate::kernel_set::Accepted;
 use crate::refusal::Refusal;
 
 pub(super) fn disclosure_catalog<E: SqlEngine>(
     store: &HostStore<E>,
     scope: &norn_ir::ScopeRef,
-    tenant: &[ArtifactEnvelope],
-    after_artifacts: &[ArtifactEnvelope],
+    accepted: &Accepted<'_>,
     same: &[String],
 ) -> Result<Option<norn_checker::EffectiveCatalog>, Refusal> {
-    let changes_disclosure = tenant.iter().any(|artifact| {
+    let changes_disclosure = accepted.added().iter().any(|artifact| {
         matches!(
             artifact.kind(),
             norn_ir::ArtifactKind::Entity
@@ -19,17 +18,19 @@ pub(super) fn disclosure_catalog<E: SqlEngine>(
                 | norn_ir::ArtifactKind::SourceSchema
         ) && !same.contains(&artifact.artifact_id)
     });
-    Ok(
-        (changes_disclosure && has_retained_disclosure(store)?).then(|| {
-            norn_checker::entity_scopes::ScopedView::bound(
-                scope,
-                after_artifacts,
-                &[],
-                &std::collections::BTreeSet::new(),
-            )
-            .into_catalog()
-        }),
-    )
+    if !changes_disclosure || !has_retained_disclosure(store)? {
+        return Ok(None);
+    }
+    let after = accepted.after().map_err(Refusal::host)?;
+    Ok(Some(
+        norn_checker::entity_scopes::ScopedView::bound(
+            scope,
+            after,
+            &[],
+            &std::collections::BTreeSet::new(),
+        )
+        .into_catalog(),
+    ))
 }
 
 fn has_retained_disclosure<E: SqlEngine>(store: &HostStore<E>) -> Result<bool, Refusal> {

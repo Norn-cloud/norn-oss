@@ -1,5 +1,5 @@
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::{InterfaceName, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
@@ -162,7 +162,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_set, candidate_set): (Option<&str>, &str),
+    (previous_set, candidate_set): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
     candidate_catalog: &EffectiveCatalog,
     (installed_at, post_backfill): (u64, bool),
 ) -> Result<u64, CellError> {
