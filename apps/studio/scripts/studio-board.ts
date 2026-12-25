@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
+import { isDeepStrictEqual } from "node:util"
+import { AgentRefusal, StudioAgentBridge, type AgentEndpoint, type AgentMode, type Dispatch, type Receipt } from "./studio-agent-bridge.ts"
 
 export type Room = Readonly<{orgId:string; environmentId:string; room:string}>
 export type Message = {id:string; thread:string; text:string; author:string; state:string|null; review:string|null}
 type Lease = {thread:string; owner:string; token:string; expires:number}
 type Watch = {installation:string; revision:string; thread?:string}
+type Pending = {dispatch:string;content:string;identity:string;receipt:string|null;approver:string|null}
+export type AgentWorker = (message:Omit<Message,"author">,key:string,renew?:()=>Promise<void>)=>Promise<string>
 export type BoardJob = {scope:string; installation:string; revision:string; message:string}
 export type ExternalThread = {connector:string; kind:"channel"|"ticket"|"pr"; externalId:string}
 export interface SyncGateway {
@@ -24,9 +28,12 @@ export class StudioBoard {
   readonly scope:Room
   private readonly key:string
 
-  constructor(private db:Database, scope:Room, private clock:()=>number = Date.now) {
+  readonly agents:StudioAgentBridge|undefined
+
+  constructor(private db:Database, scope:Room, private clock:()=>number = Date.now, endpoint?:AgentEndpoint) {
     const {orgId,environmentId,room} = scope
     this.scope = Object.freeze({orgId,environmentId,room})
+    this.agents = endpoint === undefined ? undefined : new StudioAgentBridge(this.scope,endpoint)
     this.key = JSON.stringify([orgId,environmentId,room].map(requireValue))
     db.exec(`
       CREATE TABLE IF NOT EXISTS board_message (
@@ -51,6 +58,10 @@ export class StudioBoard {
       CREATE TABLE IF NOT EXISTS board_proposal (
         scope TEXT, installation TEXT, operation TEXT, thread TEXT, proposal TEXT, attribution TEXT,
         receipt TEXT, PRIMARY KEY(scope,installation,operation)
+      );
+      CREATE TABLE IF NOT EXISTS board_agent_review (
+        scope TEXT, operation TEXT, identity TEXT, dispatch TEXT, content TEXT, receipt TEXT, approver TEXT,
+        PRIMARY KEY(scope,operation)
       );
       CREATE TABLE IF NOT EXISTS board_external (
         scope TEXT, thread TEXT, target TEXT, revision INTEGER, PRIMARY KEY(scope,thread), UNIQUE(scope,target)
@@ -113,11 +124,12 @@ export class StudioBoard {
       signal?.throwIfAborted()
       const message = next.get(this.key,thread,this.key,after)
       if (message || performance.now() >= deadline) return message
-      await new Promise(resolve => setTimeout(resolve,Math.min(100,deadline - performance.now())))
+      await new Promise(resolve => { setTimeout(resolve,Math.min(100,deadline - performance.now())) })
     }
   }
 
   private lease(thread:string,owner:string,ttl:number,prior?:Lease) {
+    if (this.agents) throw Error("Use the configured agent worker")
     return this.db.transaction(() => {
       this.root(thread)
       const now = this.clock()
@@ -135,6 +147,7 @@ export class StudioBoard {
   }
 
   leaseStatus(thread:string) {
+    if (this.agents) throw Error("Use the configured agent worker")
     return this.db.query<Pick<Lease,"owner"|"expires">,[string,string,number]>(
       "SELECT owner,expires FROM board_lease WHERE scope=? AND thread=? AND expires>?").get(this.key,thread,this.clock())
   }
@@ -152,6 +165,7 @@ export class StudioBoard {
   }
 
   releaseLease({thread,owner,token}:Lease) {
+    if (this.agents) throw Error("Use the configured agent worker")
     if (!this.db.run("DELETE FROM board_lease WHERE scope=? AND thread=? AND owner=? AND token=? AND expires>?",
       [this.key,thread,owner,token,this.clock()]).changes) throw Error("Task unavailable")
   }
@@ -208,6 +222,7 @@ export class StudioBoard {
   }
 
   async run(job:BoardJob,execute:(message:Message,key:string)=>Promise<()=>void>) {
+    if (this.agents) throw Error("Use the configured agent worker")
     if (job.scope !== this.key) throw Error("Wrong job scope")
     const {installation,revision,message} = job
     const key = [this.key,installation,revision,message]
@@ -235,6 +250,7 @@ export class StudioBoard {
   }
 
   propose(installation:string,operation:string,thread:string,proposal:string,attribution:string) {
+    if (this.agents) throw Error("Use the configured agent worker")
     this.root(thread)
     const row = this.db.query<{receipt:string},(string|number)[]>(`INSERT INTO board_proposal
       SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
@@ -246,6 +262,140 @@ export class StudioBoard {
         this.key,thread,installation,this.clock())
     if (!row) throw Error("Proposal unavailable")
     return {decision:"proposal",confirmationRequired:true,thread,proposal,receipt:row.receipt} as const
+  }
+
+  private review(operation:string) {
+    return this.db.query<Pending,string[]>(`SELECT dispatch,content,identity,receipt,approver
+      FROM board_agent_review WHERE scope=? AND operation=?`).get(this.key,operation)
+  }
+
+  private readonly deliveries = new Map<string,Promise<void>>()
+
+  async runAgent(job:BoardJob,authority:()=>{identity:string;mode:AgentMode},execute:AgentWorker) {
+    const agents = this.agents
+    if (!agents || job.scope !== this.key) throw Error("Wrong job scope")
+    const {installation,revision,message} = job
+    const event = this.message(message)
+    if (!event) throw Error("Unavailable job message")
+    const {author:_,...body} = event
+    const {thread} = event
+    const previous = this.deliveries.get(thread)
+    const next = Promise.withResolvers<void>()
+    this.deliveries.set(thread,next.promise)
+    const key = [this.key,installation,revision,message]
+    const defer = () => this.db.run(`UPDATE board_job SET expires=?
+      WHERE scope=? AND installation=? AND revision=? AND message=? AND done=0`,[this.clock()+retryDelayMs,...key])
+    try {
+      await previous
+      const active = this.db.query<{expires:number|null},string[]>(`SELECT expires FROM board_job
+        JOIN board_watch USING(scope,installation,revision)
+        WHERE scope=? AND installation=? AND revision=? AND message=? AND done=0`)
+      const row = active.get(...key)
+      if (!row || (row.expires !== null && row.expires > this.clock())) return false
+      const {identity:start,mode} = authority()
+      const current = () => {
+        if (authority().identity !== start || !active.get(...key)) throw Error("Stale watcher")
+      }
+      const operation = createHash("sha256").update(JSON.stringify(key)).digest("hex")
+      const receipt = await this.deliver(agents,{installation,revision},body,operation,start,current,execute)
+      if (!receipt) {
+        defer()
+        return false
+      }
+      if (!isDeepStrictEqual(receipt.mode,mode)) throw Error("Changed agent attribution")
+      return this.db.transaction(() => {
+        current()
+        const row = this.review(operation)
+        if (!row || row.receipt || !isDeepStrictEqual(JSON.parse(row.dispatch),receipt.dispatch)) throw Error("Stale proposal")
+        this.db.run("UPDATE board_agent_review SET receipt=? WHERE scope=? AND operation=?",
+          [JSON.stringify(receipt),this.key,operation])
+        this.db.run("UPDATE board_job SET done=1 WHERE scope=? AND installation=? AND revision=? AND message=?",key)
+        return true
+      }).immediate()
+    } catch (error) {
+      defer()
+      throw error
+    } finally {
+      next.resolve()
+      if (this.deliveries.get(thread) === next.promise) this.deliveries.delete(thread)
+    }
+  }
+
+  private async deliver(agents:StudioAgentBridge,job:Watch,event:Omit<Message,"author">,operation:string,
+    start:string,current:()=>void,execute:AgentWorker) {
+    const {installation,revision} = job
+    const task = {room_id:this.scope.room,thread_id:event.thread,agent_id:installation,revision:Number(revision)}
+    if (String(task.revision) !== revision) throw Error("Invalid installation revision")
+    const pending = this.review(operation)
+    if (pending) {
+      const dispatch:Dispatch = JSON.parse(pending.dispatch)
+      if (pending.identity !== start || !isDeepStrictEqual(dispatch.task,task)) throw Error("Changed authority")
+      try {
+        return await agents.propose(dispatch,pending.content)
+      } catch (error) {
+        if (!(error instanceof AgentRefusal && error.status === 403)) throw error
+        current()
+        const {completed} = await agents.wake(task,operation)
+        if (!completed) this.db.run(
+          "DELETE FROM board_agent_review WHERE scope=? AND operation=? AND dispatch=? AND receipt IS NULL",
+          [this.key,operation,pending.dispatch])
+        throw error
+      }
+    }
+    const {delivery,completed} = await agents.wake(task,operation)
+    if (completed) throw Error("Missing local submission")
+    current()
+    return agents.withDelivery(task,delivery,leaseMs,async (dispatch,heartbeat) => {
+      if (dispatch.fork_id !== null) throw Error("Unexpected agent fork")
+      const renew = async () => {
+        current()
+        await heartbeat()
+        current()
+      }
+      let content:string
+      try {
+        current()
+        content = requireValue(await execute(event,operation,renew))
+        current()
+      } catch (error) {
+        await agents.fail(dispatch,retryDelayMs).catch(()=>undefined)
+        throw error
+      }
+      if (!this.db.run(`INSERT INTO board_agent_review(scope,operation,identity,dispatch,content)
+        VALUES(?,?,?,?,?) ON CONFLICT(scope,operation) DO UPDATE SET dispatch=excluded.dispatch,content=excluded.content
+        WHERE receipt IS NULL AND identity=excluded.identity AND
+          json_extract(dispatch,'$.attempt') < json_extract(excluded.dispatch,'$.attempt')`,
+        [this.key,operation,start,JSON.stringify(dispatch),content]).changes) throw Error("Stale proposal")
+      return agents.propose(dispatch,content)
+    })
+  }
+
+  agentProposal(operation:string) {
+    const row = this.review(operation)
+    if (!row?.receipt) throw Error("Proposal unavailable")
+    const receipt:Receipt = JSON.parse(row.receipt)
+    return {operation,receipt,content:row.content,approver:row.approver}
+  }
+
+  async approveAgent(operation:string,confirmedBy:string,identity:(installation:string)=>string) {
+    const agents = this.agents, row = this.review(operation)
+    if (!agents || !row?.receipt) throw Error("Proposal unavailable")
+    const receipt:Receipt = JSON.parse(row.receipt)
+    const {content} = row
+    const {thread_id:thread,agent_id:agent} = receipt.dispatch.task
+    const reviewer = requireValue(confirmedBy)
+    const check = () => {
+      if (identity(agent) !== row.identity || agents.reviewer(thread) !== reviewer) throw Error("Changed authority")
+    }
+    check()
+    if (!isDeepStrictEqual(await agents.propose(receipt.dispatch,content),receipt)) throw Error("Changed receipt")
+    return this.db.transaction(() => {
+      check()
+      if (!this.db.run(`UPDATE board_agent_review SET approver=?
+        WHERE scope=? AND operation=? AND receipt=? AND (approver IS NULL OR approver=?)`,
+        [reviewer,this.key,operation,row.receipt,reviewer]).changes) throw Error("Stale approval")
+      return this.reply(thread,"agent-"+operation,content,agent)
+    }).immediate()
   }
 
   sync(target:ExternalThread, update:{revision:number; text:string; state:string; review?:string; replyId?:string}) {

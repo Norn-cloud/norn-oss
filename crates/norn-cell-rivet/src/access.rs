@@ -75,6 +75,9 @@ pub async fn authorize(
         "/v2/agents/register"
         | "/v2/agents/revoke"
         | "/v2/agents/leases/claim"
+        | "/v2/agents/leases/renew"
+        | "/v2/agents/leases/handoff"
+        | "/v2/agents/wakes/fail"
         | "/v2/agents/leases/release"
         | "/v2/agents/wakes"
         | "/v2/agents/proposals" => Operation::Decide {

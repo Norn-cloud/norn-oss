@@ -314,6 +314,37 @@ Background workers receive a projected event and delivery key. They need no
 browser credential. Keep the database, resolvers and connector credentials
 inside the gateway.
 
+### Rivet watcher workers
+
+Pass `{endpoint, token, reviewer}` as the fourth argument to
+`new StudioBoard(db, room, Date.now, options)` to run `StudioBots.run` and
+`StudioBots.wake` against the agent actor. Use the HTTPS origin of the Rivet
+router. HTTP is allowed on loopback for tests. The host supplies a fresh
+scoped JWT through `token(installation)` on every call. Register the agent
+with `board.agents.register(id, mode)` and use the returned revision as the
+installation revision string. Personal installations use the JWT subject
+and the same delegation ID in both systems.
+
+Workers need claim and proposal permissions. A long-running `run` callback
+can await its third argument to renew the lease. Keep the delivery key for
+`board.agentProposal(key)`. The host must resolve the currently authorized
+human reviewer for the room and thread in `reviewer(scope, thread)`, returning
+`{kind:"human", subject}` or `undefined`. After confirmation, pass the
+authenticated confirming subject to `bots.approveAgent(key, confirmedBy)`.
+It must match the current reviewer before and after the receipt replay.
+Approval appends one reply to the Studio board. Business actions and fork
+merges still require their own reviewed flows.
+
+SQLite stores the watched messages, pending submissions and reviews. The
+actor owns leases and dispatch attempts. Each board queues deliveries by
+thread. Workers request fresh leases and release them after each delivery.
+Failed jobs wait 30 seconds before returning to the local queue. Reopen the
+same database to retry a lost submission response. Endpoint errors refuse
+work. Omit the fourth argument for standalone SQLite leases and synchronous
+board tools.
+
+### Standalone board tools
+
 Use the `catalogDigest` from `tools/list` as `params.catalogDigest` on board
 calls. Every tool requires `room` and `thread`. A stale digest requires fresh
 discovery. The gateway checks the catalog again before granting a lease or

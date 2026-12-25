@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { nativeCli } from "../scripts/native-cli.ts"
+import { load } from "../scripts/screen-admission.ts"
 
 const packDir = resolve(import.meta.dir, "../../../packs/studio-ui")
 const kinds = ["metrics", "chart", "timeline", "calendar", "roster", "gallery"] as const
@@ -11,12 +12,7 @@ const digestA = "a".repeat(64)
 const digestB = "b".repeat(64)
 const digestC = "c".repeat(64)
 
-type Extension = {
-  object?: { name: string; scope: string[]; implements?: string[]; unique?: string[][] }
-  action?: { access: string; scope: string[]; contract: { actionId: string; bindings: unknown[] }; inputSchema: Record<string, unknown> }
-  access?: { policyId: string; roles?: string[] }
-}
-type Artifact = { artifactId: string; payload: { extensions?: Record<string, Extension> } }
+type Artifact = ReturnType<typeof load>["artifacts"][number]
 
 type ViewPageFacts = {
   page: string
@@ -50,7 +46,13 @@ function compilePack(): Artifact[] {
   return JSON.parse(res.stdout.toString()) as Artifact[]
 }
 
-function selectEntry(program: Artifact[], actionId: string, objectType: string): Artifact[] {
+function selectEntry(name: "view-page" | "work-page") {
+  const selector = name === "view-page"
+    ? { actionId: "studio.admit_view_page", objectType: "studio.ViewPage" }
+    : { actionId: "studio.admit_work_page", objectType: "studio.WorkPage" }
+  const { actionId, objectType } = selector
+  const entry = load(resolve(import.meta.dir, "../exact"), name, selector)
+  const program = entry.artifacts
   const def = (id: string) => program.find(a => a.artifactId === id)?.payload.extensions?.["norn.v2/1.0.0"]
   const action = def(actionId + ".action")?.action
   const policy = def(action?.access + ".policy")?.access
@@ -65,7 +67,7 @@ function selectEntry(program: Artifact[], actionId: string, objectType: string):
   const ids = new Set([actionId + ".action", objectType + ".entity", "studio.page_author.policy", "canon.Catalog.entity"])
   const artifacts = program.filter(a => ids.has(a.artifactId))
   expect(artifacts).toHaveLength(4)
-  return artifacts
+  return entry
 }
 
 function withArtifacts<T>(artifacts: Artifact[], run: (file: string) => T): T {
@@ -96,7 +98,7 @@ function runPerform(artifactsFile: string, input: Record<string, unknown>, role:
   ])
 }
 
-test("ViewPage companion admits standalone and with full studio-ui pack without weakening WorkPage", () => {
+test("ViewPage admits with its shared WorkPage policy and with the full studio-ui pack", () => {
   const program = compilePack()
   const ids = new Set(program.map(a => a.artifactId))
   expect(ids.has("studio.ViewPage.entity")).toBe(true)
@@ -104,17 +106,19 @@ test("ViewPage companion admits standalone and with full studio-ui pack without 
   expect(ids.has("studio.WorkPage.entity")).toBe(true)
   expect(ids.has("studio.admit_work_page.action")).toBe(true)
 
-  const viewEntry = selectEntry(program, "studio.admit_view_page", "studio.ViewPage")
-  const viewCheck = withArtifacts(viewEntry, file => runCli(["check", "--artifacts", file, "--format", "compact"]))
+  const viewEntry = selectEntry("view-page")
+  expect(viewEntry.laws.total).toBe(5)
+  expect(viewEntry.laws.byEnforcement.enforced).toBe(5)
+  const viewCheck = withArtifacts(viewEntry.artifacts, file => runCli(["check", "--artifacts", file, "--format", "compact"]))
   expect(viewCheck.exitCode).toBe(0)
   const viewReport = JSON.parse(viewCheck.stdout.toString())
   expect(viewReport.admitted).toBe(true)
-  expect(viewReport.lawHonestySummary.total).toBe(5)
-  expect(viewReport.lawHonestySummary.byEnforcement.enforced).toBe(5)
+  expect(viewReport.lawHonestySummary.total).toBe(11)
+  expect(viewReport.lawHonestySummary.byEnforcement.enforced).toBe(11)
   expect(viewReport.ruleFuelRisks ?? []).toHaveLength(0)
 
-  const workEntry = selectEntry(program, "studio.admit_work_page", "studio.WorkPage")
-  const workCheck = withArtifacts(workEntry, file => runCli(["check", "--artifacts", file, "--format", "compact"]))
+  const workEntry = selectEntry("work-page")
+  const workCheck = withArtifacts(workEntry.artifacts, file => runCli(["check", "--artifacts", file, "--format", "compact"]))
   expect(workCheck.exitCode).toBe(0)
   const workReport = JSON.parse(workCheck.stdout.toString())
   expect(workReport.admitted).toBe(true)
@@ -142,8 +146,7 @@ test("ViewPage companion admits standalone and with full studio-ui pack without 
 }, 20_000)
 
 test("studio.admit_view_page admits all six read widget kinds and up to 24 widgets with exact output", () => {
-  const viewEntry = selectEntry(compilePack(), "studio.admit_view_page", "studio.ViewPage")
-  withArtifacts(viewEntry, file => {
+  withArtifacts(selectEntry("view-page").artifacts, file => {
     const explicitId = "view-page-explicit"
     const res = runPerform(file, { ...validFacts, id: explicitId }, "designer", explicitId, hash({ explicitId }))
     expect(res.exitCode).toBe(0)
@@ -174,8 +177,7 @@ test("studio.admit_view_page admits all six read widget kinds and up to 24 widge
 }, 20_000)
 
 test("studio.admit_view_page refuses wrong roles, empty or excess widgets, bad kinds, malformed digests and invalid identifiers", () => {
-  const viewEntry = selectEntry(compilePack(), "studio.admit_view_page", "studio.ViewPage")
-  withArtifacts(viewEntry, file => {
+  withArtifacts(selectEntry("view-page").artifacts, file => {
     for (const role of ["viewer", "member", "buyer", "admin"]) {
       const denied = runPerform(file, { ...validFacts, id: digestA }, role, digestA, hash({ role }))
       expect(denied.exitCode).not.toBe(0)
