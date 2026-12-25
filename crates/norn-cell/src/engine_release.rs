@@ -9,10 +9,17 @@ pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
 pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
-pub const RECORD_VERSIONS: [(u32, &str); 1] = [(
-    JOINED_MARKINGS_VERSION,
-    "the commit joins installed markings to records",
-)];
+pub const LINK_ORDER_VERSION: u32 = 16;
+pub const RECORD_VERSIONS: [(u32, &str); 2] = [
+    (
+        JOINED_MARKINGS_VERSION,
+        "the commit joins installed markings to records",
+    ),
+    (
+        LINK_ORDER_VERSION,
+        "the commit adds a link before it removes the one that held its place",
+    ),
+];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
     Some(r) => r,
     None => "dev",
