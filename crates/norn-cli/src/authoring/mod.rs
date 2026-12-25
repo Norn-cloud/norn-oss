@@ -1,4 +1,5 @@
 pub(crate) mod base_packs;
+mod calendar_day;
 mod check_artifacts;
 mod compile_scope;
 mod fmt;
@@ -892,6 +893,10 @@ pub(crate) fn execute_check_source_run(
         Ok(timezone) => timezone,
         Err(failure) => return failure.into_output().into(),
     };
+    let installed = match calendar_day::installed_packs(start_dir, app_root.as_ref(), &mut budget) {
+        Ok(installed) => installed,
+        Err(error) => return CommandOutput::usage_or_io_error(&error).into(),
+    };
     let opts = CompileDirOptions {
         org: &resolved_org,
         env: &resolved_env,
@@ -919,6 +924,11 @@ pub(crate) fn execute_check_source_run(
             &error
         };
         return relationship_reachability::refusal(message).into();
+    }
+    if let Some(installed) = installed
+        && let Err(error) = calendar_day::check(&installed, timezone.as_deref(), &artifacts_json)
+    {
+        return relationship_reachability::refusal(&error).into();
     }
     let effective_policy = policy.with_manifest(manifest_strict_anchoring);
     base_packs::run_checked_with_context(
