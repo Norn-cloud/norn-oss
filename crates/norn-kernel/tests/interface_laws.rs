@@ -172,15 +172,18 @@ const STATES: [Option<i64>; 3] = [None, Some(-1), Some(0)];
 
 fn governed_type() -> Res<Vec<ObjectTypeDef>> {
     let mut asset = serde_json::to_value(object(ASSET, None, &[DIRECT])?)?;
-    for property in asset["properties"].as_array_mut().ok_or("properties")? {
-        property["constraints"] = json!({"nullable": true});
+    let properties = asset.get_mut("properties").and_then(Value::as_array_mut);
+    for property in properties.ok_or("properties")? {
+        let property = property.as_object_mut().ok_or("property")?;
+        property.insert("constraints".to_owned(), json!({"nullable": true}));
     }
     Ok(vec![serde_json::from_value(asset)?])
 }
 
 fn direct_law(edit: impl Fn(&mut Value)) -> Res<Vec<InterfaceDef>> {
     let mut law = law(DIRECT, "direct", "integrity", 0);
-    edit(&mut law["rule"]["program"]["body"]["lets"]);
+    let lets = law.pointer_mut("/rule/program/body/lets");
+    edit(lets.ok_or("lets")?);
     Ok(vec![serde_json::from_value(json!({
         "name": DIRECT,
         "properties": [{"id": "direct", "type": {"kind": "integer"}}],
@@ -226,7 +229,9 @@ fn refused_by_law(saved: &Result<(), CommitError<Infallible>>) -> bool {
 fn an_interface_law_decides_only_the_saves_that_change_what_it_reads() -> Res {
     let (types, lawful) = (governed_type()?, direct_law(|_| ())?);
     let mut lawless = lawful.clone();
-    lawless.iter_mut().for_each(|def| def.invariants.clear());
+    for def in &mut lawless {
+        def.invariants.clear();
+    }
     let holds = |state: Option<i64>| state.is_some_and(|value| value >= 0);
     for before in STATES {
         for after in STATES {
@@ -301,7 +306,9 @@ fn a_law_on_a_computed_field_follows_the_fields_it_is_computed_from() -> Res {
     lawful[0]["properties"][0]["id"] = json!("twin");
     let lawful: Vec<InterfaceDef> = serde_json::from_value(lawful)?;
     let mut lawless = lawful.clone();
-    lawless.iter_mut().for_each(|def| def.invariants.clear());
+    for def in &mut lawless {
+        def.invariants.clear();
+    }
     for before in [0, 1] {
         for after in [0, 1] {
             for left in [0, 1] {
