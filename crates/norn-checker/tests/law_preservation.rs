@@ -510,6 +510,44 @@ fn a_timer_or_event_that_moves_a_field_leaves_its_laws_unknown() -> Test {
 }
 
 #[test]
+fn a_write_wider_than_the_law_reads_leaves_the_law_unknown() -> Test {
+    let amount = |hi: &str| json!({"kind":"decimal","scale":2,"lo":"0","hi":hi});
+    let labels = |values: &[&str]| json!({"kind":"enum","values":values});
+    let all = ["draft", "held", "posted", "void"];
+    for (law, index, name, property, ty, kept) in [
+        (BALANCED, 3, "adjust", "debit", amount("999999.99"), true),
+        (BALANCED, 3, "adjust", "debit", amount("1000000.01"), false),
+        (LOCKED, 4, "cancel", "status", labels(&["void"]), true),
+        (LOCKED, 4, "cancel", "status", labels(&all), false),
+    ] {
+        let closed = guard("books.closed", |code| code.read("posted", &flag()));
+        let mut set = model(&[]);
+        *set.get_mut(index).ok_or("missing action")? = action(
+            name,
+            "pin",
+            &[closed],
+            &[write(property, &ty, |code| {
+                if property == "status" {
+                    code.label("void")
+                } else {
+                    code.input(property, &ty)
+                }
+            })],
+        );
+        let report = prove(&set, &[], None)?;
+        for checked in LAWS {
+            assert_eq!(
+                report.certificate(ENTRY, checked).is_some(),
+                kept || checked != law,
+                "{checked} {ty}"
+            );
+            assert!(report.counterexample(ENTRY, checked).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_conditional_write_is_proved_on_both_branches() -> Test {
     for (comparison, kept) in [("eq", true), ("ne", false)] {
         let mut set = model(&[]);

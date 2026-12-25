@@ -15,7 +15,7 @@ use super::super::solver::core_program::{LAW_FUEL, lowers, prove_core_program_me
 use super::super::solver::{CoreProofOutcome, GoalContext};
 use super::law::Declaration;
 use super::weave::{Slot, Slots, Weave, evaluate, text};
-use crate::ifc::v2::admission::ProgramFacts;
+use crate::ifc::v2::admission::{ProgramFacts, within};
 use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 use crate::v2_ext::env;
 use writers::{Action, Writers};
@@ -105,6 +105,10 @@ fn subsets(names: &[String]) -> Option<Vec<BTreeSet<&str>>> {
     sets.retain(|set| !set.is_empty());
     sets.sort_by_key(BTreeSet::len);
     Some(sets)
+}
+
+fn fits(output: &CoreType, field: &CoreType) -> bool {
+    Abs::of(output).is_ok_and(|output| Abs::of(field).is_ok_and(|field| within(&output, &field)))
 }
 
 fn constant(rule: &RulePayloadV3) -> Option<&str> {
@@ -255,10 +259,18 @@ impl Law {
                         })
                 })
         };
+        let escapes = |step: &Step<'_>| {
+            step.writes.iter().any(|(property, rule)| {
+                self.fields
+                    .get(*property)
+                    .is_some_and(|field| !fits(&rule.output, field))
+            })
+        };
         (!triggered
             && steps.len() <= MAX_STEPS
             && steps.iter().any(|step| step.created)
-            && !steps.iter().any(undefined))
+            && !steps.iter().any(undefined)
+            && !steps.iter().any(escapes))
         .then_some(steps)
     }
 
