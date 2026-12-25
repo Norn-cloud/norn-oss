@@ -221,6 +221,89 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_project_timezone_is_refused() {
+        for timezone in [
+            serde_json::json!(""),
+            serde_json::json!("Africa /Cairo"),
+            serde_json::json!("/Cairo"),
+            serde_json::json!("Africa/"),
+            serde_json::json!(2),
+            serde_json::json!(["UTC"]),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(project.path()).unwrap();
+            let manifest = serde_json::json!({
+                "sources": ["src"],
+                "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                "timezone": timezone,
+            });
+            std::fs::write(root.join("norn.json"), manifest.to_string()).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::write(root.join("src/task.ts"), TASK_V2_TS).unwrap();
+            let compiled = execute_compile(&compile_args(root, None));
+            assert_ne!(compiled.exit_code, 0, "{manifest}");
+            assert!(
+                compiled
+                    .stderr
+                    .contains("`timezone` must be an IANA timezone"),
+                "{manifest}: {}",
+                compiled.stderr
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_pack_takes_the_timezone_of_the_project_that_owns_it() {
+        for (own, expected) in [(None, "Africa/Cairo"), (Some("Asia/Tokyo"), "Asia/Tokyo")] {
+            let project = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(project.path()).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::create_dir_all(root.join(own.map_or("base", |_| "base/src"))).unwrap();
+            let manifest = serde_json::json!({
+                "sources": ["src"],
+                "basePacks": ["base"],
+                "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                "timezone": "Africa/Cairo",
+            });
+            std::fs::write(root.join("norn.json"), manifest.to_string()).unwrap();
+            let task = if let Some(own) = own {
+                let manifest = serde_json::json!({
+                    "sources": ["src"],
+                    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                    "timezone": own,
+                });
+                std::fs::write(root.join("base/norn.json"), manifest.to_string()).unwrap();
+                "base/src/task.ts"
+            } else {
+                "base/task.ts"
+            };
+            std::fs::write(root.join(task), TASK_V2_TS).unwrap();
+            let source = TASK_V2_TS
+                .replace("tasks", "visits")
+                .replace("Task", "Visit");
+            std::fs::write(root.join("src/visit.ts"), source).unwrap();
+            let run = crate::run_check_args_with_boundary(
+                &crate::CheckArgs::default(),
+                Some(&root),
+                None,
+            );
+            let context: Value =
+                serde_json::from_str(run.context_json.as_deref().unwrap()).unwrap();
+            let task = context["base"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|artifact| artifact["artifactId"] == "tasks.Task.entity")
+                .unwrap();
+            assert_eq!(
+                task.pointer("/payload/extensions/norn.v2~11.0.0/object/timezone")
+                    .and_then(Value::as_str),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn compile_reads_ancestor_scope_and_emits_project_relative_source_paths() {
         crate::test_support::assert_hegel(6, |tc| {
             let dir = tc.draw(gs::from_regex("s[a-z]{2,6}").fullmatch(true));
