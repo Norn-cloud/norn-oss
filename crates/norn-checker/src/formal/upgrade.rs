@@ -12,6 +12,16 @@ pub(super) enum Owner {
     Artifact(String),
 }
 
+impl Owner {
+    pub(super) fn object(&self) -> Option<&str> {
+        if let Self::Object(name) = self {
+            Some(name)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) struct Effective {
     pub(super) artifact: String,
     pub(super) laws: BTreeMap<String, Option<Declaration>>,

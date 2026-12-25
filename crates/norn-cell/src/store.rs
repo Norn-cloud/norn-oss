@@ -30,7 +30,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::JOINED_MARKINGS_VERSION;
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -1652,6 +1652,9 @@ impl<E: SqlEngine> HostStore<E> {
         } else {
             origin
         };
+        let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
+        #[cfg(test)]
+        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1661,7 +1664,7 @@ impl<E: SqlEngine> HostStore<E> {
             retained,
             riding,
             committed: Some(&committed),
-            deferred_law_check: matches!(origin, CommitOrigin::Retained(r) if r.receipt.body.is_incomplete_atomic_frontier()),
+            deferred_law_check,
         };
         match self.commit_guarded_inner(
             &batch,
@@ -2142,6 +2145,7 @@ impl<E: SqlEngine> HostStore<E> {
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::record_version(&[
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                        (writer.link_order_needed, LINK_ORDER_VERSION),
                     ]))
                 }
             };
