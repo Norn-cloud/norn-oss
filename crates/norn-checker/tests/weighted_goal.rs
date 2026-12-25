@@ -73,10 +73,10 @@ fn a_weighted_goal_is_admitted_only_over_declared_laws_measures_units_and_bounds
         ("/views/0/select/1/value/fun", json!("max")),
     ] {
         let mut doc = declared()?;
-        let (parent, name) = member.rsplit_once('/').expect("member");
+        let (parent, name) = member.rsplit_once('/').ok_or("member")?;
         doc.pointer_mut(&format!("{TRIP}{parent}"))
             .and_then(Value::as_object_mut)
-            .expect(parent)
+            .ok_or(parent)?
             .insert(name.to_owned(), value);
         let found = codes(doc)?;
         assert!(
@@ -97,9 +97,9 @@ fn a_weighted_goal_answers_under_the_access_of_every_objective() -> Test {
     wider["payload"]["policyId"] = json!("ops.floor");
     wider["payload"]["extensions"] = json!({});
     let mut doc = declared()?;
-    doc.as_array_mut().expect("set").push(wider);
+    doc.as_array_mut().ok_or("set")?.push(wider);
     assert_eq!(codes(doc.clone())?.as_slice(), ADMITTED);
-    *doc.pointer_mut(&format!("{GOAL}/access")).expect("access") = json!("ops.floor");
+    *doc.pointer_mut(&format!("{GOAL}/access")).ok_or("access")? = json!("ops.floor");
     let flows = codes(doc)?
         .into_iter()
         .filter(|(code, message)| {
@@ -118,12 +118,12 @@ fn a_weighted_goal_names_no_law_over_data_its_access_reveals_to_nobody() -> Test
     let marked = doc
         .pointer_mut(&format!("{TRIP}/object/properties/stops"))
         .and_then(Value::as_object_mut)
-        .expect("stops");
+        .ok_or("stops")?;
     marked.insert("markings".to_owned(), json!(["ops.private"]));
     assert_eq!(codes(doc.clone())?.as_slice(), ADMITTED);
     doc.pointer_mut("/2/payload/rules")
         .and_then(Value::as_array_mut)
-        .expect("rules")
+        .ok_or("rules")?
         .retain(|rule| rule["ruleId"] != "reveal_clerk");
     let found = codes(doc)?;
     assert!(
@@ -150,7 +150,7 @@ fn live_weights_stay_inside_their_bounds_and_score_exactly() -> Test {
         weighted_score(&terms)
     };
     let values = [json!("150.00"), json!("120"), json!(2)];
-    let scored = score(&[4, 3, 1], &values).expect("score");
+    let scored = score(&[4, 3, 1], &values).ok_or("score")?;
     assert_eq!(scored.contributions, ["0.600000", "-6.000000", "0.285714"]);
     assert_eq!(scored.score, "-5.114286");
     assert_eq!(
@@ -172,7 +172,7 @@ fn live_weights_stay_inside_their_bounds_and_score_exactly() -> Test {
         } else {
             format!("-{minutes}.000000")
         };
-        assert_eq!(alone.expect("score").score, expected);
+        assert_eq!(alone.map(|scored| scored.score), Some(expected));
     });
     for refused in [
         BTreeMap::from([("missing".to_owned(), 1)]),
