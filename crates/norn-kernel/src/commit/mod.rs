@@ -6,7 +6,8 @@ pub use canonical_key::{CanonicalKey, KeyScope};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ConstraintClass, DataQualityOutcome, InvariantOwner, Multiplicity, ObjectTypeName};
+use norn_checker::EffectiveProperty;
+use norn_ir::{DataQualityOutcome, InterfaceDef, InvariantOwner, Multiplicity, ObjectTypeName};
 use serde::Serialize;
 
 use crate::cell_host::{
@@ -682,9 +683,30 @@ fn check_object_invariants<E, C, T, X>(
                 });
             }
         };
-        for def in model.catalog.ancestry(&write.key.object_type) {
-            for inv in &def.invariants {
-                if inv.classification != ConstraintClass::Integrity {
+        let interfaces = model
+            .catalog
+            .required_interfaces(&write.key.object_type)
+            .map_err(|interface| CommitError::InvariantModel {
+                key: write.key.clone(),
+                interface: interface.0,
+            })?;
+        check_interface_reads(&write.key, model, &interfaces)?;
+        let objects = model.catalog.ancestry(&write.key.object_type);
+        let owners = objects
+            .into_iter()
+            .map(|def| (InvariantOwner::Object(def.name.clone()), &def.invariants))
+            .chain(
+                interfaces
+                    .into_iter()
+                    .map(|def| (InvariantOwner::Interface(def.name.clone()), &def.invariants)),
+            );
+        for (owner, invariants) in owners {
+            for inv in invariants {
+                let applies = match &owner {
+                    InvariantOwner::Object(_) => true,
+                    InvariantOwner::Interface(name) => inv.governs(name.as_str()),
+                };
+                if !applies || !inv.classification.is_integrity() {
                     continue;
                 }
                 match crate::action_commit::v2_row_laws::evaluate_invariant_row(
@@ -694,7 +716,7 @@ fn check_object_invariants<E, C, T, X>(
                     Ok(false) => {
                         return Err(CommitError::InvariantViolation {
                             key: Box::new(write.key.clone()),
-                            owner: InvariantOwner::Object(def.name.clone()),
+                            owner,
                             version: "3".to_owned(),
                             id: inv.id.clone(),
                             message: inv.message.clone(),
@@ -707,6 +729,40 @@ fn check_object_invariants<E, C, T, X>(
                             reason,
                         });
                     }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_interface_reads<X>(
+    key: &FactKey,
+    model: CommitModel<'_, '_>,
+    interfaces: &[&InterfaceDef],
+) -> Result<(), CommitError<X>> {
+    let Some(effective) = model.catalog.effective_type(&key.object_type) else {
+        return Ok(());
+    };
+    for def in interfaces {
+        for inv in &def.invariants {
+            if !inv.governs(def.name.as_str()) || !inv.classification.is_integrity() {
+                continue;
+            }
+            for path in inv.rule.program.read_paths() {
+                if effective
+                    .property(path.property.as_str())
+                    .is_some_and(EffectiveProperty::is_computed)
+                {
+                    return Err(CommitError::EffectiveValues {
+                        key: key.clone(),
+                        reason: format!(
+                            "{} {} reads computed property {}",
+                            def.name.as_str(),
+                            inv.id.as_str(),
+                            path.property.as_str()
+                        ),
+                    });
                 }
             }
         }

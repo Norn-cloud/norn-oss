@@ -154,11 +154,8 @@ impl HostStore<NativeEngine> {
         }
         for r in &records {
             crate::fork_evidence::verify_main_export_record(r)?;
-            crate::engine_release::admit_export(
-                r.storage_version.as_option(),
-                crate::engine_release::THIS_ENGINE,
-            )?;
         }
+        admit_records(&records)?;
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
@@ -283,6 +280,11 @@ impl HostStore<NativeEngine> {
         diagnose(&NativeEngine::open_read_only(source)?).map(|(d, _)| d)
     }
 
+    pub fn links_marked_by_this_release(source: &Path) -> Result<BTreeMap<String, u64>, CellError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        engine.read_snapshot(|| crate::store::links_marked_by_this_release(&engine))
+    }
+
     pub fn recorded_sight_gaps(source: &Path) -> Result<Vec<SightGap>, CellError> {
         crate::sight_restore::read_gaps(&NativeEngine::open_read_only(source)?)
     }
@@ -322,6 +324,7 @@ impl HostStore<NativeEngine> {
             });
         }
         let prefix = proven_slice(&diagnosis, &records)?;
+        admit_records(prefix)?;
         let (mut exporter, manifest) = export_prefix(prefix, staging).await?;
         let model = latest_model(prefix)?;
         if model.model_hash() != manifest.model_hash {
@@ -403,6 +406,16 @@ impl HostStore<NativeEngine> {
                 source, target, staging, through, options, without,
             ))
     }
+}
+
+fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
+    for record in records {
+        crate::engine_release::admit_export(
+            record.storage_version.as_option(),
+            crate::engine_release::THIS_ENGINE,
+        )?;
+    }
+    Ok(())
 }
 
 fn proven_slice<'a>(

@@ -6,8 +6,9 @@ mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
+pub(crate) use marking_changes::links_marked_by_this_release;
 use marking_changes::marked_after_saving;
-pub use marking_changes::{DroppedMarking, MarkingChanges};
+pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -30,7 +31,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::JOINED_MARKINGS_VERSION;
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -1334,7 +1335,7 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
-        let (verified, fork) = store.conn.transaction(|| {
+        let (verified, fork, installed) = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -1346,9 +1347,13 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 store.verify_history(&pass)?
             };
-            if let Some(active) = Self::read_active_definitions(&store.conn)? {
-                crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-            }
+            let installed = match Self::read_active_definitions(&store.conn)? {
+                Some(active) => {
+                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
+                    store.model.marked_as_installed(&active)?
+                }
+                None => None,
+            };
             let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
             if let Some(key) = store.conn.checkpoint_key() {
@@ -1363,8 +1368,11 @@ impl<E: SqlEngine> HostStore<E> {
                     &verified.transparency,
                 )?;
             }
-            Ok::<_, CellError>((verified, fork))
+            Ok::<_, CellError>((verified, fork, installed))
         })?;
+        if let Some(model) = installed {
+            store.model = model;
+        }
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -1652,6 +1660,9 @@ impl<E: SqlEngine> HostStore<E> {
         } else {
             origin
         };
+        let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
+        #[cfg(test)]
+        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1661,7 +1672,7 @@ impl<E: SqlEngine> HostStore<E> {
             retained,
             riding,
             committed: Some(&committed),
-            deferred_law_check: matches!(origin, CommitOrigin::Retained(r) if r.receipt.body.is_incomplete_atomic_frontier()),
+            deferred_law_check,
         };
         match self.commit_guarded_inner(
             &batch,
@@ -2142,6 +2153,7 @@ impl<E: SqlEngine> HostStore<E> {
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::record_version(&[
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                        (writer.link_order_needed, LINK_ORDER_VERSION),
                     ]))
                 }
             };

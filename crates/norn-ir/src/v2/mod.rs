@@ -3,6 +3,7 @@ pub mod closure;
 pub mod connector_function;
 pub mod core;
 pub mod decision;
+pub mod goal;
 pub mod idx;
 pub mod ingress;
 pub mod integrity;

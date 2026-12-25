@@ -68,6 +68,9 @@ const $NornAppliedQuery = Schema.Struct({ filter: Schema.NullOr(Schema.Record(Sc
 const $NornQueryTotal = Schema.Struct({ approximate: Schema.Boolean, count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornDefinitionsCatalog = Schema.Struct({ admitted: Schema.Literals([true]), artifacts: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), baseArtifactIds: Schema.mutable(Schema.Array(Schema.String)), diagnostics: Schema.Null, layout: $LayoutSidecar, layoutDiagnostics: Schema.Null, layoutRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), objectCounts: Schema.Record(Schema.String, $NornQueryTotal), receipt: Schema.Record(Schema.String, Schema.Unknown), receiptSha256: Schema.String, registry: Schema.mutable(Schema.Array(Schema.String)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornGlossaryLock = Schema.Struct({ caseSensitive: Schema.Boolean, kind: Schema.String, term: Schema.String, translation: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $NornGoalRequest = Schema.Struct({ weights: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))) })
+const $NornGoalTerm = Schema.Struct({ column: Schema.String, contribution: Schema.String, direction: Schema.String, maxWeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), minWeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), objective: Schema.String, per: Schema.String, unit: Schema.String, value: Schema.String, view: Schema.String, weight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $NornGoalScore = Schema.Struct({ actor: Schema.String, constraints: Schema.mutable(Schema.Array(Schema.String)), goalId: Schema.String, markings: Schema.mutable(Schema.Array(Schema.String)), score: Schema.String, snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), terms: Schema.mutable(Schema.Array($NornGoalTerm)) })
 const $NornLabelReview = Schema.Literals(["needs_review", "reviewed"])
 const $NornResolvedLabel = Schema.Struct({ aliases: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))), description: Schema.optionalKey(Schema.NullOr(Schema.String)), label: Schema.String, plural: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), review: $NornLabelReview })
 const $NornLabelsCatalog = Schema.Struct({ definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), direction: Schema.String, entries: Schema.Record(Schema.String, $NornResolvedLabel), etag: Schema.String, glossary: Schema.mutable(Schema.Array($NornGlossaryLock)), locale: Schema.String, requiredLocales: Schema.mutable(Schema.Array(Schema.String)), rtl: Schema.Boolean, uiStrings: Schema.Record(Schema.String, $NornResolvedLabel) })
@@ -93,6 +96,8 @@ const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, envir
 const $get_overdue_timers$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
+const $evaluate_goal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $evaluate_goal$path = Schema.Struct({ goalId: Schema.String })
 const $guest_access$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $guest_audit$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, grantId: Schema.String })
 const $read_guest_evidence$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -161,6 +166,9 @@ export const schemas = {
   NornArtifactEnvelopePropertyPayload: $NornArtifactEnvelopePropertyPayload,
   NornDefinitionsCatalog: $NornDefinitionsCatalog,
   NornGlossaryLock: $NornGlossaryLock,
+  NornGoalRequest: $NornGoalRequest,
+  NornGoalScore: $NornGoalScore,
+  NornGoalTerm: $NornGoalTerm,
   NornIrArtifactDependency: $NornIrArtifactDependency,
   NornIrArtifactKind: $NornIrArtifactKind,
   NornIrArtifactLifecycle: $NornIrArtifactLifecycle,
@@ -270,6 +278,17 @@ export interface paths {
     get: operations["get_definitions_catalog"]
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/goals/{goalId}/evaluate": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["evaluate_goal"]
     delete?: never
     options?: never
     head?: never
@@ -506,6 +525,9 @@ export interface components {
     NornArtifactEnvelopePropertyPayload: typeof $NornArtifactEnvelopePropertyPayload.Type
     NornDefinitionsCatalog: typeof $NornDefinitionsCatalog.Type
     NornGlossaryLock: typeof $NornGlossaryLock.Type
+    NornGoalRequest: typeof $NornGoalRequest.Type
+    NornGoalScore: typeof $NornGoalScore.Type
+    NornGoalTerm: typeof $NornGoalTerm.Type
     NornIrArtifactDependency: typeof $NornIrArtifactDependency.Type
     NornIrArtifactKind: typeof $NornIrArtifactKind.Type
     NornIrArtifactLifecycle: typeof $NornIrArtifactLifecycle.Type
@@ -662,6 +684,25 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  evaluate_goal: {
+    parameters: {
+      query: typeof $evaluate_goal$query.Type
+      header?: never
+      path: typeof $evaluate_goal$path.Type
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $NornGoalRequest.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $NornGoalScore.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   guest_access: {

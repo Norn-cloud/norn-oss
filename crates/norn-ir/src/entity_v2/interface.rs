@@ -99,6 +99,23 @@ impl InterfaceDef {
         }
         owners
     }
+
+    pub fn required_owners<'a, 'r>(
+        roots: impl IntoIterator<Item = &'r InterfaceName>,
+        lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
+    ) -> Result<Vec<&'a Self>, InterfaceName> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut owners = Vec::new();
+        for root in roots {
+            let definition = lookup(root).ok_or_else(|| root.clone())?;
+            for owner in definition.contract_owners(&lookup) {
+                if seen.insert(&owner.name) {
+                    owners.push(owner);
+                }
+            }
+        }
+        Ok(owners)
+    }
 }
 
 crate::members::ir_types! {

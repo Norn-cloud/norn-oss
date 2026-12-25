@@ -717,7 +717,7 @@ mod tests {
                 "../../../norn-checker/tests/fixtures/v2/treasury.json"
             ))
             .expect("domain");
-            let mut entity = docs.into_iter().nth(3).expect("count");
+            let mut entity = docs.get(3).expect("count").clone();
             let mut connector: Value = serde_json::from_str(include_str!(
                 "../../../../fixtures/ir/retail-inventory.connector.json"
             ))
@@ -765,8 +765,12 @@ mod tests {
                     .expect("mapping")
                     .extend(source.as_object().expect("coverage").clone());
                 connector["payload"]["mappings"] = json!([mapping]);
-                let artifacts = [entity.clone(), connector.clone()]
-                    .map(|doc| serde_json::from_value(doc).expect("envelope"));
+                let artifacts: Vec<_> = docs
+                    .iter()
+                    .filter(|doc| doc.pointer("/payload/interface").is_some())
+                    .chain([&entity, &connector])
+                    .map(|doc| serde_json::from_value(doc.clone()).expect("envelope"))
+                    .collect();
                 let installed = V2Policy::from_artifacts(&artifacts).expect("policy");
                 let laws = observed_laws(&installed, &[band]).expect("observations");
                 assert_eq!(laws.len(), 2);
