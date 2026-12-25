@@ -9,7 +9,8 @@ use datafusion::arrow::record_batch::RecordBatch;
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::temporal::canonical_instant_nanos;
 use norn_core::{
-    AdmittedCore, CoreEnv, Date, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval,
+    AdmittedCore, CoreEnv, Date, Dec, EvalExit, EvalScratch, ValidatedInputs, Value, admit_core,
+    eval_with_scratch,
 };
 use norn_ir::RuntimeObject;
 use norn_ir::RuntimeValue;
@@ -271,8 +272,9 @@ impl ArrowSnapshotBus {
                 .iter()
                 .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
         {
+            let mut scratch = EvalScratch::new();
             kept.iter()
-                .map(|row| output(view, &plan.computed, row, None))
+                .map(|row| output(view, &plan.computed, row, None, &mut scratch))
                 .collect::<Result<_, _>>()?
         } else {
             let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
@@ -385,11 +387,12 @@ impl<'a> Prepared<'a> {
             properties,
         } = self;
         let table = view.from.0.as_str();
+        let mut scratch = EvalScratch::new();
         Ok(if properties.is_empty() {
             let (version, row_count, label) = bus.table_row_count(scope_key, table, clearance)?;
             let keep = match filter {
                 Some(filter) => {
-                    if let Value::Bool(flag) = run(filter, &Row::new())? {
+                    if let Value::Bool(flag) = run(filter, &Row::new(), &mut scratch)? {
                         flag
                     } else {
                         return Err(mismatch("filter", "a boolean"));
@@ -460,7 +463,7 @@ impl<'a> Prepared<'a> {
                 }
                 let keep = match filter {
                     Some(filter) => {
-                        if let Value::Bool(flag) = run(filter, &row)? {
+                        if let Value::Bool(flag) = run(filter, &row, &mut scratch)? {
                             flag
                         } else {
                             return Err(mismatch("filter", "a boolean"));
@@ -526,7 +529,11 @@ fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
     Ok(Program { core, paths })
 }
 
-fn run(program: &Program, row: &Row) -> Result<Value, ViewError> {
+fn evaluate_row(
+    program: &Program,
+    row: &Row,
+    scratch: &mut EvalScratch,
+) -> Result<norn_core::EvalReport, norn_core::ContractError> {
     let reads = program
         .paths
         .iter()
@@ -535,15 +542,59 @@ fn run(program: &Program, row: &Row) -> Result<Value, ViewError> {
             Some((path.clone(), value))
         })
         .collect();
-    let inputs = ValidatedInputs::new(&program.core, Vec::new(), reads)
+    let inputs = ValidatedInputs::new(&program.core, Vec::new(), reads)?;
+    eval_with_scratch(&program.core, &inputs, scratch)
+}
+
+fn run(program: &Program, row: &Row, scratch: &mut EvalScratch) -> Result<Value, ViewError> {
+    let report = evaluate_row(program, row, scratch)
         .map_err(|error| ViewError::Contract(error.to_string()))?;
-    let report =
-        eval(&program.core, &inputs).map_err(|error| ViewError::Contract(error.to_string()))?;
     match report.exit {
         EvalExit::Value(value) => Ok(value),
         EvalExit::Trap(site) => Err(ViewError::Trap(format!("{:?}", site.kind))),
         EvalExit::OutOfFuel => Err(ViewError::Trap("out of fuel".to_owned())),
     }
+}
+
+#[test]
+fn reused_row_scratch_matches_scalar_reports_and_read_errors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut scratch = EvalScratch::new();
+    for field in ["active", "ready"] {
+        let path = ReadPath {
+            alias: "self".into(),
+            hops: Vec::new(),
+            property: PropertyId(field.into()),
+        };
+        let core = admit_core(
+            norn_ir::v2::core::CoreProgram::direct_read("self", field, CoreType::Bool),
+            &CoreEnv {
+                aliases: BTreeMap::from([("self".into(), ReadSource::Snapshot)]),
+                budget: norn_core::fuel::V2_VIEW_FUEL,
+            },
+        )?;
+        let program = Program {
+            core,
+            paths: BTreeSet::from([path.clone()]),
+        };
+        for cell in [
+            Cell::Bool(true),
+            Cell::Null,
+            Cell::Bool(false),
+            Cell::Int(1),
+            Cell::Bool(true),
+        ] {
+            let reads = value(&cell)
+                .map(|v| (path.clone(), v))
+                .into_iter()
+                .collect();
+            let expected = ValidatedInputs::new(&program.core, Vec::new(), reads)
+                .and_then(|inputs| norn_core::eval(&program.core, &inputs));
+            let row = Row::from([(path.property.clone(), cell)]);
+            assert_eq!(evaluate_row(&program, &row, &mut scratch), expected);
+        }
+    }
+    Ok(())
 }
 
 fn value(cell: &Cell) -> Option<Value> {
@@ -616,6 +667,7 @@ fn output(
     computed: &BTreeMap<usize, Arc<Program>>,
     row: &Row,
     group: Option<&grouped::Group>,
+    scratch: &mut EvalScratch,
 ) -> Result<Vec<Cell>, ViewError> {
     let mut out = Vec::with_capacity(view.select.len());
     for (index, column) in view.select.iter().enumerate() {
@@ -625,7 +677,7 @@ fn output(
                 let program = computed
                     .get(&index)
                     .ok_or_else(|| mismatch(&column.name, "an unadmitted program"))?;
-                from_value(run(program, row)?)
+                from_value(run(program, row, scratch)?)
             }
             ViewValue::Aggregate { .. } => group
                 .ok_or_else(|| mismatch(&column.name, "missing group"))?

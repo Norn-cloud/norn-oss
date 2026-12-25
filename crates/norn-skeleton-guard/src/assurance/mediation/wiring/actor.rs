@@ -26,20 +26,53 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
         }
         let bytes = response.bytes().await.map_err(|_err| ())?;
         let row: NornQueriedRecord = serde_json::from_slice(&bytes).map_err(|_err| ())?;
-        Ok((row.object_type == ty && row.id == id && row.scope == scope.key()
-            && row.version.is_some() && !row.withheld).then_some(row))
-    }")) && exact(file, "read_object", "{
+        Ok(matches_projection(&row, &scope.key(), ty, id).then_some(row))
+    }")) && exact(file, "matches_projection", "{
+        row.object_type == ty && row.id == id && row.scope == scope
+            && row.version.is_some() && !row.withheld
+    }") && exact(file, "read_object", "{
         Ok(read_projection(scope, headers, ty, id).await?
             .filter(|row| row.withheld_properties.is_empty() && row.masked.is_empty()))
     }") && exact(file, "search_disclosure", "{
-        let Some(row) = read_projection(scope, headers, ty, id).await? else { return Ok(None); };
-        if row.version != Some(version) || row.values.is_none() { return Ok(None); }
+        if row.version != Some(version) || row.values.is_none() { return None; }
         let restricted: BTreeSet<_> = row.withheld_properties.iter().chain(row.masked.keys()).cloned().collect();
         if !restricted.is_empty() && (query.mode != SearchMode::Trigram
             || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
-        { return Ok(None); }
-        Ok(Some(SearchDisclosure { row, restricted, version, location, }))
-    }") && binds_exact_document_location(file)
+        { return None; }
+        Some(SearchDisclosure { row, restricted, version, location, })
+    }") && exact(file, "search_disclosures", r#"{
+        let mut readable = BTreeMap::new();
+        if latest.is_empty() || !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
+            return Ok(readable);
+        }
+        let (_, client, _) = ACCESS.get().ok_or(())?;
+        let handle = client.get_or_create(CELL_ACTOR, vec![cell_key(scope)], GetOrCreateOptions::default(),)
+            .map_err(|_err| ())?;
+        let path = format!("{PROJECTIONS}?orgId={}&environmentId={}", scope.org_id, scope.environment_id);
+        let auth = crate::git_actor::build_governance_headers(headers, scope);
+        let scope_key = scope.key();
+        let mut pin = None;
+        let mut candidates = latest.into_iter().filter(|((ty, id), _)| valid_key(ty, id)).peekable();
+        while candidates.peek().is_some() {
+            let (batch, body) = projection_request(&mut candidates)?;
+            let response = handle.fetch(&path, Method::POST, auth.clone(), Some(body.into()))
+                .await.map_err(|_err| ())?;
+            if response.status() == StatusCode::FORBIDDEN { return Ok(BTreeMap::new()); }
+            if response.status() != StatusCode::OK { return Err(()); }
+            let bytes = response.bytes().await.map_err(|_err| ())?;
+            let (revision, rows): Projections = serde_json::from_slice(&bytes).map_err(|_err| ())?;
+            if rows.len() != batch.len() || pin.as_ref().is_some_and(|prior| prior != &revision) { return Err(()); }
+            pin = Some(revision);
+            for (((ty, id), live), row) in batch.into_iter().zip(rows) {
+                let Some(row) = row.filter(|r| matches_projection(r, &scope_key, &ty, &id)) else { continue; };
+                let location = (live.segment_idx, live.doc_id);
+                if let Some(disclosure) = search_disclosure(row, live.version, location, query) {
+                    readable.insert(location, disclosure);
+                }
+            }
+        }
+        Ok(readable)
+    }"#) && binds_exact_document_location(file)
 }
 
 fn binds_exact_document_location(file: &syn::File) -> bool {
@@ -230,14 +263,8 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         query_vector_refusal_precedes_manifest(block) && ends_with(block, r#"{
             let segments = self.load_segment_headers(manifest).await?;
             let latest = resolve_live_doc_refs(&segments, manifest);
-            let mut readable = BTreeMap::new();
-            for ((ty, id), live) in latest {
-                if let Some(disclosure) = crate::access::search_disclosure(
-                    &self.scope, headers, &ty, &id, live.version, (live.segment_idx, live.doc_id), query,
-                ).await.map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))? {
-                    readable.insert((live.segment_idx, live.doc_id), disclosure);
-                }
-            }
+            let readable = crate::access::search_disclosures(&self.scope, headers, latest, query)
+                .await.map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?;
             let locations: Vec<_> = readable.keys().copied().collect();
             let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
             let mut visibility = VisibilitySet::empty();
@@ -297,7 +324,17 @@ mod tests {
             &[
                 ("row.object_type == ty", "row.object_type != ty"),
                 ("row.id == id", "row.id == other"),
-                ("row.scope == scope.key()", "row.scope != scope.key()"),
+                ("row.scope == scope", "row.scope != scope"),
+                ("&scope.key(), ty, id", "&other.key(), ty, id"),
+                ("rows.len() != batch.len()", "false"),
+                ("prior != &revision", "false"),
+                ("pin = Some(revision)", "pin = None"),
+                ("matches_projection(r, &scope_key, &ty, &id)", "true"),
+                ("(live.segment_idx, live.doc_id)", "(0, 0)"),
+                (
+                    "search_disclosure(row, live.version, location, query)",
+                    "search_disclosure(row, 1, other, query)",
+                ),
                 ("row.version.is_some()", "row.version.is_none()"),
                 ("!row.withheld", "row.withheld"),
                 ("row.withheld_properties.is_empty()", "true"),
@@ -396,12 +433,12 @@ mod tests {
                 ),
                 ("&& query.vector.is_some()", "&& true"),
                 (
-                    "crate::access::search_disclosure(",
-                    "cache::search_disclosure(",
+                    "crate::access::search_disclosures(",
+                    "cache::search_disclosures(",
                 ),
                 (
-                    "&id,\n                live.version,\n                (live.segment_idx, live.doc_id),",
-                    "&other, 1, (0, 0),",
+                    "&self.scope, headers, latest, query",
+                    "&other, headers, stale, query",
                 ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),
                 (

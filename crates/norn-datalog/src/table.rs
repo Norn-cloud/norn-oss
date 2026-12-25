@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::ops::Range;
 
 use crate::validate::refusal;
 use crate::{Code, Diagnostic};
@@ -12,7 +11,6 @@ pub(crate) fn to_u32(v: usize) -> Result<u32, Diagnostic> {
     u32::try_from(v).map_err(|_ovf| refusal(Code::BudgetExhausted, None, None))
 }
 
-#[derive(Clone, Default)]
 pub(crate) struct PackedRows {
     pub(crate) arity: usize,
     pub(crate) count: usize,
@@ -68,24 +66,9 @@ impl PackedRows {
         self.count = kept;
     }
 
-    pub(crate) fn prefix_range(&self, prefix: &[u32]) -> Range<usize> {
-        if prefix.is_empty() {
-            return 0..self.count;
-        }
-        let (mut lo, mut hi) = (0_usize, self.count);
-        while lo < hi {
-            let mid = lo.saturating_add(hi.saturating_sub(lo).wrapping_div(2));
-            if self.row(mid) < prefix {
-                lo = mid.saturating_add(1);
-            } else {
-                hi = mid;
-            }
-        }
-        let mut end = lo;
-        while end < self.count && self.row(end).starts_with(prefix) {
-            end = end.saturating_add(1);
-        }
-        lo..end
+    pub(crate) fn clear(&mut self) {
+        self.data.clear();
+        self.count = 0;
     }
 }
 
@@ -98,7 +81,7 @@ fn hash_row(row: &[u32]) -> usize {
     usize::try_from(h).unwrap_or_else(|_| usize::try_from(h & u64::from(u32::MAX)).unwrap_or(0))
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct RowHashSet {
     buckets: Vec<u32>,
 }
@@ -140,7 +123,21 @@ impl RowHashSet {
         }
         self.buckets.clear();
         self.buckets.resize(cap, 0);
-        for idx in 0..rows.count {
+        self.index_from(rows, 0)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.buckets.clear();
+    }
+
+    fn index_from(&mut self, rows: &PackedRows, start: usize) -> Result<(), Diagnostic> {
+        if rows.arity == 0 {
+            return Ok(());
+        }
+        if rows.count.saturating_mul(2) > self.buckets.len() {
+            return self.rebuild(rows, rows.count);
+        }
+        for idx in start..rows.count {
             let tag = to_u32(idx.saturating_add(1))?;
             let (slot, _) = self.probe(rows, rows.row(idx));
             if let Some(cell) = self.buckets.get_mut(slot) {
@@ -178,6 +175,9 @@ impl RowHashSet {
 }
 
 fn cmp_row_key(row: &[u32], columns: &[usize], key: &[u32]) -> Ordering {
+    if columns.is_empty() {
+        return row.get(..key.len()).unwrap_or(row).cmp(key);
+    }
     columns
         .iter()
         .zip(key)
@@ -186,52 +186,87 @@ fn cmp_row_key(row: &[u32], columns: &[usize], key: &[u32]) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-#[derive(Clone)]
+#[derive(Default)]
 pub(crate) struct ColumnIndex {
-    pub(crate) columns: Vec<usize>,
-    pub(crate) order: Vec<u32>,
+    columns: Vec<usize>,
+    order: Vec<u32>,
+    recent: Vec<u32>,
 }
 
 impl ColumnIndex {
-    pub(crate) fn rebuild(&mut self, rows: &PackedRows) -> Result<(), Diagnostic> {
-        self.order.clear();
-        self.order.reserve(rows.count);
-        for idx in 0..rows.count {
-            self.order.push(to_u32(idx)?);
-        }
-        self.order.sort_unstable_by(|&a, &b| {
+    fn extend(&mut self, rows: &PackedRows, start: usize) -> Result<(), Diagnostic> {
+        let cmp = |a: u32, b: u32| {
             let (ra, rb) = (rows.row(as_usize(a)), rows.row(as_usize(b)));
             self.columns
                 .iter()
-                .map(|&col| {
-                    ra.get(col)
-                        .copied()
-                        .unwrap_or(0)
-                        .cmp(&rb.get(col).copied().unwrap_or(0))
-                })
-                .find(|&ord| ord != Ordering::Equal)
-                .unwrap_or_else(|| a.cmp(&b))
-        });
+                .map(|&col| ra.get(col).cmp(&rb.get(col)))
+                .find(|ord| !ord.is_eq())
+                .unwrap_or_else(|| ra.cmp(rb))
+        };
+        self.recent.clear();
+        for idx in start..rows.count {
+            self.recent.push(to_u32(idx)?);
+        }
+        self.recent.sort_unstable_by(|&a, &b| cmp(a, b));
+        if self.order.is_empty() {
+            std::mem::swap(&mut self.order, &mut self.recent);
+            return Ok(());
+        }
+        if self
+            .order
+            .last()
+            .zip(self.recent.first())
+            .is_some_and(|(&a, &b)| cmp(a, b).is_lt())
+        {
+            self.order.extend_from_slice(&self.recent);
+            return Ok(());
+        }
+        let mut left = self.order.len();
+        let mut right = self.recent.len();
+        self.order.resize(rows.count, 0);
+        for dest in (0..rows.count).rev() {
+            let Some(&b) = right.checked_sub(1).and_then(|i| self.recent.get(i)) else {
+                break;
+            };
+            let next = match left.checked_sub(1).and_then(|i| self.order.get(i)) {
+                Some(&a) if cmp(a, b).is_gt() => {
+                    left = left.saturating_sub(1);
+                    a
+                }
+                _ => {
+                    right = right.saturating_sub(1);
+                    b
+                }
+            };
+            *self
+                .order
+                .get_mut(dest)
+                .ok_or_else(|| refusal(Code::ExecutorInvariant, None, None))? = next;
+        }
         Ok(())
     }
 
-    pub(crate) fn lookup_range(&self, rows: &PackedRows, key: &[u32]) -> Range<usize> {
-        let start = self
-            .order
-            .partition_point(|&id| cmp_row_key(rows.row(as_usize(id)), &self.columns, key).is_lt());
-        let tail = self.order.get(start..).unwrap_or(&[]);
-        let len = tail
-            .iter()
-            .take_while(|&&id| cmp_row_key(rows.row(as_usize(id)), &self.columns, key).is_eq())
-            .count();
-        start..start.saturating_add(len)
+    pub(crate) fn lookup(&self, rows: &PackedRows, key: &[u32], delta: bool) -> &[u32] {
+        let order = if delta && !self.recent.is_empty() {
+            &self.recent
+        } else {
+            &self.order
+        };
+        if key.is_empty() {
+            return order;
+        }
+        let cmp = |id| cmp_row_key(rows.row(as_usize(id)), &self.columns, key);
+        let start = order.partition_point(|&id| cmp(id).is_lt());
+        let tail = order.get(start..).unwrap_or_default();
+        let end = tail.partition_point(|&id| cmp(id).is_eq());
+        tail.get(..end).unwrap_or_default()
     }
 }
 
-#[derive(Clone, Default)]
 pub(crate) struct PackedTable {
     pub(crate) rows: PackedRows,
     pub(crate) lookup_set: RowHashSet,
+    pub(crate) primary: ColumnIndex,
     pub(crate) indexes: Vec<ColumnIndex>,
 }
 
@@ -240,6 +275,7 @@ impl PackedTable {
         Self {
             rows: PackedRows::new(arity),
             lookup_set: RowHashSet::default(),
+            primary: ColumnIndex::default(),
             indexes: Vec::new(),
         }
     }
@@ -250,7 +286,7 @@ impl PackedTable {
         }
         self.indexes.push(ColumnIndex {
             columns: columns.to_vec(),
-            order: Vec::new(),
+            ..ColumnIndex::default()
         });
         self.indexes.len().saturating_sub(1)
     }
@@ -262,62 +298,26 @@ impl PackedTable {
         })
     }
 
-    pub(crate) fn rebuild_indexes(&mut self) -> Result<(), Diagnostic> {
-        self.lookup_set.rebuild(&self.rows, self.rows.count)?;
+    pub(crate) fn index_from(&mut self, start: usize) -> Result<(), Diagnostic> {
+        self.lookup_set.index_from(&self.rows, start)?;
+        self.primary.extend(&self.rows, start)?;
         for index in &mut self.indexes {
-            index.rebuild(&self.rows)?;
+            index.extend(&self.rows, start)?;
         }
         Ok(())
     }
 
-    pub(crate) fn merge(&mut self, incoming: &PackedRows) -> Result<(), Diagnostic> {
-        if incoming.count == 0 {
-            return Ok(());
+    pub(crate) fn append_fresh(&mut self, incoming: &mut PackedRows) -> Result<(), Diagnostic> {
+        let start = self.rows.count;
+        if start == 0 {
+            std::mem::swap(&mut self.rows, incoming);
+        } else {
+            self.rows.count = start
+                .checked_add(incoming.count)
+                .ok_or_else(|| refusal(Code::BudgetExhausted, None, None))?;
+            self.rows.data.append(&mut incoming.data);
+            incoming.clear();
         }
-        if self.rows.count == 0 {
-            self.rows = incoming.clone();
-            return self.rebuild_indexes();
-        }
-        let arity = self.rows.arity;
-        if arity == 0 {
-            return Ok(());
-        }
-        let mut merged =
-            Vec::with_capacity(self.rows.data.len().saturating_add(incoming.data.len()));
-        let mut count = 0_usize;
-        let (mut i, mut j) = (0_usize, 0_usize);
-        while i < self.rows.count && j < incoming.count {
-            let left = self.rows.row(i);
-            let right = incoming.row(j);
-            match left.cmp(right) {
-                Ordering::Less => {
-                    merged.extend_from_slice(left);
-                    count = count.saturating_add(1);
-                    i = i.saturating_add(1);
-                }
-                Ordering::Equal => {
-                    merged.extend_from_slice(left);
-                    count = count.saturating_add(1);
-                    i = i.saturating_add(1);
-                    j = j.saturating_add(1);
-                }
-                Ordering::Greater => {
-                    merged.extend_from_slice(right);
-                    count = count.saturating_add(1);
-                    j = j.saturating_add(1);
-                }
-            }
-        }
-        if let Some(tail) = self.rows.data.get(i.saturating_mul(arity)..) {
-            merged.extend_from_slice(tail);
-            count = count.saturating_add(self.rows.count.saturating_sub(i));
-        }
-        if let Some(tail) = incoming.data.get(j.saturating_mul(arity)..) {
-            merged.extend_from_slice(tail);
-            count = count.saturating_add(incoming.count.saturating_sub(j));
-        }
-        self.rows.data = merged;
-        self.rows.count = count;
-        self.rebuild_indexes()
+        self.index_from(start)
     }
 }

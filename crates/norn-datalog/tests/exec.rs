@@ -36,6 +36,67 @@ fn rule(id: &str, head: Atom, body: Vec<Literal>) -> Rule {
     }
 }
 
+#[test]
+fn interleaved_deltas_preserve_secondary_lookups_and_exact_work() {
+    let mut path = over("path", &["v"]);
+    path.terms.push(Term::Constant(Value::Bool(true)));
+    let mut next = path.clone();
+    next.terms[0] = Term::Variable("u".into());
+    let program = Program {
+        version: Version::V1,
+        predicates: ["edge", "seed", "path"]
+            .map(|p| Predicate {
+                name: p.into(),
+                arity: 2,
+                kind: if p == "path" {
+                    RelationKind::Derived
+                } else {
+                    RelationKind::Input
+                },
+            })
+            .to_vec(),
+        rules: vec![
+            rule(
+                "init",
+                over("path", &["x", "y"]),
+                vec![Literal::Positive(over("seed", &["x", "y"]))],
+            ),
+            rule(
+                "step",
+                next,
+                vec![
+                    Literal::Positive(path),
+                    Literal::Positive(over("edge", &["u", "v"])),
+                ],
+            ),
+        ],
+    };
+    let row = |i| vec![Value::Text(name(i)), Value::Bool(true)];
+    let facts = Facts::from([
+        ("seed".to_owned(), vec![row(2)]),
+        ("edge".to_owned(), edge_tuples([(0, 2), (1, 0), (2, 1)])),
+    ]);
+    let run = |max_work| {
+        evaluate(
+            &program,
+            &facts,
+            Budget::default(),
+            ExecBudget {
+                max_work,
+                ..ExecBudget::default()
+            },
+        )
+    };
+    let result = run(94).unwrap();
+    assert_eq!(result.tuples("path"), &[row(0), row(1), row(2)]);
+    assert_eq!(result.usage.rounds, 4);
+    assert_eq!(result.usage.work, 94);
+    assert_eq!(result, run(95).unwrap());
+    let error = run(93).unwrap_err();
+    assert_eq!(error.code, Code::BudgetExhausted);
+    assert_eq!(error.rule_id.as_deref(), Some("step"));
+}
+
 fn reachability() -> Program {
     let pos = |p, v| Literal::Positive(over(p, v));
     let neg = |p, v| Literal::Negative(over(p, v));
@@ -73,6 +134,65 @@ fn reachability() -> Program {
         version: Version::V1,
         predicates,
         rules,
+    }
+}
+
+#[test]
+fn marking_masks_match_sparse_closure_and_budget_boundaries() {
+    use norn_datalog::dataflow::propagate;
+    let names: Vec<_> = (0..64).map(name).collect();
+    let seeds: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, label)| (if i % 2 == 0 { "a" } else { "b" }, label.as_str()))
+        .chain([("a", "n00")])
+        .collect();
+    let edges = [
+        ("a", "c"),
+        ("b", "c"),
+        ("a", "c"),
+        ("c", "a"),
+        ("c", "d"),
+        ("d", "d"),
+    ];
+    let sparse = |mut budget: ExecBudget| -> Result<_, norn_datalog::Diagnostic> {
+        budget.max_work += 3;
+        budget.max_derived_facts += 1;
+        budget.max_derived_values += 2;
+        budget.max_result_bytes += 6;
+        let mut result = propagate(seeds.iter().copied().chain([("x", "z")]), edges, budget)?;
+        assert_eq!(result.remove("x"), Some(BTreeSet::from(["z".to_owned()])));
+        Ok(result)
+    };
+    let exact = ExecBudget {
+        max_derived_facts: 224,
+        max_derived_values: 448,
+        max_result_bytes: 1792,
+        max_work: 2 * (65 + 6) + 64 * 2 + 32 * 2 + 64 * 3 + 64 * 2,
+        ..ExecBudget::default()
+    };
+    for budget in [
+        exact,
+        ExecBudget {
+            max_work: exact.max_work - 1,
+            ..exact
+        },
+        ExecBudget {
+            max_derived_facts: 223,
+            ..exact
+        },
+        ExecBudget {
+            max_derived_values: 447,
+            ..exact
+        },
+        ExecBudget {
+            max_result_bytes: 1791,
+            ..exact
+        },
+    ] {
+        let masked = propagate(seeds.iter().copied(), edges, budget);
+        assert_eq!(masked, sparse(budget));
+        assert_eq!(masked.is_ok(), budget == exact);
     }
 }
 

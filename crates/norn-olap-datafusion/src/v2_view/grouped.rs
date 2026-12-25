@@ -253,11 +253,12 @@ impl Groups {
 
     pub(super) fn project(self, plan: &Prepared<'_>) -> Result<Vec<Vec<Cell>>, ViewError> {
         let empty = Row::new();
+        let mut scratch = norn_core::EvalScratch::new();
         self.groups
             .into_values()
             .map(|group| {
                 let first = group.first.as_ref().unwrap_or(&empty);
-                output(plan.view, &plan.computed, first, Some(&group))
+                output(plan.view, &plan.computed, first, Some(&group), &mut scratch)
             })
             .collect()
     }

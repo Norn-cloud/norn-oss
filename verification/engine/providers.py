@@ -188,7 +188,10 @@ PROVIDERS = [
         "assumption": "the supplied row and field evidence is current",
         "claim": "Target claim remains open. Prove governed search binds the current cell projection to its indexed candidate.",
         "producers": [
-            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "read_projection"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "project_batch"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "projection_request"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "search_disclosures"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "matches_projection"},
             {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "search_disclosure"},
             {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::index_segment"},
             {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "SearchDisclosure::bind"},
@@ -336,7 +339,10 @@ REQUIRED_PRODUCERS = {
         ("authority", "crates/norn-api/src/privacy/projection_core.rs", "project_fields"),
     },
     "SEARCH-CURRENT-DISCLOSURE": {
-        ("authority", "crates/norn-cell-rivet/src/access.rs", "read_projection"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "project_batch"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "projection_request"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosures"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "matches_projection"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosure"),
         ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::index_segment"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "SearchDisclosure::bind"),

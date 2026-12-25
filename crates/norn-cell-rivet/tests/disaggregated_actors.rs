@@ -679,7 +679,18 @@ async fn assert_hybrid_count_beyond_fusion_window(
     single.text = None;
     let single_response = svc.governed_query(&single, &authorized).await?;
     assert_eq!(single_response.total_hits, 65);
+    for role in ["changed", "replaced", "redefined", "truncated"] {
+        let mut moved = headers.clone();
+        moved.insert("authorization", issue(role).parse()?);
+        assert!(matches!(
+            svc.governed_query(&single, &moved).await,
+            Err(norn_cell::search::SearchError::Storage(_))
+        ));
+    }
     assert_eq!(single_response.hits.len(), 1);
+    let mut misbound = headers.clone();
+    misbound.insert("authorization", issue("misbound").parse()?);
+    assert_eq!(svc.governed_query(&single, &misbound).await?.total_hits, 60);
     let mut denied = headers.clone();
     denied.insert("authorization", issue("member").parse()?);
     assert_eq!(svc.governed_query(&single, &denied).await?.total_hits, 0);
@@ -1174,8 +1185,7 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
             .unwrap()
             .starts_with("Bearer ")
     );
-    if let Some((_, id)) = path.split_once("/v1/objects/doc.Note/") {
-        let id = norn_api::runtime::percent_decode_path(id).unwrap();
+    if path.ends_with("/v2/search/projections") {
         let token = request.headers()["authorization"]
             .to_str()
             .unwrap()
@@ -1184,7 +1194,47 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         let claims: serde_json::Value =
             serde_json::from_slice(&B64.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
         let role = claims["norn"]["role"].as_str().unwrap();
-        return axum::Json(note_fixture(&id, role));
+        let keys: Vec<(String, String)> = serde_json::from_slice(
+            &axum::body::to_bytes(request.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!((1..=64).contains(&keys.len()));
+        let reader = match role {
+            "changed" | "replaced" | "redefined" | "truncated" | "misbound" => "viewer",
+            _ => role,
+        };
+        let mut rows = keys
+            .iter()
+            .map(|(ty, id)| {
+                assert_eq!(ty, "doc.Note");
+                note_fixture(id, reader)
+            })
+            .collect::<Vec<_>>();
+        let mut revision = json!([42, 3, [3, "policy"]]);
+        if role == "misbound" {
+            for (row, key) in rows.iter_mut().zip(&keys) {
+                match key.1.as_str() {
+                    "note-0" => row["scope"] = json!("elsewhere/prod"),
+                    "note-1" => row["id"] = json!("other"),
+                    "note-2" => row["objectType"] = json!("other.Note"),
+                    "note-3" => row["version"] = json!(2),
+                    "note-4" => *row = serde_json::Value::Null,
+                    _ => {}
+                }
+            }
+        }
+        if keys.len() == 1 {
+            match role {
+                "changed" => revision[0] = json!(43),
+                "redefined" => revision[1] = json!(4),
+                "replaced" => revision[2] = json!([4, "next"]),
+                "truncated" => rows.clear(),
+                _ => {}
+            }
+        }
+        return axum::Json(json!([revision, rows]));
     }
     let bytes = axum::body::to_bytes(request.into_body(), 65536)
         .await
@@ -1246,6 +1296,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         ("admin", "index", "prod", true),
         ("admin", "query", "dev", false),
         ("admin", "unknown", "prod", false),
+        ("admin", "projections", "prod", false),
         ("member", "query", "prod", true),
     ] {
         headers.insert("authorization", issue(role).parse()?);

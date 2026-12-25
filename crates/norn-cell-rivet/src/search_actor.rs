@@ -522,23 +522,9 @@ impl SearchActorService {
         }
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let mut readable = BTreeMap::new();
-        for ((ty, id), live) in latest {
-            if let Some(disclosure) = crate::access::search_disclosure(
-                &self.scope,
-                headers,
-                &ty,
-                &id,
-                live.version,
-                (live.segment_idx, live.doc_id),
-                query,
-            )
+        let readable = crate::access::search_disclosures(&self.scope, headers, latest, query)
             .await
-            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
-            {
-                readable.insert((live.segment_idx, live.doc_id), disclosure);
-            }
-        }
+            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?;
         let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
