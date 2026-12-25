@@ -9,6 +9,7 @@ mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 mod fuel;
+mod goal;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 mod obligations;
@@ -218,6 +219,7 @@ pub(crate) fn check_scoped(
         }
     }
     coverage::check(&declared, &world, &mut out);
+    goal::check(&declared, &world, views, &mut out);
     if has_connector {
         let pool: Vec<&ArtifactEnvelope> = declared.iter().map(|(a, _)| *a).collect();
         let candidates: Vec<(&ArtifactEnvelope, Value)> = declared

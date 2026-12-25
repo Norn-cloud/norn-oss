@@ -164,7 +164,7 @@ fn resolve_property<'a>(
     current.properties.get(path.property.as_str())
 }
 
-fn read_access(
+pub(super) fn read_access(
     scope: &Scope,
     domain: &DomainDecl,
     node: Option<P<Node>>,

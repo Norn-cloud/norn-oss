@@ -33,6 +33,7 @@ struct Module<'a> {
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
     views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
+    goals: Vec<&'a norn_ir::v2::goal::GoalIr>,
     lexicons: Vec<&'a LexiconDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
@@ -174,6 +175,7 @@ impl<'a> Module<'a> {
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
                 (Payload::NoOverlap(law), _) => module.overlaps.push(law),
                 (Payload::View(view), _) => module.views.push(view),
+                (Payload::Goal(goal), _) => module.goals.push(goal),
                 (Payload::Lexicon(lexicon), _) => module.lexicons.push(lexicon),
                 (Payload::Rule(rule), _) => module
                     .carried
@@ -681,6 +683,11 @@ impl<'a> Module<'a> {
             .filter(|setting| in_namespace(&setting.key))
             .map(|setting| setting.key.as_str())
             .collect();
+        let goals: Vec<_> = self
+            .goals
+            .iter()
+            .filter(|goal| in_namespace(&goal.goal_id))
+            .collect();
         let carried: Vec<&Value> = self
             .carried
             .iter()
@@ -690,6 +697,7 @@ impl<'a> Module<'a> {
         for (key, value) in [
             ("refusals", json!(refusals)),
             ("settings", json!(settings)),
+            ("goals", json!(goals)),
             ("definitions", json!(carried)),
         ] {
             if value.as_array().is_some_and(|items| !items.is_empty()) {

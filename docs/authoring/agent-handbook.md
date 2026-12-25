@@ -130,6 +130,23 @@ A view with presentation or an average carries the stored monetary property's `c
 
 Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
 
+### Weigh objectives against each other
+
+`Norn.goal` combines up to eight measures into one score. Each objective names a `count` or `sum` column of an ungrouped view, its unit, and the amount of that unit that counts as one point. The weight is a whole number inside its declared bounds.
+
+```ts
+export const balance = Norn.goal(ops, {
+  id: "balance",
+  constraints: [someStops],
+  objectives: {
+    takings: { view: takings, column: "fares", unit: "EGP", per: "1000", direction: "max", weight: 4, minWeight: 0, maxWeight: 10 },
+    driving: { view: totals, column: "minutes", unit: "min", per: "60", direction: "min", weight: 3, minWeight: 0, maxWeight: 5 },
+  },
+})
+```
+
+Declare the laws and views above the goal. `constraints` lists row laws that already hold on every commit, so evaluating the goal does not check them again. Every objective view must use the goal's access policy. `POST /v1/goals/ops.balance/evaluate` takes `{"weights":{"takings":7}}` and returns each measure, its contribution and the score, where higher is better. It covers the rows the caller may read. If one objective is withheld, the whole goal is refused with `goal.withheld`.
+
 ### Installed report pages
 
 A typed screen can reuse a view from its pack. For the ratings view above, put the domain in `src/desk.ts` and the screen in `exact/ratings.screen.ts`. Reference the view export directly so admission can resolve each column without running application code.

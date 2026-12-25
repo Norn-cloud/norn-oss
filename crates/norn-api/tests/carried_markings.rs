@@ -420,6 +420,7 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
             let path = [
                 ("{type}", VAULT),
                 ("{viewId}", "treasury.all"),
+                ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
                 ("{org}", "org_demo"),
                 ("{env}", "dev"),
