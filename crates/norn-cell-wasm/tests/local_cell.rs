@@ -830,6 +830,30 @@ fn unsupported_and_violated_write_laws_fail_closed() -> Res {
         violated.preflight.refusal.ok_or("violated refusal")?.code,
         "law.violated"
     );
+
+    let body = violated_law_bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .and_then(|definitions| definitions.last_mut())
+        .and_then(|law| law.pointer_mut("/payload/program/body/lets"))
+        .ok_or("law body")?;
+    let text = json!({ "kind": "text", "maxBytes": 40 });
+    body[0]["ty"] = text.clone();
+    body[0]["op"]["path"]["property"] = json!("drawer");
+    body[1]["ty"] = text;
+    body[1]["op"]["value"] = json!({ "kind": "text", "value": "d1" });
+    let untouched_law_defs = Definitions::from_json(&violated_law_bundle.to_string())?;
+    let untouched = wasm::decide(
+        &Ctx {
+            defs: &untouched_law_defs,
+            ..violated_law_ctx
+        },
+        &msg("reconcile_count", "law-untouched"),
+    );
+    assert!(
+        untouched.preflight.can_run,
+        "{:?}",
+        untouched.preflight.refusal
+    );
     Ok(())
 }
 

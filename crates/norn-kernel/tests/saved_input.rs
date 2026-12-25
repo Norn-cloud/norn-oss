@@ -181,6 +181,7 @@ fn a_quantity_effect_is_followed_only_when_the_action_writes_its_property() -> R
 #[test]
 fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> Res {
     let drive = include_str!("../../norn-api/tests/fixtures/drive.generated.json");
+    let process = include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json");
     let treasury = include_str!("../../norn-api/tests/fixtures/v2_confidential_treasury.json");
     let vault = include_str!("../../norn-checker/tests/fixtures/v2/confidential_vault.json");
     let stock = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
@@ -236,7 +237,10 @@ fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> 
     ] {
         let document: Value = serde_json::from_str(fixture)?;
         let set = document.get("base").unwrap_or(&document).clone();
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(set)?;
+        let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(set)?;
+        if fixture == drive {
+            artifacts.push(serde_json::from_str(process)?);
+        }
         let policy = SavedInputPolicy::from_artifacts(&artifacts)?;
         let call: ActionCallRecord = serde_json::from_value(json!({
             "actionId": action, "object": {"objectType": object_type, "key": "r1"},

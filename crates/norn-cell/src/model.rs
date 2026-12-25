@@ -746,21 +746,10 @@ impl Model {
     pub(crate) fn v2_write_laws(
         canonical_set: &str,
     ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
-        let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
         let artifacts: Vec<ArtifactEnvelope> =
             serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
                 .into_iter()
-                .filter(|a| {
-                    a.kind() == ArtifactKind::Setting
-                        || matches!(
-                            &a.payload,
-                            norn_ir::ArtifactPayload::Entity(e)
-                                if e.0
-                                    .get("extensions")
-                                    .and_then(norn_ir::JsonValue::as_object)
-                                    .is_some_and(|x| x.contains_key(v2))
-                        )
-                })
+                .filter(|a| matches!(a.kind(), ArtifactKind::Setting | ArtifactKind::Entity))
                 .collect();
         if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
             return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());

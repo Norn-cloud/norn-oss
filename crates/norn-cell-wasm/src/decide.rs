@@ -405,6 +405,9 @@ fn evaluate_write_laws<H: CellHost + ?Sized>(
             continue;
         };
         for local_law in object_laws {
+            if law_reads_unchanged(row, local_law, values) {
+                continue;
+            }
             check_law_clearance(ctx, row, local_law, clearance)?;
             let law = match evaluate_law(local_law, values) {
                 Ok(Value::Bool(holds)) => WriteLaw {
@@ -428,6 +431,18 @@ fn evaluate_write_laws<H: CellHost + ?Sized>(
         }
     }
     Ok(laws)
+}
+
+fn law_reads_unchanged(row: &Bound, law: &LocalLaw, after: &RuntimeObject) -> bool {
+    row.state.exists()
+        && row.state.values.as_ref().is_some_and(|before| {
+            law.rule
+                .facts
+                .admitted()
+                .read_types()
+                .keys()
+                .all(|path| before.get(path.property.as_str()) == after.get(path.property.as_str()))
+        })
 }
 
 fn check_law_clearance<H: CellHost + ?Sized>(

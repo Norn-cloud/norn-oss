@@ -32,6 +32,9 @@ mod extraction_review;
 #[cfg(feature = "native")]
 #[path = "fork_reopen.rs"]
 mod fork_reopen;
+#[cfg(feature = "native")]
+#[path = "interface_laws.rs"]
+mod interface_laws;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
