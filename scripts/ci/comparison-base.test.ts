@@ -2,28 +2,47 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Arbitrary, Effect, Schema, between, checkProperty, literals } from "../../tools/norn-ts/test/property.ts"
 import { comparisonBase } from "./comparison-base.ts"
-import { type AppError, Result, ScriptError, runCapture, withTempDir } from "./lib/runtime.ts"
+import { Result, runChecked, withTempDir } from "./lib/runtime.ts"
 
 const BOOL = Arbitrary.schema(Schema.Boolean)
 
-const git = (cwd: string, ...args: readonly string[]): Effect.Effect<string, AppError> =>
-  Effect.flatMap(
-    runCapture(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", ...args], { cwd }),
-    done =>
-      done.exitCode === 0
-        ? Effect.succeed(done.stdout.trim())
-        : Effect.fail(new ScriptError({ message: `git ${args.join(" ")}: ${done.stderr}`, exitCode: done.exitCode })),
-  )
-
-const grow = (root: string, name: string, count: number) =>
-  Effect.gen(function* () {
-    const made: string[] = []
-    for (let at = 0; at < count; at += 1) {
-      yield* git(root, "commit", "-q", "--allow-empty", "-m", `${name} ${at}`)
-      made.push(yield* git(root, "rev-parse", "HEAD"))
+function history(root: string, before: number, added: number, after: number, joined = false, later = 0) {
+  return Effect.gen(function* () {
+    yield* runChecked(["git", "init", "-q", "-b", "work"], { cwd: root })
+    const commands: string[] = []
+    let mark = 0
+    const commit = (branch: string, parent?: number, merge?: number) => {
+      mark += 1
+      const message = `${branch} ${mark}`
+      commands.push(`commit refs/heads/${branch}`, `mark :${mark}`, "committer CI <ci@example.invalid> 1 +0000", `data ${message.length}`, message)
+      if (parent) commands.push(`from :${parent}`)
+      if (merge) commands.push(`merge :${merge}`)
+      commands.push("", `get-mark :${mark}`)
+      return mark
     }
-    return made
+    const grow = (branch: string, count: number, parent = 0) => {
+      const made: number[] = []
+      for (let at = 0; at < count; at += 1) made.push(commit(branch, made.at(-1) ?? parent))
+      return made
+    }
+    const main = grow("main", before)
+    const start = main.at(-1)!
+    const own = grow("work", added, start)
+    const tip = grow("main", after, start).at(-1) ?? start
+    if (joined && added && after) own.push(commit("work", own.at(-1), tip))
+    if (added) own.push(...grow("work", later, own.at(-1)))
+    const head = own.at(-1) ?? start
+    const foreign = commit("foreign")
+    commands.push("reset refs/remotes/origin/main", `from :${tip}`, "")
+    if (!added) commands.push("reset refs/heads/work", `from :${start}`, "")
+    commands.push("done", "")
+    const imported = yield* runChecked(["git", "fast-import", "--quiet"], { cwd: root, stdin: commands.join("\n") })
+    const ids = imported.stdout.trim().split("\n")
+    assert.equal(ids.length, mark)
+    const id = (index: number) => ids[index - 1]!
+    return { start: id(start), tip: id(tip), head: id(head), foreign: id(foreign), own: own.map(id), parent: before > 1 ? id(start - 1) : undefined }
   })
+}
 
 test("a run by hand compares with everything its branch added, or fails", () =>
   Effect.runPromise(
@@ -42,19 +61,7 @@ test("a run by hand compares with everything its branch added, or fails", () =>
       ({ before, added, after, joined, later, event, given, parentOnMain }) =>
         withTempDir("base-", root =>
           Effect.gen(function* () {
-            yield* git(root, "init", "-q", "-b", "main")
-            const start = (yield* grow(root, "main", before)).at(-1)!
-            yield* git(root, "switch", "-qc", "work")
-            const own = yield* grow(root, "work", added)
-            yield* git(root, "switch", "-q", "main")
-            const tip = (yield* grow(root, "newer main", after)).at(-1) ?? start
-            yield* git(root, "switch", "-q", "work")
-            if (joined && added > 0) yield* git(root, "merge", "-q", "--no-ff", "-m", "join", "main")
-            own.push(...(yield* grow(root, "later work", added > 0 ? later : 0)))
-            const head = yield* git(root, "rev-parse", "HEAD")
-            const foreign = yield* git(root, "commit-tree", `${start}^{tree}`, "-m", "foreign")
-            yield* git(root, "update-ref", "refs/remotes/origin/main", tip)
-
+            const { start, tip, head, foreign, own } = yield* history(root, before, added, after, joined, later)
             const name = { none: "", zeros: "0".repeat(40), start, head, foreign, missing: "1".repeat(40) }[given]
             const result = yield* Effect.result(
               comparisonBase({ event, ref: "refs/heads/work", given: name, parentOnMain }, root),
@@ -70,7 +77,8 @@ test("a run by hand compares with everything its branch added, or fails", () =>
             if (!Result.isSuccess(result) || given === "foreign") return
             const base = result.success
             assert.notEqual(base, head)
-            const seen = (yield* git(root, "rev-list", `${base}..${head}`)).split("\n")
+            const log = yield* runChecked(["git", "rev-list", `${base}..${head}`], { cwd: root })
+            const seen = log.stdout.trim().split("\n")
             assert(own.every(each => seen.includes(each)))
             if (unnamed && added > 0) assert.equal(base, joined ? tip : start)
           }),
@@ -87,14 +95,9 @@ test("staging compares with main and must contain it", () =>
       ({ added, ahead }) =>
         withTempDir("staging-", root =>
           Effect.gen(function* () {
-            yield* git(root, "init", "-q", "-b", "main")
-            const [parent, start] = yield* grow(root, "main", 2)
-            const newer = (yield* grow(root, "newer main", ahead ? 1 : 0)).at(-1) ?? start!
-            yield* git(root, "switch", "-qc", "staging", start!)
-            yield* grow(root, "staging", added)
-            yield* git(root, "update-ref", "refs/remotes/origin/main", newer)
+            const { parent, start } = yield* history(root, 2, added, ahead ? 1 : 0)
             const result = yield* Effect.result(
-              comparisonBase({ event: "push", ref: "refs/heads/staging", given: start!, parentOnMain: false }, root),
+              comparisonBase({ event: "push", ref: "refs/heads/staging", given: start, parentOnMain: false }, root),
             )
             assert.equal(Result.isSuccess(result), !ahead)
             if (Result.isSuccess(result)) assert.equal(result.success, added === 0 ? parent : start)

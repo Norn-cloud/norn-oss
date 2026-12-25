@@ -5,7 +5,7 @@ use norn_ir::{
 };
 use norn_olap_datafusion::{
     snapshot_bus::{ArrowSnapshotBus, SnapshotTable},
-    v2_view::{GroupedView, ViewError, ViewRows, view_table_labelled},
+    v2_view::{PagedView, ViewError, ViewRows, view_table_labelled},
 };
 use serde_json::{Value, json};
 
@@ -189,7 +189,7 @@ fn stream(
     max_groups: usize,
     pages: impl IntoIterator<Item = Result<(u64, SnapshotTable), ViewError>>,
 ) -> Result<ViewRows, ViewError> {
-    let query = GroupedView::new(
+    let query = PagedView::new(
         view,
         LabelSet::default(),
         std::collections::BTreeMap::new(),
@@ -264,7 +264,7 @@ fn aggregate_never_returns_a_partial_prefix() -> TestResult<()> {
     let right = ArrowSnapshotBus::scoped("right", 0);
     left.publish(89, std::slice::from_ref(&first))?;
     right.publish(89, std::slice::from_ref(&first))?;
-    let query = GroupedView::new(&history, clear, std::collections::BTreeMap::new(), None, 2)?;
+    let query = PagedView::new(&history, clear, std::collections::BTreeMap::new(), None, 2)?;
     assert!(matches!(
         query.consume(&left)?.consume(&right),
         Err(ViewError::Contract(_))

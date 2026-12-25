@@ -15,6 +15,7 @@ mod decision;
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
+mod law_proofs;
 mod osi_interchange;
 mod quantity_ledger;
 mod quantity_ledger_properties;

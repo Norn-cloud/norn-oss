@@ -373,6 +373,101 @@ mod tests {
     }
 
     #[test]
+    fn law_removal_needs_an_explicit_authorized_recorded_approval() -> Test {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("cell.db");
+        let mut initial = pack("1.0.0", &[rule("item", "demo.Item")]);
+        let mut candidate = pack("1.1.0", &[rule("item", "demo.Item")]);
+        let initial_type = initial
+            .first_mut()
+            .and_then(|item| item.pointer_mut("/payload/objectType"))
+            .and_then(Value::as_object_mut)
+            .ok_or("missing initial type")?;
+        initial_type.insert("invariants".into(), json!([{
+            "id":"available", "classification":"integrity", "message":"must be available",
+            "rule":{"ruleId":"available","ruleVersion":"3","params":{},"output":{"kind":"bool"},
+                "program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},
+                "op":{"kind":"read","path":{"alias":"self","property":"available"}}}],"result":0}}}
+        }]));
+        let candidate = candidate.first_mut().ok_or("missing candidate")?;
+        let candidate_type = candidate
+            .pointer_mut("/payload/objectType")
+            .and_then(Value::as_object_mut)
+            .ok_or("missing candidate type")?;
+        for object in [initial_type, candidate_type] {
+            object.insert(
+                "properties".into(),
+                json!([{"id":"available","type":{"kind":"boolean"}}]),
+            );
+        }
+        let runtime = said(open_at(&path, &initial)?)?;
+        let (_, scope) = runtime.startup_owner();
+        let owner = LocalActor::owner("casey").attested();
+        let member = LocalActor::new("dana", vec!["member".to_owned()]).attested();
+        let active = said(runtime.host.active_definitions())?.ok_or("no definitions")?;
+        let mut change = json!({"artifacts":[candidate],"expectedVersion":active.version});
+        let denied = runtime
+            .plan_definitions(&scope, Some(&owner), &change.to_string())
+            .err()
+            .ok_or("removal planned without approval")?;
+        assert_eq!(denied.code, "defs.refused");
+        assert!(
+            denied
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "verification.upgrade.law_lock")
+        );
+        let refusal_status = |actor: &LocalActor, body: &Value| {
+            runtime
+                .apply_definitions(&scope, Some(actor), &body.to_string())
+                .err()
+                .map(|error| error.status)
+        };
+        assert_eq!(refusal_status(&owner, &change), Some(422));
+        change
+            .as_object_mut()
+            .ok_or("missing change")?
+            .insert("approvedLawChanges".into(), json!(["demo.item.other"]));
+        assert_eq!(refusal_status(&owner, &change), Some(422));
+        *change
+            .get_mut("approvedLawChanges")
+            .ok_or("missing approval")? = json!(["demo.item.available"]);
+        assert_eq!(refusal_status(&member, &change), Some(403));
+        let unverified = LocalActor::owner("unverified");
+        assert_eq!(refusal_status(&unverified, &change), Some(403));
+        change
+            .as_object_mut()
+            .ok_or("missing change")?
+            .insert("impactContext".into(), json!("c".repeat(64)));
+        let plan = said(runtime.plan_definitions(&scope, Some(&owner), &change.to_string()))?;
+        change.as_object_mut().ok_or("missing change")?.insert(
+            "expectedSnapshot".into(),
+            json!(plan.impact_snapshot.ok_or("no snapshot")?),
+        );
+        let mut changed = change.clone();
+        *changed
+            .get_mut("approvedLawChanges")
+            .ok_or("missing approval")? = json!([]);
+        assert_eq!(refusal_status(&owner, &changed), Some(409));
+        let applied = said(runtime.apply_definitions(&scope, Some(&owner), &change.to_string()))?;
+        let install = said(runtime.host.cell())?
+            .owner()
+            .export_record(applied.commit_seq)?
+            .and_then(|record| record.definition_install)
+            .ok_or("missing install")?;
+        assert_eq!(
+            install.diff.get("approvedLawChanges"),
+            Some(change.get("approvedLawChanges").ok_or("missing approval")?)
+        );
+        assert_eq!(install.diff.get("approvedBy"), Some(&json!("casey")));
+        assert_eq!(
+            install.diff.get("previousReceiptSha256"),
+            Some(&json!(active.receipt_sha256))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn corrected_definitions_install_while_conflicting_rules_refuse_everything() -> Test {
         let mut own = rule("own", "demo.Item");
         own.pointer_mut("/allOf")

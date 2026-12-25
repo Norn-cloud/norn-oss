@@ -93,7 +93,7 @@ pub(crate) fn admitted_install<X: std::fmt::Debug>(
     let admitted = norn_api::kernel_set::admit_kernel_set_with_base(&artifacts, &BTreeSet::new())
         .expect("fixture admission");
     let input = norn_api::provision::install_input(&admitted, installed_at);
-    (prepare(&admitted.model).unwrap(), input)
+    (prepare(admitted.model()).unwrap(), input)
 }
 
 #[must_use]

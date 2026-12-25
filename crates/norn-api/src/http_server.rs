@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use norn_cell::engine::SqlEngine;
+#[cfg(test)]
 use norn_kernel::authz::ActorKind;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
@@ -620,21 +621,16 @@ impl PrincipalResolver {
             && let Some(token) = presented
             && shared.verify_for_scope(token, scope)
         {
-            let mut actor = extract_header_actor(req)?
+            let actor = extract_header_actor(req)?
                 .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
             if self.jwks.is_some()
-                && let Some(actor) = &mut actor
+                && let Some(actor) = &actor
+                && !actor.user_id.starts_with("user:")
+                && !actor.user_id.starts_with("service:")
             {
-                actor.actor_kind = named_kind(&actor.user_id).ok_or_else(|| {
-                    Refusal::invalid(
-                        "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
-                    )
-                })?;
-                if !actor.is_valid() {
-                    return Err(Refusal::invalid(
-                        "a service cannot act for a record, so leave out the x-norn-represents headers",
-                    ));
-                }
+                return Err(Refusal::invalid(
+                    "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
+                ));
             }
             return Ok(Presented::Asserted(actor));
         }
@@ -661,16 +657,6 @@ impl PrincipalResolver {
 enum Presented<'a> {
     Asserted(Option<LocalActor>),
     Signed(&'a JwksVerifier, &'a str),
-}
-
-fn named_kind(actor: &str) -> Option<ActorKind> {
-    let (kind, id) = actor.split_once(':')?;
-    let kind = match kind {
-        "user" => ActorKind::User,
-        "service" => ActorKind::Service,
-        _ => return None,
-    };
-    (!id.is_empty() && id == id.trim()).then_some(kind)
 }
 
 fn unauthenticated() -> Refusal {
@@ -728,7 +714,8 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
                 .map(|r| r.trim().to_owned())
                 .filter(|r| !r.is_empty())
                 .collect();
-            let mut local = LocalActor::new(user_id, roles);
+            let mut local = LocalActor::asserted(user_id, roles)
+                .ok_or_else(|| Refusal::invalid("invalid actor or roles header"))?;
             if let (Some(ty), Some(key)) = (rep_type, rep_key) {
                 local = local.representing(norn_ir::entitlement::ObjectRef {
                     object_type: norn_ir::ObjectTypeName(ty.to_owned()),
@@ -955,7 +942,7 @@ mod tests {
                 HOST_AUDIENCE.to_owned(),
             )?),
         )?;
-        let parts = &["", "x", ":", "user:", "service:", "User:", " "];
+        let parts = &["", "x", ":", "user:", "service:", "User:", " ", "bot"];
         for name in parts.iter().flat_map(|a| {
             parts
                 .iter()
@@ -982,22 +969,33 @@ mod tests {
                     .map(|actor| (actor.user_id, actor.actor_kind))
             };
             let trimmed = name.trim();
+            let named = match trimmed.split_once(':') {
+                Some(("service", id)) if !id.is_empty() && !id.starts_with(' ') => {
+                    Some(ActorKind::Service)
+                }
+                Some(("user", id)) if !id.is_empty() && !id.starts_with(' ') => {
+                    Some(ActorKind::User)
+                }
+                _ => None,
+            };
+            let explicit = trimmed.starts_with("user:") || trimmed.starts_with("service:");
+            let kind = if explicit {
+                named
+            } else {
+                (!trimmed.is_empty()).then_some(ActorKind::User)
+            };
             assert_eq!(
                 resolved(&alone),
-                (!trimmed.is_empty()).then(|| (trimmed.to_owned(), ActorKind::User))
+                kind.map(|kind| (trimmed.to_owned(), kind))
             );
             assert_eq!(
                 resolved(&both),
-                resolved(&alone).and_then(|(id, _)| {
-                    let (kind, rest) = id.split_once(':')?;
-                    let kind = match kind {
-                        "user" => ActorKind::User,
-                        "service" => ActorKind::Service,
-                        _ => return None,
-                    };
-                    (!rest.is_empty() && !rest.starts_with(' ')).then_some((id, kind))
-                })
+                named.map(|kind| (trimmed.to_owned(), kind))
             );
+            if trimmed == "service:bot" {
+                assert!(matches!(alone.resolve(&request, &scope, 0), Ok(Some(actor))
+                    if actor.actor_kind == ActorKind::Service && actor.is_legacy_static_key() && !actor.verified));
+            }
         }
         Ok(())
     }

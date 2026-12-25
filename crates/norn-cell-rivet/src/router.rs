@@ -1,5 +1,8 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -85,6 +88,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
 #[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
+    readiness: Option<(watch::Receiver<Option<Instant>>, CancellationToken)>,
     tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
     services: StorageServices,
@@ -113,9 +117,29 @@ impl Router {
         Self {
             client,
             tenant_environments: None,
+            readiness: None,
             allowed_origins,
             services,
         }
+    }
+
+    #[must_use]
+    #[doc = "`pub fn with_readiness(mut self, probe: watch::Receiver<Option<Instant>>, shutdown: CancellationToken) -> Self`"]
+    pub fn with_readiness(
+        mut self,
+        probe: watch::Receiver<Option<Instant>>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        self.readiness = Some((probe, shutdown));
+        self
+    }
+
+    fn ready(&self) -> bool {
+        self.readiness.as_ref().is_some_and(|(probe, shutdown)| {
+            !shutdown.is_cancelled()
+                && probe.has_changed().is_ok()
+                && probe.borrow().is_some_and(|until| until > Instant::now())
+        })
     }
 
     #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
@@ -178,6 +202,9 @@ impl Router {
             return StatusCode::NO_CONTENT.into_response();
         }
         if norn_api::route_table::is_public_health(request.method().as_str(), &path) {
+            if path == "/readyz" && !self.ready() {
+                return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+            }
             return (StatusCode::OK, "ok").into_response();
         }
         let query = request.uri().query().unwrap_or_default().to_owned();

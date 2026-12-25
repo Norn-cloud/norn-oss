@@ -103,9 +103,7 @@ jobs:
           echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
 
           groups=$(bun scripts/ci/affected.ts groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
-          docs_only=$(bun scripts/ci/affected.ts docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   gate:
     name: gate build

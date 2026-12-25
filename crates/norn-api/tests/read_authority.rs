@@ -36,7 +36,14 @@ fn request(scope: &CellScope) -> PdpRequest {
     request_with(Some(scope.authz_key()), scope.authz_key(), "norn.read")
 }
 fn request_with(scope: Option<ScopeKey>, res_scope: ScopeKey, action: &str) -> PdpRequest {
-    let p = VerifiedPrincipal::new("viewer", ActorKind::User, None, vec![], BTreeMap::new());
+    let p = VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+        subject_id: "viewer".to_owned(),
+        actor_kind: ActorKind::User,
+        agent_session_id: None,
+        roles: vec![],
+        attributes: BTreeMap::new(),
+    })
+    .expect("viewer");
     let res = ResourceInput {
         object_type: "example.Record".into(),
         id: "all".into(),
@@ -367,7 +374,7 @@ impl ObjectAccess for FaultyMapping {
             MappingFault::Subject | MappingFault::RowId => {}
         }
         Ok(PdpRequest::new(
-            &VerifiedPrincipal::from_input(principal),
+            &VerifiedPrincipal::verify(principal).expect("well-formed subject"),
             valid.scope().cloned(),
             valid.capability().to_owned(),
             valid.action_id().to_owned(),

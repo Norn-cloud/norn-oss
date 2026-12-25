@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use norn_kernel::authz::{
-    AccessRequest, ActorKind, AttrValue, Binding, ResourceInput, ScopeKey, UnboundProfile,
-    VerifiedPrincipal,
+    AccessRequest, AttrValue, Binding, ResourceInput, ScopeKey, UnboundProfile,
 };
 
 use crate::authz::ReadCapability;
@@ -123,14 +122,24 @@ impl DeclaredReads {
             ),
         };
         let scope_opt = (!scope_key.org.is_empty()).then(|| scope_key.clone());
+        let governance = if self.governs(query.object_type) {
+            PolicyGovernance::Governed {
+                row_independent: self.is_row_independent(query.object_type),
+            }
+        } else {
+            PolicyGovernance::Ungoverned
+        };
+        let Some(principal) = caller.principal(&BTreeMap::new()) else {
+            return ConcreteReadDecision {
+                governance,
+                direct_read: ReadVerdict::Denied,
+                slice_read: ReadVerdict::Denied,
+                unconditional: ReadVerdict::Denied,
+                stage,
+            };
+        };
         let access = AccessRequest::new(
-            &VerifiedPrincipal::new(
-                query.principal.to_owned(),
-                ActorKind::User,
-                None,
-                query.roles.to_vec(),
-                BTreeMap::new(),
-            ),
+            &principal,
             scope_opt,
             read_capability_name(ReadCapability::Values),
             READ_ACTION,
@@ -143,13 +152,6 @@ impl DeclaredReads {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
         );
-        let governance = if self.governs(query.object_type) {
-            PolicyGovernance::Governed {
-                row_independent: self.is_row_independent(query.object_type),
-            }
-        } else {
-            PolicyGovernance::Ungoverned
-        };
         ConcreteReadDecision {
             governance,
             direct_read: ReadVerdict::from_allowed(self.permits_request(&caller, &access)),

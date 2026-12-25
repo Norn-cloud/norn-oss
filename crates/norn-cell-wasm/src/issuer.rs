@@ -279,13 +279,15 @@ impl Policies {
         else {
             return false;
         };
-        let who = VerifiedPrincipal::new(
-            principal.subject.clone(),
-            kind,
-            None,
-            principal.roles.clone(),
-            BTreeMap::new(),
-        );
+        let Some(who) = VerifiedPrincipal::verify(norn_authz::PrincipalInput {
+            subject_id: principal.subject.clone(),
+            actor_kind: kind,
+            agent_session_id: None,
+            roles: principal.roles.clone(),
+            attributes: BTreeMap::new(),
+        }) else {
+            return false;
+        };
         let resource = ResourceInput {
             object_type: object.object_type.clone(),
             id: object.key.clone(),
