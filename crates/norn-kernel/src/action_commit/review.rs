@@ -993,8 +993,9 @@ pub fn evidence_fields(artifacts: &[norn_ir::ArtifactEnvelope]) -> Result<Eviden
         .iter()
         .filter(|a| a.kind() == norn_ir::ArtifactKind::Action)
     {
-        let mut current = artifact.payload.as_object_map().get("extensions");
-        for name in [V2_EXTENSION, "action", "review"] {
+        let payload = artifact.payload.to_json_value();
+        let mut current = Some(&payload);
+        for name in ["extensions", V2_EXTENSION, "action", "review"] {
             current = current.and_then(|v| v.as_object()?.get(name));
         }
         if let Some(raw) = current {
