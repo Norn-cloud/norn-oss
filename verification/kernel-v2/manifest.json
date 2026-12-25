@@ -158,18 +158,18 @@
   "approvalFencingCorrespondence": {
     "grade": "Finite hosted review model with one offered acceptance, one intervening change, refresh after refusal and an exact or altered replay. The kernel approval model has separate inductive checks.",
     "correspondence": {
-      "offer": "propose_stored checks the evidence version. propose_inner binds intent, actor, source, bound facts and markings. The API wraps the acceptance with the retained definitions version and receipt.",
-      "accept": "The native review path holds definition_read, checks current authority and matches the offered handle. accept_stored proposes again, compares the digest and passes the approved intent to commit_v2_action.",
-      "replay": "The model accepts a retry of the original binding and rejects a different one. The API checks the stored replay binding and original receipt. Receipt lookup and wire encoding are outside the model.",
+      "offer": "propose_stored checks the evidence version. accepted_content binds the action, scope, actor, evidence record, evidence graph, input, the values the action relies on, its result and the markings. The API seals that digest for the reader, evidence record, action and retained definitions, with an end time and the shown versions. Source and fact in the model stand for this content, not for a record version.",
+      "accept": "The native review path holds definition_read, checks current authority and opens the sealed code. propose_current and accept_stored propose again from the stored records, compare the digest and pass the approved intent and the current versions to commit_v2_action.",
+      "replay": "The model accepts a retry of the original binding and rejects a different one. The API compares the keyed digest recorded with the decision and returns the original receipt. Receipt lookup and wire encoding are outside the model.",
       "controls": "The hosted suite removes the definition fence, narrows the binding, reuses a grant, skips the recheck and admits a wrong replay. The separate kernel approval model checks self_approval and stale_approval."
     },
-    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
+    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. The end time of a code, the recorded opening and the entry for a refused acceptance are not modelled. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
-      "crates/norn-kernel/src/action_commit/review.rs": "5e213f3350b551949274c1fbc8e60591dbd01ba656ae2f772e77641d3b3b35bd",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "2ac346fd5ed08517d52e26ac53ff9c6d4bf0a521fc200677a835491b687367bb",
-      "crates/norn-api/src/actions/v2/native/review.rs": "76af524c4e641469938031ab296bbf7e50a2bb094c398b058ca01c4f3afec77c",
+      "crates/norn-kernel/src/action_commit/review.rs": "7b04892ba5e3b23fe710cf72145bf0ab0a2f92098fd05e8ba91e49afc8fdadb1",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "a2c211d5df82ef712e2b9c11a5208ec820bd2f57fb55f6616b3b977040d402e9",
+      "crates/norn-api/src/actions/v2/native/review.rs": "02503252f92fbc1cf9aa44d5231da7ec693cda548d3c6876e1fee9a91a71dac9",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
@@ -207,7 +207,7 @@
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
-      "crates/norn-api/src/actions/timers.rs": "3ac2b50fe9c776065be83a4b0ad4090536cb17fb1941e65c83c0021d266a52de",
+      "crates/norn-api/src/actions/timers.rs": "818961a42817fab1de32a3a58a6e4f9c310221c56ebed513960ba0cf1f8a4b75",
       "crates/norn-cell/src/host/helpers.rs": "977d54023b160e9016366bb9b7478ed9f609657c730b16d66f16d467d549c92a",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
     },
