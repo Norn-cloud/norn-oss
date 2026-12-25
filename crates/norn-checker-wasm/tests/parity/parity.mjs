@@ -100,5 +100,66 @@ for (const c of cases) {
 }
 Effect.runSync(Console.log(`${cases.length - failures}/${cases.length} cases byte-identical`));
 
+{
+  const root = JSON.parse(read("fixtures/ir/retail-core.business_pack.json"));
+  const members = JSON.parse(read("crates/norn-checker/tests/fixtures/v2/stock.json"));
+  root.payload.artifacts = members.map(({ artifactId, kind, version }) => ({ artifactId, kind, version }));
+  const [effect] = JSON.parse(read("crates/norn-checker/tests/fixtures/composition-bindings.json"));
+  const slot = "norn.bindings/1.0.0";
+  const pack = (id, requires, offers) => {
+    const result = structuredClone(root);
+    result.artifactId = result.payload.packId = id;
+    result.payload.provides = [effect.capability];
+    result.payload.extensions = { [slot]: { requires, offers } };
+    return result;
+  };
+  const buyer = pack("retail.pack.buyer", { reserve: effect }, {});
+  const stock = pack("retail.pack.stock", {}, { [effect.capability]: effect });
+  const check = (set) => JSON.parse(abi.checkArtifactSet(JSON.stringify(set), '{"base":[]}'));
+  const releases = [...members, buyer, stock];
+  const pins = check(releases);
+  assert.equal(pins.admitted, true, JSON.stringify(pins.diagnostics));
+  const instance = (instanceId, release) => ({
+    instanceId, scope: root.scope, imports: {}, instances: [],
+    pack: pins.receipt.artifactSet.artifacts.find(ref => ref.artifactId === release.artifactId),
+  });
+  const consumer = instance("buyer", buyer);
+  const provider = instance("stock", stock);
+  root.payload.instances = [consumer, provider];
+  const set = [root, ...releases];
+  const pending = check(set);
+  assert.equal(pending.admitted, false);
+  assert.equal(pending.bindingObligations.length, 1);
+  const [item] = pending.bindingObligations;
+  assert.equal(item.reason, "review_required");
+  assert.deepEqual(item.source, { import: "reserve" });
+  assert.deepEqual(item.scope, root.scope);
+  assert.deepEqual(item.consumer, { instanceId: consumer.instanceId, pack: consumer.pack });
+  assert.equal(item.selected, null);
+  assert.equal(item.proposalCount, 1);
+  assert.equal(item.conflictingFields, undefined);
+  assert.deepEqual(item.required, effect);
+  assert.deepEqual(item.proposals, [{ provider: { instanceId: "stock", pack: provider.pack }, effect }]);
+  assert.deepEqual(check([...set].reverse()).bindingObligations, [item]);
+  consumer.imports.reserve = item.proposals[0].provider;
+  const accepted = check(set);
+  assert.equal(accepted.admitted, true, JSON.stringify(accepted.diagnostics));
+  assert.equal(accepted.bindingObligations, undefined);
+  stock.payload.extensions[slot].offers[effect.capability] = { ...effect, unit: "case" };
+  const drift = check(set);
+  assert.equal(drift.admitted, false);
+  assert.ok(drift.diagnostics.diagnostics.some(d => d.code === "core.composition.unresolved_pin"));
+  assert.ok(drift.bindingObligations.every(obligation => obligation.proposals.length === 0));
+  const refreshed = check(releases);
+  assert.equal(refreshed.admitted, true, JSON.stringify(refreshed.diagnostics));
+  provider.pack = refreshed.receipt.artifactSet.artifacts.find(ref => ref.artifactId === stock.artifactId);
+  consumer.imports.reserve = { instanceId: provider.instanceId, pack: provider.pack };
+  const mismatch = check(set);
+  assert.equal(mismatch.admitted, false);
+  assert.deepEqual(mismatch.bindingObligations[0].conflictingFields, ["unit"]);
+  assert.deepEqual(check([...set].reverse()), mismatch);
+  Effect.runSync(Console.log("ok   pack proposal, explicit selection, release drift and unit mismatch"));
+}
+
 Effect.runSync(Console.log(`${failures === 0 ? "PASS" : "FAIL"} client parity boundary`));
 exit(failures === 0 ? 0 : 1);
