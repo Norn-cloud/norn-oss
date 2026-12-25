@@ -5,7 +5,6 @@ use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
 use crate::cell_definitions::{admit_installed, already_installed, codes};
-use crate::kernel_set::AdmittedSet;
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
 const STILL_STARTS: &str =
@@ -97,7 +96,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         match admit_installed(&self.host) {
             Ok(installed) => {
-                let findings = installed.iter().flat_map(AdmittedSet::diagnostics);
+                let findings = installed.iter().flat_map(|set| set.diagnostics());
                 marked_parts(findings.map(|found| (found.code.as_str(), found.message.as_str())))
             }
             Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
