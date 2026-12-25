@@ -99,6 +99,35 @@ impl InterfaceDef {
         }
         owners
     }
+
+    pub fn required_owners<'a, 'r>(
+        roots: impl IntoIterator<Item = &'r InterfaceName>,
+        lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
+    ) -> Result<Vec<&'a Self>, InterfaceName> {
+        let find = |name: &InterfaceName| lookup(name).ok_or_else(|| name.clone());
+        let mut active = std::collections::BTreeSet::new();
+        let mut complete = std::collections::BTreeSet::new();
+        let mut owners = Vec::new();
+        for root in roots {
+            let mut pending = vec![(find(root)?, false)];
+            while let Some((current, exiting)) = pending.pop() {
+                if exiting {
+                    active.remove(&current.name);
+                    complete.insert(&current.name);
+                    owners.push(current);
+                } else if !complete.contains(&current.name) {
+                    if !active.insert(&current.name) {
+                        return Err(current.name.clone());
+                    }
+                    pending.push((current, true));
+                    for parent in current.extends.iter().rev() {
+                        pending.push((find(parent)?, false));
+                    }
+                }
+            }
+        }
+        Ok(owners)
+    }
 }
 
 crate::members::ir_types! {
