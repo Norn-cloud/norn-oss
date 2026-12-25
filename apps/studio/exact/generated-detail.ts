@@ -126,20 +126,23 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
 export function recordedEvents(events: readonly TraceEvent[], traces: readonly Trace[], history: readonly HistoryRow[], property: string, state: string, word: string, person: (id: string) => string): TraceEvent[] {
   const traceOf = (event: TraceEvent) => traces[Number(event.id.slice(0, event.id.indexOf(":")))]!
   const changedAll = (entry: HistoryRow, keys: readonly string[]) => keys.every(key => !key || !!entry.changed?.includes(key))
+  const marks = ({ by, at, loose, count }: Trace) => count ? [count] : loose ? [by, at] : [at || by]
   const timed = events.map(event => {
-    const { join, by, at, to, loose } = traceOf(event)
+    const trace = traceOf(event), { join, by, at, to, loose, wrote, count } = trace
     if (loose && !join.length && !history.find(item => item.changed?.includes(at))?.changed!.includes(by)) return { ...event, by: "", who: "", told: "" }
     if (join.length || event.at.includes("T")) return event
-    const entry = history.find(item => !item.source && changedAll(item, [by, at, to ? property : ""]))
-    const same = !!entry && (event.at ? [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at) : entry.version > 1)
+    const found = history.findIndex(item => changedAll(item, [...marks(trace), to ? property : ""]))
+    const repeated = !!wrote && !count && history.slice(0, Math.max(found, 0)).some(item => (item.changed ?? []).every(key => wrote.includes(key)))
+    const entry = repeated || history[found]?.source ? undefined : history[found]
+    const same = !!entry && (entry.version > 1 || (!!event.at && !wrote)) && (!event.at || [localDayOf(entry.recordedAt), entry.recordedAt.slice(0, 10)].includes(event.at))
     return same ? { ...event, at: entry.recordedAt } : event
   })
   const entry = property ? history.find(item => changedAll(item, [property])) : undefined
   if (!entry || entry.version === 1 || entry.source) return timed
   const told = timed.map(event => {
     if (event.to !== state) return event
-    const { join, by, at } = traceOf(event)
-    return (join.length ? !event.at.includes("T") || Date.parse(event.at) >= Date.parse(entry.recordedAt) - 60000 : changedAll(entry, [by, at])) ? event : { ...event, to: "" }
+    const trace = traceOf(event)
+    return (trace.join.length ? !event.at.includes("T") || Date.parse(event.at) >= Date.parse(entry.recordedAt) - 60000 : changedAll(entry, marks(trace))) ? event : { ...event, to: "" }
   })
   return told.some(event => event.to === state) ? told : [{ id: traces.length + ":v" + entry.version, title: word, told: "", by: entry.by ? person(entry.by) : "", who: entry.by ?? "", at: entry.recordedAt, to: state }, ...told]
 }
