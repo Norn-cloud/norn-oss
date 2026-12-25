@@ -1,38 +1,92 @@
 ---
 name: norn-authoring
-description: Use for Norn projects, typed domain packs, policies, laws, source mappings, and apps using the installed Norn runtime. Covers norn.json, source-v2 reuse, project admission, signed readback and the boundary with development of the Rust engine or shared renderer.
+description: Use for Norn projects, typed domain packs, policies, laws, connectors, source mappings, and apps on the installed Norn runtime. Covers norn.json, reuse, foundation anchoring, admission and signed readback. For screens use norn-ui-authoring. Engine and renderer development follow AGENTS.md.
 ---
 
 # Author a Norn app
 
-Start with the user's workflow. Identify the actor, active organization and environment, records they can see, action they can take, expected refusal and durable outcome. Locate the nearest `norn.json`, any pack lock, existing app declarations, and the installed CLI version. Respect the project's pinned CLI and matching SDK.
+Identify who acts, in which organization and environment, what they may read, what they change, what must be refused, and what remains afterwards. Then find the nearest `norn.json`, any pack lock, and the pinned CLI. Run `norn version --json`. Check that the installed CLI and SDK match the project pins before diagnosing source errors.
 
-## Reuse first
+## Reuse, then declare
 
-1. Search the installed definitions and upstream `norn-packs.json` before defining a new object, duty, action or screen. Prefer one shared implementation of each business rule.
-2. Use `norn add <id> --from <trusted-repository> --ref <commit>` for an editable copy. Keep the lock. Preview `norn pack diff <id> --ref <commit>` and `norn pack update <id> --ref <commit>` before applying an update. Preserve local edits and resolve conflicts explicitly.
-3. Use typed `@norn/authoring/v2` declarations. Expose actual typed links, independent anchors, units, lifecycle restrictions, authorized actions and evidence. Keep private policy, credentials and imported records outside reusable source. Regenerate IR and clients from the source.
-4. Bind the existing signed-in shell to the admitted catalog. Reuse its session, workspace selector, queue, detail, reviewed action and receipt surfaces. Use native `Norn.view` declarations for reads and typed screen builders supplied by the installed shell. Only use `Norn.page` when both the pinned SDK and the renderer support it. Treat raw Exact `.contract` and `.forma` files as shared renderer internals. App installation must not depend on authoring them or running a separate UI setup script. If a necessary binding is missing, isolate the shared renderer work and keep the feature visibly unavailable. Never implement an app as a parallel React site, static HTML screen, custom login or client-side store of business facts.
+1. Search installed definitions and `norn-packs.json` for the object, action or rule. Each rule has one implementation.
+2. Copy a pack with `norn add <id> --from <trusted-repository> --ref <commit>`. Preview with `norn pack diff` before `norn pack update`. Keep the lock and local edits.
+3. Declare the smallest change that delivers the workflow. Edit source, never generated IR, OpenAPI or clients.
 
-## Run the workflow
+In this example a clerk requests leave in hours. An approver must be a different person.
 
-From the app root use the installed CLI, with the project's declared bases or `--foundation` as appropriate.
+```ts
+import { E, Norn, T } from "@norn/authoring/v2"
 
-```sh
-norn version --json
-norn fmt --check .
-norn check --source . --json
-norn test --source . <scenario-file-or-directory>
+export const leave = Norn.domain({
+  namespace: "leave", version: "1.0.0", scope: ["org", "environment"], access: "leave.duties",
+})
+
+export const LeaveRequest = Norn.object(leave, {
+  name: "LeaveRequest",
+  implements: ["core.Process"],
+  properties: {
+    hours: T.decimal({ scale: 2, lo: "0.00", hi: "240.00" }),
+    stage: T.enum(["asked", "approved"]),
+    asked_by: T.text({ maxBytes: 256 }),
+  },
+  invariants: { positive: row => E.gt(row.hours, E.dec("0.00")) },
+})
+
+export const AlreadyDecided = Norn.refusal(leave, { code: "already_decided", status: "conflict" })
+
+export const ask = Norn.action(leave, {
+  id: "ask", access: "leave.duties", produces: { request: LeaveRequest },
+  input: { hours: LeaveRequest.properties.hours },
+  decide: ctx => ({ write: { request: {
+    hours: ctx.input.hours, stage: "asked", asked_by: ctx.actor.id,
+  } } }),
+})
+
+export const approve = Norn.action(leave, {
+  id: "approve", access: "leave.duties", pins: { request: LeaveRequest }, refusal: [AlreadyDecided],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.request.stage !== "asked", AlreadyDecided)],
+    write: { request: { stage: "approved" } },
+  }),
+})
+
+export const duties = Norn.access(leave, {
+  id: "duties",
+  grants: { clerk: [ask], approver: [approve] },
+  separationOfDuties: [
+    { kind: "independentActor", action: approve, resource: LeaveRequest, binding: "request", actorFields: ["asked_by"] },
+  ],
+})
 ```
 
-On versions supporting project discovery, run `norn check` from the app or its installed source pack. Confirm the parent lock and app scope appear in the assembly. On older releases list installed source directories explicitly in the parent manifest. A single-file check cannot qualify the assembled app. Use negative controls to confirm the installed CLI enforces any new policy you depend on.
+## Model rules
 
-Routine app, SDK-consumer, model and screen edits use local or in-browser admission. They need no application CI workflow, Rust build, custom frontend bundle or dedicated build machine. Keep engine, shared renderer and generator changes in their own release path. An unavailable build environment for those changes still permits work on the installed runtime.
+- **Anchor to the foundation.** Every object implements a foundation type (`core`, `rea`, `org`, `place`, `time`, `canon` and others) or links to one that does. Set `"foundation": true` and `"strictAnchoring": true`. If a structural duplicate is reported, reuse the existing object. Use `distinctFrom` with a reason only for records that are governed separately.
+- **Use real links and units.** Use `T.link` rather than copied names, a currency source on every amount, decimals rather than floats, and explicit bounds.
+- **Put each rule in one place.** What is always true is an invariant. When an action must stop is a named refusal. Who may act is a grant. Who must be someone else is `separationOfDuties`. Never enforce a rule in a screen.
+- **Record movements as events.** Money and stock change through balanced, append-only postings in the same action. History, reconciliation and lineage depend on them.
+- **Keep limits in the model.** Declare thresholds and currencies as settings or fields.
+- **Mark private data at its source** and grant reveal separately. Check that totals do not disclose what rows withhold.
 
-For a disposable signed trial with a compatible SDK, use `withSignedCell` from `@norn/authoring/testing` with the installed CLI. See `tools/norn-ts/examples/signed-project.ts`. Synthetic identities stay on loopback.
+## Connect a source
 
-For an authorized local or hosted trial, plan the exact source change against the intended cell. Apply only within the approved scope and revision. Check the real signed session, allowed read, preflight, commit, receipt, reload and replay. Exercise the wrong role, stale input and a different workspace. Check source and aggregate disclosure together. Never substitute a more powerful identity to demonstrate a user's access.
+Draft from samples with `norn introspect` and review every field. Give each external event one stable key, and keep its source, digest and times. Imported and extracted values are observations. They become facts through a reviewed action, and a correction appends rather than overwrites. Treat missing observations as unknown. Credentials and customer records stay out of reusable source.
 
-Report separately what was admitted, sampled through the runtime, or proved. A proof names its assumptions and corresponding implementation. A passing model, compiled UI or screenshot alone cannot establish the end-to-end result. State missing evidence precisely.
+## Check
 
-In the engine checkout see `docs/authoring/agent-handbook.md`, `crates/norn-authoring/README.md`, `DESIGN.md`, `packs/README.md` and `fixtures/examples/purchase-requests`.
+```sh
+norn fmt --check .
+norn check
+norn test --source . <scenarios>
+```
+
+Check the assembled project from its root. Confirm the scope, bases and installed packs. Older releases require explicit pack directories in the manifest and `norn check --source . --json`. Break each new rule on purpose and confirm the installed CLI refuses it.
+
+Use the existing signed session for reads, preflight and commit. For a disposable loopback trial use `withSignedCell` from `@norn/authoring/testing` as in `tools/norn-ts/examples/signed-project.ts`. Cover an allowed action with its receipt and reload, the wrong role, the same person approving, stale input, another workspace, and a replay that returns the same receipt. Never borrow a stronger identity to make it pass. A hosted change needs an authorized plan against the expected revision.
+
+For screens follow [norn-ui-authoring](../norn-ui-authoring/SKILL.md). Apps, packs and SDK consumers have **no CI, no build and no separate frontend or login**. If the runtime lacks something, record a shared gap and leave the feature visibly unavailable.
+
+Report what was admitted, sampled at runtime, proved or left unknown. Name the assumptions of any proof.
+
+In the engine checkout see `docs/authoring/agent-handbook.md`, `crates/norn-authoring/README.md`, `packs/README.md` and `fixtures/examples/purchase-requests`.
