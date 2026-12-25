@@ -369,6 +369,35 @@ fn a_dropped_condition_is_checked_over_the_candidate_field_limit() -> Test {
 }
 
 #[test]
+fn a_dropped_condition_inside_a_branch_is_checked_over_the_candidate_field_limit() -> Test {
+    let branched = |hi: i64| {
+        let stock = int(1_000_000);
+        let lets = [
+            read(0, "reserved", &stock),
+            read(1, "on_hand", &stock),
+            compare(2, "le", 0, 1),
+            json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"if","cond":2,
+                "then":{"lets":[
+                    read(4, "qty", &int(hi)),
+                    {"id":5,"ty":{"kind":"int","lo":100,"hi":100},
+                        "op":{"kind":"const","value":{"kind":"int","value":100}}},
+                    compare(6, "le", 4, 5)
+                ],"result":6},
+                "otherwise":{"lets":[{"id":7,"ty":{"kind":"bool"},
+                    "op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":7}}}),
+        ];
+        governed("qty", &int(hi), &lets)
+    };
+    let before = branched(100)?;
+    assert_law_locked(&before, &bin_quantity(150, false)?)?;
+    assert_eq!(
+        check_upgrade(&before, &bin_quantity(100, false)?, &BTreeSet::new()),
+        []
+    );
+    Ok(())
+}
+
+#[test]
 fn a_number_limit_needs_both_declared_bounds_and_matching_nullability() -> Test {
     let law = |hi: i64, constraints: &Value| {
         let lets = [
