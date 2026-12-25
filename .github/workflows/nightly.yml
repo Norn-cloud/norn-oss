@@ -204,8 +204,6 @@ jobs:
           set -euo pipefail
           bun scripts/ci/test-tiers.ts verify-parity
           bun scripts/ci/rust-nextest.ts all
-          cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --features scenarios \
-            -E 'test(/^(local::scenario_tests|cli_contract|mcp|mcp_tools)::/)'
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
         if: matrix.suite == 'vopr'
         run: |
@@ -227,6 +225,33 @@ jobs:
           set -euo pipefail
           bun scripts/ci/authoring-tests.ts --suite
           bun scripts/ci/sdk-tests.ts
+
+  scenario-tests:
+    name: nightly (scenario-tests)
+    if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+      - name: Test the CLI with the scenario runner
+        run: cargo nextest --profile ci run --locked --no-tests fail -p norn-cli --features scenarios
 
   spock-protocols:
     name: nightly (spock-protocols)
@@ -421,7 +446,7 @@ jobs:
 
   nightly:
     name: nightly
-    needs: [group, deep-property-dst, spock-protocols, verus-proofs, mutants-kernel-authz]
+    needs: [group, deep-property-dst, scenario-tests, spock-protocols, verus-proofs, mutants-kernel-authz]
     if: ${{ always() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -431,6 +456,7 @@ jobs:
         env:
           GROUP_RESULT: ${{ needs.group.result }}
           DEEP_PROPERTY_DST_RESULT: ${{ needs.deep-property-dst.result }}
+          SCENARIO_TESTS_RESULT: ${{ needs.scenario-tests.result }}
           SPOCK_RESULT: ${{ needs.spock-protocols.result }}
           VERUS_PROOFS_RESULT: ${{ needs.verus-proofs.result }}
           MUTANTS_KERNEL_AUTHZ_RESULT: ${{ needs.mutants-kernel-authz.result }}
@@ -440,6 +466,7 @@ jobs:
           for pair in \
             "group:$GROUP_RESULT" \
             "deep-property-dst:$DEEP_PROPERTY_DST_RESULT" \
+            "scenario-tests:$SCENARIO_TESTS_RESULT" \
             "spock-protocols:$SPOCK_RESULT" \
             "verus-proofs:$VERUS_PROOFS_RESULT" \
             "mutants-kernel-authz:$MUTANTS_KERNEL_AUTHZ_RESULT"; do

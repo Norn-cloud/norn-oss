@@ -38,6 +38,8 @@ The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source p
 
 Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
+`bun run verify:authoring`, `bun run pack:work`, `bun run pack:work-service` and `bun run ui verify` run native scenarios. Trying an app, counterexamples and template checks in Studio run them too. They need a CLI built with `cargo build --release -p norn-cli --features scenarios`. The default CLI leaves `norn test` out.
+
 ## Work with installed views
 
 Open **Work → Views** to see views admitted in the current workspace. Select a row to inspect its fields or reopen it from a direct link. A link identifies a selection and confers no permission. The shell checks the account and installed definitions again before returning the row. When its contents change, reopen the updated record.
