@@ -1053,9 +1053,30 @@ mod tests {
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
             without(found(&mut pack, id, "/payload/objectType")?, "implements")?;
-            found(&mut pack, "depot.Boxed.entity", "/payload/interface")?["properties"] = json!([
-                {"id": "amount", "type": {"kind": "integer"}, "markings": ["depot.private"]}
+            let states = ["expired", "open", "pending"];
+            let boxed = found(&mut pack, "depot.Boxed.entity", "/payload/interface")?;
+            boxed["properties"] = json!([
+                {"id": "amount", "type": {"kind": "integer"}, "markings": ["depot.private"]},
+                {"id": "status", "type": {
+                    "kind": "enum", "values": states.map(|state| json!({"value": state}))
+                }}
             ]);
+            boxed["invariants"] = json!([{
+                "id": "never_pending", "classification": "integrity",
+                "message": "a box is never pending", "rule": {
+                    "ruleId": "never_pending", "ruleVersion": "3", "params": {},
+                    "output": {"kind": "bool"},
+                    "slice": [{"name": "self", "objectType": "depot.Boxed", "key": "triggerObject"}],
+                    "program": {"params": [], "body": {"result": 2, "lets": [
+                        {"id": 0, "ty": {"kind": "enum", "values": states},
+                         "op": {"kind": "read", "path": {"alias": "self", "property": "status"}}},
+                        {"id": 1, "ty": {"kind": "enum", "values": ["pending"]},
+                         "op": {"kind": "const", "value": {"kind": "enum", "value": "pending"}}},
+                        {"id": 2, "ty": {"kind": "bool"},
+                         "op": {"kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1}}
+                    ]}}
+                }
+            }]);
         }
         Ok(pack)
     }
@@ -1129,6 +1150,16 @@ mod tests {
                 assert_eq!(status, 200, "{told}");
                 assert!(!holds(&told, amount), "{told}");
             }
+            if matches!(stated, Stated::Interface(_)) {
+                let (path, body) = call("clerk", id, "arm", &json!({}), &format!("arm-{id}"));
+                let (status, told) = asked(&runtime, "clerk", &path, &body)?;
+                let code = told.pointer("/refusal/code").and_then(Value::as_str);
+                assert_eq!(
+                    (status, code),
+                    (422, Some("depot.boxed.never_pending")),
+                    "{told}"
+                );
+            }
             let path = format!("/v1/objects/depot.Crate/{id}");
             for path in ["/v1/objects/depot.Crate", &path] {
                 let (status, told) = asked(&runtime, "clerk", path, &Value::Null)?;
@@ -1195,9 +1226,14 @@ mod tests {
         }
     }
 
-    #[hegel::test(crate::hegel_cases(24))]
+    #[hegel::test(crate::hegel_cases(2))]
     fn an_installed_pack_starts_with_a_marking_wherever_it_is_stated(tc: hegel::TestCase) {
-        let stated = tc.draw(hegel::generators::sampled_from(vec![
+        let amount = tc.draw(
+            hegel::generators::integers::<i64>()
+                .min_value(700)
+                .max_value(999),
+        );
+        for stated in [
             Stated::ObjectType,
             Stated::ObjectForm,
             Stated::Unnamed,
@@ -1206,6 +1242,7 @@ mod tests {
             Stated::Interface(json!("depot.Boxed")),
             Stated::Interface(json!({"first": "depot.Boxed"})),
             Stated::Interface(json!([["depot.Boxed"], 1])),
+            Stated::Interface(json!({"depot.Boxed": true})),
             Stated::Link(json!([])),
             Stated::Link(json!(["depot.private"])),
             Stated::Link(json!("depot.private")),
@@ -1215,16 +1252,13 @@ mod tests {
                 {"id": "held", "target": "depot.Mandate", "markings": ["depot.private"]}
             ])),
             Stated::Links(json!({"held": [{"markings": ["depot.private"]}]})),
-        ]));
-        let amount = tc.draw(
-            hegel::generators::integers::<i64>()
-                .min_value(700)
-                .max_value(999),
-        );
-        assert_eq!(
-            starts_and_hides(&stated, amount).map_err(|error| error.to_string()),
-            Ok(())
-        );
+        ] {
+            assert_eq!(
+                starts_and_hides(&stated, amount).map_err(|error| error.to_string()),
+                Ok(()),
+                "{stated:?}"
+            );
+        }
     }
 
     #[test]

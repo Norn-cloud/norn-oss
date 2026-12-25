@@ -53,7 +53,7 @@ struct ObjectWire {
     #[serde(default)]
     extends: Option<ObjectTypeName>,
     #[serde(default)]
-    implements: Vec<InterfaceName>,
+    implements: Option<JsonValue>,
 }
 
 type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
@@ -144,8 +144,36 @@ fn carry_markings(policy: &mut V2Policy, artifacts: &[ArtifactEnvelope]) -> Resu
     Ok(())
 }
 
+fn names_in(value: &JsonValue, found: &mut BTreeSet<InterfaceName>) {
+    match value {
+        JsonValue::String(text) => {
+            found.insert(InterfaceName(text.clone()));
+        }
+        JsonValue::Array(items) => items.iter().for_each(|item| names_in(item, found)),
+        JsonValue::Object(fields) => {
+            for (name, item) in fields {
+                found.insert(InterfaceName(name.clone()));
+                names_in(item, found);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+    }
+}
+
+pub(super) fn stated_interfaces(
+    value: &JsonValue,
+    known: impl Fn(&InterfaceName) -> bool,
+) -> Vec<InterfaceName> {
+    decode(value.clone()).unwrap_or_else(|_| {
+        let mut found = BTreeSet::new();
+        names_in(value, &mut found);
+        found.into_iter().filter(known).collect()
+    })
+}
+
 fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<Hierarchy, String> {
     let mut hierarchy = Hierarchy::default();
+    let mut stated = Vec::new();
     for artifact in artifacts
         .iter()
         .filter(|a| a.kind() == ArtifactKind::Entity)
@@ -177,11 +205,14 @@ fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<Hierarchy, String> 
             None => None,
         };
         let mut extends = object.extends;
-        let mut implements = object.implements;
         if let Some(ext) = ext {
             if let Some(declared) = ext.object {
                 extends = extends.or(declared.extends);
-                implements.extend(declared.implements);
+                stated.extend(
+                    declared
+                        .implements
+                        .map(|value| (object.name.clone(), value)),
+                );
             }
             let laws: Vec<RulePayloadV3> = ext
                 .laws
@@ -200,10 +231,20 @@ fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<Hierarchy, String> 
             .implements
             .entry(object.name.clone())
             .or_default()
-            .extend(implements);
+            .extend(object.implements);
         if let Some(parent) = extends {
             hierarchy.parents.insert(object.name, parent);
         }
+    }
+    for (name, value) in stated {
+        let interfaces = stated_interfaces(&value, |interface| {
+            hierarchy.interfaces.contains_key(interface)
+        });
+        hierarchy
+            .implements
+            .entry(name)
+            .or_default()
+            .extend(interfaces);
     }
     Ok(hierarchy)
 }

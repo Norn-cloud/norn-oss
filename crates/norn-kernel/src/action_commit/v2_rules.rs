@@ -19,8 +19,8 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, Invariant, JsonValue, MarkingId, MarkingIr, ObjectTypeName,
-    PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, InterfaceName, Invariant, JsonValue, MarkingId, MarkingIr,
+    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -336,6 +336,13 @@ impl V2Policy {
         artifacts: &[ArtifactEnvelope],
     ) -> Result<BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>, String> {
         super::inherit::interface_laws(artifacts)
+    }
+
+    pub fn stated_interfaces(
+        value: &JsonValue,
+        known: impl Fn(&InterfaceName) -> bool,
+    ) -> Vec<InterfaceName> {
+        super::inherit::stated_interfaces(value, known)
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {

@@ -89,7 +89,12 @@ fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
             found.insert(text);
         }
         Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
-        Value::Object(fields) => fields.values().for_each(|item| texts(item, found)),
+        Value::Object(fields) => {
+            for (name, item) in fields {
+                found.insert(name);
+                texts(item, found);
+            }
+        }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }

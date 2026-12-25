@@ -426,6 +426,7 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         json!({"of": name(0)}),
         json!(name(0)),
         json!([name(0), 7]),
+        json!({(name(0)): true}),
     ];
     let member = tc.draw(gs::sampled_from(vec![
         "object",
