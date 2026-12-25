@@ -118,14 +118,14 @@ fn visibility_includes_combined_scopes_but_keeps_workspaces_independent() -> Tes
     let left = scoped("Party", json!({"workspaceId":"one"}), "canon.Party")?;
     let right = scoped("Contact", json!({"workspaceId":"two"}), "canon.Party")?;
     let unrelated = scoped("Asset", json!({"workspaceId":"one"}), "core.Asset")?;
-    assert!(admit(&[left.clone(), right, unrelated], &[]).is_empty());
+    assert_eq!(admit(&[left.clone(), right, unrelated], &[]), vec![]);
     let hidden = scoped("Other", json!({"workspaceId":"one"}), "canon.Party")?;
     let isolated = scoped("Isolated", json!({"workspaceId":"two"}), "canon.Party")?;
     conflict(&admit(&[isolated], &[left.clone(), hidden]));
     let environment = scoped("Person", json!({"environmentId":"dev"}), "canon.Party")?;
     let org = scoped("OrgParty", json!({"orgId":"org_demo"}), "canon.Party")?;
     conflict(&admit(&[org.clone(), environment.clone()], &[]));
-    conflict(&admit(&[environment.clone()], &[org]));
+    conflict(&admit(std::slice::from_ref(&environment), &[org]));
     let broad = scoped("GlobalParty", json!({}), "canon.Party")?;
     let narrow = scoped("LocalParty", demo_scope(), "canon.Party")?;
     conflict(&admit(&[broad], &[narrow]));
@@ -158,7 +158,7 @@ fn a_concrete_difference_in_any_scope_dimension_separates_owners() -> Test {
         let two = scoped("Contact", "two")?;
         let other = scoped("Other", "one")?;
         let base = [one, two];
-        assert!(admit(&[], &base).is_empty());
+        assert_eq!(admit(&[], &base), vec![]);
         let context = EntityArtifactSetContext {
             base: &base,
             registry: &BTreeSet::new(),
@@ -212,14 +212,20 @@ fn tenant_extensions_are_additive_and_never_own_keys() -> Test {
             .collect::<Vec<_>>()
     };
     assert_eq!(check(std::slice::from_ref(&valid)), vec![]);
-    assert!(!check(&[valid, extension("Copy", body.clone())?]).is_empty());
-    let legacy = json!({"namespace":"local","target":"demo.Legacy","properties":[primitive_property("local__flag","text")]});
+    let duplicate = check(&[valid, extension("Copy", body.clone())?]);
     assert!(
+        duplicate
+            .iter()
+            .any(|d| d.code == codes::DUPLICATE_PROPERTY_ID),
+        "{duplicate:?}"
+    );
+    let legacy = json!({"namespace":"local","target":"demo.Legacy","properties":[primitive_property("local__flag","text")]});
+    assert_eq!(
         check(&[
             extension("First", legacy.clone())?,
             extension("Second", legacy)?
-        ])
-        .is_empty()
+        ]),
+        vec![]
     );
     for (target, governed) in [("demo.Legacy", false), ("demo.Person", true)] {
         let mut relation = link("local__owner", target, "one", "many");
@@ -232,14 +238,23 @@ fn tenant_extensions_are_additive_and_never_own_keys() -> Test {
             assert!(errors.is_empty(), "{errors:?}");
         }
     }
-    for (field, value) in [
-        ("target", json!("demo.Absent")),
-        ("identity", json!([])),
-        ("properties", json!([primitive_property("code", "text")])),
+    for (field, value, code) in [
+        (
+            "target",
+            json!("demo.Absent"),
+            codes::UNKNOWN_EXTENSION_TARGET,
+        ),
+        ("identity", json!([]), "entity.validation.invalid_payload"),
+        (
+            "properties",
+            json!([primitive_property("code", "text")]),
+            codes::UNNAMESPACED_MEMBER,
+        ),
     ] {
         let mut bad = body.clone();
         bad[field] = value;
-        assert!(!check(&[extension("Bad", bad)?]).is_empty());
+        let errors = check(&[extension("Bad", bad)?]);
+        assert!(errors.iter().any(|d| d.code == code), "{field}: {errors:?}");
     }
     Ok(())
 }
@@ -285,7 +300,7 @@ fn invalid_ids_cycles_dangling_parents_and_changed_inherited_keys_refuse() -> Te
             &[serde_json::from_value(draft("Party").payload(entity(p)))?],
         ))
     };
-    assert!(check(parent.clone(), child.clone())?.is_empty());
+    assert_eq!(check(parent.clone(), child.clone())?, vec![]);
     for (field, value, code) in [
         (
             "identity",
