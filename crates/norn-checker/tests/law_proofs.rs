@@ -261,6 +261,39 @@ fn capped_quantity(hi: i64, limited: bool) -> Vec<Value> {
     lets
 }
 
+fn joined(
+    mut artifacts: Vec<ArtifactEnvelope>,
+    name: &str,
+    payload: Value,
+) -> Test<Vec<ArtifactEnvelope>> {
+    let mut item = serde_json::to_value(artifacts.first().ok_or("missing bin")?)?;
+    *item.get_mut("artifactId").ok_or("missing artifact id")? =
+        json!(format!("stock.{name}.entity"));
+    *item.get_mut("name").ok_or("missing name")? = json!(name);
+    *item.get_mut("payload").ok_or("missing payload")? = payload;
+    artifacts.push(serde_json::from_value(item)?);
+    Ok(artifacts)
+}
+
+fn quantity(hi: i64) -> Value {
+    json!({"id":"qty","type":{"kind":"integer"},"constraints":{"min":"0","max":hi.to_string()}})
+}
+
+fn subtype(name: &str, parent: &str, hi: Option<i64>) -> Value {
+    let name = format!("stock.{name}");
+    let properties: Vec<_> = hi.into_iter().map(quantity).collect();
+    let refined = hi.map_or_else(|| json!({}), |hi| json!({"qty":{"type":int(hi)}}));
+    json!({
+        "entityVersion":"2.0",
+        "objectType":{"name":name,"extends":format!("stock.{parent}"),"properties":properties},
+        "extensions":{"norn.v2/1.0.0":{"object":{"name":name,"properties":refined}}}
+    })
+}
+
+fn bin_quantity(hi: i64, limited: bool) -> Test<Vec<ArtifactEnvelope>> {
+    governed("qty", &int(hi), &capped_quantity(hi, limited))
+}
+
 fn assert_law_locked(before: &[ArtifactEnvelope], after: &[ArtifactEnvelope]) -> Test {
     let findings = check_upgrade(before, after, &BTreeSet::new());
     assert_eq!(findings.len(), 1);
@@ -326,10 +359,10 @@ fn a_law_read_limit_inside_the_field_limit_is_part_of_the_law() -> Test {
 
 #[test]
 fn a_dropped_condition_is_checked_over_the_candidate_field_limit() -> Test {
-    let law = |hi: i64, limited: bool| governed("qty", &int(hi), &capped_quantity(hi, limited));
-    assert_law_locked(&law(100, true)?, &law(150, false)?)?;
+    let before = bin_quantity(100, true)?;
+    assert_law_locked(&before, &bin_quantity(150, false)?)?;
     assert_eq!(
-        check_upgrade(&law(100, true)?, &law(100, false)?, &BTreeSet::new()),
+        check_upgrade(&before, &bin_quantity(100, false)?, &BTreeSet::new()),
         []
     );
     Ok(())
@@ -393,8 +426,7 @@ fn a_text_or_enum_limit_must_be_declared_by_the_field() -> Test {
 #[test]
 fn an_inherited_field_limit_comes_from_the_declaring_parent() -> Test {
     let family = |parent: i64, copy: i64, limited: bool| -> Test<Vec<ArtifactEnvelope>> {
-        let mut artifacts = governed("qty", &int(parent), &capped_quantity(parent, false))?;
-        let source = governed("qty", &int(copy), &capped_quantity(copy, limited))?;
+        let source = bin_quantity(copy, limited)?;
         let mut child = serde_json::to_value(source.first().ok_or("missing child")?)?;
         let mut rule = child
             .pointer_mut("/payload/objectType/invariants/0/rule")
@@ -404,21 +436,74 @@ fn an_inherited_field_limit_comes_from_the_declaring_parent() -> Test {
             .pointer_mut("/slice/0/objectType")
             .ok_or("missing slice")? = json!("stock.Shelf");
         *rule.get_mut("ruleId").ok_or("missing rule id")? = json!(LAW);
-        *child.get_mut("artifactId").ok_or("missing artifact id")? = json!("stock.Shelf.entity");
-        *child.get_mut("name").ok_or("missing name")? = json!("Shelf");
-        *child.get_mut("payload").ok_or("missing payload")? = json!({
+        let payload = json!({
             "entityVersion":"2.0",
             "objectType":{"name":"stock.Shelf","extends":"stock.Bin","properties":[]},
             "extensions":{"norn.v2/1.0.0":{"laws":[rule],
                 "object":{"name":"stock.Shelf","properties":{"qty":{"type":int(copy)}}}}}
         });
-        artifacts.push(serde_json::from_value(child)?);
-        Ok(artifacts)
+        joined(bin_quantity(parent, false)?, "Shelf", payload)
     };
     let before = family(100, 100, true)?;
     assert_law_locked(&before, &family(150, 100, false)?)?;
     let findings = check_upgrade(&before, &family(100, 150, false)?, &BTreeSet::new());
     assert_eq!(findings, []);
+    Ok(())
+}
+
+#[test]
+fn a_subtype_field_limit_must_stay_inside_the_resolved_limit() -> Test {
+    let shelf = |hi: i64, limited: bool, own: i64| {
+        let payload = subtype("Shelf", "Bin", Some(own));
+        joined(bin_quantity(hi, limited)?, "Shelf", payload)
+    };
+    let rack = |hi: i64, own: i64| {
+        let shelves = joined(
+            bin_quantity(hi, true)?,
+            "Shelf",
+            subtype("Shelf", "Bin", None),
+        )?;
+        joined(shelves, "Rack", subtype("Rack", "Shelf", Some(own)))
+    };
+    let no = BTreeSet::new();
+    let before = shelf(100, true, 50)?;
+    assert_eq!(check_upgrade(&before, &shelf(150, true, 50)?, &no), []);
+    assert_eq!(check_upgrade(&before, &shelf(100, false, 50)?, &no), []);
+    assert_eq!(check_upgrade(&rack(100, 50)?, &rack(150, 50)?, &no), []);
+    assert_law_locked(&shelf(100, true, 1000)?, &shelf(150, true, 1000)?)?;
+    assert_law_locked(&before, &shelf(100, false, 1000)?)?;
+    assert_law_locked(&rack(100, 1000)?, &rack(150, 1000)?)
+}
+
+#[test]
+fn an_extension_that_declares_the_field_leaves_its_limit_unresolved() -> Test {
+    let extended = |hi: i64, limited: bool, extension: &Value| {
+        let shelves = joined(
+            bin_quantity(hi, limited)?,
+            "Shelf",
+            subtype("Shelf", "Bin", None),
+        )?;
+        let payload = json!({"entityVersion":"2.0","objectTypeExtension":extension});
+        joined(shelves, "Extra", payload)
+    };
+    let extension = |target: &str, property: Value| json!({"namespace":"acme","target":target,"properties":[property]});
+    let mut note = quantity(1000);
+    *note.get_mut("id").ok_or("missing id")? = json!("acme__note");
+    let other = extension("stock.Bin", note);
+    let before = extended(100, true, &other)?;
+    let no = BTreeSet::new();
+    assert_eq!(
+        check_upgrade(&before, &extended(150, true, &other)?, &no),
+        []
+    );
+    for wider in [
+        extension("stock.Bin", quantity(1000)),
+        extension("stock.Shelf", quantity(1000)),
+        json!({"namespace":"acme","properties":[quantity(1000)]}),
+    ] {
+        assert_law_locked(&extended(100, true, &wider)?, &extended(150, true, &wider)?)?;
+        assert_law_locked(&before, &extended(100, false, &wider)?)?;
+    }
     Ok(())
 }
 

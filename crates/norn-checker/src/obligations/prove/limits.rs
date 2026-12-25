@@ -4,9 +4,10 @@ use norn_core::Abs;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, DecimalLiteral, ISO_4217, Property, PropertyConstraints,
-    PropertyType, SliceKey, UnitRef,
+    ArtifactEnvelope, ArtifactKind, DecimalLiteral, ISO_4217, ObjectTypeExtension, Property,
+    PropertyConstraints, PropertyType, SliceKey, UnitRef,
 };
+use serde_json::Value;
 
 use crate::ifc::v2::admission::within;
 use crate::v2_ext::{EXT, array, at, payload_json};
@@ -14,11 +15,16 @@ use crate::v2_ext::{EXT, array, at, payload_json};
 const MAX_UTF8_BYTES: u64 = 4;
 
 struct ObjectLimits {
+    name: String,
     parent: Option<String>,
     fields: BTreeMap<String, Option<CoreType>>,
 }
 
-pub(crate) struct FieldLimits(BTreeMap<String, Option<ObjectLimits>>);
+pub(crate) struct FieldLimits {
+    objects: Vec<ObjectLimits>,
+    extensions: Vec<ObjectTypeExtension>,
+    readable: bool,
+}
 
 pub(crate) struct UpgradeFields<'a> {
     pub(crate) owner: Option<&'a str>,
@@ -46,55 +52,135 @@ impl UpgradeFields<'_> {
 
 impl FieldLimits {
     pub(crate) fn of(artifacts: &[ArtifactEnvelope]) -> Self {
-        let mut objects = BTreeMap::new();
+        let mut limits = Self {
+            objects: Vec::new(),
+            extensions: Vec::new(),
+            readable: true,
+        };
         for artifact in artifacts
             .iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
         {
             let payload = payload_json(artifact);
-            let Some(name) = at(&payload, "/objectType/name").as_str() else {
-                continue;
-            };
-            let refined = at(at(&payload, EXT), "/object");
-            let parent = at(&payload, "/objectType/extends")
-                .as_str()
-                .or_else(|| at(refined, "/extends").as_str())
-                .map(str::to_owned);
-            let mut fields = BTreeMap::new();
-            for property in array(at(&payload, "/objectType/properties")) {
-                if let Some(id) = at(property, "/id").as_str() {
-                    let ty = at(refined, "/properties").get(id).and_then(|field| {
-                        serde_json::from_value::<CoreType>(field.get("type")?.clone()).ok()
-                    });
-                    let limit = ty
-                        .zip(serde_json::from_value::<Property>(property.clone()).ok())
-                        .and_then(|(ty, property)| outer_limit(ty, &property));
-                    fields
-                        .entry(id.to_owned())
-                        .and_modify(|field| *field = None)
-                        .or_insert(limit);
+            if let Some(extension) = payload.get("objectTypeExtension") {
+                if let Ok(extension) = serde_json::from_value(extension.clone()) {
+                    limits.extensions.push(extension);
+                } else {
+                    limits.readable = false;
                 }
             }
-            objects
-                .entry(name.to_owned())
-                .and_modify(|object| *object = None)
-                .or_insert(Some(ObjectLimits { parent, fields }));
+            if payload.get("objectType").is_some() {
+                if let Some(object) = ObjectLimits::of(&payload) {
+                    limits.objects.push(object);
+                } else {
+                    limits.readable = false;
+                }
+            }
         }
-        Self(objects)
+        limits
     }
 
     fn get(&self, owner: &str, path: &ReadPath) -> Option<&CoreType> {
-        let mut name = owner;
-        let mut seen = BTreeSet::new();
-        while seen.insert(name) {
-            let object = self.0.get(name)?.as_ref()?;
-            if let Some(limit) = object.fields.get(path.property.as_str()) {
-                return limit.as_ref();
-            }
-            name = object.parent.as_deref()?;
+        if !self.readable {
+            return None;
         }
-        None
+        let id = path.property.as_str();
+        let mut types = BTreeSet::new();
+        let mut lineage = Vec::new();
+        let mut next = Some(owner);
+        while let Some(name) = next.filter(|name| types.insert(*name)) {
+            let mut named = self.objects.iter().filter(|object| object.name == name);
+            let Some(object) = named.next() else {
+                break;
+            };
+            if named.next().is_some() {
+                return None;
+            }
+            lineage.push(object);
+            next = object.parent.as_deref();
+        }
+        let limit = lineage
+            .iter()
+            .find_map(|object| object.fields.get(id))?
+            .as_ref()?;
+        let subtypes = self.subtypes(owner);
+        for object in &self.objects {
+            if subtypes.contains(object.name.as_str())
+                && let Some(field) = object.fields.get(id)
+                && !narrows(field.as_ref()?, limit)
+            {
+                return None;
+            }
+        }
+        types.extend(subtypes);
+        let extended = self.extensions.iter().any(|extension| {
+            types.contains(extension.target.as_str())
+                && extension
+                    .properties
+                    .iter()
+                    .any(|property| property.id.as_str() == id)
+        });
+        (!extended).then_some(limit)
     }
+
+    fn subtypes(&self, owner: &str) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
+        loop {
+            let next: Vec<&str> = self
+                .objects
+                .iter()
+                .filter(|object| object.name != owner && !found.contains(object.name.as_str()))
+                .filter(|object| {
+                    object
+                        .parent
+                        .as_deref()
+                        .is_some_and(|parent| parent == owner || found.contains(parent))
+                })
+                .map(|object| object.name.as_str())
+                .collect();
+            if next.is_empty() {
+                return found;
+            }
+            found.extend(next);
+        }
+    }
+}
+
+impl ObjectLimits {
+    fn of(payload: &Value) -> Option<Self> {
+        let name = at(payload, "/objectType/name").as_str()?.to_owned();
+        let refined = at(at(payload, EXT), "/object");
+        let parent = at(payload, "/objectType/extends")
+            .as_str()
+            .or_else(|| at(refined, "/extends").as_str())
+            .map(str::to_owned);
+        let mut fields = BTreeMap::new();
+        for property in array(at(payload, "/objectType/properties")) {
+            let id = at(property, "/id").as_str()?;
+            let ty = at(refined, "/properties").get(id).and_then(|field| {
+                serde_json::from_value::<CoreType>(field.get("type")?.clone()).ok()
+            });
+            let limit = ty
+                .zip(serde_json::from_value::<Property>(property.clone()).ok())
+                .and_then(|(ty, property)| outer_limit(ty, &property));
+            fields
+                .entry(id.to_owned())
+                .and_modify(|field| *field = None)
+                .or_insert(limit);
+        }
+        Some(Self {
+            name,
+            parent,
+            fields,
+        })
+    }
+}
+
+fn narrows(field: &CoreType, limit: &CoreType) -> bool {
+    let optional = |ty: &CoreType| matches!(ty, CoreType::Option { .. });
+    (optional(limit) || !optional(field))
+        && same_kind(present(field), present(limit))
+        && covers(limit, field)
 }
 
 fn outer_limit(refined: CoreType, property: &Property) -> Option<CoreType> {
