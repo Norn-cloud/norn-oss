@@ -75,9 +75,10 @@ export class StudioAgentBridge {
     return {delivery:job.delivery_id,completed:job.phase === "Completed"}
   }
 
-  async claim(task:Task,delivery_id:string,ttl_ms:number) {
+  async claim(task:Task,delivery_id:string,ttl_ms:number,exclusive = false) {
     check(task.room_id === this.room.room && positive(task.revision))
-    const {lease,dispatch} = await this.post<{lease:Lease;dispatch:Dispatch|null}>(task.agent_id,"leases/claim",{task,delivery_id,ttl_ms})
+    const {lease,dispatch} = await this.post<{lease:Lease;dispatch:Dispatch|null}>(task.agent_id,"leases/claim",
+      {task,delivery_id,ttl_ms,exclusive:exclusive || undefined})
     this.bound(lease,task)
     check(positive(lease.expires_ms))
     if (dispatch !== null) {
@@ -86,6 +87,27 @@ export class StudioAgentBridge {
         (dispatch.fork_id === null || typeof dispatch.fork_id === "string"))
     }
     return {lease,dispatch}
+  }
+
+  async withDelivery<T>(task:Task,delivery:string,ttl:number,
+    run:(dispatch:Dispatch,renew:()=>Promise<void>)=>Promise<T>) {
+    const claim = await this.claim(task,delivery,ttl,true)
+    let held = claim.lease, closed = false, succeeded = false
+    let heartbeat:Promise<void>|undefined
+    const renew = () => {
+      if (closed) throw Error("Closed agent delivery")
+      heartbeat ??= this.renew(held,ttl).then(next=>{held=next}).finally(()=>{heartbeat=undefined})
+      return heartbeat
+    }
+    try {
+      const result = claim.dispatch && await run(claim.dispatch,renew)
+      succeeded = true
+      return result
+    } finally {
+      closed = true
+      await heartbeat?.catch(()=>undefined)
+      await this.release(held).catch(error=>{ if (succeeded) throw error })
+    }
   }
 
   async renew(lease:Lease,ttl_ms:number) {

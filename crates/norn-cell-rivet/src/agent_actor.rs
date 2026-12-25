@@ -432,10 +432,16 @@ impl<'a> AgentService<'a> {
                 .ok_or(AgentError::Denied)?
                 .revision,
         };
-        self.claim(task, now_ms, ttl_ms)
+        self.claim(task, now_ms, ttl_ms, false)
     }
 
-    fn claim(&mut self, task: Task, now_ms: u64, ttl_ms: u64) -> Result<TaskLease, AgentError> {
+    fn claim(
+        &mut self,
+        task: Task,
+        now_ms: u64,
+        ttl_ms: u64,
+        exclusive: bool,
+    ) -> Result<TaskLease, AgentError> {
         self.authorize(&task)?;
         let expires_ms = deadline(now_ms, ttl_ms)?;
         if let Some(lease) = self
@@ -444,7 +450,7 @@ impl<'a> AgentService<'a> {
             .get(&task.key())
             .filter(|lease| lease.expires_ms > now_ms)
         {
-            return if lease.task == task {
+            return if !exclusive && lease.task == task {
                 Ok(lease.clone())
             } else {
                 Err(AgentError::Conflict)
@@ -770,6 +776,8 @@ struct Revoke {
 struct Claim {
     task: Task,
     delivery_id: Option<String>,
+    #[serde(default)]
+    exclusive: bool,
     ttl_ms: u64,
 }
 
@@ -882,8 +890,9 @@ impl Command {
                 task,
                 ttl_ms,
                 delivery_id,
+                exclusive,
             }) => {
-                let lease = service.claim(task, now, ttl_ms)?;
+                let lease = service.claim(task, now, ttl_ms, exclusive)?;
                 let dispatch = service
                     .dispatch_due(now, 1, Some(&lease.task), delivery_id.as_deref())
                     .pop();
@@ -948,9 +957,10 @@ fn answer(status: u16, value: &impl Serialize) -> Result<Response, AgentError> {
     Ok(json_rivet_response(status, encoded))
 }
 
-struct CellAuthority<'a> {
+#[doc = "`pub struct CellAuthority<'a>`"]
+pub struct CellAuthority<'a> {
     scope: &'a CellScope,
-    actor: &'a LocalActor,
+    actor: LocalActor,
     task: Option<Task>,
     recipient: Option<String>,
 }
@@ -968,14 +978,26 @@ impl AgentGovernanceBridge for CellAuthority<'_> {
         {
             return false;
         }
-        agent.mode.allows(self.actor)
+        agent.mode.allows(&self.actor)
     }
 }
 
 impl<'a> CellAuthority<'a> {
+    #[doc = "`pub async fn for_request(scope: &'a CellScope, req: &mut Request) -> Result<Self, AgentError>`\n\n# Errors\n\n`Result<Self, AgentError>`"]
+    pub async fn for_request(scope: &'a CellScope, req: &mut Request) -> Result<Self, AgentError> {
+        let actor = crate::access::admit(
+            &RouteTarget::Agent(scope.clone()),
+            req,
+            norn_api::route_table::DEFAULT_MAX_BODY_BYTES,
+        )
+        .await
+        .map_err(|_refusal| AgentError::Denied)?;
+        Self::resolve(scope, actor, req.headers(), &Command::parse(req)?).await
+    }
+
     async fn resolve(
         scope: &'a CellScope,
-        actor: &'a LocalActor,
+        actor: LocalActor,
         headers: &http::HeaderMap,
         command: &Command,
     ) -> Result<Self, AgentError> {
@@ -1078,7 +1100,7 @@ impl AgentActor {
         &self,
         ctx: &Ctx<Self>,
         req: &Request,
-        caller: &LocalActor,
+        caller: LocalActor,
     ) -> Result<Response, AgentError> {
         let command = Command::parse(req)?;
         let _held = self.lock.lock().await;
@@ -1173,7 +1195,7 @@ impl Actor for AgentActor {
             Err(refused) => return Ok((*refused).into()),
         };
         Ok(self
-            .serve(&ctx, &req, &caller)
+            .serve(&ctx, &req, caller)
             .await
             .unwrap_or_else(AgentError::response)
             .into())

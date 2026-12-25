@@ -459,3 +459,38 @@ fn studio_worker_journey_matches_agent_commands_across_restarts() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn exclusive_claim_cannot_share_a_heartbeat_even_with_the_same_agent() -> Result<(), AgentError> {
+    let policy = Policy::default();
+    let mut service = setup(&policy)?;
+    let first = service.enqueue_wake(task("personal"), "first", None, 1)?;
+    let second = service.enqueue_wake(task("personal"), "second", None, 1)?;
+    let claim =
+        |id: &str| json!({"task":task("personal"),"delivery_id":id,"ttl_ms":10,"exclusive":true});
+    let held = post(&mut service, "leases/claim", &claim(&first.delivery_id), 1)?;
+    let next = claim(&second.delivery_id);
+    assert_eq!(
+        post(&mut service, "leases/claim", &next, 2),
+        Err(AgentError::Conflict)
+    );
+    let renewed = post(
+        &mut service,
+        "leases/renew",
+        &json!({"lease":held["lease"],"ttl_ms":20}),
+        3,
+    )?;
+    assert_eq!(
+        post(&mut service, "leases/claim", &next, 11),
+        Err(AgentError::Conflict)
+    );
+    assert_eq!(
+        post(&mut service, "leases/release", &held["lease"], 12),
+        Err(AgentError::Denied)
+    );
+    post(&mut service, "leases/release", &renewed, 13)?;
+    let fresh = post(&mut service, "leases/claim", &next, 13)?;
+    assert_eq!(fresh["dispatch"]["delivery_id"], second.delivery_id);
+    assert_ne!(fresh["lease"]["lease_id"], held["lease"]["lease_id"]);
+    Ok(())
+}

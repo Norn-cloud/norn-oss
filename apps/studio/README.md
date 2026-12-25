@@ -329,15 +329,19 @@ Workers need claim and proposal permissions. A long-running `run` callback
 can await its third argument to renew the lease. Keep the delivery key for
 `board.agentProposal(key)`. The host must resolve the currently authorized
 human reviewer for the room and thread in `reviewer(scope, thread)`, returning
-`{kind:"human", subject}` or `undefined`. Only invoke `bots.approveAgent(key)`
-after the reviewer confirms that proposal. Approval rechecks the actor receipt
-and appends one reply to the Studio board. Business actions and fork merges
-still require their own reviewed flows.
+`{kind:"human", subject}` or `undefined`. After confirmation, pass the
+authenticated confirming subject to `bots.approveAgent(key, confirmedBy)`.
+It must match the current reviewer before and after the receipt replay.
+Approval appends one reply to the Studio board. Business actions and fork
+merges still require their own reviewed flows.
 
 SQLite stores the watched messages, pending submissions and reviews. The
-actor owns leases and dispatch attempts. Reopen the same database to retry a
-lost submission response. Endpoint errors refuse work. Omit the fourth
-argument for standalone SQLite leases and synchronous board tools.
+actor owns leases and dispatch attempts. Each board queues deliveries by
+thread. Workers request fresh leases and release them after each delivery.
+Failed jobs wait 30 seconds before returning to the local queue. Reopen the
+same database to retry a lost submission response. Endpoint errors refuse
+work. Omit the fourth argument for standalone SQLite leases and synchronous
+board tools.
 
 ### Standalone board tools
 

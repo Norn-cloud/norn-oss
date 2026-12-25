@@ -269,48 +269,96 @@ export class StudioBoard {
       FROM board_agent_review WHERE scope=? AND operation=?`).get(this.key,operation)
   }
 
+  private readonly deliveries = new Map<string,Promise<void>>()
+
   async runAgent(job:BoardJob,authority:()=>{identity:string;mode:AgentMode},execute:AgentWorker) {
     const agents = this.agents
     if (!agents || job.scope !== this.key) throw Error("Wrong job scope")
     const {installation,revision,message} = job
+    const event = this.message(message)
+    if (!event) throw Error("Unavailable job message")
+    const {author:_,...body} = event
+    const {thread} = event
+    const previous = this.deliveries.get(thread)
+    const next = Promise.withResolvers<void>()
+    this.deliveries.set(thread,next.promise)
     const key = [this.key,installation,revision,message]
-    const operation = createHash("sha256").update(JSON.stringify(key)).digest("hex")
-    const active = this.db.query(`SELECT 1 FROM board_job JOIN board_watch USING(scope,installation,revision)
-      WHERE scope=? AND installation=? AND revision=? AND message=? AND done=0`)
-    if (!active.get(...key)) return false
-    const {identity:start,mode} = authority()
-    const current = () => {
-      if (authority().identity !== start || !active.get(...key)) throw Error("Stale watcher")
+    const defer = () => this.db.run(`UPDATE board_job SET expires=?
+      WHERE scope=? AND installation=? AND revision=? AND message=? AND done=0`,[this.clock()+retryDelayMs,...key])
+    try {
+      await previous
+      const active = this.db.query<{expires:number|null},string[]>(`SELECT expires FROM board_job
+        JOIN board_watch USING(scope,installation,revision)
+        WHERE scope=? AND installation=? AND revision=? AND message=? AND done=0`)
+      const row = active.get(...key)
+      if (!row || (row.expires !== null && row.expires > this.clock())) return false
+      const {identity:start,mode} = authority()
+      const current = () => {
+        if (authority().identity !== start || !active.get(...key)) throw Error("Stale watcher")
+      }
+      const operation = createHash("sha256").update(JSON.stringify(key)).digest("hex")
+      const receipt = await this.deliver(agents,{installation,revision},body,operation,start,current,execute)
+      if (!receipt) {
+        defer()
+        return false
+      }
+      if (!isDeepStrictEqual(receipt.mode,mode)) throw Error("Changed agent attribution")
+      return this.db.transaction(() => {
+        current()
+        const row = this.review(operation)
+        if (!row || row.receipt || !isDeepStrictEqual(JSON.parse(row.dispatch),receipt.dispatch)) throw Error("Stale proposal")
+        this.db.run("UPDATE board_agent_review SET receipt=? WHERE scope=? AND operation=?",
+          [JSON.stringify(receipt),this.key,operation])
+        this.db.run("UPDATE board_job SET done=1 WHERE scope=? AND installation=? AND revision=? AND message=?",key)
+        return true
+      }).immediate()
+    } catch (error) {
+      defer()
+      throw error
+    } finally {
+      next.resolve()
+      if (this.deliveries.get(thread) === next.promise) this.deliveries.delete(thread)
     }
-    const {author:_,...event} = this.message(message)!
+  }
+
+  private async deliver(agents:StudioAgentBridge,job:Watch,event:Omit<Message,"author">,operation:string,
+    start:string,current:()=>void,execute:AgentWorker) {
+    const {installation,revision} = job
     const task = {room_id:this.scope.room,thread_id:event.thread,agent_id:installation,revision:Number(revision)}
     if (String(task.revision) !== revision) throw Error("Invalid installation revision")
     const pending = this.review(operation)
-    let dispatch:Dispatch, content:string
     if (pending) {
-      dispatch = JSON.parse(pending.dispatch)
+      const dispatch:Dispatch = JSON.parse(pending.dispatch)
       if (pending.identity !== start || !isDeepStrictEqual(dispatch.task,task)) throw Error("Changed authority")
-      content = pending.content
-    } else {
-      const {delivery,completed} = await agents.wake(task,operation)
-      if (completed) throw Error("Missing local submission")
-      current()
-      const claim = await agents.claim(task,delivery,leaseMs)
-      if (!claim.dispatch) return false
-      if (claim.dispatch.fork_id !== null) throw Error("Unexpected agent fork")
-      dispatch = claim.dispatch
-      let lease = claim.lease
+      try {
+        return await agents.propose(dispatch,pending.content)
+      } catch (error) {
+        if (!(error instanceof AgentRefusal && error.status === 403)) throw error
+        current()
+        const {completed} = await agents.wake(task,operation)
+        if (!completed) this.db.run(
+          "DELETE FROM board_agent_review WHERE scope=? AND operation=? AND dispatch=? AND receipt IS NULL",
+          [this.key,operation,pending.dispatch])
+        throw error
+      }
+    }
+    const {delivery,completed} = await agents.wake(task,operation)
+    if (completed) throw Error("Missing local submission")
+    current()
+    return agents.withDelivery(task,delivery,leaseMs,async (dispatch,heartbeat) => {
+      if (dispatch.fork_id !== null) throw Error("Unexpected agent fork")
       const renew = async () => {
         current()
-        lease = await agents.renew(lease,leaseMs)
+        await heartbeat()
         current()
       }
+      let content:string
       try {
         current()
         content = requireValue(await execute(event,operation,renew))
         current()
       } catch (error) {
-        if (active.get(...key)) await agents.fail(dispatch,retryDelayMs)
+        await agents.fail(dispatch,retryDelayMs).catch(()=>undefined)
         throw error
       }
       if (!this.db.run(`INSERT INTO board_agent_review(scope,operation,identity,dispatch,content)
@@ -318,30 +366,8 @@ export class StudioBoard {
         WHERE receipt IS NULL AND identity=excluded.identity AND
           json_extract(dispatch,'$.attempt') < json_extract(excluded.dispatch,'$.attempt')`,
         [this.key,operation,start,JSON.stringify(dispatch),content]).changes) throw Error("Stale proposal")
-    }
-    const encoded = JSON.stringify(dispatch)
-    let receipt:Receipt
-    try {
-      receipt = await agents.propose(dispatch,content)
-    } catch (error) {
-      if (error instanceof AgentRefusal && error.status === 403) {
-        current()
-        const job = await agents.wake(task,operation)
-        if (!job.completed) this.db.run(
-          "DELETE FROM board_agent_review WHERE scope=? AND operation=? AND dispatch=? AND receipt IS NULL",
-          [this.key,operation,encoded])
-      }
-      throw error
-    }
-    if (!isDeepStrictEqual(receipt.mode,mode)) throw Error("Changed agent attribution")
-    return this.db.transaction(() => {
-      current()
-      if (!this.db.run(`UPDATE board_agent_review SET receipt=?
-        WHERE scope=? AND operation=? AND dispatch=? AND receipt IS NULL`,
-        [JSON.stringify(receipt),this.key,operation,encoded]).changes) throw Error("Stale proposal")
-      this.db.run("UPDATE board_job SET done=1 WHERE scope=? AND installation=? AND revision=? AND message=?",key)
-      return true
-    }).immediate()
+      return agents.propose(dispatch,content)
+    })
   }
 
   agentProposal(operation:string) {
@@ -351,13 +377,13 @@ export class StudioBoard {
     return {operation,receipt,content:row.content,approver:row.approver}
   }
 
-  async approveAgent(operation:string,identity:(installation:string)=>string) {
+  async approveAgent(operation:string,confirmedBy:string,identity:(installation:string)=>string) {
     const agents = this.agents, row = this.review(operation)
     if (!agents || !row?.receipt) throw Error("Proposal unavailable")
     const receipt:Receipt = JSON.parse(row.receipt)
     const {content} = row
     const {thread_id:thread,agent_id:agent} = receipt.dispatch.task
-    const reviewer = requireValue(agents.reviewer(thread))
+    const reviewer = requireValue(confirmedBy)
     const check = () => {
       if (identity(agent) !== row.identity || agents.reviewer(thread) !== reviewer) throw Error("Changed authority")
     }

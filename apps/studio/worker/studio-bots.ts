@@ -111,8 +111,8 @@ export class StudioBots {
       this.run(job,(event,key) => execute(job.installation,event,key))))
   }
 
-  approveAgent(operation:string) {
-    return this.board.approveAgent(operation,id=>this.dispatch(id,"proposal").identity)
+  approveAgent(operation:string,confirmedBy:string) {
+    return this.board.approveAgent(operation,confirmedBy,id=>this.dispatch(id,"proposal").identity)
   }
 
   async run(job:BoardJob,execute:AgentWorker) {
