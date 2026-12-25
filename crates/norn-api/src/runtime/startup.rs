@@ -1,10 +1,14 @@
+use std::collections::BTreeMap;
+
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
 use norn_checker::v2_ext::codes::{DEFINITION_UNREADABLE, MARKED_PARTS};
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
-use crate::cell_definitions::{admit_installed, already_installed, codes};
+use crate::cell_definitions::{
+    admit_installed, already_installed, codes, types_with_unapplied_laws,
+};
 use crate::kernel_set::AdmittedSet;
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
@@ -25,41 +29,6 @@ fn may_keep_running(refusal: &Refusal) -> bool {
         && errors.all(|diagnostic| WITHOUT_EFFECT.contains(&diagnostic.code.as_str()))
 }
 
-fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
-    findings
-        .into_iter()
-        .filter(|(code, _)| MARKED_PARTS.contains(code))
-        .map(|(code, message)| {
-            let then = if code == DEFINITION_UNREADABLE {
-                UNREAD_KEEPS_RUNNING
-            } else {
-                KEEPS_RUNNING
-            };
-            format!("{message}{then}")
-        })
-        .collect()
-}
-
-fn told(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
-    let changed = [
-        codes::MARKING_ON_SAVED_RECORDS,
-        codes::MARKING_ON_LINKED_RECORDS,
-        codes::MARKING_DROPPED,
-    ];
-    let mut lines = marked_parts(
-        diagnostics
-            .iter()
-            .map(|finding| (finding.code.as_str(), finding.message.as_str())),
-    );
-    lines.extend(
-        diagnostics
-            .iter()
-            .filter(|finding| changed.contains(&finding.code.as_str()))
-            .map(|finding| finding.message.clone()),
-    );
-    lines
-}
-
 impl<E: SqlEngine> CellRuntime<E> {
     pub(super) fn apply_startup_pack(
         mut self,
@@ -70,10 +39,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
             let found = match self.apply_definitions(&scope, Some(&owner), &body) {
-                Ok(applied) => told(&applied.plan.diagnostics),
+                Ok(applied) => self.told(&applied.plan.diagnostics),
                 Err(mut refusal) => {
                     if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
-                        told(&refusal.diagnostics)
+                        self.told(&refusal.diagnostics)
                     } else {
                         if self.installed_set_starts() {
                             refusal.explanation.push_str(STILL_STARTS);
@@ -85,6 +54,52 @@ impl<E: SqlEngine> CellRuntime<E> {
             self.marked_parts = Some((self.active_definitions_version()?, found));
         }
         Ok(self)
+    }
+
+    fn marked_lines<'a>(&self, findings: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+        let findings: Vec<_> = findings.collect();
+        let affected = if findings
+            .iter()
+            .any(|(code, _)| *code == DEFINITION_UNREADABLE)
+        {
+            types_with_unapplied_laws(&self.host).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        findings
+            .into_iter()
+            .filter(|(code, _)| MARKED_PARTS.contains(code))
+            .map(|(code, message)| {
+                let then = if code == DEFINITION_UNREADABLE {
+                    UNREAD_KEEPS_RUNNING
+                } else {
+                    KEEPS_RUNNING
+                };
+                let types = affected.get(message).filter(|types| !types.is_empty());
+                let types = types.map_or_else(String::new, |types| {
+                    format!(". Affected types: {}", types.join(", "))
+                });
+                format!("{message}{types}{then}")
+            })
+            .collect()
+    }
+
+    fn told(&self, diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
+        let changed = [
+            codes::MARKING_ON_SAVED_RECORDS,
+            codes::MARKING_ON_LINKED_RECORDS,
+            codes::MARKING_DROPPED,
+        ];
+        let findings = diagnostics.iter();
+        let mut lines =
+            self.marked_lines(findings.map(|found| (found.code.as_str(), found.message.as_str())));
+        lines.extend(
+            diagnostics
+                .iter()
+                .filter(|finding| changed.contains(&finding.code.as_str()))
+                .map(|finding| finding.message.clone()),
+        );
+        lines
     }
 
     fn installed_set_starts(&self) -> bool {
@@ -116,13 +131,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         match admit_installed(&self.host) {
             Ok(installed) => {
                 let findings = installed.iter().flat_map(AdmittedSet::diagnostics);
-                marked_parts(findings.map(|found| (found.code.as_str(), found.message.as_str())))
+                self.marked_lines(
+                    findings.map(|found| (found.code.as_str(), found.message.as_str())),
+                )
             }
             Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
                 "the installed definitions could not be checked: {}",
                 refusal.explanation
             )],
-            Err(refusal) => told(&refusal.diagnostics),
+            Err(refusal) => self.told(&refusal.diagnostics),
         }
     }
 }
@@ -995,6 +1012,8 @@ mod tests {
         Unnamed,
         Undeclared,
         Interface(Value),
+        Extends(&'static str, &'static str),
+        Law(&'static str, &'static str),
         Link(Value),
         LinkField(Value),
         Links(Value),
@@ -1002,6 +1021,9 @@ mod tests {
 
     fn linked(version: &str) -> Test<Vec<Value>> {
         let mut pack = depot(version, OPEN)?;
+        for interface in ["depot.Boxed.entity", "depot.Filed.entity"] {
+            *found(&mut pack, interface, "/version")? = json!(version);
+        }
         let id = "depot.Crate.entity";
         let cardinality = json!({"from": "many", "required": false, "to": "one"});
         found(&mut pack, id, "/payload/objectType")?["links"] = json!([
@@ -1050,7 +1072,13 @@ mod tests {
         if let Stated::Links(links) = stated {
             object["links"] = links.clone();
         }
-        if let Stated::Interface(named) = stated {
+        let boxed = json!(["depot.Filed", "depot.Boxed"]);
+        let named = if let Stated::Interface(named) = stated {
+            Some(named)
+        } else {
+            matches!(stated, Stated::Extends(..) | Stated::Law(..)).then_some(&boxed)
+        };
+        if let Some(named) = named {
             object["implements"] = named.clone();
             without(found(&mut pack, id, "/payload/objectType")?, "implements")?;
             let states = ["expired", "open", "pending"];
@@ -1061,22 +1089,34 @@ mod tests {
                     "kind": "enum", "values": states.map(|state| json!({"value": state}))
                 }}
             ]);
-            boxed["invariants"] = json!([{
-                "id": "never_pending", "classification": "integrity",
-                "message": "a box is never pending", "rule": {
-                    "ruleId": "never_pending", "ruleVersion": "3", "params": {},
-                    "output": {"kind": "bool"},
-                    "slice": [{"name": "self", "objectType": "depot.Boxed", "key": "triggerObject"}],
-                    "program": {"params": [], "body": {"result": 2, "lets": [
-                        {"id": 0, "ty": {"kind": "enum", "values": states},
-                         "op": {"kind": "read", "path": {"alias": "self", "property": "status"}}},
-                        {"id": 1, "ty": {"kind": "enum", "values": ["pending"]},
-                         "op": {"kind": "const", "value": {"kind": "enum", "value": "pending"}}},
-                        {"id": 2, "ty": {"kind": "bool"},
-                         "op": {"kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1}}
-                    ]}}
-                }
-            }]);
+            let law = |id: &str, state: &str| {
+                json!({
+                    "id": id, "classification": "integrity",
+                    "message": "a box is never in this state", "rule": {
+                        "ruleId": id, "ruleVersion": "3", "params": {},
+                        "output": {"kind": "bool"},
+                        "slice": [{"name": "self", "objectType": "depot.Boxed", "key": "triggerObject"}],
+                        "program": {"params": [], "body": {"result": 2, "lets": [
+                            {"id": 0, "ty": {"kind": "enum", "values": states},
+                             "op": {"kind": "read", "path": {"alias": "self", "property": "status"}}},
+                            {"id": 1, "ty": {"kind": "enum", "values": [state]},
+                             "op": {"kind": "const", "value": {"kind": "enum", "value": state}}},
+                            {"id": 2, "ty": {"kind": "bool"},
+                             "op": {"kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1}}
+                        ]}}
+                    }
+                })
+            };
+            let mut laws = vec![law("never_pending", "pending")];
+            if let Stated::Law(place, value) = stated {
+                let mut unfit = law("never_open", "open");
+                *unfit.pointer_mut(place).ok_or("no part")? = json!(value);
+                laws.push(unfit);
+            }
+            boxed["invariants"] = json!(laws);
+            if let Stated::Extends(owner, parent) = stated {
+                found(&mut pack, owner, "/payload/interface")?["extends"] = json!([parent]);
+            }
         }
         Ok(pack)
     }
@@ -1091,6 +1131,38 @@ mod tests {
         }
     }
 
+    fn other_types_still_change(stored: &[Value], broken: &str) -> Test {
+        let directory = tempfile::tempdir()?;
+        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        stored_as_installed(&directory, stored)?;
+        let named = |artifact: Value, after: &[&str], gone: &[&str]| -> Test {
+            let told = said(opened(&directory, &[artifact])?)?.marked_parts();
+            assert_eq!(told.len(), 1, "{told:?}");
+            for line in &told {
+                assert!(line.contains(broken), "{line}");
+                let (_, types) = line.split_once("Affected types: ").unwrap_or_default();
+                assert!(after.iter().all(|name| types.contains(name)), "{line}");
+                assert!(!gone.iter().any(|name| types.contains(name)), "{line}");
+            }
+            Ok(())
+        };
+        let below = json!({"name": "depot.Barrel", "extends": "depot.Crate", "properties": []});
+        named(
+            entity("depot.Barrel.entity", &below),
+            &["depot.Crate", "depot.Barrel"],
+            &[],
+        )?;
+        let mut fixed = linked("1.0.2")?;
+        for form in ["/payload/objectType", &format!("{OBJECT_FORM}/object")] {
+            without(found(&mut fixed, "depot.Crate.entity", form)?, "implements")?;
+        }
+        let fixed = fixed
+            .into_iter()
+            .find(|artifact| artifact.get("artifactId") == Some(&json!("depot.Crate.entity")))
+            .ok_or("no crate")?;
+        named(fixed, &[], &["depot.Crate", "depot.Barrel"])
+    }
+
     fn starts_and_hides(stated: &Stated, amount: i64) -> Test {
         let undeclared = matches!(stated, Stated::Undeclared);
         let refused_parts = if undeclared {
@@ -1100,7 +1172,11 @@ mod tests {
         };
         let unreadable = match stated {
             Stated::ObjectType | Stated::ObjectForm => false,
-            Stated::Unnamed | Stated::Undeclared | Stated::Links(_) => true,
+            Stated::Unnamed
+            | Stated::Undeclared
+            | Stated::Links(_)
+            | Stated::Extends(..)
+            | Stated::Law(..) => true,
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
             Stated::Link(marks) | Stated::LinkField(marks) => *marks != json!([]),
         };
@@ -1116,7 +1192,7 @@ mod tests {
                 && codes.iter().all(|code| refused_parts.contains(code))
         };
         let first = opened(&tempfile::tempdir()?, &stating("1.0.1", stated)?)?;
-        assert_eq!(first.is_err(), unreadable);
+        assert_eq!(first.is_err(), unreadable, "{stated:?}");
         if let Err(refusal) = first {
             assert!(names_the_type(&refusal), "{refusal:?}");
             assert!(!refusal.explanation.contains(STILL_STARTS));
@@ -1125,6 +1201,10 @@ mod tests {
         drop(said(opened(&directory, &linked("1.0.0")?)?)?);
         let stored = stating("1.0.1", stated)?;
         stored_as_installed(&directory, &stored)?;
+        let governed = matches!(
+            stated,
+            Stated::Interface(_) | Stated::Extends(..) | Stated::Law(..)
+        );
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
             let runtime = said(opened(&directory, startup)?)?;
             let told = runtime.marked_parts();
@@ -1140,6 +1220,7 @@ mod tests {
                     on_a_link,
                     "{line}"
                 );
+                assert!(!governed || line.contains("depot.Crate"), "{line}");
                 assert_eq!(line.ends_with(KEEPS_RUNNING), undeclared, "{line}");
                 assert_eq!(line.ends_with(UNREAD_KEEPS_RUNNING), !undeclared, "{line}");
             }
@@ -1150,7 +1231,7 @@ mod tests {
                 assert_eq!(status, 200, "{told}");
                 assert!(!holds(&told, amount), "{told}");
             }
-            if matches!(stated, Stated::Interface(_)) {
+            if governed {
                 let (path, body) = call("clerk", id, "arm", &json!({}), &format!("arm-{id}"));
                 let (status, told) = asked(&runtime, "clerk", &path, &body)?;
                 let code = told.pointer("/refusal/code").and_then(Value::as_str);
@@ -1176,8 +1257,16 @@ mod tests {
                 assert_eq!(holds(&told, amount), revealed, "{told}");
             }
         }
+        let broken = if let Stated::Extends(owner, _) = stated {
+            Some(*owner)
+        } else {
+            matches!(stated, Stated::Law(..)).then_some("depot.Boxed.entity")
+        };
+        if let Some(broken) = broken {
+            other_types_still_change(&stored, broken)?;
+        }
         let changed = opened(&directory, &stating("1.0.2", stated)?)?;
-        assert_eq!(changed.is_err(), unreadable);
+        assert_eq!(changed.is_err(), unreadable, "{stated:?}");
         if let Err(refusal) = changed {
             assert!(names_the_type(&refusal), "{refusal:?}");
             assert!(refusal.explanation.contains(STILL_STARTS));
@@ -1189,7 +1278,8 @@ mod tests {
             "markings",
         )?;
         let dropped = opened(&directory, &dropped)?;
-        let guessed = unreadable && matches!(stated, Stated::Interface(_));
+        let guessed = matches!(stated, Stated::Interface(named)
+            if named.as_array().is_none_or(|names| !names.iter().all(Value::is_string)));
         if guessed {
             let told = said(dropped)?.marked_parts();
             assert!(
@@ -1243,6 +1333,15 @@ mod tests {
             Stated::Interface(json!({"first": "depot.Boxed"})),
             Stated::Interface(json!([["depot.Boxed"], 1])),
             Stated::Interface(json!({"depot.Boxed": true})),
+            Stated::Interface(json!(["depot.Boxed", "depot.Nowhere"])),
+            Stated::Interface(json!(["depot.Boxed", "depot.Mandate"])),
+            Stated::Extends("depot.Boxed.entity", "depot.Nowhere"),
+            Stated::Extends("depot.Boxed.entity", "depot.Boxed"),
+            Stated::Extends("depot.Filed.entity", "depot.Nowhere"),
+            Stated::Extends("depot.Filed.entity", "depot.Filed"),
+            Stated::Law("/rule/ruleId", "other"),
+            Stated::Law("/rule/slice/0/objectType", "depot.Crate"),
+            Stated::Law("/rule/slice/0/name", "crate"),
             Stated::Link(json!([])),
             Stated::Link(json!(["depot.private"])),
             Stated::Link(json!("depot.private")),

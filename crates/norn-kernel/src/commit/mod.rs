@@ -702,7 +702,11 @@ fn check_object_invariants<E, C, T, X>(
             );
         for (owner, invariants) in owners {
             for inv in invariants {
-                if !inv.classification.is_integrity() {
+                let applies = match &owner {
+                    InvariantOwner::Object(_) => true,
+                    InvariantOwner::Interface(name) => inv.governs(name.as_str()),
+                };
+                if !applies || !inv.classification.is_integrity() {
                     continue;
                 }
                 match crate::action_commit::v2_row_laws::evaluate_invariant_row(
@@ -742,7 +746,7 @@ fn check_interface_reads<X>(
     };
     for def in interfaces {
         for inv in &def.invariants {
-            if !inv.classification.is_integrity() {
+            if !inv.governs(def.name.as_str()) || !inv.classification.is_integrity() {
                 continue;
             }
             for path in inv.rule.program.read_paths() {

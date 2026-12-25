@@ -83,7 +83,7 @@ fn unreadable_marking() -> MarkingId {
     MarkingId(UNREADABLE_MARKING.to_owned())
 }
 
-fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
+pub fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
     match value {
         Value::String(text) => {
             found.insert(text);

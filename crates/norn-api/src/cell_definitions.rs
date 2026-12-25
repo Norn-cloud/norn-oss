@@ -327,6 +327,14 @@ pub(crate) fn admit_installed<E: SqlEngine>(
     .map_err(|refusal| not_admitted(refusal, &own))
 }
 
+pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
+    let active = active_set(host)?;
+    let installed = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+    Ok(norn_checker::v2_ext::interfaces::affected_types(&installed))
+}
+
 fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
