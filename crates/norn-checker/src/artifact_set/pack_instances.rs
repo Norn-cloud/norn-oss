@@ -65,15 +65,39 @@ pub(super) fn sealed_ids(
         }
     }
     for artifact in pool {
-        edges
-            .entry(artifact.artifact_id.clone())
-            .or_default()
-            .extend(
-                artifact
-                    .dependencies
-                    .iter()
-                    .map(|edge| edge.artifact_id.clone()),
-            );
+        let targets = edges.entry(artifact.artifact_id.clone()).or_default();
+        targets.extend(
+            artifact
+                .dependencies
+                .iter()
+                .map(|edge| edge.artifact_id.clone()),
+        );
+        let ArtifactPayload::BusinessPack(payload) = &artifact.payload else {
+            continue;
+        };
+        let Some(members) = payload.0.get("artifacts") else {
+            continue;
+        };
+        let invalid = |pointer: &str| {
+            vec![finding(
+                "business_pack.validation.invalid_payload",
+                "expected pack members with non-empty artifact IDs".into(),
+                artifact,
+                pointer,
+            )]
+        };
+        let items = members
+            .as_array()
+            .ok_or_else(|| invalid("/payload/artifacts"))?;
+        for (index, member) in items.iter().enumerate() {
+            let id = member
+                .as_object()
+                .and_then(|object| object.get("artifactId"))
+                .and_then(norn_ir::JsonValue::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| invalid(&format!("/payload/artifacts/{index}/artifactId")))?;
+            targets.insert(id.to_owned());
+        }
     }
     let mut pending = roots.clone();
     let mut protected = BTreeSet::new();
@@ -266,4 +290,113 @@ fn unavailable_providers(
     }
     blocked.extend(dangling);
     blocked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifact_set::protected_closure;
+    use crate::receipt::ArtifactRef;
+    use serde_json::{Value, json};
+
+    fn pack(id: &str, members: &[&str], instances: &[Value]) -> ArtifactEnvelope {
+        let artifacts: Vec<_> = members
+            .iter()
+            .map(
+                |member| json!({"artifactId": member, "kind": "business_pack", "version": "1.0.0"}),
+            )
+            .collect();
+        serde_json::from_value(json!({
+            "irVersion": "0.1", "artifactId": id, "kind": "business_pack",
+            "namespace": "sample", "name": id, "version": "1.0.0", "lifecycle": "draft",
+            "scope": {"orgId": "org_demo"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {"packId": id, "packKind": "composition", "packVersion": "1.0.0",
+                        "artifacts": artifacts, "instances": instances}
+        }))
+        .expect("pack envelope")
+    }
+
+    fn pin(release: &ArtifactEnvelope) -> Value {
+        let pin = ArtifactRef::of(release).expect("release digest");
+        json!({"artifactId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256})
+    }
+
+    fn closure(pool: &[ArtifactEnvelope]) -> Result<BTreeSet<&str>, Vec<Diagnostic>> {
+        protected_closure(pool, &BTreeSet::from(["root".to_owned()])).map(|artifacts| {
+            artifacts
+                .into_iter()
+                .map(|a| a.artifact_id.as_str())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn pack_members_and_dependencies_are_followed_transitively() {
+        let mut member = pack("member", &["nested"], &[]);
+        member.dependencies.push(norn_ir::ArtifactDependency {
+            artifact_id: "dependency".into(),
+            kind: norn_ir::ArtifactKind::BusinessPack,
+            version: None,
+            required: true,
+        });
+        let mut pool = [
+            pack("root", &["member"], &[]),
+            member,
+            pack("nested", &[], &[]),
+            pack("dependency", &[], &[]),
+            pack("unrelated", &[], &[]),
+        ];
+        let expected = BTreeSet::from(["root", "member", "nested", "dependency"]);
+        assert_eq!(closure(&pool).expect("closure"), expected);
+        pool.reverse();
+        assert_eq!(closure(&pool).expect("reversed closure"), expected);
+    }
+
+    #[test]
+    fn a_blank_member_id_cannot_yield_a_partial_closure() {
+        let root = pack("root", &["member", " "], &[]);
+        let errors = closure(&[root, pack("member", &[], &[])]).expect_err("blank member");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].code.as_str(),
+            "business_pack.validation.invalid_payload"
+        );
+        assert_eq!(
+            errors[0].span.as_ref().map(|span| span.pointer.as_str()),
+            Some("/payload/artifacts/1/artifactId")
+        );
+    }
+
+    #[test]
+    fn pinned_instances_include_release_members_and_refuse_stale_digests() {
+        let release = pack("release", &["member"], &[]);
+        let instance = json!({"instanceId": "a", "scope": {"orgId": "org_demo"},
+                              "pack": pin(&release), "imports": {}, "instances": []});
+        let root = pack("root", &[], &[instance]);
+        let member = pack("member", &[], &[]);
+        let mut pool = [root, release, member];
+        assert_eq!(
+            closure(&pool).expect("current release"),
+            BTreeSet::from(["root", "release", "member"])
+        );
+        pool[1] = pack("release", &[], &[]);
+        let errors = closure(&pool).expect_err("changed release");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code.as_str(), "core.composition.unresolved_pin");
+    }
+
+    #[test]
+    fn an_import_back_to_the_containing_instance_refuses_the_closure() {
+        let release = pack("release", &[], &[]);
+        let pin = pin(&release);
+        let parent = json!({"instanceId": "a", "pack": pin, "scope": {"orgId": "org_demo"},
+                            "imports": {}, "instances": [{"instanceId": "b", "pack": pin}]});
+        let child = json!({"instanceId": "b", "pack": pin, "scope": {"orgId": "org_demo"},
+                           "imports": {"back": {"instanceId": "a", "pack": pin}}, "instances": []});
+        let root = pack("root", &[], &[parent, child]);
+        let errors = closure(&[root, release]).expect_err("instance cycle");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code.as_str(), "core.composition.instance_cycle");
+    }
 }
