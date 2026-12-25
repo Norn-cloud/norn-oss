@@ -70,6 +70,7 @@ define_cell_error! {
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
     #[error("action.write.unique_conflict")]
     UniqueConflict,
+    #[error("link {key} exceeds its declared cardinality at {endpoint}")] LinkTaken { key: Box<norn_kernel::LinkKey>, endpoint: Box<norn_kernel::FactKey> },
     #[error("`{owner}.{property}` needs a value")] MissingValue { owner: String, property: String },
     #[error("`{owner}.{property}` expects {expected}")] ValueType { owner: String, property: String, expected: &'static str },
     #[error("`{object_type}` declares no transition `{transition}` of lifecycle `{lifecycle}`")] UnknownTransition { object_type: String, lifecycle: String, transition: String },
@@ -136,6 +137,10 @@ impl CellError {
                 conflicts: Box::new(
                     conflicts.map(|id| norn_kernel::FactKey::new(owner.clone(), id)),
                 ),
+            },
+            Self::LinkTaken { key, endpoint } => norn_kernel::CommitError::LinkCardinality {
+                key,
+                endpoint: *endpoint,
             },
             other => norn_kernel::CommitError::Host(other),
         }
