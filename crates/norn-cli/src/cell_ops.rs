@@ -176,9 +176,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
-                marked_lines(&report)
+                marked_lines(&report),
+                law_lines(&report)
             ),
             true,
         ));
@@ -256,6 +257,69 @@ fn marked_lines(report: &serde_json::Value) -> String {
         })
         .collect::<Vec<_>>()
         .concat()
+}
+
+fn law_lines(report: &serde_json::Value) -> String {
+    let laws = report.pointer("/savedRecordsUnderLaws");
+    if let Some(reason) = laws
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!("\nwhich saved records break a law can't be read: {reason}");
+    }
+    laws.and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|found| {
+            let text = |name| {
+                let value = found.get(name).and_then(serde_json::Value::as_str);
+                value.unwrap_or_default()
+            };
+            let (name, law, decided) = (text("objectType"), text("law"), text("decided"));
+            let every_save = decided == "atEverySave";
+            let breaking = records_in(found, "breaking").map(|records| {
+                let saves = if every_save {
+                    "Every save of such a record is refused while it breaks the law, whatever the save changes"
+                } else {
+                    "A save that changes a field this law reads is refused while the record still breaks it"
+                };
+                format!("\n{name}: the law {law} is broken by {records}. {saves}. An install that changes {name} can be refused as well. Correct these records first")
+            });
+            let undecided = records_in(found, "undecided").map(|records| {
+                let saves = if every_save {
+                    " and so is every save of these records"
+                } else {
+                    ""
+                };
+                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, an install that changes {name} can be refused{saves}")
+            });
+            let actions = (decided == "byActionsOnly").then(|| {
+                format!("\n{name}: the law {law} reads a setting or a link, so only actions decide it")
+            });
+            breaking.into_iter().chain(undecided).chain(actions)
+        })
+        .collect()
+}
+
+fn records_in(found: &serde_json::Value, kind: &str) -> Option<String> {
+    let records = found.get(kind)?;
+    let count = records.get("count")?.as_u64().filter(|count| *count > 0)?;
+    let ids: Vec<_> = records
+        .get("recordIds")?
+        .as_array()?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let more = if u64::try_from(ids.len()).is_ok_and(|named| named < count) {
+        " and more"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{count} saved record{} ({}{more})",
+        if count == 1 { "" } else { "s" },
+        ids.join(", ")
+    ))
 }
 
 fn missing_lines(report: &serde_json::Value, at: &str) -> String {

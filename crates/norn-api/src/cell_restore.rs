@@ -6,7 +6,10 @@ pub use norn_cell::CompanionKey;
 use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
-use norn_cell::{HostStore, RestoreReport, RestoreSights, SightGap, StoreOptions, WithoutSights};
+use norn_cell::{
+    HostStore, LawDecided, ListedRecords, RestoreReport, RestoreSights, SightGap, StoreOptions,
+    WithoutSights,
+};
 use serde_json::{Value, json};
 
 fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
@@ -47,15 +50,46 @@ fn restored_json(report: &RestoreReport) -> Value {
     })
 }
 
+fn listed(records: &ListedRecords) -> Value {
+    json!({"count": records.count, "recordIds": records.ids})
+}
+
+fn laws_json(source: &Path) -> Value {
+    let Some(now) = crate::http_server::wall_clock_ms() else {
+        return json!({"unreadable": "the current date isn't known"});
+    };
+    HostStore::saved_records_under_laws(source, now).map_or_else(
+        |error| json!({"unreadable": error.to_string()}),
+        |found| {
+            found
+                .iter()
+                .map(|((object_type, law), records)| {
+                    json!({
+                        "objectType": object_type,
+                        "law": law,
+                        "interface": records.interface,
+                        "decided": match records.decided {
+                            LawDecided::AtEverySave => "atEverySave",
+                            LawDecided::WhenItsFieldsChange => "whenItsFieldsChange",
+                            LawDecided::ByActionsOnly => "byActionsOnly",
+                        },
+                        "breaking": listed(&records.breaking),
+                        "undecided": listed(&records.undecided),
+                    })
+                })
+                .collect()
+        },
+    )
+}
+
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
     let found = HostStore::diagnose_history(source).map_err(|error| error.to_string())?;
     let missing = HostStore::recorded_sight_gaps(source).map_or_else(
         |error| json!({"unreadable": error.to_string()}),
         |gaps| missing_json(&gaps),
     );
-    let linked = if found.first_unproven.is_some() || found.proven_through < found.head_commit {
-        json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"})
-    } else {
+    let proven = found.first_unproven.is_none() && found.proven_through >= found.head_commit;
+    let linked = if proven {
         HostStore::links_marked_by_this_release(source).map_or_else(
             |error| json!({"unreadable": error.to_string()}),
             |types| {
@@ -71,9 +105,17 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
                     .collect()
             },
         )
+    } else {
+        json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"})
+    };
+    let laws = if proven {
+        laws_json(source)
+    } else {
+        json!({"unreadable": "only a part of the cell's history can be proven, so no records are checked"})
     };
     Ok(json!({
         "format": "norn.cell.diagnosis/1",
+        "savedRecordsUnderLaws": laws,
         "newlyMarkedWithLinks": linked,
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found),

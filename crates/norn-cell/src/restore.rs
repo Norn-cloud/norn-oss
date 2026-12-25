@@ -5,6 +5,7 @@ use crate::companion::{CompanionContent, CompanionKey};
 use crate::engine::{NativeEngine, SqlEngine, params};
 use crate::export::{ExportError, ExportManifest, ExportRecord, Exporter};
 use crate::history::restore_input;
+use crate::migration::v2_laws::{SavedRecordsUnderLaws, saved_records_under_laws};
 use crate::sight_restore::{SightGap, StoredSights};
 use crate::system::META;
 use crate::{CellError, CommitOutcome, HostStore, LedgerHead, Model, StoreOptions};
@@ -283,6 +284,14 @@ impl HostStore<NativeEngine> {
     pub fn links_marked_by_this_release(source: &Path) -> Result<BTreeMap<String, u64>, CellError> {
         let engine = NativeEngine::open_read_only(source)?;
         engine.read_snapshot(|| crate::store::links_marked_by_this_release(&engine))
+    }
+
+    pub fn saved_records_under_laws(
+        source: &Path,
+        at: u64,
+    ) -> Result<SavedRecordsUnderLaws, CellError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        engine.read_snapshot(|| saved_records_under_laws(&engine, at))
     }
 
     pub fn recorded_sight_gaps(source: &Path) -> Result<Vec<SightGap>, CellError> {
