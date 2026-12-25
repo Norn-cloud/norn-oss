@@ -30,7 +30,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::JOINED_MARKINGS_VERSION;
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -2145,6 +2145,7 @@ impl<E: SqlEngine> HostStore<E> {
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::record_version(&[
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                        (writer.link_order_needed, LINK_ORDER_VERSION),
                     ]))
                 }
             };

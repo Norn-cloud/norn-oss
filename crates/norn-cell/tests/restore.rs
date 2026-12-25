@@ -6,20 +6,22 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, delete_row, install_input, put_row, writes_batch};
+use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
 use crate::hegel_support::{TestCase, cases, draw};
+use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
+    with_earlier_link_order,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CellError, CommitBatch, Consumption, EffectRow, HostStore, InstalledDefinitionInput, Model,
-    OutboxCommand, RestoreError, StoreOptions, TimerEntry,
+    CellError, CommitBatch, Consumption, EffectRow, HostStore, InstalledDefinitionInput,
+    LinkChange, Model, OutboxCommand, RestoreError, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -345,6 +347,422 @@ fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
         assert_eq!(kept.values.get("on_hand"), Some(&Value::from(4_i64)));
         Ok(())
     })
+}
+
+const PARTS: [&str; 2] = ["x", "y"];
+const WHOLES: [(&str, &str); 3] = [
+    ("a", "restore.Left"),
+    ("b", "restore.Right"),
+    ("c", "restore.Whole"),
+];
+
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    of: &'static str,
+    link: &'static str,
+    source: &'static str,
+    target: &'static str,
+    note: Option<&'static str>,
+}
+
+type Row = [&'static str; 4];
+type Rows = BTreeMap<Row, &'static str>;
+
+impl Change {
+    const fn edge(self) -> [&'static str; 3] {
+        [self.link, self.source, self.target]
+    }
+
+    fn row(self) -> Row {
+        let holder = if self.link == "peer" {
+            self.of
+        } else {
+            "restore.Whole"
+        };
+        [holder, self.link, self.source, self.target]
+    }
+
+    fn written(self) -> LinkChange {
+        let (object_type, link, source, target) = (
+            self.of.to_owned(),
+            self.link.to_owned(),
+            self.source.to_owned(),
+            self.target.to_owned(),
+        );
+        match self.note {
+            Some(note) => LinkChange::Add {
+                object_type,
+                link,
+                source,
+                target,
+                values: BTreeMap::from([("note".to_owned(), Value::from(note))]),
+                target_type: None,
+            },
+            None => LinkChange::Remove {
+                object_type,
+                link,
+                source,
+                target,
+                target_type: None,
+            },
+        }
+    }
+}
+
+fn drawn_change(tc: &TestCase) -> Change {
+    let (source, concrete) = WHOLES[draw(tc, 0_usize..3)];
+    let note = [None, Some("n"), Some("m")][draw(tc, 0_usize..3)];
+    let own = concrete != "restore.Whole";
+    let link =
+        ["parts", "mark", "peer"][draw(tc, 0_usize..if own || note.is_none() { 3 } else { 2 })];
+    let of = if link == "peer" && note.is_none() {
+        ["restore.Left", "restore.Right"][draw(tc, 0_usize..2)]
+    } else if link == "peer" {
+        concrete
+    } else {
+        ["restore.Whole", concrete][draw(tc, 0_usize..2)]
+    };
+    Change {
+        of,
+        link,
+        source,
+        target: PARTS[draw(tc, 0_usize..2)],
+        note,
+    }
+}
+
+fn free(live: &Rows) -> bool {
+    live.keys().all(|row| {
+        live.keys().all(|other| {
+            row == other
+                || row[1] == "peer"
+                || row[1] != other[1]
+                || (row[3] != other[3] && (row[1] != "mark" || row[2] != other[2]))
+        })
+    })
+}
+
+fn changed(live: &Rows, changes: &[Change]) -> Option<(Rows, bool)> {
+    let edges: BTreeSet<_> = changes.iter().map(|change| change.edge()).collect();
+    let mut next = live.clone();
+    let mut in_order = true;
+    for change in changes {
+        if let Some(note) = change.note {
+            next.insert(change.row(), note);
+        } else {
+            next.remove(&change.row());
+        }
+        in_order &= free(&next);
+    }
+    let fits = free(&next) && (in_order || edges.len() == changes.len());
+    fits.then_some((next, !in_order))
+}
+
+fn assert_links(store: &HostStore, live: &Rows) -> Result<(), CellError> {
+    let mut stored = Vec::new();
+    for (holder, link) in [
+        ("restore.Left", "peer"),
+        ("restore.Right", "peer"),
+        ("restore.Whole", "mark"),
+        ("restore.Whole", "parts"),
+    ] {
+        for (source, _) in WHOLES {
+            for record in store.read().links("main", holder, link, source)? {
+                stored.push((
+                    [holder, link, source].map(str::to_owned),
+                    record.target,
+                    record.values,
+                ));
+            }
+        }
+    }
+    let expected: Vec<_> = live
+        .iter()
+        .map(|([holder, link, source, target], note)| {
+            (
+                [*holder, *link, *source].map(str::to_owned),
+                (*target).to_owned(),
+                BTreeMap::from([("note".to_owned(), Value::from(*note))]),
+            )
+        })
+        .collect();
+    assert_eq!(stored, expected);
+    Ok(())
+}
+
+fn link_store() -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
+    let note = json!([{"id": "note", "type": {"kind": "text"}}]);
+    let peer = json!([{
+        "id": "peer", "target": "restore.Part", "properties": note,
+        "cardinality": {"to": "many", "from": "many"}
+    }]);
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name": "restore.Part", "properties": [{"id": "name", "type": {"kind": "text"}}]},
+        {"name": "restore.Whole", "properties": [{"id": "name", "type": {"kind": "text"}}], "links": [
+            {"id": "parts", "target": "restore.Part", "properties": note, "cardinality": {"to": "many", "from": "one"}},
+            {"id": "mark", "target": "restore.Part", "properties": note, "cardinality": {"to": "one", "from": "one"}},
+        ]},
+        {"name": "restore.Left", "extends": "restore.Whole", "properties": [], "links": peer},
+        {"name": "restore.Right", "extends": "restore.Whole", "properties": [], "links": peer},
+    ]))?;
+    let model = Model::from_definitions(&types, &[])?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.bind("scope", "org_demo/dev")?;
+    let named = || BTreeMap::from([("name".to_owned(), Value::from("n"))]);
+    store.commit(&writes_batch(
+        "org_demo/dev",
+        1,
+        WHOLES
+            .into_iter()
+            .map(|(id, concrete)| put_row(concrete, id, named()))
+            .chain(
+                PARTS
+                    .into_iter()
+                    .map(|id| put_row("restore.Part", id, named())),
+            )
+            .collect(),
+    ))?;
+    Ok((model, store))
+}
+
+const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {
+    reads_through: engine_release::JOINED_MARKINGS_VERSION,
+    ..engine_release::THIS_ENGINE
+};
+
+fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std::error::Error>> {
+    let (model, mut store) = link_store()?;
+    let (mut live, mut versions) = (Rows::new(), BTreeMap::new());
+    for (time, (earlier, changes)) in (2_u64..).zip(history) {
+        let batch = links_batch(
+            "org_demo/dev",
+            time,
+            changes.iter().map(|change| change.written()).collect(),
+        );
+        let before = (store.read().dump()?, store.verified_head()?);
+        let mut outcome = if *earlier {
+            with_earlier_link_order(|| store.commit(&batch))
+        } else {
+            store.commit(&batch)
+        };
+        let refused = *earlier && outcome.is_err();
+        if refused {
+            assert_eq!((store.read().dump()?, store.verified_head()?), before);
+            outcome = store.commit(&batch);
+        }
+        if let Some((next, reordered)) = changed(&live, changes) {
+            let expected: Vec<_> = changes
+                .iter()
+                .map(|change| {
+                    let version = versions.entry(change.edge()).or_insert(0_u64);
+                    *version = version.saturating_add(1);
+                    (
+                        change.of.to_owned(),
+                        change.edge().map(str::to_owned),
+                        *version,
+                    )
+                })
+                .collect();
+            let recorded: Vec<_> = outcome?
+                .receipt()
+                .body
+                .linked
+                .iter()
+                .map(|row| {
+                    (
+                        row.object_type.clone(),
+                        [row.link.clone(), row.source.clone(), row.target.clone()],
+                        row.version,
+                    )
+                })
+                .collect();
+            assert_eq!(recorded, expected);
+            assert_eq!(refused, *earlier && reordered);
+            let record = store
+                .export_record(store.export_commit_count()?)?
+                .ok_or("the commit has no export record")?;
+            let storage = record.storage_version.as_option();
+            let written = if reordered {
+                engine_release::LINK_ORDER_VERSION
+            } else {
+                engine_release::STORAGE_VERSION
+            };
+            assert_eq!(storage, Some(written));
+            engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
+            assert_eq!(
+                engine_release::admit_export(storage, WITHOUT_LINK_ORDER).is_err(),
+                reordered
+            );
+            live = next;
+        } else {
+            assert!(matches!(outcome, Err(CellError::LinkTaken { .. })));
+            assert_eq!((store.read().dump()?, store.verified_head()?), before);
+        }
+        assert_links(&store, &live)?;
+    }
+    assert_restores(&store, model, &live)
+}
+
+fn assert_restores(
+    store: &HostStore,
+    model: Model,
+    live: &Rows,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("restored.sqlite");
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(store, &mut exporter).await;
+        let report = super::common::restore_with_source_identity(
+            &mut exporter,
+            &path,
+            model.clone(),
+            "org_demo/dev",
+        )
+        .await?;
+        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+        let restored = HostStore::open(&path, model, StoreOptions::default())?;
+        assert_links(&restored, live)?;
+        assert_eq!(
+            restored.read().dump()?,
+            with_gap(store.read().dump()?, &report)
+        );
+        Ok(())
+    })
+}
+
+#[hegel::test(cases(200))]
+fn link_changes_do_not_depend_on_their_order_and_restore_as_recorded(tc: TestCase) {
+    let history: Vec<_> = (0..draw(&tc, 1_usize..7))
+        .map(|_| {
+            let earlier = draw(&tc, 0_u8..2) == 0;
+            let changes = (0..draw(&tc, 1_usize..5))
+                .map(|_| drawn_change(&tc))
+                .collect();
+            (earlier, changes)
+        })
+        .collect();
+    if let Err(error) = check_link_history(&history) {
+        panic!("{error}");
+    }
+}
+
+#[test]
+fn one_link_named_by_two_subtypes_keeps_its_given_order() {
+    let add = Change {
+        of: "restore.Left",
+        link: "peer",
+        source: "a",
+        target: "x",
+        note: Some("n"),
+    };
+    let remove = Change {
+        of: "restore.Right",
+        note: None,
+        ..add
+    };
+    for earlier in [false, true] {
+        for pair in [vec![add, remove], vec![remove, add]] {
+            check_link_history(&[(earlier, pair)]).expect("the history restores");
+        }
+    }
+}
+
+#[test]
+fn only_a_move_that_needs_the_new_order_is_marked() {
+    let change = |source, target, note| Change {
+        of: "restore.Whole",
+        link: "mark",
+        source,
+        target,
+        note,
+    };
+    let link = |source, target| change(source, target, Some("n"));
+    let unlink = |source, target| change(source, target, None);
+    for (held, changes, marked) in [
+        (
+            vec![link("a", "x")],
+            vec![link("b", "x"), unlink("a", "x")],
+            true,
+        ),
+        (
+            vec![link("a", "x")],
+            vec![unlink("a", "x"), link("b", "x")],
+            false,
+        ),
+        (vec![], vec![link("b", "x"), unlink("a", "x")], false),
+        (vec![], vec![link("a", "x")], false),
+    ] {
+        let live = held.iter().map(|change| (change.row(), "n")).collect();
+        assert_eq!(
+            changed(&live, &changes).map(|(_, needs)| needs),
+            Some(marked)
+        );
+        let mut history = vec![(false, changes)];
+        if !held.is_empty() {
+            history.insert(0, (false, held));
+        }
+        check_link_history(&history).expect("the history restores");
+    }
+}
+
+fn check_newer_record(commits: u64, above: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let (source, target, staging) = (
+        dir.path().join("source.sqlite"),
+        dir.path().join("target.sqlite"),
+        dir.path().join("staging"),
+    );
+    let mut store = HostStore::open(&source, model(), StoreOptions::default())?;
+    store.bind("scope", "org_demo/dev")?;
+    for n in 1..=commits {
+        store.commit(&batch(n))?;
+    }
+    let mut record = store.export_record(commits)?.ok_or("no last record")?;
+    drop(store);
+    let newer = engine_release::THIS_ENGINE
+        .reads_through
+        .saturating_add(above);
+    record.storage_version = norn_cell::export::ExportStorageVersion::from_option(Some(newer));
+    let raw = rusqlite::Connection::open(&source)?;
+    let changed = raw.execute(
+        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
+        rusqlite::params![
+            String::from_utf8(record.bytes()?)?,
+            record.hash()?,
+            i64::try_from(commits)?
+        ],
+    )?;
+    drop(raw);
+    assert_eq!(changed, 1);
+    let restored = HostStore::restore_proven_prefix_sync(
+        &source,
+        &target,
+        &staging,
+        Some(commits),
+        StoreOptions::default(),
+        None,
+    );
+    assert!(
+        matches!(
+            &restored,
+            Err(RestoreError::Cell(CellError::EngineDowngrade { cell, .. })) if *cell == newer
+        ),
+        "{restored:?}"
+    );
+    assert_eq!((staging.exists(), target.exists()), (false, false));
+    Ok(())
+}
+
+#[hegel::test(cases(8))]
+fn a_record_this_engine_cannot_read_stops_a_restore_before_it_writes(tc: TestCase) {
+    let (commits, above) = (draw(&tc, 1_u64..5), draw(&tc, 1_u32..5));
+    if let Err(error) = check_newer_record(commits, above) {
+        panic!("{error}");
+    }
 }
 
 fn check_restore(count: u64) {

@@ -3,10 +3,11 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
+use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     ActionSight, CellError, CompanionKey, GivenVersion, HostStore, Model, RecordSight,
-    RestoreError, RestoreReport, RestoreSights, StoreOptions, WithoutSights,
+    RestoreError, RestoreReport, RestoreSights, SightGap, StoreOptions, WithoutSights,
 };
 use norn_ir::RuntimeValue;
 use serde_json::json;
@@ -206,6 +207,22 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
     let newer = place.backup("source", "newer", &right)?;
     ensure(newer != companion, "another point in the history")?;
     place.refused("newer", &companion, &right, "an older companion")?;
+    let before = exported(&place.at("export"))?;
+    for unusable in ["export.sealed", "export*.sealed", "absent/export.sealed"] {
+        let file = place.at(unusable);
+        let answer = HostStore::backup_proven_prefix_sync(
+            &place.at("source"),
+            &place.at("export"),
+            Some((&file, &right)),
+            VARIED,
+        );
+        ensure(
+            matches!(answer, Err(RestoreError::CompanionUnwritten(..)))
+                && exported(&place.at("export"))? == before
+                && std::fs::read(place.at("export.sealed"))? == companion,
+            "a refused backup leaves the export and its companion as they were",
+        )?;
+    }
 
     let chosen = WithoutSights {
         restored_at: Some(5),
@@ -231,6 +248,24 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
             && sights(&place.at("kept"))? == sights(&place.at("without"))?,
         "a recorded gap and later entries survive the next restore",
     )?;
+    carries_up_to_its_cut(
+        &place,
+        &without.sight_gaps,
+        steps.len().saturating_add(later.len()),
+    )
+}
+
+fn carries_up_to_its_cut(place: &Place, gaps: &[SightGap], commits: usize) -> Checked {
+    let held = sights(&place.at("without"))?;
+    let beyond = i64::try_from(commits.saturating_add(1))?;
+    NativeEngine::open(&place.at("without"), StoreOptions::default())?.execute(
+        r#"INSERT INTO "_norn_action_sight" ("commit_seq","call","body") VALUES (?1,?2,?3)"#,
+        &[
+            SqlValue::Integer(beyond),
+            SqlValue::Text("act/beyond".to_owned()),
+            SqlValue::Blob(vec![0]),
+        ],
+    )?;
     let carried = HostStore::restore_proven_prefix_sync(
         &place.at("without"),
         &place.at("carried"),
@@ -240,9 +275,8 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
         None,
     )?;
     ensure(
-        carried.report.sight_gaps == without.sight_gaps
-            && sights(&place.at("carried"))? == sights(&place.at("without"))?,
-        "a restore from the store itself carries everything",
+        carried.report.sight_gaps == gaps && sights(&place.at("carried"))? == held,
+        "a restore from the store itself carries everything up to its cut",
     )
 }
 
