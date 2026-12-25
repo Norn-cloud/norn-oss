@@ -1805,6 +1805,15 @@
             }
           },
           {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1932,6 +1941,15 @@
             }
           },
           {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1956,7 +1974,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NornQueriedRecord"
+                  "$ref": "#/components/schemas/NornShownRecord"
                 }
               }
             }
@@ -4450,6 +4468,16 @@
             },
             "description": "The page, in the applied order."
           },
+          "seen": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "One mark per record, in the order of `records`, when asked for; null\nfor a withheld row."
+          },
           "total": {
             "oneOf": [
               {
@@ -4681,7 +4709,7 @@
           },
           "idempotencyKey": {
             "type": "string",
-            "description": "The caller's key for this reveal: a retry with the same key replays\nthe first receipt."
+            "description": "The caller's key for this reveal: a retry with the same key returns the\nvalue and receipt of the first reveal, and is recorded as well."
           },
           "property": {
             "type": "string",
@@ -4713,6 +4741,24 @@
             "description": "The stored value, of the property's type; decimals are exact JSON number tokens."
           }
         }
+      },
+      "NornShownRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NornQueriedRecord",
+            "description": "The object as a grid shows it."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seen": {
+                "type": "string",
+                "description": "The sealed mark, when asked for and the row is readable."
+              }
+            }
+          }
+        ],
+        "description": "One object as it was shown, with the mark a later save can send back."
       },
       "NornSortDirection": {
         "type": "string",

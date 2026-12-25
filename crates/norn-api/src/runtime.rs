@@ -3,6 +3,7 @@ mod activity;
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod shown;
 mod startup;
 pub mod timers;
 
@@ -857,15 +858,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
+        self.host.cell()?.advance_to(self.clock.now());
         with_actor(actor, || {
-            reveal(
-                &self.host,
-                scope,
-                actor_id,
-                (object_type, id),
-                request,
-                &access,
-            )
+            crate::privacy::settled(|| {
+                reveal(
+                    &self.host,
+                    scope,
+                    actor_id,
+                    (object_type, id),
+                    request,
+                    &access,
+                )
+            })
         })
     }
 
@@ -1164,7 +1168,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .cloned(),
                     total_pending: params.get("totalPending").cloned(),
                 };
-                match self.query_objects(scope, actor, &object_type, &query) {
+                let marked = match shown::asked(params) {
+                    Ok(marked) => marked,
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
+                };
+                let result = if marked {
+                    self.shown_page(scope, actor, &object_type, &query)
+                } else {
+                    self.query_objects(scope, actor, &object_type, &query)
+                };
+                match result {
                     Ok(page) => HttpResponse::disclosed(&page),
                     Err(refusal) => HttpResponse::refusal(&refusal),
                 }
@@ -1222,6 +1235,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         Ok(doc) => HttpResponse::disclosed(&doc),
                         Err(refusal) => HttpResponse::refusal(&refusal),
                     };
+                }
+                match shown::asked(params) {
+                    Ok(true) => {
+                        return match self.shown_object(scope, actor, &object_type, &id) {
+                            Ok(doc) => HttpResponse::disclosed(&doc),
+                            Err(refusal) => HttpResponse::refusal(&refusal),
+                        };
+                    }
+                    Ok(false) => {}
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
                 }
                 match self.get_object(scope, actor, &object_type, &id) {
                     Ok(doc) => HttpResponse::disclosed(&doc),

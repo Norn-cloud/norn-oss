@@ -255,7 +255,7 @@ fn order_creation_requires_the_values_written_in_the_same_commit() -> TestResult
 #[rustfmt::skip]
 fn invoke_v2(cell: &mut Sqlite, pack: &Pack, action: &ActionRoot, aid: &str, key: &str, body: Value) -> Result<ActionOutcome, String> {
     let (types, authz, input) = (TypeCatalog::new(pack.model.object_types()), AllowV2(&pack.policy), serde_json::from_value::<JsonObject>(body).map_err(|e| e.to_string())?);
-    let request = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None } };
+    let request = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None }, seen: norn_kernel::SeenRecords::NotGiven };
     commit_action(cell, &types, &request, &authz).map_err(|r| if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &r { refusal.code.clone() } else { r.code().to_owned() })
 }
 

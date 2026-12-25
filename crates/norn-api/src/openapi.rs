@@ -179,6 +179,7 @@ const COMPONENT: &str = "#/components/schemas/";
 const SDK_ROOTS: &[&str] = &[
     "NornObjectQueryPage",
     "NornQueriedRecord",
+    "NornShownRecord",
     "NornSortDirection",
     "NornSortKey",
     "Refusal",

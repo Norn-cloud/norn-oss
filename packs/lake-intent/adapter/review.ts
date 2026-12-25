@@ -1,5 +1,5 @@
 import type { NornTransport } from "../../../tools/norn-ts/src/client/http.ts"
-import { reviewEvidence } from "../../../tools/norn-ts/src/client/review.ts"
+import { openReview } from "../../../tools/norn-ts/src/client/review.ts"
 import { resolver, sha, type Scope } from "./resolve.ts"
 
 export async function retain(
@@ -54,7 +54,7 @@ export async function propose(
   adapter.select(scope, ref, revision, target)
   const receipt = await transport.submit("inbox.stage", inputForStage)
   if (!receipt.ok) return receipt
-  const answer = await reviewEvidence(
+  const answer = await openReview(
     transport,
     { actionId: "inbox.acknowledge", reviewSubject: "inbox.Evidence" },
     selected.id,

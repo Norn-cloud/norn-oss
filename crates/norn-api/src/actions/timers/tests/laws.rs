@@ -425,7 +425,8 @@ fn restored(restores: usize, retry_between: bool) -> Checked {
             desk.path.with_file_name(&name),
             desk.path.with_file_name(format!("{name}-staging")),
         );
-        let _report = crate::cell_restore::restore_cell(&desk.path, &target, &staging, None)?;
+        let _report =
+            crate::cell_restore::restore_cell(&desk.path, &target, &staging, None, false)?;
         let found = crate::cell_restore::diagnose_cell(&target)?;
         assert_eq!(
             found.pointer("/diagnosis/firstUnproven"),

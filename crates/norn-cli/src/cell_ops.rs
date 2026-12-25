@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use norn_api::cell_restore::ExportSights;
+
+use crate::companion_file::read_key;
 
 #[doc = " Export a cell's proven commit journal to a content-addressed backup directory."]
 #[derive(Debug, Args)]
@@ -9,6 +12,12 @@ pub(super) struct BackupArgs {
     pub(super) source: PathBuf,
     #[doc = " Output directory for `manifest.json` and `commits/<hash>.json`."]
     pub(super) out_dir: PathBuf,
+    #[doc = " Also write a sealed companion file holding which version each person had open when they saved."]
+    #[arg(long, requires = "companion_key")]
+    pub(super) companion: Option<PathBuf>,
+    #[doc = " Owner-only file with the 32-byte key that seals the companion file."]
+    #[arg(long, requires = "companion")]
+    pub(super) companion_key: Option<PathBuf>,
     #[doc = " Print the machine-readable JSON backup report."]
     #[arg(long)]
     pub(super) json: bool,
@@ -24,17 +33,30 @@ pub(super) enum RestoreMode {
     Diagnose,
 }
 
-#[doc = " Diagnose or rebuild the proven prefix of a SQLite cell into an absent target file."]
+#[doc = " Diagnose or rebuild a SQLite cell, or a backup directory, into an absent target file."]
 #[derive(Debug, Args)]
 pub(super) struct RestoreArgs {
-    #[doc = " Path to the source SQLite cell file (opened read-only)."]
+    #[doc = " Path to the source SQLite cell file (opened read-only) or to a backup directory."]
     pub(super) source: PathBuf,
     #[doc = " Absent target SQLite path to rebuild into (required when `--mode restore`)."]
     #[arg(long)]
     pub(super) target: Option<PathBuf>,
-    #[doc = " Staging directory for the verified export journal (required when `--mode restore`)."]
+    #[doc = " Staging directory for the verified export journal (required when restoring a SQLite cell file)."]
     #[arg(long)]
     pub(super) staging: Option<PathBuf>,
+    #[doc = " Companion file written with the backup directory."]
+    #[arg(
+        long,
+        requires = "companion_key",
+        conflicts_with = "without_version_records"
+    )]
+    pub(super) companion: Option<PathBuf>,
+    #[doc = " Owner-only file with the 32-byte key that sealed the companion file."]
+    #[arg(long, requires = "companion")]
+    pub(super) companion_key: Option<PathBuf>,
+    #[doc = " Restore without the records of which version a person had open; the restored store records the gap."]
+    #[arg(long)]
+    pub(super) without_version_records: bool,
     #[doc = " Acknowledge restoring through exactly this diagnosed commit sequence."]
     #[arg(long)]
     pub(super) through: Option<u64>,
@@ -97,7 +119,27 @@ pub(super) enum ProofKind {
 }
 
 pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String> {
-    let report = norn_api::cell_restore::backup_cell(&args.source, &args.out_dir)?;
+    let companion = args
+        .companion
+        .as_deref()
+        .zip(args.companion_key.as_deref())
+        .map(|(file, key)| {
+            std::fs::create_dir_all(&args.out_dir)
+                .map_err(|error| format!("{}: {error}", args.out_dir.display()))?;
+            crate::companion_file::place(file, &args.out_dir)?;
+            read_key(key, &args.out_dir).map(|key| (file, key))
+        })
+        .transpose()?;
+    let report = norn_api::cell_restore::backup_cell(
+        &args.source,
+        &args.out_dir,
+        companion.as_ref().map(|(file, key)| (*file, key)),
+    )?;
+    let included = if companion.is_some() {
+        "which version a person had open when they saved is in the companion file"
+    } else {
+        "which version a person had open when they saved is not included; keep it with --companion and --companion-key"
+    };
     if args.json {
         return Ok((report.to_string(), true));
     }
@@ -111,7 +153,7 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         .unwrap_or_default();
     Ok((
         format!(
-            "backed up {commits} commits to {} (head {head})",
+            "backed up {commits} commits to {} (head {head})\n{included}",
             args.out_dir.display()
         ),
         true,
@@ -133,7 +175,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         return Ok((
-            format!("cell history proven through commit {proven} of {head}"),
+            format!(
+                "cell history proven through commit {proven} of {head}{}",
+                missing_lines(&report, "/versionRecordsMissing")
+            ),
             true,
         ));
     }
@@ -141,11 +186,24 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .target
         .as_deref()
         .ok_or_else(|| "--target is required when --mode restore is selected".to_owned())?;
-    let staging = args
-        .staging
-        .as_deref()
-        .ok_or_else(|| "--staging is required when --mode restore is selected".to_owned())?;
-    let report = norn_api::cell_restore::restore_cell(&args.source, target, staging, args.through)?;
+    let report = if args.source.is_dir() {
+        restore_directory(args, target)?
+    } else {
+        if args.companion.is_some() {
+            return Err("--companion belongs to a backup directory; a cell file already holds which version a person had open".to_owned());
+        }
+        let staging = args
+            .staging
+            .as_deref()
+            .ok_or_else(|| "--staging is required when restoring a cell file".to_owned())?;
+        norn_api::cell_restore::restore_cell(
+            &args.source,
+            target,
+            staging,
+            args.through,
+            args.without_version_records,
+        )?
+    };
     if args.json {
         return Ok((report.to_string(), true));
     }
@@ -159,11 +217,58 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced)",
-            target.display()
+            "restored {commits} commits into {} ({fenced} commands fenced){}",
+            target.display(),
+            missing_lines(&report, "/restored/versionRecordsMissing"),
         ),
         true,
     ))
+}
+
+fn missing_lines(report: &serde_json::Value, at: &str) -> String {
+    let gaps = report.pointer(at).and_then(serde_json::Value::as_array);
+    gaps.into_iter()
+        .flatten()
+        .map(|gap| {
+            let commit = |name| {
+                gap.get(name)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+            };
+            format!(
+                "\nwhich version a person had open is missing for commits {} to {}",
+                commit("fromCommit"),
+                commit("throughCommit")
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn restore_directory(args: &RestoreArgs, target: &Path) -> Result<serde_json::Value, String> {
+    if args.through.is_some() || args.staging.is_some() {
+        return Err(
+            "--through and --staging belong to a cell file, not to a backup directory".to_owned(),
+        );
+    }
+    let restore = |sights| norn_api::cell_restore::restore_export(&args.source, target, sights);
+    if args.without_version_records {
+        return restore(ExportSights::Without);
+    }
+    let Some((file, key)) = args.companion.as_deref().zip(args.companion_key.as_deref()) else {
+        return restore(ExportSights::Unstated);
+    };
+    let (file, key) = crate::companion_file::read(file)
+        .and_then(|file| Ok((file, read_key(key, &args.source)?)))
+        .map_err(|error| {
+            format!(
+                "the companion can't be opened: {error}; give the companion file and key made with this export, or restore without it (--without-version-records), which the restored store records"
+            )
+        })?;
+    restore(ExportSights::Companion {
+        file: &file,
+        key: &key,
+    })
 }
 
 pub(super) fn execute_verify_proof(args: &VerifyProofArgs) -> Result<(String, bool), String> {

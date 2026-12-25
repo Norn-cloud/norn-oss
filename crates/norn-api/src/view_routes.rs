@@ -380,6 +380,50 @@ pub fn lookup_view<E: SqlEngine>(
     )
 }
 
+#[derive(serde::Serialize)]
+#[cfg(not(target_arch = "wasm32"))]
+struct ShownTarget {
+    values: Option<BTreeMap<String, norn_ir::RuntimeValue>>,
+    withheld: Vec<String>,
+    masked: BTreeMap<String, crate::privacy::NornMaskedProperty>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shown_target<E: SqlEngine>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    goal: &norn_ir::v2::decision::CapacityGoal,
+    access: &dyn ObjectAccess,
+) -> Result<BTreeMap<String, Option<ShownTarget>>, Refusal> {
+    let Some(target) = &goal.target else {
+        return Ok(BTreeMap::new());
+    };
+    let mut shown = BTreeMap::new();
+    for (binding, object_type) in
+        crate::actions::v2::native::binding_types(host, &target.action_id)?
+    {
+        let Some(id) = target.ids.get(&binding) else {
+            continue;
+        };
+        let read =
+            crate::object_routes::get_queried_object(host, scope, actor, &object_type, id, access);
+        let record = match read {
+            Ok(record) => {
+                let record = record.as_inner().clone();
+                Some(ShownTarget {
+                    values: record.values,
+                    withheld: record.withheld_properties,
+                    masked: record.masked,
+                })
+            }
+            Err(refusal) if matches!(refusal.status, 403 | 404) => None,
+            Err(refusal) => return Err(refusal),
+        };
+        shown.insert(binding, record);
+    }
+    Ok(shown)
+}
+
 #[utoipa::path(post, path = "/v1/views/{viewId}/decision", operation_id = "query_decision", params(("viewId" = String, Path), ScopeQuery), request_body = Object, responses((status = 200, description = "Read-only seasonal count forecast and bounded capacity frontier or analytical blocker", body = Object), (status = 400, description = "Invalid goal", body = Refusal), (status = 403, description = "Read denied", body = Refusal)))]
 pub fn query_decision<E: SqlEngine>(
     host: &DevHost<E>,
@@ -398,6 +442,10 @@ pub fn query_decision<E: SqlEngine>(
             "actionable capacity planning requires a live native host snapshot",
         ));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let target = shown_target(host, caller, &goal, access)?;
+    #[cfg(target_arch = "wasm32")]
+    let target = ();
     let page = ViewRequest::Page(None);
     with_view(host, caller, view_id, page, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
@@ -435,7 +483,7 @@ pub fn query_decision<E: SqlEngine>(
             host.scope().key(),
             actor,
             &rows.view_id,
-            rows.snapshot_version,
+            &target,
             &rows.field_markings,
             &rows.reveal_purposes,
             &goal,

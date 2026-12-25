@@ -111,6 +111,7 @@ fn call(action: &ActionRoot) -> ActionCall<'_> {
             world: World::Main,
             consumes: None,
         },
+        seen: norn_kernel::SeenRecords::NotGiven,
     }
 }
 

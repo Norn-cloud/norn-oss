@@ -1,9 +1,11 @@
-use std::{collections::BTreeMap, fmt};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 
 use crate::action_commit::ActionRefusal;
+use crate::action_commit::v2_exec::seen::{SEEN_CHANGED, SEEN_CHANGED_MESSAGE};
 use crate::cell_host::{CommitError, FactKey};
 use crate::decider::StepError;
 use crate::decision_commit::DecisionRefusal;
@@ -322,6 +324,7 @@ impl<X> ActionRefusal<X> {
             Self::IdempotencyConflict { .. }
             | Self::ApprovedIntentChanged
             | Self::StalePreconditionRead { .. }
+            | Self::SeenChanged { .. }
             | Self::V2Refused { .. } => RefusalCategory::Conflict,
             Self::ReceiptRefused { reason } => reason.category(),
             Self::V2Domain { category, .. } => *category,
@@ -329,6 +332,21 @@ impl<X> ActionRefusal<X> {
             | Self::UnsupportedEffect { .. }
             | Self::InvalidInput { .. } => RefusalCategory::Invalid,
         }
+    }
+}
+
+fn seen_changed_reason(changed: &BTreeMap<String, BTreeSet<String>>) -> RefusalReason {
+    RefusalReason {
+        law: SEEN_CHANGED.to_owned(),
+        subject: "seen".to_owned(),
+        values: changed
+            .iter()
+            .map(|(binding, fields)| {
+                let fields = fields.iter().cloned().map(RuntimeValue::String).collect();
+                (binding.clone(), RuntimeValue::Array(fields))
+            })
+            .collect(),
+        pin: None,
     }
 }
 
@@ -342,6 +360,10 @@ impl<X> Refusable for ActionRefusal<X> {
         }
         let mut refusal = Refusal::new(self.code(), self.category(), self);
         refusal.retryable = matches!(self, Self::StalePreconditionRead { .. });
+        if let Self::SeenChanged { changed } = self {
+            refusal.reason = Some(seen_changed_reason(changed));
+            return refusal.with_authored_message(Some(SEEN_CHANGED_MESSAGE));
+        }
         refusal
     }
 }

@@ -711,9 +711,11 @@ fn subscribable(path: &str) -> Option<(String, String)> {
     }
     let (pathname, query) = path.split_once('?').unwrap_or((path, ""));
     let pathname = before_fragment(pathname);
+    let query = before_fragment(query);
     let commits = route_table::effect("GET", pathname) == Some(RouteEffect::Commits);
-    (!pathname.contains("..") && !commits)
-        .then(|| (pathname.to_owned(), before_fragment(query).to_owned()))
+    let marked = crate::runtime::parse_query(query).contains_key("seen");
+    (!pathname.contains("..") && !commits && !marked)
+        .then(|| (pathname.to_owned(), query.to_owned()))
 }
 
 impl LiveSession {
@@ -904,7 +906,7 @@ impl LiveSession {
             return refused(
                 Some(&id),
                 "live.not_subscribable",
-                "a subscription names one of this cell's GET routes",
+                "a subscription names one of this cell's GET routes, without `seen`",
             );
         };
         if !self.subscriptions.contains_key(&id) && self.subscriptions.len() >= MAX_SUBSCRIPTIONS {

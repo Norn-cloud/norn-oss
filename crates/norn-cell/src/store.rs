@@ -167,6 +167,13 @@ store_dto! {
     pub struct MarkingReveal {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RefusedAcceptance {
+        pub action_id: String, pub object_type: String, pub key: String,
+        pub version: u64, pub actor: String,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
@@ -308,6 +315,21 @@ impl MarkingDeclassification {
 impl MarkingReveal {
     pub fn ledger_event(&self) -> Result<Value, CellError> {
         tagged_event("marking.revealed", self)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        let mut fields = event.as_object()?.clone();
+        if fields.remove("type")?.as_str() != Some("marking.revealed") {
+            return None;
+        }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+impl RefusedAcceptance {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event("review.acceptance_refused", self)
     }
 }
 
@@ -712,6 +734,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) instance_identity: Arc<()>,
     pub(crate) model: Model,
     pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
+    pub(crate) action_sight: crate::action_sight::SightSlot,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
@@ -793,7 +816,7 @@ impl HostStore<NativeEngine> {
     }
 }
 
-fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+pub(crate) fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
     engine.query_optional(
         &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
         params![key],
@@ -801,14 +824,18 @@ fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellE
     )
 }
 
-fn meta_insert<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+pub(crate) fn meta_insert<E: SqlEngine>(
+    engine: &E,
+    key: &str,
+    value: &str,
+) -> Result<(), CellError> {
     engine.execute(
         &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
         params![key, value],
     )
 }
 
-fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
+pub(crate) fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
     Ok(engine
         .query_optional(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -1073,6 +1100,7 @@ impl<E: SqlEngine> HostStore<E> {
             instance_identity: Arc::new(()),
             model,
             action_definitions_version: Arc::default(),
+            action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
@@ -2085,6 +2113,7 @@ impl<E: SqlEngine> HostStore<E> {
                 params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
             )?;
             crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+            self.record_sight(effective_batch, commit_seq)?;
             let export_head_hash = export_journal::record(
                 &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,

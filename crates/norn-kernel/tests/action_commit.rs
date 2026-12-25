@@ -319,6 +319,7 @@ fn call<'a>(action: &'a ActionRoot, so: &str, key: &str) -> ActionCall<'a> {
             consumes: None,
         },
         trace: None,
+        seen: norn_kernel::SeenRecords::NotGiven,
     }
 }
 

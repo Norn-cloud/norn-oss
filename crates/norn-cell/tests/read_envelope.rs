@@ -101,6 +101,7 @@ fn cell_local_read_envelope_pins_authority_frontier_and_cell_identity(tc: TestCa
                 "demo/dev",
                 &bindings,
                 StoreOptions::default(),
+                norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
             )
             .await
             .expect("restore");

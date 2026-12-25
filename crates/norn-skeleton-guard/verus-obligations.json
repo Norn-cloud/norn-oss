@@ -112,6 +112,11 @@
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
+  "crates/norn-cell/src/companion_core.rs": {
+    "@specification": "d360f2ad6dc2c5f1807a62971ab90f4d6534bcb6fa584d3aba0244f662991174",
+    "padding": "result => ensures\n    result matches Some(padding) ==> used + padding <= usize::MAX\n        && step((used + padding) as nat)\n        && (used + padding == 65_536 || (used + padding) / 2 < used),",
+    "within": "result => ensures\n    result == part_within(from, to, through),\n    result matches Some(end) ==> from <= end && end <= to && end <= through,"
+  },
   "crates/norn-cell/src/count_groups.rs": {
     "@specification": "217c1d6a53328ba771d990ed2932b54ca5c60fba7b45f0ff21572409c2b2ad9c",
     "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
@@ -182,6 +187,10 @@
     "proof:restricted_insert_preserves_visible_fields": "proof fn restricted_insert_preserves_visible_fields(\n        before: Seq<Field>, row: Field, after: Seq<Field>,\n    )\n        requires row.0,\n        ensures visible_fields(before + seq![row] + after) == visible_fields(before + after),",
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),",
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
+  },
+  "crates/norn-cell/src/sight_core.rs": {
+    "@specification": "25ee4a80fb9d7eb735714c79903e18ab9e190ef297fe08db8494d8bf4b03b767",
+    "writes_call": "result => ensures\n    result == call_written(puts@, call_type@, call@),"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
     "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",

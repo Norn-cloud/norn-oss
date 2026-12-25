@@ -599,6 +599,7 @@ pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
         .chain(&crate::due_retry::DDL)
         .chain(&crate::timer_hold::DDL)
         .chain(&crate::function_receipt::DDL)
+        .chain(&crate::action_sight::DDL)
     {
         conn.execute_batch(stmt)?;
     }

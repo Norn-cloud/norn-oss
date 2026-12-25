@@ -9,7 +9,8 @@ use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
 };
 use norn_ir::{
-    ActionRoot, ArtifactEnvelope, ArtifactKind, RuntimeObject, RuntimeValue, SliceReadPolicy,
+    ActionRoot, ArtifactEnvelope, ArtifactKind, PropertyId, RuntimeObject, RuntimeValue,
+    SliceDeclaration, SliceKey, SliceReadPolicy,
 };
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
 use norn_kernel::{
@@ -79,9 +80,19 @@ struct V2ActionExt {
 struct V2ActionDecl {
     contract: ActionContractV2,
     #[serde(default)]
+    slice: Vec<SliceDeclaration>,
+    #[serde(default)]
+    writes: Vec<V2Write>,
+    #[serde(default)]
     timezone: Option<String>,
     #[serde(default)]
     timers: Vec<ActionTimerSpec>,
+}
+
+#[derive(Deserialize)]
+struct V2Write {
+    binding: String,
+    property: PropertyId,
 }
 
 pub(super) struct RetainedActions {
@@ -136,6 +147,47 @@ pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
         .into_iter()
         .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
         .cloned()
+}
+
+pub(super) struct Existing {
+    pub(super) binding: String,
+    pub(super) object_type: String,
+    pub(super) link: Option<(String, String)>,
+    pub(super) written: Vec<String>,
+}
+
+pub(super) fn existing_bindings(action: &ActionRoot) -> Vec<Existing> {
+    let Some(decl) = v2_declaration(action) else {
+        return Vec::new();
+    };
+    let (slice, writes) = (&decl.slice, &decl.writes);
+    decl.contract
+        .bindings
+        .into_iter()
+        .filter(|binding| binding.mode != BindingMode::Produce)
+        .map(|binding| Existing {
+            link: slice.iter().find_map(|entry| match &entry.key {
+                SliceKey::Link { from, link } if entry.name == binding.name => {
+                    Some((from.clone(), link.clone()))
+                }
+                SliceKey::Link { .. }
+                | SliceKey::Parameter { .. }
+                | SliceKey::TriggerObject
+                | SliceKey::TriggerBefore
+                | SliceKey::TriggerAfter
+                | SliceKey::TriggerChanges
+                | SliceKey::Property { .. }
+                | SliceKey::Predicate { .. } => None,
+            }),
+            written: writes
+                .iter()
+                .filter(|write| write.binding == binding.name)
+                .map(|write| write.property.as_str().to_owned())
+                .collect(),
+            object_type: binding.object_type.0,
+            binding: binding.name,
+        })
+        .collect()
 }
 
 pub(crate) fn artifacts_declare_timers(artifacts: &[ArtifactEnvelope]) -> bool {
@@ -813,6 +865,7 @@ fn build_timer_call<'a, E: SqlEngine>(
             consumes: Some(due.consumed()),
         },
         trace: None,
+        seen: norn_kernel::SeenRecords::NotGiven,
     })
 }
 
@@ -943,6 +996,7 @@ fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
         | ActionRefusal::InvalidInput { .. }
         | ActionRefusal::SliceObjectMissing { .. }
         | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::ApprovedIntentChanged
         | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }
@@ -1090,6 +1144,7 @@ fn action_refusal_to_host(error: ActionRefusal<norn_cell::CellError>) -> Refusal
         | ActionRefusal::InvalidInput { .. }
         | ActionRefusal::SliceObjectMissing { .. }
         | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::ApprovedIntentChanged
         | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }
@@ -1246,6 +1301,7 @@ mod tests {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         let model = cell.owner().model().clone();
         let catalog = model.action_catalog();
