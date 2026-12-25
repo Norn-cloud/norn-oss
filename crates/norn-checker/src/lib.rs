@@ -83,8 +83,8 @@ pub use diagnostic::{
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
-    EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model, check_entity_artifacts,
-    check_property_type_catalog_local,
+    ConceptOwnership, EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model,
+    check_entity_artifacts, check_property_type_catalog_local,
 };
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,

@@ -359,6 +359,9 @@ impl<'a> Module<'a> {
         if !own_markings.is_empty() {
             object_type.insert("markings".to_owned(), json!(own_markings));
         }
+        if let Some(id) = &object.concept_id {
+            object_type.insert("conceptId".to_owned(), json!(id));
+        }
         if !object.distinct_from.is_empty() {
             object_type.insert("distinctFrom".to_owned(), json!(object.distinct_from));
         }
@@ -399,6 +402,7 @@ impl<'a> Module<'a> {
         let mut obj_json = json!(object);
         if let Some(object_json) = obj_json.as_object_mut() {
             object_json.remove("invariants");
+            object_json.remove("conceptId");
         }
         if let Some(tz) = self.timezone(namespace_of(&object.name.0)) {
             set(&mut obj_json, "timezone", json!(tz));

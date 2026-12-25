@@ -17,6 +17,9 @@ use crate::entity_scopes::{
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod named;
+mod ownership;
+
+pub use ownership::ConceptOwnership;
 
 pub mod codes {
     pub const LAYER_SCOPE_MISMATCH: &str = "entity.validation.layer_scope_mismatch";
@@ -42,8 +45,10 @@ pub fn check_artifact_set_entity_model(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
-    let artifacts: Vec<_> = artifacts.iter().collect();
-    check_decoded_model(&artifacts, context, None).0
+    match ConceptOwnership::validate(artifacts, context) {
+        Ok(ownership) => ownership.check_model(),
+        Err(findings) => findings,
+    }
 }
 
 type EffectiveResult = Result<EffectiveObjects, EffectiveViewRefused>;

@@ -750,6 +750,7 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
     };
     let ty = |name: &str, extends: Option<&str>, links: Vec<Link>| ObjectTypeDef {
         immutable: false,
+        concept_id: None,
         role: None,
         name: ObjectTypeName(name.to_owned()),
         description: None,

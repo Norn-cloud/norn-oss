@@ -390,6 +390,7 @@ fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef
         .collect();
     ObjectTypeDef {
         immutable: false,
+        concept_id: None,
         name: ObjectTypeName(name.into()),
         role: None,
         description: None,

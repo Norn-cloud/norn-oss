@@ -4,6 +4,7 @@ decls! {
     "object_type.validation.additivity_not_refined", T3, Error, "property {property} declares an additivity other than the one {owner} requires; a member may add additivity where the referenced type declares none, never change a declared one", "0.2.0";
     "object_type.validation.computed_key_component", T2, Error, "key component {property} is computed; identity is stored, not derived", "0.1.0";
     "object_type.validation.computed_with_default", T2, Error, "computed property {property} is read-only and cannot declare a default", "0.1.0";
+    "object_type.validation.concept_conflict", T3, Error, "concept {concept} has conflicting owners {first} and {second}", "0.2.0";
     "object_type.validation.default_out_of_range", T2, Error, "default {value} is outside the {range} range", "0.1.0";
     "object_type.validation.default_type_mismatch", T2, Error, "default for a {kind} property must be {expected}", "0.1.0";
     "object_type.validation.default_unchecked", T2, Error, "default cannot be type-checked: {reason}; omit it", "0.1.0";
