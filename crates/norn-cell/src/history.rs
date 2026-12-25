@@ -227,6 +227,7 @@ fn unwrap_observed(value: &Value) -> Result<&Value, CellError> {
 }
 
 type ProvenSnapshot = (FactSnapshot, Option<Arc<Receipt>>);
+pub type ProvenObject = (Option<ObjectRecord>, Option<Arc<Receipt>>);
 
 struct SnapshotQuery<'a> {
     world: &'a str,
@@ -526,17 +527,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(|(record, _receipt)| record)
     }
 
-    #[allow(
-        clippy::type_complexity,
-        reason = "the object at a version and the receipt that proves it"
-    )]
     pub fn object_and_receipt_at_version(
         &self,
         world: &str,
         object_type: &str,
         key: &str,
         version: u64,
-    ) -> Result<(Option<ObjectRecord>, Option<Arc<Receipt>>), CellError> {
+    ) -> Result<ProvenObject, CellError> {
         let (snapshot, receipt) = self.proven_snapshot(world, object_type, key, version)?;
         let record = snapshot.values.map(|values| ObjectRecord {
             object_type: snapshot.object_type,
