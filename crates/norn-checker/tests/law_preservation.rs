@@ -213,8 +213,8 @@ fn entity(faults: &[Fault]) -> Value {
 
 fn model(faults: &[Fault]) -> Vec<Value> {
     let overdue = guard("books.overdue", |code| {
-        let issued = code.input("issued", &date());
         let due = code.input("due", &date());
+        let issued = code.input("issued", &date());
         code.bin("gt", issued, due)
     });
     let unbalanced = guard("books.unbalanced", differ);
