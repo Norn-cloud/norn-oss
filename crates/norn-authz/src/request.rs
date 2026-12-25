@@ -216,6 +216,12 @@ let input = PrincipalInput {
 };
 let _ = VerifiedPrincipal { input };
 ```"#]
+#[doc = r"```compile_fail,E0599
+use norn_authz::{PrincipalInput, VerifiedPrincipal};
+fn unchecked(input: PrincipalInput) -> VerifiedPrincipal {
+    VerifiedPrincipal::from_input(input)
+}
+```"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPrincipal {
     input: PrincipalInput,
@@ -223,25 +229,32 @@ pub struct VerifiedPrincipal {
 
 impl VerifiedPrincipal {
     #[must_use]
-    pub fn new(
-        subject_id: impl Into<String>,
-        actor_kind: ActorKind,
-        agent_session_id: Option<String>,
-        roles: Vec<String>,
-        attributes: BTreeMap<String, AttrValue>,
-    ) -> Self {
-        Self::from_input(PrincipalInput {
-            subject_id: subject_id.into(),
-            actor_kind,
-            agent_session_id,
-            roles,
-            attributes,
-        })
-    }
-
-    #[must_use]
-    pub const fn from_input(input: PrincipalInput) -> Self {
-        Self { input }
+    pub fn verify(input: PrincipalInput) -> Option<Self> {
+        if !is_exact_value(&input.subject_id)
+            || input
+                .agent_session_id
+                .as_deref()
+                .is_some_and(|session| !is_exact_value(session))
+            || !input.roles.iter().all(|role| is_exact_value(role))
+            || input.attributes.contains_key("scope")
+            || input.attributes.contains_key("entitlement_kinds")
+        {
+            return None;
+        }
+        if let Some((prefix, subject)) = input.subject_id.split_once(':')
+            && let Some(kind) = ActorKind::parse(prefix)
+            && (kind != input.actor_kind || !is_exact_value(subject))
+        {
+            return None;
+        }
+        for name in ["id", "subject_id", "verified_subject"] {
+            if let Some(value) = input.attributes.get(name)
+                && !matches!(value, AttrValue::String(subject) if subject == &input.subject_id)
+            {
+                return None;
+            }
+        }
+        Some(Self { input })
     }
 
     #[must_use]
@@ -411,7 +424,6 @@ impl AccessRequest {
     }
 }
 
-#[cfg(feature = "cedar")]
 pub(crate) fn is_exact_value(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty() && trimmed != "*"

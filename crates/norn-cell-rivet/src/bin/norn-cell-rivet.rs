@@ -10,6 +10,7 @@ use norn_cell_rivet::actor::{install_checkpoint_key, install_live_updates, insta
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
+use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
 use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
@@ -82,9 +83,9 @@ async fn main() -> Result<()> {
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
     let client = Client::new(ClientConfig::new(endpoint));
-    if let Some(dir) = directory {
+    if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
-        let store = LocalFsBlobStore::open(dir).context("open NORN_LAKE_DIR")?;
+        let store = LocalFsBlobStore::open(dir.clone()).context("open NORN_LAKE_DIR")?;
         install_blob_store(Arc::new(store))?;
         if services.git == GitHosting::Governed {
             install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
@@ -96,12 +97,20 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
-    let router = Arc::new(configured_router(client, services)?);
+    let shutdown = CancellationToken::new();
+    let (probe, status) = tokio::sync::watch::channel(None);
+    let router = Arc::new(
+        configured_router(client.clone(), services)?.with_readiness(status, shutdown.clone()),
+    );
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
-    let shutdown = CancellationToken::new();
-    let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone(), services));
+    let mut runner = tokio::spawn(serve_actors(
+        runner_config,
+        shutdown.clone(),
+        services,
+        Probe::new(client, directory, probe),
+    ));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
@@ -159,14 +168,15 @@ async fn serve_actors(
     config: rivetkit::ServeConfig,
     shutdown: CancellationToken,
     services: StorageServices,
+    probe: Probe,
 ) -> Result<()> {
     const FIRST: Duration = Duration::from_secs(1);
     const LONGEST: Duration = Duration::from_secs(30);
     let mut backoff = FIRST;
     loop {
         let started = Instant::now();
-        let served = norn_cell_rivet::registry_with_storage(services)
-            .serve_with_config(config.clone(), shutdown.clone())
+        let served = probe
+            .serve(config.clone(), shutdown.clone(), services)
             .await;
         if shutdown.is_cancelled() {
             return served;

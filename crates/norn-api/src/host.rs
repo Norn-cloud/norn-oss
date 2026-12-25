@@ -591,16 +591,7 @@ impl<E: SqlEngine> DevHost<E> {
         let installed = self
             .install_definitions_with(
                 None,
-                InstalledDefinitionInput {
-                    canonical_set: admitted.canonical_set,
-                    registry: vec![],
-                    receipt_sha256: admitted.receipt_sha256,
-                    admission_receipt: Some(admitted.receipt),
-                    readmission: None,
-                    diff: serde_json::json!({}),
-                    installed_at: installed_at.max(active.installed_at),
-                    layout: None,
-                },
+                admitted.into_install(installed_at.max(active.installed_at)),
                 Some(active.version),
                 |_| Ok(()),
                 &[],

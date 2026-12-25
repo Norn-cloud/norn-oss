@@ -26,6 +26,8 @@ pub mod labels;
 mod live;
 mod live_delivery;
 mod live_route;
+#[doc = "`pub mod readiness`"]
+pub mod readiness;
 #[doc = "`pub mod router`"]
 pub mod router;
 #[doc = "`pub mod search_actor`"]

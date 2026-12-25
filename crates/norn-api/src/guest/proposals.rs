@@ -194,7 +194,7 @@ fn validate<E: SqlEngine>(
     request
         .runtime
         .host()
-        .check_pack_seal(&active, &admitted.canonical_set)
+        .check_pack_seal(&active, admitted.canonical_set())
         .map_err(|_refusal| denied())?;
     let digest = domain_hash_hex(
         b"norn.guest.proposal/1",
@@ -206,7 +206,7 @@ fn validate<E: SqlEngine>(
             request.snapshot.definitions(),
             &draft.proposal_id,
             format!("{:x}", Sha256::digest(draft.artifact_json.as_bytes())),
-            admitted.receipt_sha256,
+            admitted.receipt_sha256(),
         ),
     )
     .map_err(Refusal::host)?;
