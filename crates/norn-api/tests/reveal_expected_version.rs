@@ -1059,3 +1059,136 @@ fn review_evidence_is_shown_only_with_a_recorded_opening(tc: hegel::TestCase) {
         "{steps:?} {changed:?}"
     );
 }
+
+const SHOWN_FIELDS: &str = include_str!("fixtures/shown_fields.json");
+const SETTLED: i64 = 77;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShownTo {
+    SamePerson,
+    OtherPerson,
+    OtherRecord,
+    OtherDefinitions,
+}
+
+fn put_card(cell: &VaultCell, id: &str, [amount, note, cost]: [i64; 3], tick: u64) -> Test {
+    let values = [
+        ("amount", amount.into()),
+        ("note", note.into()),
+        ("cost", cost.into()),
+    ];
+    cell.put_record(("sample.Card", id), values, tick)
+}
+
+fn settled_after(shown: ShownTo, before: [i64; 3], after: [i64; 3]) -> Test<String> {
+    let cell = VaultCell::provisioned(SHOWN_FIELDS)?;
+    for id in ["a", "b"] {
+        put_card(&cell, id, before, 10)?;
+    }
+    let person = |id: &str| LocalActor::new(id, vec!["clerk".to_owned(), "member".to_owned()]);
+    let (id, reader) = match shown {
+        ShownTo::OtherPerson => ("a", "cora@demo"),
+        ShownTo::OtherRecord => ("b", "carl@demo"),
+        ShownTo::SamePerson | ShownTo::OtherDefinitions => ("a", "carl@demo"),
+    };
+    let request = HttpRequest {
+        method: "GET".to_owned(),
+        path: format!("/v1/objects/sample.Card/{id}"),
+        query: format!("{DEMO_QUERY}&seen=true"),
+        ..HttpRequest::default()
+    };
+    let record = cell.runtime(&[])?.dispatch(&request, Some(&person(reader)));
+    let record = expect_json(&record, 200)?;
+    let mark = record.get("seen").filter(|mark| mark.is_string());
+    let mark = mark.ok_or("the record has no mark")?;
+    put_card(&cell, "a", after, 20)?;
+    let definitions = if shown == ShownTo::OtherDefinitions {
+        serde_json::from_str(&SHOWN_FIELDS.replace("1000", "2000"))?
+    } else {
+        Vec::new()
+    };
+    let runtime = cell.runtime(&definitions)?;
+    let settle = |key: &str| {
+        let body = json!({
+            "ids": {"card": "a"},
+            "input": {"amount": SETTLED},
+            "idempotencyKey": key,
+            "seen": {"card": mark},
+        });
+        let path = "/v2/actions/sample.settle";
+        let clerk = person("carl@demo");
+        dispatch(
+            &runtime,
+            "POST",
+            path,
+            Some(&clerk),
+            NO_HEADERS,
+            &body.to_string(),
+        )
+    };
+    let head = runtime.head_commit_seq();
+    let changed = json!({"card": ["amount"]});
+    let refused = |answer: &HttpResponse, fields: Option<&Value>| -> Test {
+        let answer = expect_json(answer, 409)?;
+        let at = |path| answer.pointer(path);
+        assert_eq!(
+            at("/refusal/code"),
+            Some(&json!("action.seen_changed")),
+            "{answer}"
+        );
+        assert_eq!(at("/refusal/reason/values"), fields, "{answer}");
+        Ok(())
+    };
+    let answer = settle("first");
+    assert!(!answer.body.contains("cost"), "{}", answer.body);
+    if shown != ShownTo::SamePerson || before[0] != after[0] {
+        let nothing = json!({});
+        let same_person = shown == ShownTo::SamePerson;
+        refused(&answer, Some(if same_person { &changed } else { &nothing }))?;
+        assert_eq!(runtime.head_commit_seq(), head);
+        return Ok(answer.body);
+    }
+    let mut accepted = expect_json(&answer, 200)?;
+    assert_eq!(accepted.get("ok"), Some(&json!(true)), "{accepted}");
+    refused(&settle("second"), Some(&changed))?;
+    put_card(&cell, "a", before.map(|value| value.saturating_add(1)), 200)?;
+    assert_eq!(settle("first").body, answer.body);
+    let receipt = accepted
+        .as_object_mut()
+        .and_then(|fields| fields.remove("receiptHash"));
+    assert!(receipt.is_some());
+    Ok(accepted.to_string())
+}
+
+#[hegel::test(crate::hegel_cases(32))]
+fn a_save_is_refused_exactly_when_a_shown_field_it_uses_changed(tc: hegel::TestCase) {
+    let shown = match tc.draw(gs::integers::<u8>().max_value(7)) {
+        0 => ShownTo::OtherPerson,
+        1 => ShownTo::OtherRecord,
+        2 => ShownTo::OtherDefinitions,
+        _ => ShownTo::SamePerson,
+    };
+    let value = || tc.draw(gs::integers::<i64>().min_value(0).max_value(60));
+    let before = [value(), value(), value()];
+    let [amount, note, cost] = [value(), value(), value()];
+    let after = [
+        if tc.draw(gs::booleans()) {
+            amount
+        } else {
+            before[0]
+        },
+        if tc.draw(gs::booleans()) {
+            note
+        } else {
+            before[1]
+        },
+        cost,
+    ];
+    let answers = [after, [after[0], after[1], before[2]]]
+        .map(|after| settled_after(shown, before, after).map_err(|error| error.to_string()));
+    assert!(
+        answers[0].is_ok(),
+        "{shown:?} {before:?} {after:?} {answers:?}"
+    );
+    assert_eq!(answers[0], answers[1], "{shown:?} {before:?} {after:?}");
+}
