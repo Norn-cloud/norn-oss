@@ -507,7 +507,10 @@ fn assert_restores(
         assert_eq!(report.ledger_head, store.read().verify_ledger()?);
         let restored = HostStore::open(&path, model, StoreOptions::default())?;
         assert_links(&restored, live)?;
-        assert_eq!(restored.read().dump()?, store.read().dump()?);
+        assert_eq!(
+            restored.read().dump()?,
+            with_gap(store.read().dump()?, &report)
+        );
         Ok(())
     })
 }
