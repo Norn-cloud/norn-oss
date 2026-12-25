@@ -2,6 +2,7 @@ export type {
   BindingMode,
   CalendarDate,
   ClaimHandle,
+  ConceptId,
   Currency,
   Decimal,
   DecimalString,

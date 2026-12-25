@@ -423,6 +423,62 @@
       },
       "x-norn-commits": []
     },
+    "/v1/cell/timers": {
+      "get": {
+        "tags": [
+          "crate::runtime::timers"
+        ],
+        "operationId": "get_overdue_timers",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted, among the 1,000 oldest. `refused` counts those that wait because they are not permitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimedActions"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell:provision": {
       "post": {
         "tags": [
@@ -1740,6 +1796,24 @@
             }
           },
           {
+            "name": "totalPending",
+            "in": "query",
+            "description": "With `true`, an unsorted, unfiltered first page does not wait for the\ncollection to be counted; it answers `totalPending` instead.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1867,6 +1941,15 @@
             }
           },
           {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1891,7 +1974,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NornQueriedRecord"
+                  "$ref": "#/components/schemas/NornShownRecord"
                 }
               }
             }
@@ -2764,6 +2847,12 @@
           "artifacts"
         ],
         "properties": {
+          "approvedLawChanges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "artifacts": {
             "type": "array",
             "items": {
@@ -4343,7 +4432,6 @@
         "required": [
           "objectType",
           "records",
-          "quarantineCount",
           "query",
           "next",
           "total"
@@ -4361,9 +4449,12 @@
             "description": "The concept read; records may be of its subtypes."
           },
           "quarantineCount": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Readable candidates held back by source disputes or open findings.",
+            "description": "Readable candidates held back by source disputes or open findings.\nAbsent while `totalPending` is true, when it is not known yet.",
             "minimum": 0
           },
           "query": {
@@ -4377,6 +4468,16 @@
             },
             "description": "The page, in the applied order."
           },
+          "seen": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "One mark per record, in the order of `records`, when asked for; null\nfor a withheld row."
+          },
           "total": {
             "oneOf": [
               {
@@ -4387,6 +4488,10 @@
                 "type": "null"
               }
             ]
+          },
+          "totalPending": {
+            "type": "boolean",
+            "description": "The rows are complete and the count is not finished yet: `total` is null\nand `quarantineCount` is absent until it is. Sent only to a caller that asked\nwith `totalPending=true`; absent otherwise."
           }
         }
       },
@@ -4604,7 +4709,7 @@
           },
           "idempotencyKey": {
             "type": "string",
-            "description": "The caller's key for this reveal: a retry with the same key replays\nthe first receipt."
+            "description": "The caller's key for this reveal: a retry with the same key returns the\nvalue and receipt of the first reveal, and is recorded as well."
           },
           "property": {
             "type": "string",
@@ -4636,6 +4741,24 @@
             "description": "The stored value, of the property's type; decimals are exact JSON number tokens."
           }
         }
+      },
+      "NornShownRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NornQueriedRecord",
+            "description": "The object as a grid shows it."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seen": {
+                "type": "string",
+                "description": "The sealed mark, when asked for and the row is readable."
+              }
+            }
+          }
+        ],
+        "description": "One object as it was shown, with the mark a later save can send back."
       },
       "NornSortDirection": {
         "type": "string",
@@ -5143,6 +5266,60 @@
           }
         },
         "additionalProperties": false
+      },
+      "TimedAction": {
+        "type": "object",
+        "required": [
+          "action",
+          "overdue",
+          "oldest",
+          "refused"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present when `refused` is not zero: what happened and what makes the action run again."
+          },
+          "oldest": {
+            "type": "string",
+            "description": "How long the oldest one has waited: `hours`, `days` or `weeks`."
+          },
+          "overdue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TimedActions": {
+        "type": "object",
+        "required": [
+          "actions",
+          "partial"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimedAction"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when more timed actions were overdue than one answer looks at. Only the oldest 1,000 were looked at."
+          }
+        }
       }
     },
     "securitySchemes": {

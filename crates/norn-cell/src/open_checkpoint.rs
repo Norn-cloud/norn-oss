@@ -40,7 +40,7 @@ impl CheckpointKey {
         Ok(Self(key))
     }
 
-    fn mac(&self, payload: &[u8]) -> [u8; 32] {
+    pub(crate) fn mac(&self, payload: &[u8]) -> [u8; 32] {
         let mut ipad = [0x36_u8; 64];
         let mut opad = [0x5c_u8; 64];
         for (i, &b) in self.0.iter().enumerate() {

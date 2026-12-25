@@ -4,6 +4,8 @@
 pub mod access;
 #[doc = "`pub mod actor`"]
 pub mod actor;
+#[doc = "`pub mod agent_actor`"]
+pub mod agent_actor;
 #[doc = "`pub mod alarm`"]
 pub mod alarm;
 #[doc = "`pub mod analytics_actor`"]
@@ -21,6 +23,11 @@ pub mod git_actor;
 mod ignored_rule;
 #[doc = "`pub mod labels`"]
 pub mod labels;
+mod live;
+mod live_delivery;
+mod live_route;
+#[doc = "`pub mod readiness`"]
+pub mod readiness;
 #[doc = "`pub mod router`"]
 pub mod router;
 #[doc = "`pub mod search_actor`"]
@@ -50,6 +57,9 @@ pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry {
             ),
             ActorKind::Search => {
                 registry.register_actor::<search_actor::SearchActor>(search_actor::SEARCH_ACTOR)
+            }
+            ActorKind::Agent => {
+                registry.register_actor::<agent_actor::AgentActor>(agent_actor::AGENT_ACTOR)
             }
             ActorKind::Git => {
                 registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR)

@@ -1592,6 +1592,9 @@
     "object_type.validation.computed_with_default": {
       "message": "computed property {$property} is read-only and cannot declare a default"
     },
+    "object_type.validation.concept_conflict": {
+      "message": "concept {$concept} has conflicting owners {$first} and {$second}"
+    },
     "object_type.validation.default_out_of_range": {
       "message": "default {$value} is outside the {$range} range"
     },

@@ -7,7 +7,7 @@
 )]
 
 use super::builders::{add_link, delete_row, put_row, writes_batch};
-use super::common::export_all;
+use super::common::{export_all, with_gap};
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types};
 use std::collections::BTreeMap;
@@ -151,6 +151,7 @@ async fn check_legacy_restore(
     let legacy_restored =
         HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
     assert_eq!(legacy_report.fenced_commands, fenced_commands);
+    expected = with_gap(expected, &legacy_report);
     assert_eq!(legacy_report.manifest, legacy_head);
     let mut actual = legacy_restored.read().dump().expect("legacy state");
     for image in [&mut expected, &mut actual] {
@@ -268,7 +269,10 @@ fn check_restore(count: u64) {
         let reopened = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
         let expected = expected_fenced_state(&store, count);
         assert_eq!(u64::try_from(report.fenced_commands), Ok(count));
-        assert_eq!(reopened.read().dump().expect("restored state"), expected);
+        assert_eq!(
+            reopened.read().dump().expect("restored state"),
+            with_gap(expected.clone(), &report)
+        );
         assert_eq!(
             reopened.read().verify_ledger().expect("h"),
             store.read().verify_ledger().expect("sh")
@@ -313,6 +317,7 @@ fn check_restore(count: u64) {
             "org_demo/dev",
             &manifest.bindings,
             StoreOptions::default(),
+            norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
         )
         .await
         .expect_err("tamper");
@@ -377,13 +382,14 @@ async fn restore_replays_consumed_inputs_and_refuses_a_substituted_timer() {
     let mut exporter = Exporter::local(&dir.path().join("export")).expect("exp");
     export_all(&store, &mut exporter).await;
     let dst = dir.path().join("restored.sqlite");
-    super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
-        .await
-        .expect("restore");
+    let report =
+        super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
+            .await
+            .expect("restore");
     let replay = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
     assert_eq!(
         replay.read().dump().expect("restored"),
-        store.read().dump().expect("source")
+        with_gap(store.read().dump().expect("source"), &report)
     );
     for seq in 1..=4 {
         assert_eq!(

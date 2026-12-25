@@ -119,7 +119,7 @@ test("review binds confirmation to the exact returned claim and a successful pre
     [200, { ...answer, proposal: { ...proposal, confirmed: { present: "unseen" } } }]])
   const read = () => reviewEvidence(transport, action, "event", 3, 5)
   const result = await read()
-  assert(result.ok)
+  assert(result.ok && "proposal" in result)
   assert.equal(historyFor(result, "present")[0]?.confidenceBps, 7800)
   assert.deepEqual(confirmedFacts([result, result], "present"), { ok: true, facts: [claim] })
   const unconfirmed = { ...result, proposal: { ...result.proposal, confirmed: {} } }

@@ -215,7 +215,7 @@ impl<E: SqlEngine> HostStore<E> {
             crate::open_checkpoint::check_fence(&self.conn)?;
             self.conn.execute(
                 &format!(
-                    r#"DELETE FROM "{DUE_RETRY}" WHERE substr("item",1,6)='timer/' AND NOT EXISTS (SELECT 1 FROM "_norn_timer" AS t WHERE ('timer/'||t."timer_id")="{DUE_RETRY}"."item" AND t."commit_seq"="{DUE_RETRY}"."incarnation")"#
+                    r#"DELETE FROM "{DUE_RETRY}" WHERE substr("item",1,6)='timer/' AND NOT EXISTS (SELECT 1 FROM "_norn_timer" AS t WHERE t."timer_id"=substr("{DUE_RETRY}"."item",7) AND t."commit_seq"="{DUE_RETRY}"."incarnation")"#
                 ),
                 params![],
             )?;

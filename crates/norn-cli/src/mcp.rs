@@ -319,7 +319,7 @@ mod tests {
             let mut raw = vec![b'a'; super::MAX_MCP_LINE_BYTES.saturating_add(extra)];
             raw.push(b'\n');
             raw.extend_from_slice(&bad);
-            raw.push(b'\n');
+            raw.extend_from_slice(b"\xff\n");
             raw.extend_from_slice(
                 format!(r#"{{"jsonrpc":"2.0","id":{req_id},"method":"tools/list"}}"#).as_bytes(),
             );

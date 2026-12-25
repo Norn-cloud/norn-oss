@@ -842,6 +842,71 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_is_refused_exactly_when_its_deadline_reads_a_marked_date() {
+        let object = "/payload/extensions/norn.v2~11.0.0/object";
+        let date = "/payload/extensions/norn.v2~11.0.0/object/properties/valid_through";
+        let note = "/payload/extensions/norn.v2~11.0.0/object/properties/note";
+        crate::hegel(64, |tc| {
+            let [dated, on_type, on_date, on_note] =
+                std::array::from_fn(|_| tc.draw(norn_testkit::hegel::generators::booleans()));
+            let timer = if dated {
+                json!({
+                    "id": "day_end",
+                    "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"},
+                    "action": "passes.expire"
+                })
+            } else {
+                json!({"id": "day_end", "after": "PT1H", "action": "passes.expire"})
+            };
+            let mut entity = day_pass_entity();
+            for (marked, target) in [(on_type, object), (on_date, date), (on_note, note)] {
+                if marked {
+                    entity
+                        .pointer_mut(target)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("markings".to_owned(), json!(["passes.internal"]));
+                }
+            }
+            let mut catalog = day_pass_entity();
+            catalog.as_object_mut().unwrap().extend([
+                ("artifactId".to_owned(), json!("passes.markings.entity")),
+                ("name".to_owned(), json!("markings")),
+                (
+                    "payload".to_owned(),
+                    json!({
+                        "entityVersion": "2.0",
+                        "markings": [{
+                            "id": "passes.internal",
+                            "label": "Internal",
+                            "severity": "high",
+                            "category": "confidential",
+                            "mask": {"kind": "redacted"}
+                        }]
+                    }),
+                ),
+            ]);
+            let docs = Value::Array(vec![
+                catalog,
+                entity,
+                expire_action_artifact(),
+                issue_action_artifact(&timer, Some(param_date_write()), Some("UTC")),
+            ]);
+            let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs).unwrap();
+            let diags = crate::v2_ext::check(&arts, &[]);
+            assert_eq!(
+                diags
+                    .iter()
+                    .any(|d| d.code.as_str() == super::codes::IFC_FLOW
+                        && d.message.contains("derives its deadline")),
+                dated && (on_type || on_date),
+                "{timer} type {on_type} date {on_date} note {on_note}: {diags:?}"
+            );
+        });
+    }
+
+    #[test]
     fn rejects_timer_targets_requiring_unsupplied_inputs_or_unlinked_bindings() {
         let required_input = check_timer_with_expire_mutation(|expire| {
             expire

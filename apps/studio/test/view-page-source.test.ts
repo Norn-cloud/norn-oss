@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import ts from "typescript"
+import type { Expression } from "oxc-parser"
+import { parseSource } from "../scripts/source-ast.ts"
 import { balances, outstanding } from "../exact/purchasing.norn.ts"
 import { UI } from "../exact/screens.ts"
 import { viewWidget } from "../exact/view-widgets.ts"
@@ -10,14 +11,12 @@ import { viewExports, widgetCall } from "../scripts/view-page-source.ts"
 const studioRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(studioRoot, "../..")
 
-function parseExpression(source: string): ts.Expression {
-  const file = ts.createSourceFile("expr.ts", `const _ = (${source})\n`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const diagnostics = (file as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
-  if (diagnostics?.length) throw Error("Test expression syntax error: " + source)
-  const stmt = file.statements[0]
-  if (!stmt || !ts.isVariableStatement(stmt)) throw Error("Expected variable statement")
-  const init = stmt.declarationList.declarations[0]?.initializer
-  if (!init || !ts.isParenthesizedExpression(init)) throw Error("Expected parenthesized expression")
+function parseExpression(source: string): Expression {
+  const file = parseSource(`const _ = (${source})\n`, "Test expression syntax error: " + source)
+  const stmt = file.body[0]
+  if (stmt?.type !== "VariableDeclaration") throw Error("Expected variable statement")
+  const init = stmt.declarations[0]?.init
+  if (init?.type !== "ParenthesizedExpression") throw Error("Expected parenthesized expression")
   return init.expression
 }
 
@@ -134,6 +133,10 @@ describe("viewExports", () => {
     expect(() => viewExports(valid, "ops", "Missing")).toThrow()
 
     const badSources: string[] = [
+      baseDomain.replace("Agg, Norn,", "Agg, Norn as Norn,"),
+      baseDomain.replace('"@norn/authoring/v2"', '"@norn/authoring/v2" with {}'),
+      baseDomain + "\nif (true) { var { nested: [, ...Shift] } = fake }",
+      baseDomain + "\nconst invalid = { value = 42 }",
       'import { Norn } from "@norn/authoring/v2"\nexport const ops = Norn.domain({ namespace: "ops" })\nconst Shift = Norn.object(ops, { name: "Shift" })\nexport { Shift }\n',
       'import { Norn } from "@norn/authoring/v2"\nexport const ops = Norn.domain({ namespace: "ops" })\nexport const Shift = Norn.object(ops, { name: "Other" })\n',
       'import { Norn } from "@norn/authoring/v2"\nexport const ops = Norn.domain({ namespace: "ops" })\nexport const ShiftAlias = Norn.object(ops, { name: "Shift" })\n',

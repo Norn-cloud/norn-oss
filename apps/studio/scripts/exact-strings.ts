@@ -9,6 +9,8 @@ function messageId(source: string) {
 }
 
 const messages = {
+  "Compare with another row": "مقارنة مع صف آخر",
+  "Stop comparing": "إيقاف المقارنة",
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",

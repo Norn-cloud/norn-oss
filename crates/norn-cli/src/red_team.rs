@@ -706,11 +706,11 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
         let source = format!(
             "{}{}",
             include_str!("../tests/fixtures/v2/scoped.ts"),
-            "\nexport const Refund = Norn.object(floor, { name: \"Refund\", extends: Expense, properties: { reason: name } })\n"
+            "\nexport const Revision = Norn.object(floor, { name: \"Revision\", extends: Expense, properties: { reason: name } })\n"
         );
         let artifacts =
             fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
-        for (object, refused) in [("Expense", false), ("Refund", true)] {
+        for (object, refused) in [("Expense", false), ("Revision", true)] {
             let mut set: Vec<serde_json::Value> =
                 serde_json::from_str(&artifacts).map_err(|error| error.to_string())?;
             set.push(serde_json::json!({

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="144" viewBox="0 0 320 144">
+  <rect width="320" height="144" fill="#faf7ef"/>
+  <path d="M22 51H298M22 115H298" stroke="#cec9bd"/>
+  <g font-family="monospace" fill="#323742">
+    <text x="24" y="34" font-size="13">SHIFT LOG  /  INTAKE</text>
+    <text x="24" y="96" font-size="21">Dispatch</text>
+    <text x="170" y="96" font-size="21">24 units</text>
+  </g>
+</svg>

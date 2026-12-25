@@ -36,6 +36,17 @@ const metrics = {
   "Parquet bytes/row": "olap.storage.parquet_bytes_per_input_record",
   "Cold query (ms)": "olap.timing.datafusion_first_funnel_query_ms",
   "Warm query median (ms)": "olap.timing.datafusion_warm_funnel_query_p50_ms",
+  "List page of 50 in 30,000 median (ms)": "reads.fresh.page.warmMs.p50",
+  "Same after each commit (ms)": "reads.fresh.page.afterCommitMs.p50",
+  "Same after a definitions change (ms)": "reads.revised.page.warmMs.p50",
+  "Same with eight readers (ms)": "reads.fresh.page.eightReadersMs.p50",
+  "Filtered page median (ms)": "reads.fresh.filtered.warmMs.p50",
+  "Sorted page median (ms)": "reads.fresh.sorted.warmMs.p50",
+  "Grouped total median (ms)": "reads.fresh.region.warmMs.p50",
+  "First count of 30,000 (µs)": "totals.first_count_us",
+  "Kept total median (µs)": "totals.kept_total_us.p50",
+  "Kept counts per write of 1 record (µs)": "totals.added_us.1",
+  "Kept counts per write of 25 records (µs)": "totals.added_us.25",
 }
 const [mode, ...files] = process.argv.slice(2)
 if (mode === "collect") {
@@ -60,8 +71,13 @@ if (mode === "collect") {
     split: read("live-split.json"),
     slowLink: read("slow-link.json"),
   }
+  if (existsSync("reads.json")) {
+    const { sizes } = read("reads.json")
+    assert.equal(sizes.length, 1)
+    data.reads = sizes[0]
+  }
   if (examples) {
-    for (const name of ["core", "checker", "cell", "olap"]) {
+    for (const name of ["core", "checker", "cell", "olap", "totals"]) {
       const run = Bun.spawnSync(
         ["/usr/bin/time", "-f", "%M %U %S", "-o", name + ".time", examples + "/" + name + "_measure"],
         { stdout: "pipe", stderr: "inherit", timeout: 180000 },
@@ -77,6 +93,9 @@ if (mode === "collect") {
         process: { peakRssKiB, userSeconds, systemSeconds },
       }
     }
+    data.totals.added_us = Object.fromEntries(
+      data.totals.writes_us.map(({ records, counted, uncounted }) => [records, counted.p50 - uncounted.p50]),
+    )
   }
   if (existsSync("ci-runs.json")) {
     data.ci = read("ci-runs.json").workflow_runs.map(
@@ -131,7 +150,7 @@ if (mode === "collect") {
     "Slow link, caught up after the last write (ms)": "slowLink.settledMs",
     "Slow link, full answers sent": "slowLink.messages.snapshot",
   })
-  for (const name of ["core", "checker", "cell", "olap"])
+  for (const name of ["core", "checker", "cell", "olap", "totals"])
     metrics[name + " peak RSS (KiB)"] = name + ".process.peakRssKiB"
   for (const [label, path] of Object.entries(metrics)) {
     const values = reports.map((r) => path.split(".").reduce((o, k) => o?.[k], r))
@@ -157,7 +176,7 @@ if (mode === "collect") {
       )
   }
 } else if (mode === "budget") {
-  const { live, fanout, crowd, slowLink } = read(files[0])
+  const { live, fanout, crowd, slowLink, reads, totals } = read(files[0])
   assert.equal(live.n, 128)
   assert.ok(
     live.usedBytesPerCommit > 0 && live.usedBytesPerCommit <= 8192,
@@ -179,4 +198,18 @@ if (mode === "collect") {
   for (const level of [fanout, crowd ?? {}].flatMap((run) => Object.values(run)).flat())
     assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
   assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
+  assert.equal(reads?.count, 30000)
+  const times = {
+    "list page": [reads.fresh.page.warmMs?.p50, 5],
+    "list page after a commit": [reads.fresh.page.afterCommitMs?.p50, 5],
+    "list page after a definitions change": [reads.revised.page?.warmMs?.p50, 5],
+  }
+  if (totals) {
+    assert.equal(totals.workload.records, 30000)
+    times["kept total"] = [totals.kept_total_us.p50 / 1000, 5]
+    for (const records of [1, 25])
+      times["kept counts in a write of " + records] = [totals.added_us[records] / 1000, 1]
+  }
+  const missed = Object.entries(times).filter(([, [ms, limit]]) => !(ms <= limit))
+  assert.deepEqual(missed, [], "Median over its limit, as [milliseconds, limit], or missing")
 } else throw new Error("Use collect <revision> <binary> [examples], summary <reports...> or budget <report>")

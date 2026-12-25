@@ -104,6 +104,7 @@ tasks:
       - "lint-ts:anti-slop-corpus"
       - "sdk:test"
       - "reconcile:test"
+      - "studio:ui-gates"
     options:
       cache: false
   prepare-gate:
@@ -144,6 +145,7 @@ tasks:
     command: "noop"
     deps:
       - "rust:tests-2"
+      - "rust:admission-doctests"
       - "rivet-rust:check"
       - "rust:features"
     options:

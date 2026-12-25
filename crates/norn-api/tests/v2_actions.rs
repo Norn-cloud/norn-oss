@@ -60,7 +60,10 @@ mod declassify {
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
             Ok(())
         }
-        fn read(&self, _: &ReadRequest<'_>) -> Result<(), Refusal> {
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            if request.access.resource().id == "hidden" {
+                return Err(norn_api::authz::read_denied());
+            }
             Ok(())
         }
         fn reveal(&self, a: &str, m: &str) -> bool {
@@ -114,6 +117,92 @@ mod declassify {
         }
         Ok(docs)
     }
+    #[test]
+    fn selective_views_rank_the_last_visible_match_across_the_scan_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut docs = hr_docs("band", 2)?;
+        let columns = docs
+            .get_mut(1)
+            .and_then(|d| d.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select"))
+            .and_then(Value::as_array_mut)
+            .ok_or("missing select")?;
+        columns.push(
+            json!({"name":"salary", "ty":{"kind":"int","lo":0,"hi":1_000_000},
+            "value":{"kind":"field","path":{"property":"salary"}}}),
+        );
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(docs.clone().into())?;
+        let model = norn_api::kernel_set::kernel_model(&arts).map_err(|e| format!("{e:?}"))?;
+        let inst = retained(serde_json::to_string(&docs)?, "hr-v1", 1);
+        for count in [9_999_u64, 10_000, 10_001] {
+            let mut store = HostStore::provision_definitions(
+                NativeEngine::open_in_memory()?,
+                model.clone(),
+                &inst,
+                SCOPE,
+            )?;
+            let mut rows = (1..=count)
+                .map(|id| {
+                    let (dept, salary) = if id == count {
+                        ("alpha", 120_000_i64)
+                    } else if id == 1 {
+                        ("zulu", 100_000)
+                    } else if id == count.saturating_sub(1) {
+                        ("zulu", 110_000)
+                    } else {
+                        ("aardvark", 99_999)
+                    };
+                    put_row(
+                        "hr.Employee",
+                        &format!("e{id:05}"),
+                        [("dept", dept.into()), ("salary", salary.into())],
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.push(put_row(
+                "hr.Employee",
+                "hidden",
+                [("dept", "aaa".into()), ("salary", 125_000_i64.into())],
+            ));
+            for (batch, chunk) in rows.chunks(500).enumerate() {
+                store.commit(&writes(
+                    SCOPE.into(),
+                    u64::try_from(batch)?.saturating_add(2),
+                    chunk.to_vec(),
+                ))?;
+            }
+            let host = dev_host(
+                store,
+                demo_scope(),
+                Grants([[true, false, false], [false; 3]]),
+            )?;
+            let query = demo_query();
+            let run = |actor, limit| {
+                norn_api::view_routes::query_view(
+                    &host,
+                    (&query, Some(actor)),
+                    "hr.v",
+                    Some(limit),
+                    &super::super::hosted_read::Mapping,
+                )
+            };
+            let winner = json!({"dept":"alpha","high":true,"salary":120_000});
+            let answer = run("a", "1").map_err(super::refused)?;
+            assert_eq!(
+                serde_json::to_value(answer.rows)?,
+                json!([winner]),
+                "{count}"
+            );
+            let tied = run("a", "2").map_err(super::refused)?;
+            assert_eq!(
+                serde_json::to_value(tied.rows)?,
+                json!([winner, {"dept":"zulu","high":true,"salary":100_000}]),
+                "{count}"
+            );
+            assert!(run("b", "1").is_err_and(|error| error.code == "view.withheld"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn decisions_use_the_same_disclosure_boundary_as_views()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -505,6 +594,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(now);
         let model = f.cell.owner().model().clone();
@@ -746,6 +836,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(call.turn.now);
         commit_action(

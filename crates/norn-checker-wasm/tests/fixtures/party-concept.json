@@ -1,0 +1,21 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "demo.Party.entity",
+  "kind": "entity",
+  "namespace": "demo",
+  "name": "Party",
+  "version": "1.0.0",
+  "lifecycle": "draft",
+  "scope": { "orgId": "org_demo", "environmentId": "dev" },
+  "dependencies": [],
+  "provenance": {
+    "source": "authoring_sdk"
+  },
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "name": "demo.Party",
+      "conceptId": "canon.Party"
+    }
+  }
+}

@@ -1,5 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod action_sight;
+pub use action_sight::{ActionSight, GivenVersion, KeptSight, RecordSight};
 pub mod analytics;
 pub mod cell_identity;
 pub mod classification;
@@ -7,6 +9,7 @@ mod codec;
 pub mod compose;
 mod compression;
 pub mod compute;
+mod count_groups;
 pub mod dataset_manifest;
 mod definition_scope;
 pub mod disclosure;
@@ -15,11 +18,17 @@ pub mod due_retry;
 pub mod engine;
 #[cfg(feature = "native")]
 pub use engine::WalCheckpoint;
+#[cfg(feature = "native")]
+mod companion;
 pub mod engine_release;
 pub mod error;
 pub mod export;
 mod export_journal;
 pub mod federation;
+#[cfg(feature = "native")]
+pub use companion::CompanionKey;
+#[cfg(feature = "native")]
+mod companion_core;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
@@ -31,6 +40,7 @@ pub mod host;
 mod identity;
 pub mod install_backfill;
 pub mod invariant;
+mod kept_count;
 pub mod lake_store;
 mod link_guard;
 mod link_lineage;
@@ -51,6 +61,9 @@ pub mod reactive;
 mod reactive_read;
 pub mod read;
 mod read_envelope;
+mod record_proof;
+pub use record_proof::ProofStep;
+mod record_vouch;
 #[cfg(feature = "native")]
 pub mod restore;
 pub mod retained;
@@ -59,9 +72,17 @@ mod scrub;
 pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;
 pub mod search;
+mod shown_seal;
+mod sight_core;
+#[cfg(feature = "native")]
+mod sight_restore;
+#[cfg(feature = "native")]
+pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
+pub mod timer_hold;
+mod timer_hold_core;
 #[cfg(test)]
 extern crate self as norn_cell;
 #[cfg(test)]
@@ -103,18 +124,22 @@ pub use read::{
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
 };
 #[cfg(feature = "native")]
-pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};
+pub use restore::{
+    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, UnprovenEntry,
+    WithoutSights,
+};
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
     SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
 };
+pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EffectRow, FactWriteRow,
     GuardedError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode,
     LinkChange, LinkedRow, MAIN_WORLD, MarkingChanges, MarkingDeclassification, MarkingReveal,
     OutboxCommand, QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests,
-    ReceiptQuantityResults, StoreOptions, TimerEntry, WrittenRow,
+    ReceiptQuantityResults, RefusedAcceptance, StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

@@ -10,7 +10,7 @@ import { UI, chart, columns, note, orders, present, review, row, screen } from "
 import { ViewWidgetSchema, viewWidget, type ViewWidget } from "../exact/view-widgets.ts"
 
 const studio = resolve(import.meta.dir, "..")
-const tscBin = join(studio, "node_modules/typescript/bin/tsc")
+const tsrsBin = join(studio, "node_modules/.bin/tsrs")
 
 const ops = Norn.domain({
   namespace: "ops",
@@ -287,8 +287,8 @@ test("UI builders reject missing columns, forged views and ambiguous runtime cal
   expect(() => UI.gallery({ kind: "object", viewId: "ops.x", select: { name: 1, uri: 1 } } as never, { title: "name", image: "uri" } as never)).toThrow()
 })
 
-function runTsc(cwd: string, args: string[]) {
-  return Bun.spawnSync([process.execPath, tscBin, "--pretty", "false", ...args], { cwd })
+function runTsrs(cwd: string, args: string[]) {
+  return Bun.spawnSync([tsrsBin, "--pretty", "false", ...args], { cwd })
 }
 
 test("strict TypeScript infers exact literals, preserves Norn.page and rejects loose or invalid keys", () => {
@@ -351,7 +351,7 @@ test("strict TypeScript infers exact literals, preserves Norn.page and rejects l
       include: [],
       files: [validFile],
     }))
-    const ok = runTsc(studio, ["-p", validConfig, "--noEmit"])
+    const ok = runTsrs(studio, ["-p", validConfig, "--noEmit"])
     assert.equal(ok.exitCode, 0, ok.stdout.toString() + ok.stderr.toString())
 
     const invalidCases: readonly [string, string][] = [
@@ -403,7 +403,7 @@ test("strict TypeScript infers exact literals, preserves Norn.page and rejects l
       include: [],
       files,
     }))
-    const res = runTsc(studio, ["-p", invalidConfig, "--noEmit"])
+    const res = runTsrs(studio, ["-p", invalidConfig, "--noEmit"])
     const lines = (res.stdout.toString() + "\n" + res.stderr.toString()).split("\n")
     const snippetLine = prelude.split("\n").length + 1
     const pattern = /invalid-(\d+)\.ts\((\d+),\d+\): error TS\d+/

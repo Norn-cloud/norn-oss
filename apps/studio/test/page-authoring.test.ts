@@ -16,6 +16,11 @@ test("typed pages lower without executing user code and reproduce the registered
   expect(page.blocks).toEqual([...receivables.view])
   expect(page).toEqual(compileSource('root = Screen("receivables","Receivables","norn",[Metrics(["received","due","unpaid"]),Chart(),Table("orders","open"),Review()])'))
   for (const bad of [
+    input.replace("{ UI }","{ UI as UI }"),input.replace('"./screens.ts"','"./screens.ts" with {}'),
+    input.replace("UI.chart()","UI.chart?.()"),input.replace("UI.chart()","UI.chart<never>()"),
+    input.replace("UI.chart()", "UI['chart']()"),input.replace("UI.chart()", "(UI.chart)()"),
+    input.replace("UI.chart()", ","),input.replace("title:",'["title"]:'),
+    input.replace("title:", "title?:"),input.replace("title:", "title!:"),
     input.replace("Order,","Invoice,"),input.replace("./purchasing.norn.ts","./other.ts"),
     input.replace("UI.chart()","fetch(\"/\")"),input.replace("UI.chart()","UI.chart(() => 1)"),
     input.replace("UI.chart()","UI.cashDesk()"),input.replace("UI.chart()","...[]"),

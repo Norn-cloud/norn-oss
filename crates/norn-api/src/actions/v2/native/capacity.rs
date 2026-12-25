@@ -10,6 +10,8 @@ use crate::object_routes::{ObjectAccess, snapshot_moved, version_of};
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
 
+const SNAPSHOT_ATTEMPTS: usize = 4;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
@@ -30,7 +32,15 @@ pub(in crate::actions::v2) fn apply<E: SqlEngine>(
     body: &str,
     now: u64,
 ) -> (StatusCode, String) {
-    super::response(checked(host, actor, access, action, body, now))
+    let moved = snapshot_moved().code;
+    let mut result = checked(host, actor, access, action, body, now);
+    for _ in 1..SNAPSHOT_ATTEMPTS {
+        if !matches!(&result, Err(refusal) if refusal.code == moved) {
+            break;
+        }
+        result = checked(host, actor, access, action, body, now);
+    }
+    super::response(result)
 }
 
 fn checked<E: SqlEngine>(

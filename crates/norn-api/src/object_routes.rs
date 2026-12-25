@@ -28,7 +28,11 @@ use crate::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
+use norn_cell::{
+    HostReader, MAIN_WORLD, ObjectRecord,
+    disclosure::{KeptTotal, TotalState},
+    engine::SqlEngine,
+};
 
 pub const MAX_PAGE: usize = 100;
 pub const SCAN_BATCH: usize = 256;
@@ -465,6 +469,17 @@ impl<'a, E: SqlEngine> RowVisibilityCache<'a, E> {
         }
     }
 
+    fn whole_type(&mut self, object_type: &str, scope: &str) -> (bool, bool) {
+        let every = ObjectRecord {
+            object_type: object_type.to_owned(),
+            id: norn_cell::compute::ALL_MEMBERS.to_owned(),
+            scope: scope.to_owned(),
+            version: 0,
+            values: BTreeMap::new(),
+        };
+        self.decide(&every)
+    }
+
     pub(crate) fn decide(&mut self, row: &ObjectRecord) -> (bool, bool) {
         if row.scope != self.host.scope().key() {
             return (false, false);
@@ -536,12 +551,44 @@ struct QuarantineSummary {
     all_held: bool,
 }
 
-fn quarantine_count_within<E: SqlEngine>(
+fn kept_total_within<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
+) -> Result<TotalState, Refusal> {
+    locked_store(host, access, start, |store, reader| {
+        if !reader.model().has_type(object_type) {
+            return Err(not_found());
+        }
+        let model = reader.model();
+        let row_independent = visibility_cache.uniform_mapping
+            && model
+                .object_types()
+                .map(|definition| definition.name.as_str())
+                .filter(|name| model.is_a(name, object_type))
+                .all(|name| host.authorizer.read_is_row_independent(name));
+        if !row_independent {
+            return Ok(TotalState::NotKept);
+        }
+        let catalog = host.marking_catalog(reader)?;
+        privacy::cell_disclosure::kept_total(
+            host,
+            store,
+            (actor, object_type),
+            &catalog,
+            |name, scope| visibility_cache.whole_type(name, scope),
+        )
+    })
+}
+
+fn quarantine_count_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    (actor, object_type): (&str, &str),
+    total_wanted: bool,
+    (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<QuarantineSummary, Refusal> {
     let (roots, all_held) = locked(host, access, start, |reader| {
         let model = reader.model();
@@ -568,6 +615,18 @@ fn quarantine_count_within<E: SqlEngine>(
             .collect::<Vec<_>>();
         Ok((roots, all_held))
     })?;
+    if !total_wanted {
+        return Ok(QuarantineSummary { count: 0, all_held });
+    }
+    if !roots.is_empty()
+        && let TotalState::Counted(kept) =
+            kept_total_within(host, access, (actor, object_type), start, visibility_cache)?
+    {
+        return Ok(QuarantineSummary {
+            count: kept.held,
+            all_held,
+        });
+    }
     let mut count = 0_u64;
     for held_type in roots {
         let mut after = None;
@@ -609,7 +668,7 @@ fn scan_listed_where<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     context @ (actor, object_type): (&str, &str),
-    (after, want, max): (Option<&str>, usize, usize),
+    (after, want, max, total_wanted): (Option<&str>, usize, usize, bool),
     filter: &[object_query::Clause],
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Scan, Refusal> {
@@ -623,7 +682,13 @@ fn scan_listed_where<E: SqlEngine>(
             indexed_grid::residual_filter_index(host, reader, object_type, filter)
         })?
     };
-    let quarantine = quarantine_count_within(host, access, context, start, visibility_cache)?;
+    let quarantine = quarantine_count_within(
+        host,
+        access,
+        context,
+        total_wanted,
+        (start, visibility_cache),
+    )?;
     let mut scan = Scan {
         listed: Vec::new(),
         quarantined: quarantine.count,
@@ -637,8 +702,8 @@ fn scan_listed_where<E: SqlEngine>(
         return Ok(scan);
     }
     let mut cursor = after.map(str::to_owned);
+    let mut take = want.min(SCAN_BATCH);
     loop {
-        let take = SCAN_BATCH;
         let batch = locked(host, access, start, |reader| {
             if !reader.model().has_type(object_type) {
                 return Err(not_found());
@@ -663,6 +728,7 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
+        take = take.saturating_mul(2).min(SCAN_BATCH);
         let seen = grid_visibility_cached(visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, actor, None, seen, start)?;
         for observed in checked.rows {
@@ -718,7 +784,7 @@ fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Ref
 #[doc = " `query.cursor_invalid`), a commit since the cursor (409"]
 #[doc = " `object.snapshot_moved`), a residual sort over more matches than one scan"]
 #[doc = " (413), or a host failure."]
-#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
+#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, crate::object_query::SeenParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_object_query<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -772,11 +838,29 @@ pub fn get_object_query_within<E: SqlEngine>(
     {
         return Ok(page);
     }
+    let state = if full || cursor.is_some() {
+        TotalState::NotKept
+    } else {
+        kept_total_within(
+            host,
+            access,
+            (&actor, object_type),
+            &mut start,
+            &mut visibility_cache,
+        )?
+    };
+    let page = query.limit.saturating_add(1);
+    let pending = query.accepts_pending && state == TotalState::Counting;
+    let kept = match state {
+        TotalState::Counted(kept) => Some(kept),
+        TotalState::Counting | TotalState::NotKept => None,
+    };
     let (from, want) = match (&cursor, full) {
-        (Some(cursor), false) => (Some(cursor.p.as_str()), query.limit.saturating_add(1)),
+        (Some(cursor), false) => (Some(cursor.p.as_str()), page),
+        (None, false) if pending || kept.is_some() => (None, page),
         _ => (None, usize::MAX),
     };
-    let bounds = (from, want, max_scan);
+    let bounds = (from, want, max_scan, !pending);
     let scan = scan_listed_where(
         host,
         access,
@@ -793,20 +877,21 @@ pub fn get_object_query_within<E: SqlEngine>(
     if full && !scan.exhausted {
         return Err(scan_bound_exceeded());
     }
-    finish_scan_page(
+    let page = finish_scan_page(
         host,
         (&actor, object_type),
         (&query, digest, cursor.as_ref()),
-        &scan,
+        (&scan, kept),
         full,
-    )
+    )?;
+    Ok(if pending { page.still_counting() } else { page })
 }
 
 fn finish_scan_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
     (query, digest, cursor): (&object_query::ObjectQuery, String, Option<&Cursor>),
-    scan: &Scan,
+    (scan, kept): (&Scan, Option<KeptTotal>),
     full: bool,
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
     let mut matched: Vec<&DisclosedListed> = scan.listed.iter().collect();
@@ -849,9 +934,17 @@ fn finish_scan_page<E: SqlEngine>(
         }
         .encode()
     });
-    let total = (cursor.is_none() || full).then(|| NornQueryTotal {
-        count: u64::try_from(matched.len()).unwrap_or(u64::MAX),
-        approximate: !scan.exhausted,
+    let total = (cursor.is_none() || full).then(|| {
+        kept.map_or_else(
+            || NornQueryTotal {
+                count: u64::try_from(matched.len()).unwrap_or(u64::MAX),
+                approximate: !scan.exhausted,
+            },
+            |kept| NornQueryTotal {
+                count: kept.listed,
+                approximate: false,
+            },
+        )
     });
     Ok(project_object_query_page(
         object_type.to_owned(),
@@ -874,7 +967,7 @@ fn finish_scan_page<E: SqlEngine>(
 #[doc = " # Errors"]
 #[doc = " As [`get_object`], and a commit between the row read and the closing"]
 #[doc = " snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`)."]
-#[utoipa::path(get, path = "/v1/objects/{type}/{id}", operation_id = "get_object", params(ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), responses((status = 200, description = "The object as a grid shows it; withheld, with no values or version, when the caller may count but not read it.", body = crate::objects::NornQueriedRecord), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable by this principal; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the cell committed while the read ran; a response is never assembled from two snapshots.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
+#[utoipa::path(get, path = "/v1/objects/{type}/{id}", operation_id = "get_object", params(ScopeQuery, crate::object_query::SeenParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), responses((status = 200, description = "The object as a grid shows it; withheld, with no values or version, when the caller may count but not read it.", body = crate::objects::NornShownRecord), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable by this principal; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the cell committed while the read ran; a response is never assembled from two snapshots.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_queried_object<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,

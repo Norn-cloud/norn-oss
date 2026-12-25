@@ -2,15 +2,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::commit_owned;
+use crate::query_support::governed::{Governed, commit_owned};
+use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
 use norn_api::runtime::{
     CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, HttpResponse, LocalCellPacks,
 };
 use norn_api::scope::CellScope;
-use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, StoreOptions};
+use norn_cell::engine::{
+    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
+};
+use norn_cell::{HostStore, MAIN_WORLD, MarkingReveal, RefusedAcceptance, StoreOptions};
+use norn_ir::RuntimeValue;
+use norn_kernel::LogicalTime;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -45,17 +50,111 @@ struct VaultCell {
 
 impl VaultCell {
     fn seeded() -> Test<Self> {
+        let cell = Self::provisioned(include_str!("fixtures/v2_confidential_treasury.json"))?;
+        cell.put_vault(INITIAL_BALANCE, 10)?;
+        Ok(cell)
+    }
+
+    fn with_private_note() -> Test<Self> {
+        let mut docs =
+            serde_json::from_str::<Value>(include_str!("fixtures/v2_confidential_treasury.json"))?;
+        let note = json!({"id": "note", "type": {"kind": "text"}, "markings": ["treasury.note"]});
+        let marking = json!({
+            "id": "treasury.note", "label": "Note", "severity": "high",
+            "category": "treasury", "mask": {"kind": "null"}
+        });
+        for doc in docs.as_array_mut().ok_or("documents")? {
+            match doc.get("artifactId").and_then(Value::as_str) {
+                Some("treasury.markings.entity") => doc
+                    .pointer_mut("/payload/markings")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("markings")?
+                    .push(marking.clone()),
+                Some("treasury.Vault.entity") => {
+                    let properties = doc
+                        .pointer_mut("/payload/objectType/properties")
+                        .and_then(Value::as_array_mut)
+                        .ok_or("properties")?;
+                    for property in properties.iter_mut().filter_map(Value::as_object_mut) {
+                        if property.get("id") == Some(&json!("balance")) {
+                            let _absent = property
+                                .insert("constraints".to_owned(), json!({"nullable": true}));
+                        }
+                    }
+                    properties.push(note.clone());
+                    let _absent = doc
+                        .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties")
+                        .and_then(Value::as_object_mut)
+                        .ok_or("declared properties")?
+                        .insert(
+                            "note".to_owned(),
+                            json!({
+                                "type": {"kind": "text", "maxBytes": 32},
+                                "markings": ["treasury.note"]
+                            }),
+                        );
+                }
+                _ => {}
+            }
+        }
+        let cell = Self::provisioned(&docs.to_string())?;
+        cell.put_noted_vault("main", INITIAL_BALANCE.into(), "first", 10)?;
+        Ok(cell)
+    }
+
+    fn put_noted_vault(&self, label: &str, balance: RuntimeValue, note: &str, tick: u64) -> Test {
+        self.put_values(
+            [
+                ("label", label.into()),
+                ("balance", balance),
+                ("note", note.into()),
+            ],
+            tick,
+        )
+    }
+
+    fn reveals(&self) -> Test<Vec<MarkingReveal>> {
+        Ok(self
+            .reopen_store()?
+            .read()
+            .ledger(1)?
+            .iter()
+            .filter_map(|entry| MarkingReveal::from_ledger_event(&entry.event))
+            .collect())
+    }
+
+    fn last_commit_ms(&self) -> Test<Option<u64>> {
+        let receipts = self.reopen_store()?.read().receipts_after(0, 256)?;
+        Ok(receipts.last().map(|receipt| receipt.body.logical_time))
+    }
+
+    fn reveal_entries(&self) -> Test<usize> {
+        Ok(self.reveals()?.len())
+    }
+
+    fn put_reveal(&self, reveal: &MarkingReveal, key: &str) -> Test {
+        let mut cell = Governed::new(self.reopen_store()?, self.scope.key(), |command| {
+            command.payload.clone()
+        })?;
+        cell.advance_to(LogicalTime::from_millis(
+            DEFAULT_LOCAL_CLOCK_MS.saturating_add(15),
+        ));
+        let _outcome = cell.record_privacy_event(
+            &format!("reveal:{}:{key}", reveal.actor),
+            reveal.ledger_event()?,
+        )?;
+        Ok(())
+    }
+
+    fn provisioned(documents: &str) -> Test<Self> {
         let dir = tempfile::tempdir()?;
         let cell = Self {
             db_path: dir.path().join("vault.sqlite"),
             scope: demo_scope(),
             _dir: dir,
         };
-        let docs = serde_json::from_str::<Vec<Box<RawValue>>>(include_str!(
-            "fixtures/v2_confidential_treasury.json"
-        ))?;
+        let docs = serde_json::from_str::<Vec<Box<RawValue>>>(documents)?;
         drop(cell.runtime(&docs)?);
-        cell.put_vault(INITIAL_BALANCE, 10)?;
         Ok(cell)
     }
 
@@ -73,11 +172,27 @@ impl VaultCell {
     }
 
     fn put_vault(&self, balance: i64, tick: u64) -> Test {
-        let rows = vec![put_row(
-            "treasury.Vault",
-            "v1",
+        self.put_values(
             [("label", "main".into()), ("balance", balance.into())],
-        )];
+            tick,
+        )
+    }
+
+    fn put_values<const N: usize>(
+        &self,
+        values: [(&'static str, RuntimeValue); N],
+        tick: u64,
+    ) -> Test {
+        self.put_record(("treasury.Vault", "v1"), values, tick)
+    }
+
+    fn put_record<const N: usize>(
+        &self,
+        (object_type, key): (&str, &str),
+        values: [(&'static str, RuntimeValue); N],
+        tick: u64,
+    ) -> Test {
+        let rows = vec![put_row(object_type, key, values)];
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
         drop(commit_owned(
             self.reopen_store()?,
@@ -87,8 +202,16 @@ impl VaultCell {
     }
 
     fn runtime(&self, app_artifacts: &[Box<RawValue>]) -> Test<CellRuntime<NativeEngine>> {
+        self.runtime_on(self.engine()?, app_artifacts)
+    }
+
+    fn runtime_on<E: SqlEngine>(
+        &self,
+        engine: E,
+        app_artifacts: &[Box<RawValue>],
+    ) -> Test<CellRuntime<E>> {
         CellRuntime::open_engine(
-            self.engine()?,
+            engine,
             self.scope.clone(),
             DEFAULT_LOCAL_CLOCK_MS,
             &LocalCellPacks {
@@ -107,7 +230,7 @@ impl VaultCell {
             .receipts_after(0, 256)?
             .into_iter()
             .filter_map(|receipt| receipt.body.idempotency_key)
-            .filter(|key| key.starts_with("reveal:"))
+            .filter(|key| key.starts_with("reveal:") && !key.starts_with("reveal::"))
             .collect();
         let wanted = keys
             .iter()
@@ -129,8 +252,8 @@ fn make_headers(raw: Headers<'_>) -> BTreeMap<String, Vec<String>> {
     headers
 }
 
-fn dispatch(
-    runtime: &CellRuntime<NativeEngine>,
+fn dispatch<E: SqlEngine>(
+    runtime: &CellRuntime<E>,
     method: &str,
     path: &str,
     actor: Option<&LocalActor>,
@@ -164,6 +287,72 @@ fn expect_json(resp: &HttpResponse, status: u16) -> Test<Value> {
     Ok(serde_json::from_str(&resp.body)?)
 }
 
+#[test]
+fn search_batch_matches_governed_reads_and_rejects_invalid_requests() -> Test {
+    use norn_api::live::LiveCell as _;
+    let cell = VaultCell::seeded()?;
+    let runtime = cell.runtime(&[])?;
+    let mut reader = operator();
+    reader.roles.push("viewer".to_owned());
+    let verified = reader.clone().attested();
+    let denied = LocalActor::new("other@demo", vec!["viewer".to_owned()]).attested();
+    let project = |actor: &LocalActor, query: &str, body: &str| {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/v2/search/projections".to_owned(),
+            query: query.to_owned(),
+            body: body.to_owned(),
+            ..HttpRequest::default()
+        };
+        runtime
+            .project_batch(&request, Some(actor))
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    };
+    let keys = r#"[["treasury.Vault","v1"],["treasury.Vault","missing"]]"#;
+    let batch = expect_json(&project(&verified, DEMO_QUERY, keys), 200)?;
+    let rules = runtime.rules();
+    assert_eq!(
+        batch.pointer("/0"),
+        Some(&json!([
+            runtime.head_commit_seq(),
+            rules.model,
+            rules.policy
+        ]))
+    );
+    let single = expect_json(
+        &dispatch(
+            &runtime,
+            "GET",
+            VAULT_OBJECT_PATH,
+            Some(&verified),
+            NO_HEADERS,
+            "",
+        ),
+        200,
+    )?;
+    assert_eq!(single.pointer("/values/balance"), Some(&Value::Null));
+    assert_eq!(
+        single.pointer("/masked/balance/revealable"),
+        Some(&json!(false))
+    );
+    assert_eq!(batch.pointer("/1"), Some(&json!([single, null])));
+    let hidden = expect_json(&project(&denied, DEMO_QUERY, keys), 200)?;
+    assert_eq!(hidden.pointer("/1"), Some(&json!([null, null])));
+    assert_eq!(project(&reader, DEMO_QUERY, keys).status, 403);
+    assert_eq!(
+        project(&operator().attested(), DEMO_QUERY, keys).status,
+        403
+    );
+    assert_eq!(
+        project(&verified, "orgId=org_demo&environmentId=other", keys).status,
+        403
+    );
+    assert_eq!(project(&verified, DEMO_QUERY, "[]").status, 400);
+    let many = serde_json::to_string([("treasury.Vault", "v1"); 65].as_slice())?;
+    assert_eq!(project(&verified, DEMO_QUERY, &many).status, 400);
+    Ok(())
+}
+
 fn assert_revealed(
     runtime: &CellRuntime<NativeEngine>,
     path: &str,
@@ -189,12 +378,7 @@ fn assert_revealed(
     ] {
         assert_eq!(receipt.get(name), Some(&expected), "{name}");
     }
-    let head = if replayed {
-        before
-    } else {
-        before.saturating_add(1)
-    };
-    assert_eq!(runtime.head_commit_seq(), Some(head));
+    assert_eq!(runtime.head_commit_seq(), Some(before.saturating_add(1)));
     let seq = receipt
         .get("commitSeq")
         .and_then(Value::as_u64)
@@ -348,7 +532,7 @@ fn reveal_refuses_malformed_duplicate_and_disagreeing_pins() -> Test {
 }
 
 #[test]
-fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test {
+fn a_new_key_checks_the_version_and_a_used_key_returns_the_first_value() -> Test {
     let cell = VaultCell::seeded()?;
     let actor = auditor();
     let runtime = cell.runtime(&[])?;
@@ -363,7 +547,7 @@ fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test
             stale,
         )?;
     }
-    assert_revealed(
+    let original = assert_revealed(
         &runtime,
         REVEAL_SLASH_PATH,
         IF_MATCH_1,
@@ -379,16 +563,22 @@ fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test
             (NO_HEADERS, Some(1)),
             (IF_MATCH_1, Some(1)),
         ] {
-            for key in ["second", "first"] {
-                assert_refused(
-                    &runtime,
-                    path,
-                    Some(&actor),
-                    headers,
-                    &reveal_body(key, version),
-                    stale,
-                )?;
-            }
+            assert_refused(
+                &runtime,
+                path,
+                Some(&actor),
+                headers,
+                &reveal_body("second", version),
+                stale,
+            )?;
+            let again = assert_revealed(
+                &runtime,
+                path,
+                headers,
+                &reveal_body("first", version),
+                (INITIAL_BALANCE, 1, true),
+            )?;
+            assert_eq!(again, original);
         }
         assert_refused(
             &runtime,
@@ -478,4 +668,527 @@ fn version_checks_never_disclose_the_state_of_an_inaccessible_row_or_field() -> 
         }
     }
     cell.assert_reveal_keys(&[])
+}
+
+fn first_answer_is_kept(changes: &[i64], repeats: usize, untimed: bool) -> Test {
+    let cell = VaultCell::with_private_note()?;
+    let runtime = cell.runtime(&[])?;
+    let body = reveal_body("kept", None);
+    let ask = |runtime: &CellRuntime<NativeEngine>, replayed: bool| {
+        assert_revealed(
+            runtime,
+            REVEAL_SLASH_PATH,
+            NO_HEADERS,
+            &body,
+            (INITIAL_BALANCE, 1, replayed),
+        )
+    };
+    let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(15));
+    let mut times = vec![(!untimed).then_some(now)];
+    let mut first = if untimed {
+        drop(runtime);
+        let reveal = MarkingReveal {
+            object_type: "treasury.Vault".to_owned(),
+            key: "v1".to_owned(),
+            property: "balance".to_owned(),
+            version: 1,
+            markings: vec!["treasury.balance".to_owned()],
+            actor: auditor().user_id,
+            purpose: "audit".to_owned(),
+            revealed_at: None,
+        };
+        cell.put_reveal(&reveal, "kept")?;
+        None
+    } else {
+        let first = ask(&runtime, false)?;
+        drop(runtime);
+        assert_eq!(cell.last_commit_ms()?, Some(now));
+        Some(first)
+    };
+    for (tick, change) in (20_u64..).zip(changes) {
+        let (label, balance, note) = match change {
+            0 => ("side", INITIAL_BALANCE.into(), "first"),
+            1 => ("main", UPDATED_BALANCE.into(), "first"),
+            2 => ("main", INITIAL_BALANCE.into(), "second"),
+            _ => ("main", RuntimeValue::Null, "first"),
+        };
+        cell.put_noted_vault(label, balance, note, tick)?;
+    }
+    for count in 1..=repeats {
+        let runtime = cell.runtime(&[])?;
+        let now = runtime.advance_clock(100);
+        let repeated = ask(&runtime, true)?;
+        assert_eq!(*first.get_or_insert_with(|| repeated.clone()), repeated);
+        drop(runtime);
+        assert_eq!(cell.last_commit_ms()?, Some(now));
+        times.push(Some(now));
+        assert_eq!(cell.reveal_entries()?, count.saturating_add(1));
+    }
+    let kept: Vec<_> = cell
+        .reveals()?
+        .iter()
+        .map(|entry| entry.revealed_at)
+        .collect();
+    assert_eq!(kept, times);
+    let runtime = cell.runtime(&[])?;
+    let demoted = LocalActor::new(auditor().user_id, vec!["operator".to_owned()]);
+    assert_refused(
+        &runtime,
+        REVEAL_SLASH_PATH,
+        Some(&demoted),
+        NO_HEADERS,
+        &body,
+        (403, codes::AUTHZ_DENIED),
+    )?;
+    drop(runtime);
+    assert_eq!(cell.reveal_entries()?, repeats.saturating_add(1));
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::TestCase) {
+    let changes = tc.draw(
+        gs::vecs(gs::integers::<i64>().min_value(0).max_value(3))
+            .min_size(0)
+            .max_size(4),
+    );
+    let repeats = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let untimed = tc.draw(gs::booleans());
+    assert_eq!(
+        first_answer_is_kept(&changes, repeats, untimed).map_err(|error| error.to_string()),
+        Ok(())
+    );
+}
+
+const REVIEWER: &str = "rita@demo";
+const LARGEST_AMOUNT: i64 = 1_000;
+
+fn scanned(object_type: &str, amount: Option<i64>) -> RuntimeValue {
+    let claim = |id: &str, predicate: &str, value: Value| {
+        json!({
+            "subjectType": object_type, "subjectId": "e1", "claimId": id,
+            "predicate": predicate, "value": value,
+            "sourceRef": {"system": "scanner", "record": "page-1"},
+            "confidenceBps": 7800, "evidenceDigest": "page",
+            "occurredOn": "2026-03-01T10:00:00Z", "recordedAt": "2026-03-01T10:02:00Z"
+        })
+    };
+    let mut claims = vec![claim("ref", "reference", json!("p"))];
+    claims.extend(amount.map(|amount| claim("amount", "amount_minor", json!(amount))));
+    json!({ "claims": claims }).to_string().into()
+}
+
+struct ReviewDesk {
+    cell: VaultCell,
+    amount: Option<i64>,
+    version: u64,
+}
+
+impl ReviewDesk {
+    fn new() -> Test<Self> {
+        let cell = VaultCell::provisioned(include_str!("fixtures/review_opened.json"))?;
+        for object_type in ["sample.Held", "sample.Payment"] {
+            cell.put_record((object_type, "p"), [("allocated", 0_i64.into())], 10)?;
+        }
+        let mut desk = Self {
+            cell,
+            amount: None,
+            version: 0,
+        };
+        desk.put_evidence(Some(700), 11)?;
+        Ok(desk)
+    }
+
+    fn put_evidence(&mut self, amount: Option<i64>, tick: u64) -> Test {
+        for object_type in ["sample.Scan", "sample.Page"] {
+            let graph = scanned(object_type, amount);
+            self.cell
+                .put_record((object_type, "e1"), [("graph", graph)], tick)?;
+        }
+        self.amount = amount;
+        self.version = self
+            .cell
+            .reopen_store()?
+            .read()
+            .version(MAIN_WORLD, "sample.Scan", "e1")?;
+        Ok(())
+    }
+
+    fn acceptable(&self) -> bool {
+        self.amount.is_some_and(|amount| amount <= LARGEST_AMOUNT)
+    }
+
+    fn send<E: SqlEngine>(
+        &self,
+        runtime: &CellRuntime<E>,
+        (marked, role): (bool, &str),
+        (verb, acceptance): (&str, Option<&str>),
+    ) -> Test<HttpResponse> {
+        let (action, evidence) = if marked {
+            ("sample.from_scan", "sample.Scan")
+        } else {
+            ("sample.from_page", "sample.Page")
+        };
+        let mut body = json!({
+            "definitionsVersion": runtime
+                .active_definitions_version()
+                .map_err(|refusal| refusal.message)?,
+            "evidence": {"objectType": evidence, "key": "e1", "version": self.version},
+        });
+        if let (Some(code), Some(fields)) = (acceptance, body.as_object_mut()) {
+            fields.insert("acceptance".to_owned(), json!(code));
+        }
+        Ok(dispatch(
+            runtime,
+            "POST",
+            &format!("/v2/actions/{action}/{verb}"),
+            Some(&LocalActor::new(
+                REVIEWER,
+                vec![role.to_owned(), "member".to_owned()],
+            )),
+            NO_HEADERS,
+            &body.to_string(),
+        ))
+    }
+
+    fn entry(&self, revealed_at: Option<u64>) -> MarkingReveal {
+        MarkingReveal {
+            object_type: "sample.Scan".to_owned(),
+            key: "e1".to_owned(),
+            property: "graph".to_owned(),
+            version: self.version,
+            markings: vec!["sample.restricted".to_owned()],
+            actor: REVIEWER.to_owned(),
+            purpose: "Opened the review of sample.from_scan".to_owned(),
+            revealed_at,
+        }
+    }
+
+    fn opened_in(&self, entries: &[MarkingReveal]) -> bool {
+        entries
+            .iter()
+            .any(|entry| *entry == self.entry(entry.revealed_at))
+    }
+
+    fn hidden(&self, opened: bool, runtime: &CellRuntime<NativeEngine>) -> Test<String> {
+        let answer = self.send(runtime, (true, "reviewer"), ("review", None))?;
+        let mut answer = expect_json(&answer, 200)?;
+        let code = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("acceptance"))
+            .and_then(|code| code.as_str().map(str::to_owned))
+            .ok_or("no acceptance")?;
+        let definitions = runtime
+            .active_definitions_version()
+            .map_err(|refusal| refusal.message)?;
+        assert_eq!(
+            answer,
+            json!({
+                "ok": true,
+                "definitionsVersion": definitions,
+                "evidence": {"objectType": "sample.Scan", "key": "e1", "version": self.version},
+                "protected": {"property": "graph", "opened": opened},
+                "finding": null,
+            })
+        );
+        Ok(code)
+    }
+
+    fn recorded_opened(&self) -> Test<Value> {
+        let rows = self
+            .cell
+            .engine()?
+            .query(r#"SELECT "body" FROM "_norn_action_sight""#, &[])?;
+        let [row] = rows.as_slice() else {
+            return Err("one acceptance is recorded".into());
+        };
+        let [SqlValue::Text(body)] = row.as_slice() else {
+            return Err("the record has no body".into());
+        };
+        let body: Value = serde_json::from_str(body)?;
+        body.pointer("/$review/opened/graph")
+            .cloned()
+            .ok_or_else(|| "the record doesn't say what was opened".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ReviewStep {
+    Change(Option<i64>),
+    Show { marked: bool, cleared: bool },
+    Open { marked: bool, cleared: bool },
+    OpenUnrecorded,
+}
+
+fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Test {
+    let mut desk = ReviewDesk::new()?;
+    let mut expected: Vec<MarkingReveal> = Vec::new();
+    let mut code_bytes = None;
+    let role = |cleared| if cleared { "reviewer" } else { "clerk" };
+    for (tick, step) in (20_u64..).zip(steps) {
+        let opened = desk.opened_in(&expected);
+        match *step {
+            ReviewStep::Change(amount) => desk.put_evidence(amount, tick)?,
+            ReviewStep::Show {
+                marked: true,
+                cleared: true,
+            } => {
+                let code = desk.hidden(opened, &desk.cell.runtime(&[])?)?;
+                assert_eq!(*code_bytes.get_or_insert(code.len()), code.len());
+            }
+            ReviewStep::Show { marked, cleared } | ReviewStep::Open { marked, cleared } => {
+                let verb = if matches!(step, ReviewStep::Show { .. }) {
+                    "review"
+                } else {
+                    "open-review"
+                };
+                let runtime = desk.cell.runtime(&[])?;
+                let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick));
+                let answer = desk.send(&runtime, (marked, role(cleared)), (verb, None))?;
+                let shown = cleared || !marked;
+                assert_eq!(answer.status == 200, shown, "{}", answer.body);
+                let amount = desk.amount.map(|amount| amount.to_string());
+                if let Some(amount) = amount.filter(|_| desk.acceptable() || !shown) {
+                    assert_eq!(answer.body.contains(&amount), shown, "{}", answer.body);
+                }
+                if marked && cleared {
+                    expected.push(desk.entry(Some(now)));
+                    assert_eq!(desk.cell.last_commit_ms()?, Some(now));
+                }
+            }
+            ReviewStep::OpenUnrecorded => {
+                let faults = FaultSwitch::default();
+                let engine = FaultEngine::new(desk.cell.engine()?, faults.clone());
+                let runtime = desk.cell.runtime_on(engine, &[])?;
+                faults.arm(EngineFault {
+                    kind: EngineFaultKind::Io,
+                    transaction: 0,
+                    at_statement: 0,
+                });
+                let answer = desk.send(&runtime, (true, "reviewer"), ("open-review", None))?;
+                assert!(faults.disarm());
+                assert_eq!(answer.status, 500, "{}", answer.body);
+                assert!(!answer.body.contains("claims"));
+            }
+        }
+        assert_eq!(desk.cell.reveals()?, expected);
+    }
+    let opened = desk.opened_in(&expected);
+    let runtime = desk.cell.runtime(&[])?;
+    let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(90));
+    let code = desk.hidden(opened, &runtime)?;
+    let accept = |desk: &ReviewDesk, code: &str| -> Test<Value> {
+        let answer = desk.send(&runtime, (true, "reviewer"), ("accept-review", Some(code)))?;
+        expect_json(&answer, 200)
+    };
+    let answer = accept(&desk, &code)?;
+    if desk.acceptable() {
+        assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+        assert_eq!(desk.recorded_opened()?, json!(u8::from(opened)));
+        let accepted = desk.version;
+        desk.put_evidence(changed, 100)?;
+        desk.version = accepted;
+        assert_eq!(accept(&desk, &code)?, answer);
+    } else {
+        let refused = json!({
+            "ok": false,
+            "finding": "staleEvidence",
+            "message": "The evidence changed. Review it again.",
+        });
+        assert_eq!(answer, refused);
+        assert_eq!(desk.cell.last_commit_ms()?, Some(now));
+        assert_eq!(accept(&desk, &code)?, refused);
+        let fresh = desk.hidden(opened, &runtime)?;
+        assert_eq!(accept(&desk, &fresh)?, refused);
+        let before = desk.version;
+        desk.put_evidence(None, 100)?;
+        let _now = runtime.advance_clock(100);
+        assert_eq!(accept(&desk, &code)?, refused);
+        assert_eq!(accept(&desk, &code)?, refused);
+        let entry = |version| {
+            RefusedAcceptance {
+                action_id: "sample.from_scan".to_owned(),
+                object_type: "sample.Scan".to_owned(),
+                key: "e1".to_owned(),
+                version,
+                actor: REVIEWER.to_owned(),
+            }
+            .ledger_event()
+        };
+        let expected = [before, before, desk.version]
+            .into_iter()
+            .map(entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        let ledger = desk.cell.reopen_store()?.read().ledger(1)?;
+        let entries: Vec<_> = ledger
+            .into_iter()
+            .map(|found| found.event)
+            .filter(|event| {
+                event.get("type").and_then(RuntimeValue::as_str)
+                    == Some("review.acceptance_refused")
+            })
+            .collect();
+        assert_eq!(entries, expected);
+    }
+    assert_eq!(desk.cell.reveals()?, expected);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn review_evidence_is_shown_only_with_a_recorded_opening(tc: hegel::TestCase) {
+    let steps: Vec<_> = (0..tc.draw(gs::integers::<u8>().max_value(6)))
+        .map(|_| {
+            let (marked, cleared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+            match tc.draw(gs::integers::<u8>().max_value(3)) {
+                0 => ReviewStep::Change(
+                    tc.draw(gs::booleans())
+                        .then(|| tc.draw(gs::integers::<i64>().min_value(701).max_value(1_400))),
+                ),
+                1 => ReviewStep::Show { marked, cleared },
+                2 => ReviewStep::Open { marked, cleared },
+                _ => ReviewStep::OpenUnrecorded,
+            }
+        })
+        .collect();
+    let changed = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(gs::integers::<i64>().min_value(100).max_value(1_400)));
+    assert_eq!(
+        opened_reviews_are_recorded(&steps, changed).map_err(|error| error.to_string()),
+        Ok(()),
+        "{steps:?} {changed:?}"
+    );
+}
+
+const SHOWN_FIELDS: &str = include_str!("fixtures/shown_fields.json");
+const SETTLED: i64 = 77;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShownTo {
+    SamePerson,
+    OtherPerson,
+    OtherRecord,
+    OtherDefinitions,
+}
+
+fn put_card(cell: &VaultCell, id: &str, [amount, note, cost]: [i64; 3], tick: u64) -> Test {
+    let values = [
+        ("amount", amount.into()),
+        ("note", note.into()),
+        ("cost", cost.into()),
+    ];
+    cell.put_record(("sample.Card", id), values, tick)
+}
+
+fn settled_after(shown: ShownTo, before: [i64; 3], after: [i64; 3]) -> Test<String> {
+    let cell = VaultCell::provisioned(SHOWN_FIELDS)?;
+    for id in ["a", "b"] {
+        put_card(&cell, id, before, 10)?;
+    }
+    let person = |id: &str| LocalActor::new(id, vec!["clerk".to_owned(), "member".to_owned()]);
+    let (id, reader) = match shown {
+        ShownTo::OtherPerson => ("a", "cora@demo"),
+        ShownTo::OtherRecord => ("b", "carl@demo"),
+        ShownTo::SamePerson | ShownTo::OtherDefinitions => ("a", "carl@demo"),
+    };
+    let request = HttpRequest {
+        method: "GET".to_owned(),
+        path: format!("/v1/objects/sample.Card/{id}"),
+        query: format!("{DEMO_QUERY}&seen=true"),
+        ..HttpRequest::default()
+    };
+    let record = cell.runtime(&[])?.dispatch(&request, Some(&person(reader)));
+    let record = expect_json(&record, 200)?;
+    let mark = record.get("seen").filter(|mark| mark.is_string());
+    let mark = mark.ok_or("the record has no mark")?;
+    put_card(&cell, "a", after, 20)?;
+    let definitions = if shown == ShownTo::OtherDefinitions {
+        serde_json::from_str(&SHOWN_FIELDS.replace("1000", "2000"))?
+    } else {
+        Vec::new()
+    };
+    let runtime = cell.runtime(&definitions)?;
+    let settle = |key: &str| {
+        let body = json!({
+            "ids": {"card": "a"},
+            "input": {"amount": SETTLED},
+            "idempotencyKey": key,
+            "seen": {"card": mark},
+        });
+        let path = "/v2/actions/sample.settle";
+        let clerk = person("carl@demo");
+        dispatch(
+            &runtime,
+            "POST",
+            path,
+            Some(&clerk),
+            NO_HEADERS,
+            &body.to_string(),
+        )
+    };
+    let head = runtime.head_commit_seq();
+    let changed = json!({"card": ["amount"]});
+    let refused = |answer: &HttpResponse, fields: Option<&Value>| -> Test {
+        let answer = expect_json(answer, 409)?;
+        let at = |path| answer.pointer(path);
+        assert_eq!(
+            at("/refusal/code"),
+            Some(&json!("action.seen_changed")),
+            "{answer}"
+        );
+        assert_eq!(at("/refusal/reason/values"), fields, "{answer}");
+        Ok(())
+    };
+    let answer = settle("first");
+    assert!(!answer.body.contains("cost"), "{}", answer.body);
+    if shown != ShownTo::SamePerson || before[0] != after[0] {
+        let nothing = json!({});
+        let same_person = shown == ShownTo::SamePerson;
+        refused(&answer, Some(if same_person { &changed } else { &nothing }))?;
+        assert_eq!(runtime.head_commit_seq(), head);
+        return Ok(answer.body);
+    }
+    let mut accepted = expect_json(&answer, 200)?;
+    assert_eq!(accepted.get("ok"), Some(&json!(true)), "{accepted}");
+    refused(&settle("second"), Some(&changed))?;
+    put_card(&cell, "a", before.map(|value| value.saturating_add(1)), 200)?;
+    assert_eq!(settle("first").body, answer.body);
+    let receipt = accepted
+        .as_object_mut()
+        .and_then(|fields| fields.remove("receiptHash"));
+    assert!(receipt.is_some());
+    Ok(accepted.to_string())
+}
+
+#[hegel::test(crate::hegel_cases(32))]
+fn a_save_is_refused_exactly_when_a_shown_field_it_uses_changed(tc: hegel::TestCase) {
+    let shown = match tc.draw(gs::integers::<u8>().max_value(7)) {
+        0 => ShownTo::OtherPerson,
+        1 => ShownTo::OtherRecord,
+        2 => ShownTo::OtherDefinitions,
+        _ => ShownTo::SamePerson,
+    };
+    let value = || tc.draw(gs::integers::<i64>().min_value(0).max_value(60));
+    let before = [value(), value(), value()];
+    let [amount, note, cost] = [value(), value(), value()];
+    let after = [
+        if tc.draw(gs::booleans()) {
+            amount
+        } else {
+            before[0]
+        },
+        if tc.draw(gs::booleans()) {
+            note
+        } else {
+            before[1]
+        },
+        cost,
+    ];
+    let answers = [after, [after[0], after[1], before[2]]]
+        .map(|after| settled_after(shown, before, after).map_err(|error| error.to_string()));
+    assert!(
+        answers[0].is_ok(),
+        "{shown:?} {before:?} {after:?} {answers:?}"
+    );
+    assert_eq!(answers[0], answers[1], "{shown:?} {before:?} {after:?}");
 }

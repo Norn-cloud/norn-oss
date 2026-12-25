@@ -2,9 +2,7 @@ use crate::analysis::parse_proof_context;
 use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_checker::grades::{Finding, Graded, grade_rules_with_solver, sidecar};
-use norn_checker::obligations::prove::{
-    LinearSolver, prove_admitted_artifact_set, prove_artifact_set_with_tenant,
-};
+use norn_checker::obligations::prove::LinearSolver;
 use norn_checker::receipt::ArtifactRef;
 use serde_json::{Value, json};
 
@@ -25,37 +23,25 @@ fn grading_with_context(
     let context = parse_proof_context(context_json)?;
     let base = envelopes_or_invalid("context.base", &context.base)?;
     let mut solver = LinearSolver;
-    let (evidence, derive) = match admitted {
-        Some(true) => {
-            let report = prove_admitted_artifact_set(
-                &envelopes,
-                &base,
-                &context.registry,
-                Some(&mut solver),
-            );
-            (report.evidence, true)
-        }
-        Some(false) => (Vec::new(), false),
-        None => {
-            let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
-                tenant_id: &tenant.tenant_id,
-                namespace: &tenant.namespace,
-            });
-            let report = prove_artifact_set_with_tenant(
-                &envelopes,
-                &base,
-                &context.registry,
-                tenant,
-                Some(&mut solver),
-            );
-            (report.evidence, true)
-        }
-    };
+    let derive = admitted.unwrap_or_else(|| {
+        let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
+            tenant_id: &tenant.tenant_id,
+            namespace: &tenant.namespace,
+        });
+        let admission = norn_checker::EntityArtifactSetContext {
+            base: &base,
+            registry: &context.registry,
+            tenant,
+        };
+        !norn_checker::check_artifact_set(&envelopes, &admission)
+            .iter()
+            .any(norn_checker::Diagnostic::is_error)
+    });
     Ok(grade_rules_with_solver(
         &envelopes,
         &base,
         &context.registry,
-        &evidence,
+        &[],
         derive,
         Some(&mut solver),
     ))

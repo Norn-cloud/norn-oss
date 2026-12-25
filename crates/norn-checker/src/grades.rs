@@ -178,12 +178,27 @@ fn local_grade(ev: Option<&Evidence>) -> (Grade, &'static str) {
 #[must_use]
 pub fn grade_rules_with_solver(
     artifacts: &[ArtifactEnvelope],
-    _base: &[ArtifactEnvelope],
-    _registry: &BTreeSet<PropertyTypeName>,
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
     evidence: &[Evidence],
     derive: bool,
-    _solver: Option<&mut dyn Solver>,
+    solver: Option<&mut dyn Solver>,
 ) -> Grading {
+    let derived;
+    let evidence = if let Some(solver) = solver
+        && derive
+        && evidence.is_empty()
+    {
+        derived = crate::obligations::prove::prove_admitted_artifact_set(
+            artifacts,
+            base,
+            registry,
+            Some(solver),
+        );
+        derived.evidence.as_slice()
+    } else {
+        evidence
+    };
     let mut candidates = BTreeMap::new();
     for item in evidence {
         candidates

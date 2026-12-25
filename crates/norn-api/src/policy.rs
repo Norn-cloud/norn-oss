@@ -66,6 +66,23 @@ impl LocalActor {
     }
 
     #[must_use]
+    pub fn asserted(user_id: &str, roles: Vec<String>) -> Option<Self> {
+        let mut actor = Self::new(user_id, roles);
+        if let Some((prefix, subject)) = user_id.split_once(':')
+            && let Some(kind) = ActorKind::parse(prefix)
+        {
+            if matches!(subject, "" | "*") || subject.trim() != subject {
+                return None;
+            }
+            actor.actor_kind = kind;
+            if kind == ActorKind::Service {
+                actor = actor.with_auth_method("local");
+            }
+        }
+        actor.is_valid().then_some(actor)
+    }
+
+    #[must_use]
     pub fn owner(user_id: impl Into<String>) -> Self {
         Self {
             user_id: user_id.into(),
@@ -127,10 +144,10 @@ impl LocalActor {
             && match self.actor_kind {
                 ActorKind::User => true,
                 ActorKind::Service => {
-                    matches!(
-                        self.auth_method.as_deref(),
-                        Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD)
-                    ) && self.attributes.is_empty()
+                    let method = self.auth_method.as_deref();
+                    (matches!(method, Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD))
+                        || (!self.verified && method == Some("local")))
+                        && self.attributes.is_empty()
                         && self.represents.is_none()
                 }
                 ActorKind::Agent | ActorKind::System => false,
@@ -580,6 +597,12 @@ impl PolicyEngine {
         })
     }
 
+    pub(crate) fn follows(&self, installed: Option<&(u64, String)>) -> bool {
+        self.slot
+            .read()
+            .is_ok_and(|active| active.identity.as_ref() == installed)
+    }
+
     fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.slot.read().map_or_else(
             |_| Arc::new(PolicySnapshot::failed("the policy is unavailable")),
@@ -972,13 +995,14 @@ impl ObjectAccess for PolicyObjectAccess {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
         let caller = current_actor(actor).ok_or_else(read_denied)?;
-        let principal = VerifiedPrincipal::new(
-            caller.user_id,
-            caller.actor_kind,
-            Some(scope.org_id.clone()),
-            caller.roles,
-            caller.attributes,
-        );
+        let principal = VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: caller.user_id,
+            actor_kind: caller.actor_kind,
+            agent_session_id: Some(scope.org_id.clone()),
+            roles: caller.roles,
+            attributes: caller.attributes,
+        })
+        .ok_or_else(read_denied)?;
         let key = scope.authz_key();
         let (ty, resource_id) = row.map_or((object_type, object_type), |r| {
             (r.object_type.as_str(), r.id.as_str())

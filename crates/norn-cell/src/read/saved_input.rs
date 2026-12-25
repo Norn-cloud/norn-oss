@@ -26,6 +26,10 @@ impl StoredMarkings {
     pub(super) const fn new(markings: EffectiveMarkings) -> Self {
         Self(markings)
     }
+
+    pub(crate) fn of(&self, property: &str) -> Option<&[String]> {
+        self.0.get(property).map(Vec::as_slice)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

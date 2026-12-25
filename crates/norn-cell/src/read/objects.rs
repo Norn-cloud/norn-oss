@@ -32,7 +32,7 @@ pub(super) const SLOT_COLUMNS: [&str; 8] = [
     "m.subject",
 ];
 
-pub(super) const HEADER_COLUMNS: [&str; 9] = [
+pub(crate) const HEADER_COLUMNS: [&str; 9] = [
     "fv.world",
     "fv.object_type",
     "fv.id",
@@ -62,7 +62,7 @@ pub(super) fn evidence_key(columns: &[SqlValue]) -> Option<EvidenceKey<'_>> {
     })
 }
 
-pub(super) fn marking_header(
+pub(crate) fn marking_header(
     columns: &[SqlValue],
 ) -> Option<(EvidenceKey<'_>, EvidenceKey<'_>, usize)> {
     let [_, _, _, _, _, _, _, _, SqlValue::Integer(count)] = columns else {

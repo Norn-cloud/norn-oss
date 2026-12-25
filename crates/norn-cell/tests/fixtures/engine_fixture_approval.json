@@ -1,1 +1,0 @@
-{"kind":"perform","function":"norn.decision","functionVersion":"1","runId":"norn.approval/fixture-call","step":"approval","attempt":1,"idempotencyKey":"norn.approval/fixture-call","approval":{"definition":"fixture.approval","action":"fixture.adjust","actionDigest":"","input":{"qty":3},"idempotencyKey":"fixture-call","requester":{"subject":"requester"}}}

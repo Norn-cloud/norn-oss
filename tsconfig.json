@@ -171,7 +171,6 @@
     "scripts/benchmarks/p4-bird-questions.ts",
     "scripts/benchmarks/p5-solver-ocr-oracle.ts",
     "scripts/benchmarks/run-all.ts",
-    "scripts/bootstrap-model-tools.ts",
     "scripts/ci/affected.test.ts",
     "scripts/ci/affected.ts",
     "scripts/ci/authoring-tests.ts",

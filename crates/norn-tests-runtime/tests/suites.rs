@@ -7,6 +7,9 @@ mod norn_testkit;
 mod review_journey;
 
 #[cfg(feature = "native")]
+mod review_acceptance;
+
+#[cfg(feature = "native")]
 mod capacity_journey;
 
 #[cfg(feature = "native")]

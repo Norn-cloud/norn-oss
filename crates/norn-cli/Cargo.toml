@@ -12,10 +12,8 @@ path = "src/main.rs"
 
 [features]
 default = []
-smt-oxiz = ["dep:oxiz"]
 
 [dependencies]
-oxiz = { version = "0.3.4", default-features = false, features = ["std"], optional = true }
 norn-ir = { path = "../norn-ir" }
 norn-api = { path = "../norn-api", features = ["datafusion", "scenario-harness"] }
 norn-authoring = { path = "../norn-authoring" }

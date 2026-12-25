@@ -1,4 +1,4 @@
-import ts from "typescript"
+import { parseSource, stringLiteral } from "./source-ast.ts"
 import { lstatSync, readFileSync, realpathSync, readdirSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -18,6 +18,7 @@ export const isPreviewSource = (name:string) => previewSources.has(name)
 const project = Schema.Struct({
   format:Schema.Literal("norn-project/1"),name:Schema.String,sources:Schema.Array(Schema.String),
   scope:Schema.optional(Schema.Struct({orgId:Schema.String,environmentId:Schema.String})),
+  timezone:Schema.optional(Schema.NullOr(Schema.String)),
   basePacks:Schema.optional(Schema.Array(Schema.String)),
 })
 const lock=Schema.Struct({
@@ -90,6 +91,11 @@ function readProject(path:string) {
   return Schema.decodeUnknownSync(project)(JSON.parse(projectFile(path)))
 }
 
+export function projectTimezone(dir:string) {
+  const path=resolve(dir,"../norn.json")
+  return lstatSync(path,{throwIfNoEntry:false}) ? readProject(path).timezone ?? undefined : undefined
+}
+
 function readLock(dir:string):unknown {
   const path=resolve(dir,"../norn-packs.lock.json")
   return lstatSync(path,{throwIfNoEntry:false}) ? JSON.parse(projectFile(path)) : undefined
@@ -152,10 +158,10 @@ export function catalogManifest(dir:string) {
 }
 
 export function appSources(manifest:typeof project.Type,installed?:unknown,reports:readonly string[]=[]) {
-  const {format,name,scope}=manifest
+  const {format,name,scope,timezone}=manifest
   const names=[...new Set([...collectApps(manifest,installed),...reports])]
   if (!names.length) throw Error("Choose at least one typed app pack for the Work catalog.")
-  return {format,name,scope,foundation:true,strictAnchoring:true,sources:names.map(id=>"packs/"+id+"/src")}
+  return {format,name,scope,timezone,foundation:true,strictAnchoring:true,sources:names.map(id=>"packs/"+id+"/src")}
 }
 
 export function packIds(dir:string) {
@@ -238,12 +244,12 @@ function inspectPack(dir:string,id:string,report:boolean) {
 }
 
 function inferScreenSource(code:string,screen:string,id:string) {
-  if (Buffer.byteLength(code)>16384 || code.startsWith("#!") || ts.transpileModule(code,{reportDiagnostics:true}).diagnostics?.length)
+  if (Buffer.byteLength(code)>16384 || code.startsWith("#!"))
     throw Error("Invalid page source")
-  const source=ts.createSourceFile(screen+".screen.ts",code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
+  const source=parseSource(code,"Invalid page source")
   const {source:name,fields:[pageId]}=pageFields(source)
   if (!sourceNamePattern.test(name)) throw Error("Invalid source object in "+screen+".screen.ts.")
-  if (!ts.isStringLiteral(pageId) || pageId.text!==id) throw Error("Screen page id does not match app pack "+id+".")
+  if (!stringLiteral(pageId) || pageId.value!==id) throw Error("Screen page id does not match app pack "+id+".")
   return name
 }
 

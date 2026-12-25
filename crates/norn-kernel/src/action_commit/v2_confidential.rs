@@ -278,6 +278,7 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::SliceObjectMissing { .. }
         | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::ApprovedIntentChanged
         | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }

@@ -28,6 +28,7 @@ impl<E: SqlEngine> DevHost<E> {
         let candidate_types: Vec<norn_ir::ObjectTypeDef> =
             candidate_model.object_types().cloned().collect();
         self.authorizer.admits_model(&candidate_types)?;
+        self.timers.admit(&input.canonical_set)?;
         for call in backfill {
             self.scope.admit(
                 call.scope.get("orgId").map(String::as_str),

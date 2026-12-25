@@ -28,20 +28,11 @@ export function runFixtures(argv: readonly string[]): Effect.Effect<number, AppE
       yield* runInheritChecked(interopImporterCommand(cwd, fixtureDir), { cwd, env })
       if (mode === "--interop-only") return 0
     }
-    yield* runInheritChecked(
-      [
-        join(cwd, "target/moon/cli/norn"),
-        "compile",
-        "tools/norn-ts/fixtures/core",
-        "--org",
-        "org_demo",
-        "--env",
-        "dev",
-        "--out",
-        join(fixtureDir, "core-artifacts.json"),
-      ],
-      { cwd, env },
-    )
+    const cli = join(cwd, "target/moon/cli/norn")
+    const artifacts = join(fixtureDir, "core-artifacts.json")
+    const scope = ["--org", "org_demo", "--env", "dev"]
+    yield* runInheritChecked([cli, "compile", "fixtures/authoring_v2/stock", ...scope, "--out", artifacts], { cwd, env })
+    yield* runInheritChecked([cli, "check", "--artifacts", artifacts, ...scope], { cwd, env })
     return 0
   })
 }

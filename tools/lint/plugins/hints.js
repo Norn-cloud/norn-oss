@@ -1,31 +1,42 @@
-import ts from "typescript"
+import { parseSync, visitorKeys } from "oxc-parser"
+
+export function parse(path, source) {
+  const { program, comments, errors } = parseSync(path, source)
+  if (errors.length) throw new Error(path + ": " + errors[0].message)
+  return { program, comments }
+}
 
 function describe(node) {
-  if (ts.isInterfaceDeclaration(node)) {
+  if (node.type === "TSInterfaceDeclaration") {
     const required = []
     const optional = []
-    for (const member of node.members) {
-      if (!ts.isPropertySignature(member) || !ts.isIdentifier(member.name)) continue
-      const names = member.questionToken ? optional : required
-      names.push("`" + member.name.text + "`")
+    for (const member of node.body.body) {
+      if (member.type !== "TSPropertySignature" || member.computed || member.key.type !== "Identifier") continue
+      const names = member.optional ? optional : required
+      names.push("`" + member.key.name + "`")
     }
     return [
       required.length && "Required fields: " + required.join(", ") + ".",
       optional.length && "Optional fields: " + optional.join(", ") + ".",
     ].filter(Boolean).join(" ")
   }
-  if (ts.isTypeAliasDeclaration(node)) {
+  if (node.type === "TSTypeAliasDeclaration") {
     const schemas = new Set()
     function visit(type) {
-      if (ts.isIndexedAccessTypeNode(type) && ts.isTypeReferenceNode(type.objectType)
-        && ts.isIdentifier(type.objectType.typeName) && type.objectType.typeName.text === "Wire"
-        && ts.isLiteralTypeNode(type.indexType) && ts.isStringLiteral(type.indexType.literal)
-        && /^[A-Za-z0-9_]+$/.test(type.indexType.literal.text)) {
-        schemas.add("`" + type.indexType.literal.text + "`")
+      if (!type) return
+      if (type.type === "TSIndexedAccessType" && type.objectType.type === "TSTypeReference"
+        && type.objectType.typeName.type === "Identifier" && type.objectType.typeName.name === "Wire"
+        && type.indexType.type === "TSLiteralType" && typeof type.indexType.literal.value === "string"
+        && /^[A-Za-z0-9_]+$/.test(type.indexType.literal.value)) {
+        schemas.add("`" + type.indexType.literal.value + "`")
       }
-      ts.forEachChild(type, visit)
+      for (const key of visitorKeys[type.type]) {
+        const child = type[key]
+        if (Array.isArray(child)) child.forEach(visit)
+        else visit(child)
+      }
     }
-    visit(node.type)
+    visit(node.typeAnnotation)
     if (schemas.size) return "Uses " + [...schemas].join(", ") + " from `Wire`."
   }
   return ""
@@ -33,10 +44,11 @@ function describe(node) {
 
 export function hints(file) {
   const result = []
-  for (const node of file.statements) {
-    if (!node.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) continue
+  for (const statement of file.program.body) {
+    if (statement.type !== "ExportNamedDeclaration" || !statement.declaration) continue
+    const node = statement.declaration
     const text = describe(node)
-    if (text) result.push({ node, text, comment: "/** " + text + " */" })
+    if (text) result.push({ node, start: statement.start, text, comment: "/** " + text + " */" })
   }
   return result
 }
@@ -44,10 +56,9 @@ export function hints(file) {
 export function derivedComments(path, source) {
   const allowed = new Map()
   if (!/\/(?:packages\/norn-(?:sdk|reconcile)|tools\/norn-ts)\/src\/.*\.ts$/.test(path) || !source.includes("/**")) return allowed
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
-  for (const { node, comment } of hints(file)) {
-    const start = node.getStart(file) - comment.length - 1
-    if (source.slice(start, node.getStart(file)) === comment + "\n") allowed.set(start, comment)
+  for (const { start: end, comment } of hints(parse(path, source))) {
+    const start = end - comment.length - 1
+    if (source.slice(start, end) === comment + "\n") allowed.set(start, comment)
   }
   return allowed
 }

@@ -78,14 +78,14 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use diagnostic::{
-    CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
-    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
+    BoundedIncomplete, CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode,
+    DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan,
+    Span, StructuralEvidence, WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
-    EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model, check_entity_artifacts,
-    check_property_type_catalog_local,
+    ConceptOwnership, EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model,
+    check_entity_artifacts, check_property_type_catalog_local,
 };
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,

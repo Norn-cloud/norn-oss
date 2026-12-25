@@ -14,7 +14,8 @@ import { Database } from "bun:sqlite"
 import { LoroDoc } from "loro-crdt/base64"
 import { readFileSync, readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { resolve, basename, dirname, join } from "node:path"
-import ts from "typescript"
+import type { Expression, Node } from "oxc-parser"
+import { directImport, expression, parseSource, stringLiteral, type Source } from "./source-ast.ts"
 import { Norn } from "@norn/authoring/v2"
 import { UI } from "../exact/screens.ts"
 import { pageSource, memberCall, pageInput } from "./page-source.ts"
@@ -45,26 +46,23 @@ export function composeSource(title:string, open:boolean, includeChart:boolean) 
   ])
 }
 
-function legacyCalls(source:ts.SourceFile) {
-  const [imp, exp] = source.statements
-  if (source.statements.length !== 2 || !imp || !ts.isImportDeclaration(imp) ||
-      !ts.isStringLiteral(imp.moduleSpecifier) || imp.moduleSpecifier.text !== "./screens.ts" ||
-      imp.importClause?.name || imp.importClause?.isTypeOnly || imp.attributes ||
-      !exp || !ts.isExportAssignment(exp) || exp.isExportEquals) throw Error("Expected a screens.ts import and default export")
-  const named = imp.importClause?.namedBindings
-  if (!named || !ts.isNamedImports(named)) throw Error("Expected named imports")
+function legacyCalls(source:Source) {
+  const [imp, exp] = source.body
+  if (source.body.length !== 2 || imp?.type !== "ImportDeclaration" ||
+      imp.source.value !== "./screens.ts" || !source.plainImport(imp) ||
+      exp?.type !== "ExportDefaultDeclaration") throw Error("Expected a screens.ts import and default export")
   const names = new Set<string>()
-  for (const n of named.elements) {
-    const key = n.name.text
-    if (n.propertyName || n.isTypeOnly || names.has(key) || !["screen","row","note","review","orders","chart","heading","columns","cashDesk"].includes(key)) throw Error("Invalid import")
+  for (const n of imp.specifiers) {
+    const key = n.local.name
+    if (!directImport(n) || names.has(key) || !["screen","row","note","review","orders","chart","heading","columns","cashDesk"].includes(key)) throw Error("Invalid import")
     names.add(key)
   }
-  function call(x: ts.Expression) {
-    if (!ts.isCallExpression(x) || !ts.isIdentifier(x.expression) || !names.has(x.expression.text) ||
-        x.questionDotToken || x.typeArguments) throw Error("Only imported screen builders are allowed")
-    return { name: x.expression.text, args: [...x.arguments] }
+  function call(x: Node) {
+    if (x.type !== "CallExpression" || x.callee.type !== "Identifier" || !names.has(x.callee.name) ||
+        x.optional || x.typeArguments) throw Error("Only imported screen builders are allowed")
+    return { name: x.callee.name, args: x.arguments.map(expression) }
   }
-  const root = call(exp.expression)
+  const root = call(exp.declaration)
   if (root.name !== "screen") throw Error("Expected screen()")
   return {call,args:root.args}
 }
@@ -72,23 +70,21 @@ function legacyCalls(source:ts.SourceFile) {
 export function compileSource(code: string, pageOnly = false) {
   if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
   if (!pageOnly && /^\s*root\s*=/.test(code)) return openScreen(code)
-  if (ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length) throw Error("Invalid TypeScript")
-  const source = ts.createSourceFile("screen.ts", code, ts.ScriptTarget.Latest)
-  const first = source.statements[0]
-  const clause = first && ts.isImportDeclaration(first) ? first.importClause?.namedBindings : undefined
-  const legacy = !pageOnly && clause && ts.isNamedImports(clause) && clause.elements.some(item => item.name.text === "screen")
+  const source = parseSource(code)
+  const first = source.body[0]
+  const legacy = !pageOnly && first?.type === "ImportDeclaration" && first.specifiers.some(item => item.local.name === "screen")
     ? legacyCalls(source) : null
-  const call = legacy?.call ?? ((x:ts.Expression) => {
+  const call = legacy?.call ?? ((x:Expression) => {
     const {name,args} = memberCall(x,"UI")
     if (!Object.hasOwn(UI,name)) throw Error("Unregistered page component")
     return {name:name === "metrics" ? "row" : name,args}
   })
-  function literal(x?: ts.Expression) {
-    if (!x || !ts.isStringLiteral(x)) throw Error("Expected a string literal")
-    return x.text
+  function literal(x?: Expression) {
+    if (!stringLiteral(x)) throw Error("Expected a string literal")
+    return x.value
   }
   const [id,title,accent,...blocks] = legacy?.args ?? pageInput(source)
-  function block(x: ts.Expression) {
+  function block(x: Expression) {
     const { name, args } = call(x)
     if (name === "row") return row(...args.map(literal) as Parameters<typeof row>)
     if (name === "heading" && args.length === 1) return heading(literal(args[0]))

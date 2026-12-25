@@ -18,7 +18,7 @@ import {
 } from "../v2/hooks.ts"
 import { NornRequestError, type CapacitySelection, type NornTransport, type ObjectQueryWire, transportFor } from "./http.ts"
 import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
-import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
+import { acceptReview, openReview, reviewEvidence, type OpenedReview, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, exactMember, field, isRecord, maskMode, refusalCategory } from "./wire.ts"
 
@@ -454,7 +454,7 @@ export interface PreparedIntent<Id extends string> {
   readonly body: string
 }
 
-/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. */
+/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. */
 export interface NornClient {
   readonly planCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>) => Promise<DecisionResult>
   readonly watchCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, receive: (result: DecisionResult) => void) => () => void
@@ -463,6 +463,7 @@ export interface NornClient {
     action: ActionCaller<Id, In, Out>, call: In, input: keyof (In extends { readonly input: infer Fields } ? Fields : never) & string,
   ) => Promise<ActionHookState<In, Out, Id>>
   readonly review: (action: Parameters<typeof reviewEvidence>[1], key: string, version: number, definitionsVersion: number) => Promise<ReviewAnswer>
+  readonly openReview: (...call: Parameters<NornClient["review"]>) => Promise<OpenedReview>
   readonly accept: (answer: ReviewAnswer) => Promise<ReviewCommit>
   readonly watchObject: <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>) => () => void
   readonly prepare: <Id extends string, In, Out>(
@@ -932,6 +933,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       }))
     })),
     review: (action, key, version, definitionsVersion) => reviewEvidence(transport, action, key, version, definitionsVersion),
+    openReview: (action, key, version, definitionsVersion) => openReview(transport, action, key, version, definitionsVersion),
     accept: answer => Effect.runPromise(Effect.gen(function* () {
       const result = yield* Effect.promise(() => acceptReview(transport, answer))
       invalidate()
@@ -958,7 +960,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   }
 }
 
-export { reviewEvidence, acceptReview, historyFor, confirmedFacts, type ReviewedClaim, type ReviewAnswer, type ReviewCommit } from "./review.ts"
+export { reviewEvidence, openReview, acceptReview, historyFor, confirmedFacts, type ReviewedClaim, type OpenedReview, type ProtectedReview, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 export { createHttpTransport, NornRequestError } from "./http.ts"
 export type { FetchLike, HttpTransportOptions, LiveSource, NornTransport, ObjectQueryWire } from "./http.ts"
 export { clientRefusal, decodeEnvelope, decodePage, decodePending, decodeReceipt, decodeRefusal } from "./wire.ts"

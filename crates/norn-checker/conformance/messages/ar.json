@@ -2121,6 +2121,10 @@
       "message": "الخاصية المحسوبة {$property} للقراءة فقط ولا يمكن أن تعلن قيمة افتراضية",
       "review": "needs_review"
     },
+    "object_type.validation.concept_conflict": {
+      "message": "للمفهوم {$concept} مالكان متعارضان هما {$first} و{$second}",
+      "review": "needs_review"
+    },
     "object_type.validation.default_out_of_range": {
       "message": "القيمة الافتراضية {$value} خارج النطاق {$range}",
       "review": "needs_review"

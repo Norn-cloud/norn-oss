@@ -197,7 +197,7 @@ backend. Serve the existing account sign-in page at `/` for signed-out visits. T
 
 The [agent catalog](../../packs/studio-ui/exact/agents.norn.ts) constrains each
 tool’s source, effect, inputs and audience. Studio runs native Norn admission
-and projects that decision into Exact declarations, web intents and a read-only
+and projects that decision into Exact declarations, web intents and a scoped
 remote catalog. Page discovery follows the installed sources and session.
 A new capability needs an admitted binding and a matching handler.
 
@@ -254,6 +254,134 @@ Cursors bind to the workspace, native catalog and installation revision.
 The remote interface cannot drive a browser tab, preview drafts, save pages or
 grant business permissions.
 
+### Executor sessions
+
+To offer six tools on the same endpoint, construct the emitted adapter once
+with `withStudioTools(host, resolveBoard, options)`. Set `options.principal(request)`
+to return the authenticated principal's stable ID. Keep the adapter scoped to
+one trusted gateway. Forward the `catalogDigest` from `tools/list` in the
+parameters of each `tools/call`. Rediscover on a stale digest.
+
+- `skills` lists visible operations by app and reads a named operation.
+  `search` returns paths and compact input summaries. Pass selected paths to
+  `describe` for schemas and confirmation requirements.
+- `call` takes one `{path, input}` or up to 16 in `calls`. Independent reads
+  overlap and results stay in input order. A write pauses the batch.
+- `execute` interprets a bounded JavaScript subset with local constants, JSON
+  literals, property reads, numeric operators, comparisons, awaited tool calls,
+  and array methods. Loops, imports, host globals and dynamic code are unavailable.
+  Programs have up to 10 seconds, 32 calls and 64 KiB of output.
+
+```js
+const found = await tools.search({query: "pages"})
+const details = await tools.describe({paths: [found.results[0].path]})
+const directory = await tools.studio.pages({})
+return {tool: details.tools[0].path, pages: directory.pages.slice(0, 3)}
+```
+
+The optional `options.connectors(request, path, init)` binding routes scoped
+connection checks to the authenticated Studio gateway. Only connected commands
+declared by an admitted, authorized action get connector paths. Calling a
+connector path submits the underlying action with its regular IDs and input.
+The cell dispatches the declared command through its outbox. Account credentials
+stay with the gateway.
+
+For writes, bind `options.inbox.publish(request, proposal)` to present the exact
+pending call for human review, `lookup(request, proposalId)` to read its trusted
+Studio confirmation block, and `cancel(request, proposalId)` to withdraw it.
+Without the inbox binding, writes fail closed. Use `resume` with the pause ID,
+decision and human receipt for approval. Declining requires no receipt.
+Pauses are single-use and bound to the caller, workspace and catalog. Route
+resumes to the same adapter instance. It holds up to 64 continuations for ten
+minutes each. Restarting it invalidates pending IDs. Check prior receipts before
+starting a replacement program.
+
+### Room bots
+
+A gateway can enable board tools with `withStudioTools(host, resolveBoard)` in
+the emitted module. Without this binding the board tools stay off. Resolve the
+authenticated request to one installation ID and a `StudioBots` instance.
+Never take the installation or principal from tool arguments. Use a
+`StudioBoard` backed by one shared SQLite database for the selected organization,
+environment and room. Only bind rooms where the actor can read every thread.
+
+Supply a server-side resolver to `new StudioBots(board, resolveAccess)`.
+It must read the current installation, room policy, actor authority and native
+catalog digest on each invocation. For personal bots it must also look up the
+active delegation grant for that person and installation. Workspace bots need
+an approved service identity. Advance the installation revision on rebinding.
+Background workers receive a projected event and delivery key. They need no
+browser credential. Keep the database, resolvers and connector credentials
+inside the gateway.
+
+### Rivet watcher workers
+
+Pass `{endpoint, token, reviewer}` as the fourth argument to
+`new StudioBoard(db, room, Date.now, options)` to run `StudioBots.run` and
+`StudioBots.wake` against the agent actor. Use the HTTPS origin of the Rivet
+router. HTTP is allowed on loopback for tests. The host supplies a fresh
+scoped JWT through `token(installation)` on every call. Register the agent
+with `board.agents.register(id, mode)` and use the returned revision as the
+installation revision string. Personal installations use the JWT subject
+and the same delegation ID in both systems.
+
+Workers need claim and proposal permissions. A long-running `run` callback
+can await its third argument to renew the lease. Keep the delivery key for
+`board.agentProposal(key)`. The host must resolve the currently authorized
+human reviewer for the room and thread in `reviewer(scope, thread)`, returning
+`{kind:"human", subject}` or `undefined`. After confirmation, pass the
+authenticated confirming subject to `bots.approveAgent(key, confirmedBy)`.
+It must match the current reviewer before and after the receipt replay.
+Approval appends one reply to the Studio board. Business actions and fork
+merges still require their own reviewed flows.
+
+SQLite stores the watched messages, pending submissions and reviews. The
+actor owns leases and dispatch attempts. Each board queues deliveries by
+thread. Workers request fresh leases and release them after each delivery.
+Failed jobs wait 30 seconds before returning to the local queue. Reopen the
+same database to retry a lost submission response. Endpoint errors refuse
+work. Omit the fourth argument for standalone SQLite leases and synchronous
+board tools.
+
+### Standalone board tools
+
+Use the `catalogDigest` from `tools/list` as `params.catalogDigest` on board
+calls. Every tool requires `room` and `thread`. A stale digest requires fresh
+discovery. The gateway checks the catalog again before granting a lease or
+recording a proposal.
+
+| Tool | Result |
+| --- | --- |
+| `norn_board_read` | First 100 messages. Author fields require activity access. |
+| `norn_board_wait` | First reply after message ID `after`, or null after ten seconds. |
+| `norn_board_claim` | Exclusive five-minute lease. Renewals and handoffs replace the lease token. |
+| `norn_board_proposal` | Review receipt for `text`, replayable with the same `operation` ID. |
+
+Proposals require a separate human decision through the existing reviewed
+action flow. No board tool submits a business action. To expose the same tools
+in an opted-in tab, import `registerBoardTools` from the Studio package's
+`./board-tools` export. Pass `document.modelContext`, an authenticated transport,
+the current browser tools flag and a session abort signal. The transport's
+`list(cursor, signal)` returns the discovery result and
+`call(name, args, catalogDigest, signal)` forwards a tool call. Abort on
+workspace change, sign-out or opt-out to withdraw the registrations.
+
+Register a room or thread watcher with
+`board.tail({installation, revision, thread})`. Omit `thread` for the whole room.
+Posts and replies enqueue matching jobs in the message transaction. On event
+delivery call `bots.wake(message.id, execute)`. Recover undelivered jobs with
+`board.pending()` and `bots.run(job, executeJob)`. Failed jobs become eligible
+again after 30 seconds. Recovery selects the oldest eligible jobs first.
+The worker returns proposed text. Successful completion and the proposal share
+one transaction. A crash or expired job lease can repeat computation, so use
+the supplied delivery key for external deduplication.
+
+Use `board.sync(target, update)` on authenticated connector input. Targets
+identify a channel, ticket or pull request. Increasing revisions replace root
+status labels. A stable reply ID deduplicates inbound comments. Only call
+`board.forward(id, gateway)` after authorizing an outbound reply. The gateway
+must deduplicate sends by target and reply ID and supply its own credentials.
+
 ## Exercise a release review
 
 With a current native CLI on the path, run these checks from the Studio directory. They use synthetic inputs and disposable signed cells on loopback.
@@ -267,6 +395,17 @@ bun scripts/check-studio-impact-replay.ts --reviewed --release
 The [signed release flow](WORK.md#preview-a-change) covers a new mapping, withheld evidence, stale review, restart and policy changes. The replay compares holiday hours against saved inputs and a signed calendar. `--reviewed` additionally changes a calendar entry after inspection and exercises stale apply in a disposable cell. Only `--release` runs the separate simulated listing update. It requires snapshot support, rechecks the signed source before each attempt and runs before the stale-input test. Its local adapter checks authority, revision, receipt replay after restart and readback of untouched fields. These checks do not require a provider account.
 
 ## Checks and boundaries
+
+### Token and native surface gates
+
+`bun run check:ui` checks the sources. Pass a build directory to check a compiled workspace too. The same gates run in `check-exact-ui.ts`, `check-studio-surfaces.ts`, `check-work-package.ts`, every web build in `exact-studio.sh`, each `work.js` command and the pull request checks. They need no option to run, and they refuse by default.
+
+- **Tokens.** `exact/app.forma` is the only source of colours, shadows, radii, fonts and icons. Contracts, overlay styles, drawings and compiled files cannot use a raw colour, an undeclared token or variable, or a raster icon. An overlay names a token as `var(--x-ink-primary)`, the variable Exact exports for `ink.primary`. Declare brand marks and evidence samples in `ui-policy.json`. Numeric pixel values in contracts remain under the separate `ui-budget.json` limit.
+- **Native surfaces.** `exact/studio-native-surfaces.ts` lists the components, pages, tools and controls of the ontology graph, mappings, workflows, rules, analytics and security. Each must be mounted from `App`, listed in navigation and present in the compiled plan. The gate does not judge how a mounted surface looks.
+
+An audited exception needs `--allow-unverified-ui-tokens` or `--allow-omitted-studio-surfaces=ontology,rules`. Each accepted finding is printed. A Work package records its exceptions in `release.json`, and `work.js` prints them again on every command.
+
+`ui-runtime.json` holds the colours and variables of the pinned Exact revision. After changing that revision, run `bun scripts/studio-ui-runtime.ts EXACT_CHECKOUT`.
 
 ```sh
 bun test ./test/*.test.ts
@@ -293,7 +432,7 @@ operations, preferences and screen changes. Run
 `norn check --source packs/studio-ui --foundation --strict-anchoring --forbid-structural-duplicates`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack enforces 118 structural invariants, including 15 [control rules](../../packs/studio-ui/exact/controls.norn.ts).
+The pack enforces 122 structural invariants, including 15 [control rules](../../packs/studio-ui/exact/controls.norn.ts).
 Studio checks segment radii, padding and target sizes before accepting a theme.
 Browser scenarios supply interaction evidence from the rendered controls. They
 check which panel opened, whether the subject was preserved, and whether every

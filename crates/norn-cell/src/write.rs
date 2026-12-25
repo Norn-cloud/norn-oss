@@ -569,10 +569,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         let seq = self.commit_seq_sql()?;
         match consumption {
-            Consumption::Timer { timer_id, .. } => self.conn.execute(
-                &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
-                params![timer_id],
-            ),
+            Consumption::Timer { timer_id, .. } => {
+                crate::timer_hold::untrack(self.conn, timer_id)?;
+                self.conn.execute(
+                    &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
+                    params![timer_id],
+                )
+            }
             Consumption::Result {
                 command_id,
                 generation,
@@ -2084,10 +2087,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     outcome,
                 } => self.record_late_outcome(command_id, *proof, *ok, outcome)?,
                 EffectRow::Schedule { timer } => self.schedule(timer)?,
-                EffectRow::CancelTimer { timer_id } => self.conn.execute(
-                    &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
-                    params![timer_id],
-                )?,
+                EffectRow::CancelTimer { timer_id } => {
+                    crate::timer_hold::untrack(self.conn, timer_id)?;
+                    self.conn.execute(
+                        &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
+                        params![timer_id],
+                    )?;
+                }
             }
         }
         Ok(())
@@ -2134,6 +2140,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     fn schedule(&self, timer: &TimerEntry) -> Result<(), CellError> {
+        crate::timer_hold::track(self.conn, timer, self.commit_seq)?;
         self.conn.execute(
             &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
             params![timer.timer_id],

@@ -105,6 +105,8 @@ pub(super) struct InheritedMembers {
 pub struct ObjectDecl {
     pub name: ObjectTypeName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept_id: Option<norn_ir::ConceptId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<norn_ir::v2::presentation::Presentation>,
     pub implements: Vec<InterfaceName>,
     #[serde(skip_serializing_if = "ConsumptionMode::is_unrestricted")]

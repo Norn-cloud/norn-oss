@@ -47,6 +47,23 @@
     "assets/odoo.svg",
     "assets/norn.png"
   ],
+  "brandRasters": {
+    "assets/norn.png": [
+      "AccountEntry",
+      "App",
+      "OrgMark",
+      "OrganizationPicker",
+      "RecordAssistant",
+      "RecordExplorer",
+      "ShellState",
+      "SpaceRail",
+      "WorkspaceFrame",
+      "WorkspacePicker"
+    ]
+  },
+  "evidenceImages": [
+    "shift-log.svg"
+  ],
   "markDirs": [
     "exact/marks"
   ],

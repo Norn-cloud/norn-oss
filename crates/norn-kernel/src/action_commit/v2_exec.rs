@@ -53,6 +53,9 @@ mod owned;
 #[path = "v2_transitions.rs"]
 mod transitions;
 
+#[path = "v2_seen.rs"]
+pub mod seen;
+
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
@@ -600,6 +603,30 @@ where
         return Err(denied(String::new()));
     }
     mandate::decides_on_unmarked(decl, policy, labels)?;
+    if call.seen != seen::SeenRecords::NotGiven || review.is_some() {
+        authorize(&record).map_err(denied)?;
+        let action_rules = writes
+            .iter()
+            .chain(guards.iter().flat_map(|(_, rule, payload)| {
+                std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
+            }))
+            .chain(admitted_clauses.rules());
+        let effect_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
+        let written_fields = decl
+            .writes
+            .iter()
+            .map(|write| (write.binding.as_str(), write.property.as_str()));
+        let counted = seen::Counted::new(
+            written_fields.chain(admitted_clauses.counted_fields()),
+            action_rules
+                .flat_map(|rule| rule.reads.keys())
+                .chain(&effect_paths),
+        );
+        if let Some(admission) = review {
+            admission.relied_on.replace(counted.values(&bound));
+        }
+        seen::unchanged(&call.seen, ids, &bound, &counted)?;
+    }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl
         .writes
@@ -771,6 +798,20 @@ where
         rows: &snapshot.0,
         links: &snapshot.1,
     };
+    if let Some(admission) = review {
+        let mut unmarked = BTreeSet::new();
+        let mut marked = BTreeSet::new();
+        for (write, rule) in decl.writes.iter().zip(writes) {
+            let field = (write.binding.clone(), write.property.as_str().to_owned());
+            if view.reads_unmarked(labels, rule, &at) {
+                unmarked.insert(field);
+            } else {
+                marked.insert(field);
+            }
+        }
+        unmarked.retain(|field| !marked.contains(field));
+        admission.unmarked.replace(unmarked);
+    }
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw],
                 snapshot: &Snapshot,

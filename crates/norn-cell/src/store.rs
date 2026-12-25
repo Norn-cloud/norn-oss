@@ -171,6 +171,13 @@ store_dto! {
     pub struct MarkingReveal {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RefusedAcceptance {
+        pub action_id: String, pub object_type: String, pub key: String,
+        pub version: u64, pub actor: String,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
@@ -312,6 +319,21 @@ impl MarkingDeclassification {
 impl MarkingReveal {
     pub fn ledger_event(&self) -> Result<Value, CellError> {
         tagged_event("marking.revealed", self)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        let mut fields = event.as_object()?.clone();
+        if fields.remove("type")?.as_str() != Some("marking.revealed") {
+            return None;
+        }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+impl RefusedAcceptance {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event("review.acceptance_refused", self)
     }
 }
 
@@ -718,10 +740,13 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) instance_identity: Arc<()>,
     pub(crate) model: Model,
     pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
+    pub(crate) action_sight: crate::action_sight::SightSlot,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
+    pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
+    pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -797,7 +822,7 @@ impl HostStore<NativeEngine> {
     }
 }
 
-fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+pub(crate) fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
     engine.query_optional(
         &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
         params![key],
@@ -805,14 +830,18 @@ fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellE
     )
 }
 
-fn meta_insert<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+pub(crate) fn meta_insert<E: SqlEngine>(
+    engine: &E,
+    key: &str,
+    value: &str,
+) -> Result<(), CellError> {
     engine.execute(
         &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
         params![key, value],
     )
 }
 
-fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
+pub(crate) fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
     Ok(engine
         .query_optional(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -1081,10 +1110,13 @@ impl<E: SqlEngine> HostStore<E> {
             instance_identity: Arc::new(()),
             model,
             action_definitions_version: Arc::default(),
+            action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
+            record_proofs: RefCell::default(),
+            kept_counts: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -1389,6 +1421,7 @@ impl<E: SqlEngine> HostStore<E> {
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
+            .with_record_proofs(&self.record_proofs)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -1770,6 +1803,7 @@ impl<E: SqlEngine> HostStore<E> {
         let installed_law_checked = Cell::new(None::<u64>);
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
+        let moved_counts = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -1985,6 +2019,10 @@ impl<E: SqlEngine> HostStore<E> {
             {
                 return Err(CellError::HistoricalValueUnproven("retained replay input differs".to_owned()).into());
             }
+            let counted = installation
+                .is_none()
+                .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
+                .flatten();
             let saving_model = match origin {
                 CommitOrigin::Retained(record)
                     if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
@@ -2041,6 +2079,9 @@ impl<E: SqlEngine> HostStore<E> {
                 !matches!(origin, CommitOrigin::Retained(_)),
             )?;
             let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
+            if matches!(origin, CommitOrigin::Retained(_)) {
+                writer.reader().recall_holds(&effective_batch.events, commit_seq)?;
+            }
             if let Some(boundary) = new_boundary {
                 crate::quantity::establish_boundary(&self.conn, boundary)?;
             }
@@ -2109,11 +2150,13 @@ impl<E: SqlEngine> HostStore<E> {
                 params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
             )?;
             crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+            self.record_sight(effective_batch, commit_seq)?;
             let export_head_hash = export_journal::record(
                 &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
+            moved_counts.replace(counted.and_then(|before| self.groups_after_write(&writer.reader(), before)));
             if let Some(key) = self.conn.checkpoint_key() {
                 let mut next_log = self.transparency.borrow().clone();
                 if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
@@ -2164,6 +2207,7 @@ impl<E: SqlEngine> HostStore<E> {
                 Ok((admitted, CommitOutcome::Replayed(receipt)))
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
+                self.keep_counts(moved_counts.into_inner());
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

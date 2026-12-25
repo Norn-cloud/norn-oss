@@ -35,7 +35,7 @@ use crate::refusal::RefusalCategory;
 use super::super::{
     types::ActionCall,
     v2_claims::claim_commit_pc,
-    v2_labels::{joined, occurrences, visited},
+    v2_labels::{HostSnapshot, instantiate, joined, occurrences, visited},
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::bind::read_target;
@@ -744,6 +744,24 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             &label,
             &self.policy.label(catalog, &at, path.property.as_str()),
         ))
+    }
+
+    pub(super) fn reads_unmarked(
+        &self,
+        catalog: &LabelCatalog,
+        rule: &Rule,
+        at: &HostSnapshot<'_, H>,
+    ) -> bool {
+        rule.reads.keys().all(|path| {
+            self.path_label(catalog, path)
+                .and_then(|label| {
+                    let declared = vec![LabelExpr::Static { label }];
+                    instantiate(&occurrences(path, declared, at.rows, at.links), at, catalog).ok()
+                })
+                .is_some_and(|label| {
+                    label.level == 0 && label.bits == 0 && label.overflow.is_empty()
+                })
+        })
     }
 
     pub(super) fn written_laws<'b>(

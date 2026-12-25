@@ -969,6 +969,22 @@ impl Model {
         Ok(changed_props)
     }
 
+    pub fn stated_markings_of(
+        &self,
+        object_type: &str,
+        property: &str,
+    ) -> Result<Vec<String>, CellError> {
+        let mut stated: BTreeMap<String, BTreeSet<String>> = self
+            .effective_property_markings(object_type)?
+            .into_iter()
+            .map(|(property, markings)| (property, markings.into_iter().collect()))
+            .collect();
+        self.close_computed_markings(object_type, &mut stated)?;
+        Ok(stated
+            .remove(property)
+            .map_or_default(|markings| markings.into_iter().collect()))
+    }
+
     pub(crate) fn identity_properties(
         &self,
         object_type: &str,
