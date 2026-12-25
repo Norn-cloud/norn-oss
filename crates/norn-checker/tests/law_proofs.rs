@@ -199,6 +199,66 @@ fn upgrades_check_direction_replay_and_named_approval() -> Test {
 }
 
 #[test]
+fn raising_a_limit_keeps_unchanged_laws_and_refuses_weaker_ones() -> Test {
+    let lower = |artifacts: &[ArtifactEnvelope]| -> Test<Vec<ArtifactEnvelope>> {
+        let text = serde_json::to_string(artifacts)?;
+        assert!(text.contains("1000000"));
+        Ok(serde_json::from_str(&text.replace("1000000", "900000"))?)
+    };
+    let law = |lets: Value| -> Test<Vec<ArtifactEnvelope>> {
+        let mut artifacts: Value = serde_json::from_str(STOCK)?;
+        *artifacts
+            .pointer_mut("/0/payload/objectType/invariants/0/rule/program/body")
+            .ok_or("missing stock invariant body")? = json!({"lets":lets,"result":2});
+        Ok(serde_json::from_value(artifacts)?)
+    };
+    let status = |values: &[&str]| {
+        let ty = json!({"kind":"enum","values":values});
+        law(json!([
+            {"id":0,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":"status"}}},
+            {"id":1,"ty":ty,"op":{"kind":"const","value":{"kind":"enum","value":"closed"}}},
+            {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
+        ]))
+    };
+    let capped = |hi: i64| {
+        let read = json!({"kind":"read","path":{"alias":"self","property":"reserved"}});
+        law(json!([
+            {"id":0,"ty":{"kind":"int","lo":0,"hi":1_000_000},"op":read},
+            {"id":1,"ty":{"kind":"int","lo":0,"hi":hi},
+                "op":{"kind":"bin","fun":"add","lhs":0,"rhs":0}},
+            {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":1,"rhs":0}}
+        ]))
+    };
+    let no = BTreeSet::new();
+    for raised in [stock()?, threshold(5, false)?, threshold(5, true)?] {
+        let before = lower(&raised)?;
+        assert_ne!(before, raised);
+        assert_eq!(check_upgrade(&before, &raised, &no), []);
+        assert_eq!(check_upgrade(&raised, &before, &no), []);
+    }
+    assert_eq!(
+        check_upgrade(
+            &status(&["closed", "open"])?,
+            &status(&["closed", "held", "open"])?,
+            &no
+        ),
+        []
+    );
+    for (before, after) in [
+        (lower(&threshold(5, false)?)?, threshold(4, false)?),
+        (lower(&threshold(5, true)?)?, threshold(4, true)?),
+        (capped(100)?, capped(200)?),
+    ] {
+        let findings = check_upgrade(&before, &after, &no);
+        assert_eq!(findings.len(), 1);
+        let finding = findings.first().ok_or("missing weakening")?;
+        assert!(finding.is_error() && finding.message.contains(LAW));
+        assert_eq!(finding.code, "verification.upgrade.law_lock");
+    }
+    Ok(())
+}
+
+#[test]
 fn child_override_must_preserve_the_nearest_inherited_law() -> Test {
     let hierarchy = |minimum: Option<i64>| -> Test<Vec<ArtifactEnvelope>> {
         let entity =

@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Op, Param, ReadPath, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
-use norn_ir::v2::ty::CoreType;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, Invariant, ObjectTypeName, SliceKey};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, DecimalLiteral, Invariant, ObjectTypeName, SliceKey,
+};
 use serde_json::Value as Json;
 
 use super::super::agreement::Solver;
@@ -168,6 +170,12 @@ impl Declaration {
         {
             return None;
         }
+        if without_limits(&new_rule) == without_limits(&old_rule)
+            && total(&new_rule)
+            && total(&old_rule)
+        {
+            return Some(Ok(()));
+        }
         let (core, reads) = predicate(&old_rule, Some(&new_rule))?;
         let site = site(&old_rule.rule_id, &core)?;
         let context = GoalContext::for_site(&site, site.semantics_version, site.arithmetic_scale);
@@ -195,6 +203,59 @@ impl Declaration {
             | CoreProofOutcome::Refuted { .. } => None,
         }
     }
+}
+
+fn total(rule: &RulePayloadV3) -> bool {
+    ProgramFacts::admit_rule(rule, &env(&rule.slice)).is_ok_and(|facts| facts.total())
+}
+
+fn without_limits(rule: &RulePayloadV3) -> RulePayloadV3 {
+    let mut rule = rule.clone();
+    clear_block_limits(&mut rule.program.body);
+    for table in rule.program.tables.iter_mut() {
+        table.columns.iter_mut().for_each(clear_limits);
+        for arm in table.arms.iter_mut() {
+            arm.guard.iter_mut().for_each(clear_block_limits);
+            clear_block_limits(&mut arm.body);
+        }
+    }
+    rule
+}
+
+fn clear_block_limits(block: &mut Block) {
+    for binding in &mut block.lets {
+        clear_limits(&mut binding.ty);
+        if let Op::If {
+            then, otherwise, ..
+        } = &mut binding.op
+        {
+            clear_block_limits(then);
+            clear_block_limits(otherwise);
+        } else if let Op::Fold { step, .. } | Op::AgreeBy { step, .. } = &mut binding.op {
+            clear_block_limits(step);
+        }
+    }
+}
+
+fn clear_limits(ty: &mut CoreType) {
+    if let CoreType::Int(range) = ty {
+        *range = IntRange { lo: 0, hi: 0 };
+    } else if let CoreType::Decimal(decimal) = ty {
+        clear_decimal_limits(decimal);
+    } else if let CoreType::Quantity(quantity) = ty {
+        clear_decimal_limits(&mut quantity.amount);
+    } else if let CoreType::Text { max_bytes } = ty {
+        *max_bytes = 0;
+    } else if let CoreType::Enum { values } = ty {
+        values.clear();
+    } else if let CoreType::Option { inner } = ty {
+        clear_limits(inner);
+    }
+}
+
+fn clear_decimal_limits(ty: &mut DecimalTy) {
+    ty.lo = DecimalLiteral(String::new());
+    ty.hi = DecimalLiteral(String::new());
 }
 
 fn site(id: &str, core: &AdmittedCore) -> Option<LawSite> {
@@ -282,11 +343,7 @@ fn append(
     program: &mut CoreProgram,
     mut reads: Option<&mut ReadSlots>,
 ) -> Option<ValueId> {
-    if rule.output != CoreType::Bool
-        || !ProgramFacts::admit_rule(rule, &env(&rule.slice))
-            .ok()?
-            .total()
-    {
+    if rule.output != CoreType::Bool || !total(rule) {
         return None;
     }
     let mut ids = BTreeMap::new();
