@@ -317,7 +317,13 @@ pub(crate) fn admit_installed<E: SqlEngine>(
     if own.is_empty() {
         return Ok(None);
     }
-    admit_submission(&active, &own).map(Some)
+    kernel_set::admit_over(
+        &active.canonical_set,
+        active.admission_receipt.as_deref(),
+        &own,
+    )
+    .map(Some)
+    .map_err(|refusal| not_admitted(refusal, &own))
 }
 
 fn authorize_write<E: SqlEngine>(
