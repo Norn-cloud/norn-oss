@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{AdmittedCore, CoreEnv, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_ir::PropertyId;
@@ -94,7 +94,7 @@ impl Weave {
     pub(super) fn label(&mut self, label: &str) -> Option<ValueId> {
         self.push(
             CoreType::Enum {
-                values: vec![label.to_owned()],
+                values: BTreeSet::from([label.to_owned()]),
             },
             Op::Const {
                 value: Literal::Enum(label.to_owned()),
