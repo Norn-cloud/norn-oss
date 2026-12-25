@@ -137,7 +137,7 @@ fn is_untyped_empty_list_for(range: &Abs, output: &CoreType) -> bool {
     }
 }
 
-fn within(range: &Abs, target: &Abs) -> bool {
+pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
     match (range, target) {
         (Abs::Bool, Abs::Bool)
         | (Abs::Currency, Abs::Currency)
