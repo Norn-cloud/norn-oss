@@ -1542,6 +1542,7 @@ fn run_affine_call(
             world: norn_kernel::World::Main,
             consumes: None,
         },
+        seen: norn_kernel::SeenRecords::NotGiven,
     };
     norn_kernel::commit_action(cell, types, &request, &AllowV2Affine(policy))
 }

@@ -220,11 +220,29 @@ fn access_warnings(
             "Serve people through --oidc-issuer or --jwks-url. In scenarios, set verified on the actor.",
         )
     });
+    let inherited: Vec<Value> =
+        match norn_api::kernel_set::project_inherited_markings(artifacts, base) {
+            Ok(found) => found
+                .into_iter()
+                .map(|message| {
+                    warning(
+                        "access.inherited_marking",
+                        message,
+                        "If that is right, state the marking on the type itself as well, in objectType and in its norn.v2 form. Otherwise give the role the right to reveal it.",
+                    )
+                })
+                .collect(),
+            Err(error) => vec![warning(
+                "access.not_checked",
+                format!("inherited markings were not checked: {error}"),
+                "Correct the definitions, then check again.",
+            )],
+        };
+    let unverified = unverified.into_iter().chain(inherited);
     let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
         Ok(found) => found,
         Err(error) => {
             return unverified
-                .into_iter()
                 .chain([warning(
                     "access.not_checked",
                     format!("grants, wide reads and linked reads were not checked: {error}"),
@@ -252,7 +270,7 @@ fn access_warnings(
                 "Copy the value onto the record itself, or keep the rule if its result may be known.",
             ),
         });
-    unverified.into_iter().chain(found).collect()
+    unverified.chain(found).collect()
 }
 
 fn run_advisory_analyses(
@@ -688,11 +706,11 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
         let source = format!(
             "{}{}",
             include_str!("../tests/fixtures/v2/scoped.ts"),
-            "\nexport const Refund = Norn.object(floor, { name: \"Refund\", extends: Expense, properties: { reason: name } })\n"
+            "\nexport const Revision = Norn.object(floor, { name: \"Revision\", extends: Expense, properties: { reason: name } })\n"
         );
         let artifacts =
             fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
-        for (object, refused) in [("Expense", false), ("Refund", true)] {
+        for (object, refused) in [("Expense", false), ("Revision", true)] {
             let mut set: Vec<serde_json::Value> =
                 serde_json::from_str(&artifacts).map_err(|error| error.to_string())?;
             set.push(serde_json::json!({

@@ -135,7 +135,15 @@ impl Guard {
                 "a reviewed apply requires expectedSnapshot",
             ));
         }
-        let binding = context(host, actor, active, candidate, inputs)?;
+        let mut binding = context(host, actor, active, candidate, inputs)?;
+        if !request.approved_law_changes.is_empty() {
+            let ids: std::collections::BTreeSet<_> = request.approved_law_changes.iter().collect();
+            binding = norn_ir::canonical::domain_hash_hex(
+                b"norn.definitions.law-approval/1",
+                &(&binding, ids),
+            )
+            .map_err(Refusal::host)?;
+        }
         let cell = host.cell()?;
         let store = cell.owner();
         let snapshot = store

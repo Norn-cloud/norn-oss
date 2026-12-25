@@ -7,7 +7,7 @@
 )]
 
 use super::builders::{add_link, delete_row, links_batch, put_row, writes_batch};
-use super::common::export_all;
+use super::common::{export_all, with_gap};
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::engine_release;
 use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types, with_earlier_link_order};
@@ -152,6 +152,7 @@ async fn check_legacy_restore(
     let legacy_restored =
         HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
     assert_eq!(legacy_report.fenced_commands, fenced_commands);
+    expected = with_gap(expected, &legacy_report);
     assert_eq!(legacy_report.manifest, legacy_head);
     let mut actual = legacy_restored.read().dump().expect("legacy state");
     for image in [&mut expected, &mut actual] {
@@ -405,6 +406,11 @@ fn link_store() -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
     Ok((model, store))
 }
 
+const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {
+    reads_through: engine_release::JOINED_MARKINGS_VERSION,
+    ..engine_release::THIS_ENGINE
+};
+
 fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std::error::Error>> {
     let (model, mut store) = link_store()?;
     let (mut live, mut versions) = (Rows::new(), BTreeMap::new());
@@ -457,9 +463,15 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
                 .export_record(store.export_commit_count()?)?
                 .ok_or("the commit has no export record")?;
             let storage = record.storage_version.as_option();
-            assert_eq!(storage, Some(engine_release::export_version(reordered)));
+            let written = if reordered {
+                engine_release::LINK_ORDER_VERSION
+            } else {
+                engine_release::STORAGE_VERSION
+            };
+            assert_eq!(storage, Some(written));
+            engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
             assert_eq!(
-                engine_release::admit_export(storage, engine_release::THIS_ENGINE).is_err(),
+                engine_release::admit_export(storage, WITHOUT_LINK_ORDER).is_err(),
                 reordered
             );
             live = next;
@@ -575,6 +587,62 @@ fn only_a_move_that_needs_the_new_order_is_marked() {
     }
 }
 
+fn check_newer_record(commits: u64, above: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let (source, target, staging) = (
+        dir.path().join("source.sqlite"),
+        dir.path().join("target.sqlite"),
+        dir.path().join("staging"),
+    );
+    let mut store = HostStore::open(&source, model(), StoreOptions::default())?;
+    store.bind("scope", "org_demo/dev")?;
+    for n in 1..=commits {
+        store.commit(&batch(n))?;
+    }
+    let mut record = store.export_record(commits)?.ok_or("no last record")?;
+    drop(store);
+    let newer = engine_release::THIS_ENGINE
+        .reads_through
+        .saturating_add(above);
+    record.storage_version = norn_cell::export::ExportStorageVersion::from_option(Some(newer));
+    let raw = rusqlite::Connection::open(&source)?;
+    let changed = raw.execute(
+        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
+        rusqlite::params![
+            String::from_utf8(record.bytes()?)?,
+            record.hash()?,
+            i64::try_from(commits)?
+        ],
+    )?;
+    drop(raw);
+    assert_eq!(changed, 1);
+    let restored = HostStore::restore_proven_prefix_sync(
+        &source,
+        &target,
+        &staging,
+        Some(commits),
+        StoreOptions::default(),
+        None,
+    );
+    assert!(
+        matches!(
+            &restored,
+            Err(RestoreError::Cell(CellError::EngineDowngrade { cell, .. })) if *cell == newer
+        ),
+        "{restored:?}"
+    );
+    assert_eq!((staging.exists(), target.exists()), (false, false));
+    Ok(())
+}
+
+#[hegel::test(cases(8))]
+fn a_record_this_engine_cannot_read_stops_a_restore_before_it_writes(tc: TestCase) {
+    let (commits, above) = (draw(&tc, 1_u64..5), draw(&tc, 1_u32..5));
+    if let Err(error) = check_newer_record(commits, above) {
+        panic!("{error}");
+    }
+}
+
 fn check_restore(count: u64) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -615,7 +683,10 @@ fn check_restore(count: u64) {
         let reopened = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
         let expected = expected_fenced_state(&store, count);
         assert_eq!(u64::try_from(report.fenced_commands), Ok(count));
-        assert_eq!(reopened.read().dump().expect("restored state"), expected);
+        assert_eq!(
+            reopened.read().dump().expect("restored state"),
+            with_gap(expected.clone(), &report)
+        );
         assert_eq!(
             reopened.read().verify_ledger().expect("h"),
             store.read().verify_ledger().expect("sh")
@@ -660,6 +731,7 @@ fn check_restore(count: u64) {
             "org_demo/dev",
             &manifest.bindings,
             StoreOptions::default(),
+            norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
         )
         .await
         .expect_err("tamper");
@@ -724,13 +796,14 @@ async fn restore_replays_consumed_inputs_and_refuses_a_substituted_timer() {
     let mut exporter = Exporter::local(&dir.path().join("export")).expect("exp");
     export_all(&store, &mut exporter).await;
     let dst = dir.path().join("restored.sqlite");
-    super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
-        .await
-        .expect("restore");
+    let report =
+        super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
+            .await
+            .expect("restore");
     let replay = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
     assert_eq!(
         replay.read().dump().expect("restored"),
-        store.read().dump().expect("source")
+        with_gap(store.read().dump().expect("source"), &report)
     );
     for seq in 1..=4 {
         assert_eq!(

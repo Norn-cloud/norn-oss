@@ -741,10 +741,10 @@ pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option
 
 pub(crate) fn law_violation_subset(
     laws: &[CompiledLaw<'_>],
-    subset: &[usize],
+    subset: impl IntoIterator<Item = usize>,
     state: &McState,
 ) -> Option<Property> {
-    for &idx in subset {
+    for idx in subset {
         if let Some(law) = laws.get(idx)
             && let Some(violation) = check_one_law(law, state)
         {

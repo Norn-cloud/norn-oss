@@ -1,7 +1,7 @@
 {
   "extends": "../../tools/norn-ts/tsconfig.json",
   "compilerOptions": {
-    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"]
   },
   "include": [
     "exact/*.norn.ts",
@@ -9,7 +9,18 @@
     "packs/*/src/*.norn.ts",
     "packs/*/exact/*.screen.ts",
     "exact/operations.ts",
+    "exact/studio-*.ts",
+    "test/studio-live-intent.test.ts",
+    "test/studio-intent-clef-kosha.test.ts",
+    "test/studio-live-assembly.test.ts",
+    "scripts/sample-plan.norn.ts",
     "scripts/studio-*.ts",
+    "worker/studio-*.ts",
+    "test/studio-agent-bridge.test.ts",
+    "test/studio-board-bots.test.ts",
+    "test/studio-executor.test.ts",
+    "test/studio-fx-harness.test.ts",
+    "test/studio-ui-gates.test.ts",
     "scripts/model-source.ts",
     "scripts/operations-*.ts",
     "scripts/verify-operations.ts",

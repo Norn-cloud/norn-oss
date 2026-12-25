@@ -424,7 +424,7 @@ async fn rivet_labels_etag_304_refresh_and_denied_caller_qualification() -> Resu
     let harness = Harness::start(StorageServices {
         analytics: true,
         search: true,
-        git: false,
+        ..StorageServices::default()
     })
     .await?;
     let valid_auth = format!("Bearer {DEV_SECRET}");

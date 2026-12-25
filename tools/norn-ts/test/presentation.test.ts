@@ -10,6 +10,13 @@ const Ticket = Norn.object(desk,{
   fields:{rating:{label:"Satisfaction"},source_id:{technical:true}},
 })
 
+test("only a declaring object owns its concept", () => {
+  const Asset = Norn.object(desk, {name:"Asset", conceptId:"core.Asset", implements:["core.Resource"], properties:{code:T.text({maxBytes:64})}})
+  const Device = Norn.object(desk, {name:"Device", extends:Asset, properties:{}})
+  assert.equal(Asset.conceptId, "core.Asset")
+  assert.equal(Object.hasOwn(Device, "conceptId"), false)
+})
+
 test("presentation keys refer to object properties or selected output columns", () => {
   const view = Norn.view(desk,{
     id:"score", from:Ticket, title:"Service quality", summaryColumns:["score"],

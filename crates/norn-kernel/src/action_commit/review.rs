@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::canonical::HashProfile;
 use norn_ir::provenance::FactRef;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::owa::{OpenWorldFrontier, OwaClaim, OwaClaimGraph, OwaEdgeKind};
@@ -9,10 +11,12 @@ use serde::Serialize;
 
 use super::super::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
 use super::{
-    ActionAuthorizer, ActionCall, ActionRefusal, CellHost, FactEvent, FactKey, JsonObject,
-    RefusalCategory, TypeCatalog, V2_EXTENSION, cached_label_catalog, cached_v2_action,
-    declares_v2, resolve_clearance,
+    ActionAuthorizer, ActionCall, ActionCallRecord, ActionRefusal, CellHost, FactEvent, FactKey,
+    FactMutation, FactWrite, JsonObject, RefusalCategory, TypeCatalog, V2_EXTENSION,
+    cached_label_catalog, cached_v2_action, declares_v2, resolve_clearance,
 };
+
+const ACCEPTED_DOMAIN: &[u8] = b"norn.review.accept.v2\0";
 
 pub struct ScopedEvidence<'a> {
     pub scope: &'a BTreeMap<String, String>,
@@ -53,11 +57,17 @@ pub struct Proposal {
     confirmed: BTreeMap<PropertyId, String>,
     pub frontier: OpenWorldFrontier,
     pub finding: Option<Finding>,
+    pub result: BTreeMap<String, JsonObject>,
+    pub not_revealed: BTreeMap<String, Vec<String>>,
     pub acceptance: Option<String>,
     #[serde(skip)]
     intent: Option<String>,
     #[serde(skip)]
     replay: Option<(String, String)>,
+    #[serde(skip)]
+    recorded_as: String,
+    #[serde(skip)]
+    evidence_version: Option<u64>,
 }
 
 impl Proposal {
@@ -65,7 +75,18 @@ impl Proposal {
     pub fn replay_binding(&self) -> Option<(&str, &str)> {
         self.replay
             .as_ref()
-            .map(|(key, digest)| (key.as_str(), digest.as_str()))
+            .map(|(key, recorded)| (key.as_str(), recorded.as_str()))
+    }
+
+    #[must_use]
+    pub fn recorded_as(&self) -> &str {
+        &self.recorded_as
+    }
+
+    pub fn versions(&self) -> impl Iterator<Item = u64> {
+        self.evidence_version
+            .into_iter()
+            .chain(self.facts.values().map(|fact| fact.version))
     }
 
     pub fn history_for<'a>(
@@ -360,6 +381,7 @@ fn refusal<X>(error: ActionRefusal<X>) -> Finding {
         ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::TargetNotFound
         | ActionRefusal::PermissionDenied { .. }
         | ActionRefusal::IdempotencyConflict { .. }
@@ -414,6 +436,81 @@ fn validate_mapping(
     Ok(compiled)
 }
 
+pub struct Decided {
+    pub idempotency_key: String,
+    pub recorded_as: Option<String>,
+}
+
+pub struct EvidenceState {
+    pub version: u64,
+    pub property: PropertyId,
+    pub markings: Vec<String>,
+    pub decided: Option<Decided>,
+    pub compared_records: usize,
+}
+
+pub fn evidence_state<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+) -> Result<EvidenceState, Finding> {
+    let compiled = validate_mapping(catalog, template)?;
+    let decl = &compiled.ext.action;
+    let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
+    if mapping.subject_type != source.object_type {
+        return Err(Finding::Unavailable);
+    }
+    let key = FactKey::new(source.object_type.as_str(), &source.key);
+    let row = read_fact(host, catalog, template, auth, &key, false)?;
+    let property = &mapping.graph_property;
+    let mut markings = host
+        .fact_property_markings(
+            &key,
+            crate::FactVersion(row.reference.version),
+            Some(&[property.as_str()]),
+        )
+        .ok()
+        .flatten()
+        .ok_or(Finding::Unavailable)?;
+    let policy = auth.v2_policy().ok_or(Finding::Unavailable)?;
+    for ty in catalog.lineage(&key.object_type) {
+        let whole = policy.objects.get(&ty);
+        let field = policy.properties.get(&(ty, property.as_str().to_owned()));
+        markings.extend(
+            whole
+                .into_iter()
+                .chain(field)
+                .flatten()
+                .map(|marking| marking.0.clone()),
+        );
+    }
+    let call = stored_call(template, source)?;
+    let saved = host
+        .load(&FactKey::new(super::ACTION_CALL_TYPE, &call.turn.id))
+        .map_err(|_error| Finding::Unavailable)?;
+    let decided = saved.values.map(|values| Decided {
+        recorded_as: ActionCallRecord::from_values(&values)
+            .and_then(|record| recorded_content(&record, &call).map(str::to_owned)),
+        idempotency_key: call.idempotency_key,
+    });
+    let compared_records = decl
+        .contract
+        .bindings
+        .iter()
+        .filter(|binding| binding.mode != BindingMode::Produce)
+        .count()
+        .saturating_add(1);
+    Ok(EvidenceState {
+        version: row.reference.version,
+        property: property.clone(),
+        markings: markings.into_iter().collect(),
+        decided,
+        compared_records,
+    })
+}
+
 pub fn propose_stored<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -421,6 +518,46 @@ pub fn propose_stored<H>(
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
 ) -> Result<Proposal, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    propose_at(host, catalog, template, auth, source, Pinned::Exactly).map(|(_, proposal)| proposal)
+}
+
+pub fn propose_current<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+) -> Result<Proposal, Finding>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    propose_at(host, catalog, template, auth, source, Pinned::ToRecord)
+        .map(|(_, proposal)| proposal)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pinned {
+    Exactly,
+    ToRecord,
+}
+
+fn propose_at<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+    pinned: Pinned,
+) -> Result<(FactRef, Proposal), Finding>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -439,9 +576,10 @@ where
     }
     let key = FactKey::new(source.object_type.as_str(), &source.key);
     let row = read_fact(host, catalog, template, auth, &key, false)?;
-    if row.reference != *source {
+    if pinned == Pinned::Exactly && row.reference != *source {
         return Err(Finding::StaleEvidence);
     }
+    let source = &row.reference;
     let graph = decode_graph(&row.values, &mapping.graph_property)?;
     let evidence = ScopedEvidence {
         scope: &template.scope,
@@ -460,7 +598,7 @@ where
     {
         return Err(Finding::StaleEvidence);
     }
-    result
+    Ok((source.clone(), result?))
 }
 
 pub fn propose<H>(
@@ -503,6 +641,7 @@ where
     call.input = project(mapping, evidence.subject_id, &graph)?;
     let (ids, _) = super::split_input::<()>(&call).map_err(refusal)?;
     let mut facts = BTreeMap::new();
+    let mut before = BTreeMap::new();
     let mut confirmed = BTreeMap::new();
     let mut markings: BTreeSet<_> = evidence.markings.iter().cloned().collect();
     let retired = graph.superseded_claim_ids();
@@ -530,6 +669,7 @@ where
                 confirmed.insert(predicate.clone(), claim.claim_id.clone());
             }
         }
+        before.insert(binding.name.clone(), values);
     }
     let markings: Vec<_> = markings.into_iter().collect();
     let admission = Admission {
@@ -538,8 +678,12 @@ where
         mapping,
         facts: &facts,
         markings: &markings,
+        relied_on: RefCell::default(),
+        unmarked: RefCell::default(),
     };
     let mut replay = None;
+    let mut result = BTreeMap::new();
+    let mut not_revealed = BTreeMap::new();
     let mut captured = None;
     let (finding, intent, acceptance) = match super::commit_v2_action(
         host,
@@ -550,27 +694,27 @@ where
         Some(&admission),
     ) {
         Err(ActionRefusal::TargetNotFound) if captured.is_some() => {
-            let intent = captured.ok_or(Finding::Unavailable)?.digest;
+            let prepared = captured.ok_or(Finding::Unavailable)?;
+            result = written(decl, &facts, &before, &prepared.writes);
             let acceptance = source
                 .map(|source| {
-                    norn_ir::canonical::domain_hash_hex(
-                        b"norn.review.accept.v1\0",
-                        &(&intent, &call.actor, source, &facts, &markings),
+                    accepted_content(
+                        &call,
+                        source,
+                        (&graph, &confirmed),
+                        (&admission.relied_on.take(), &result),
+                        &markings,
                     )
                 })
-                .transpose()
-                .map_err(|_error| Finding::InvalidEvidence)?;
-            (None, Some(intent), acceptance)
+                .transpose()?;
+            not_revealed = withhold_released(&mut result, &admission.unmarked.take());
+            (None, Some(prepared.digest), acceptance)
         }
         Ok(super::ActionOutcome::Replayed { record }) => {
-            if let Some(source) = source
-                && let Some(digest) = record
-                    .turn
-                    .strip_prefix(&format!("{}/review/{}/", call.turn.id, source.version))
-                && record.attribution.effect_kind.as_deref() == Some("v2")
-                && record.actor == call.actor
+            if source.is_some()
+                && let Some(recorded) = recorded_content(&record, &call)
             {
-                replay = Some((call.idempotency_key.clone(), digest.to_owned()));
+                replay = Some((call.idempotency_key.clone(), recorded.to_owned()));
             }
             (Some(Finding::Replay), None, None)
         }
@@ -611,10 +755,99 @@ where
         confirmed,
         frontier,
         finding,
+        result,
+        not_revealed,
         acceptance,
         replay,
         intent,
+        recorded_as: format!("{}/{}", call.action.action_id, call.idempotency_key),
+        evidence_version: source.map(|source| source.version),
     })
+}
+
+fn written(
+    decl: &super::rules::ActionDecl,
+    facts: &BTreeMap<String, FactRef>,
+    before: &BTreeMap<String, JsonObject>,
+    writes: &[FactWrite],
+) -> BTreeMap<String, JsonObject> {
+    facts
+        .iter()
+        .map(|(binding, fact)| {
+            let held = before.get(binding);
+            let after = writes
+                .iter()
+                .filter(|write| {
+                    write.key.object_type == fact.object_type && write.key.key == fact.key
+                })
+                .filter_map(|write| match &write.mutation {
+                    FactMutation::Put { values } => Some(values),
+                    FactMutation::Delete => None,
+                })
+                .flatten()
+                .filter(|(property, value)| {
+                    held.and_then(|held| held.get(*property)) != Some(*value)
+                        || decl.writes.iter().any(|write| {
+                            write.binding == *binding && write.property.as_str() == *property
+                        })
+                })
+                .map(|(property, value)| (property.clone(), value.clone()))
+                .collect();
+            (binding.clone(), after)
+        })
+        .collect()
+}
+
+fn withhold_released(
+    result: &mut BTreeMap<String, JsonObject>,
+    unmarked: &BTreeSet<(String, String)>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut withheld = BTreeMap::new();
+    for (binding, values) in result {
+        let names: Vec<String> = values
+            .keys()
+            .filter(|field| !unmarked.contains(&(binding.clone(), (*field).clone())))
+            .cloned()
+            .collect();
+        values.retain(|field, _| !names.contains(field));
+        if !names.is_empty() {
+            withheld.insert(binding.clone(), names);
+        }
+    }
+    withheld
+}
+
+fn accepted_content(
+    call: &ActionCall<'_>,
+    source: &FactRef,
+    evidence: (&OwaClaimGraph, &BTreeMap<PropertyId, String>),
+    records: (&BTreeMap<String, JsonObject>, &BTreeMap<String, JsonObject>),
+    markings: &[MarkingId],
+) -> Result<String, Finding> {
+    let content = norn_ir::canonical::canonical_json_exact_of(&(
+        (
+            &call.action.action_id,
+            call.action_artifact_id,
+            call.action_version,
+            &call.scope,
+            &call.actor,
+        ),
+        (&source.object_type, &source.key),
+        evidence,
+        &call.input,
+        records,
+        markings,
+    ))
+    .map_err(|_error| Finding::InvalidEvidence)?;
+    Ok(HashProfile::Norn1.hash_canonical_bytes(&[ACCEPTED_DOMAIN, &content].concat()))
+}
+
+fn recorded_content<'r>(record: &'r ActionCallRecord, call: &ActionCall<'_>) -> Option<&'r str> {
+    (record.attribution.effect_kind.as_deref() == Some("v2") && record.actor == call.actor)
+        .then_some(record.turn.as_str())?
+        .strip_prefix(&format!("{}/review/", call.turn.id))?
+        .split_once('/')
+        .map(|(_, recorded)| recorded)
 }
 
 fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<ActionCall<'a>, Finding> {
@@ -634,17 +867,28 @@ fn stored_call<'a>(template: &ActionCall<'a>, source: &FactRef) -> Result<Action
 }
 
 pub(in crate::action_commit) struct Admission<'a> {
-    acceptance: Option<&'a str>,
+    acceptance: Option<Accepted<'a>>,
     source: Option<&'a FactRef>,
     mapping: &'a ReviewMapping,
     facts: &'a BTreeMap<String, FactRef>,
     pub(super) markings: &'a [MarkingId],
+    pub(super) relied_on: RefCell<BTreeMap<String, JsonObject>>,
+    pub(super) unmarked: RefCell<BTreeSet<(String, String)>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Accepted<'a> {
+    pub content: &'a str,
+    pub recorded_as: &'a str,
 }
 
 impl Admission<'_> {
     pub(super) fn bind_turn(&self, turn: &mut String) {
         if let (Some(source), Some(acceptance)) = (self.source, self.acceptance) {
-            *turn = format!("{turn}/review/{}/{acceptance}", source.version);
+            *turn = format!(
+                "{turn}/review/{}/{}",
+                source.version, acceptance.recorded_as
+            );
         }
     }
 
@@ -704,7 +948,7 @@ pub fn accept_stored<H>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
-    acceptance: &str,
+    acceptance: Accepted<'_>,
 ) -> Result<super::ActionOutcome, Finding>
 where
     H: CellHost + ?Sized,
@@ -712,11 +956,11 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    let proposal = propose_stored(host, catalog, template, auth, source)?;
+    let (source, proposal) = propose_at(host, catalog, template, auth, source, Pinned::ToRecord)?;
     if let Some(finding) = proposal.finding {
         return Err(finding);
     }
-    if proposal.acceptance.as_deref() != Some(acceptance) {
+    if proposal.acceptance.as_deref() != Some(acceptance.content) {
         return Err(Finding::StaleEvidence);
     }
     let compiled = validate_mapping(catalog, template)?;
@@ -726,15 +970,17 @@ where
         .review
         .as_ref()
         .ok_or(Finding::InvalidMapping)?;
-    let mut call = stored_call(template, source)?;
+    let mut call = stored_call(template, &source)?;
     call.input = proposal.input;
     call.approved_intent = Some(proposal.intent.ok_or(Finding::ApprovalRequired)?);
     let admission = Admission {
         acceptance: Some(acceptance),
-        source: Some(source),
+        source: Some(&source),
         mapping,
         facts: &proposal.facts,
         markings: &proposal.markings,
+        relied_on: RefCell::default(),
+        unmarked: RefCell::default(),
     };
     super::commit_v2_action(host, catalog, &call, auth, None, Some(&admission)).map_err(refusal)
 }

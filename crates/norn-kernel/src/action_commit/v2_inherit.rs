@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::carried_markings::MarkingContracts;
 use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, ObjectTypeName};
 use serde::Deserialize;
@@ -53,6 +54,7 @@ pub(super) fn resolve(
     mut policy: V2Policy,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<V2Policy, String> {
+    carry_markings(&mut policy, artifacts)?;
     let (parents, inheritable) = parse_hierarchy(artifacts)?;
     if parents.is_empty() {
         return Ok(policy);
@@ -64,6 +66,24 @@ pub(super) fn resolve(
         inherit_metadata(&mut policy, &own, child, &chain);
     }
     Ok(policy)
+}
+
+fn carry_markings(policy: &mut V2Policy, artifacts: &[ArtifactEnvelope]) -> Result<(), String> {
+    let contracts = MarkingContracts::of_artifacts(artifacts)?;
+    for (name, held) in &mut policy.objects {
+        let carried = contracts.carried_by(name.as_str());
+        union(held, &carried.whole);
+        for (property, markings) in &carried.properties {
+            union(
+                policy
+                    .properties
+                    .entry((name.clone(), property.clone()))
+                    .or_default(),
+                markings,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<(Parents, InheritableLaws), String> {
@@ -180,20 +200,7 @@ fn inherit_metadata(
     chain: &[&ObjectTypeName],
 ) {
     for &ancestor in chain {
-        if let Some(inherited) = own.objects.get(ancestor).filter(|m| !m.is_empty()) {
-            union(policy.objects.entry(child.clone()).or_default(), inherited);
-        }
         let start = (ancestor.clone(), String::new());
-        for ((_, property), inherited) in own
-            .properties
-            .range(start.clone()..)
-            .take_while(|((owner, _), _)| owner == ancestor)
-        {
-            if !inherited.is_empty() {
-                let key = (child.clone(), property.clone());
-                union(policy.properties.entry(key).or_default(), inherited);
-            }
-        }
         for ((_, link), target) in own
             .links
             .range(start..)
@@ -224,7 +231,7 @@ fn inherit_metadata(
     }
 }
 
-fn union(held: &mut Vec<MarkingId>, inherited: &[MarkingId]) {
+fn union(held: &mut Vec<MarkingId>, inherited: &BTreeSet<MarkingId>) {
     let mut seen: BTreeSet<MarkingId> = held.iter().cloned().collect();
     held.extend(
         inherited

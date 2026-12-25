@@ -1,4 +1,5 @@
-import ts from "typescript"
+import type { BindingPattern, CallExpression, Expression, ModuleExportName, Node, PropertyKey } from "oxc-parser"
+import { directImport, explicitProperty, forEachChild, parseSource, stringLiteral, variables } from "./source-ast.ts"
 import { memberCall } from "./page-source.ts"
 import { isWidgetKind, widgetDefinition, type ViewWidget } from "../exact/view-widgets.ts"
 
@@ -17,188 +18,140 @@ function bump(counts: Map<string, number>, name: string) {
   counts.set(name, (counts.get(name) ?? 0) + 1)
 }
 
-function hasModifier(node: ts.HasModifiers, kind: ts.SyntaxKind) {
-  return Boolean(ts.getModifiers(node)?.some(modifier => modifier.kind === kind))
-}
-
-function unwrapParens(expr: ts.Expression): ts.Expression {
+function unwrapParens(expr: Expression): Expression {
   let current = expr
-  while (ts.isParenthesizedExpression(current)) current = current.expression
+  while (current.type === "ParenthesizedExpression" || current.type === "ChainExpression") current = current.expression
   return current
 }
 
-function literalPropertyName(name: ts.PropertyName): string {
-  if (ts.isComputedPropertyName(name)) throw Error("Computed property names are not allowed")
-  if (!ts.isIdentifier(name) && !ts.isStringLiteral(name)) throw Error("Expected a literal property name")
-  if (name.text === "__proto__") throw Error("Forbidden property name")
-  return name.text
+function literalPropertyName(key: PropertyKey): string {
+  const name = key.type === "Identifier" ? key.name : stringLiteral(key) ? key.value : undefined
+  if (name === undefined) throw Error("Expected a literal property name")
+  if (name === "__proto__") throw Error("Forbidden property name")
+  return name
 }
 
-function requireStringLiteral(expr: ts.Expression | undefined, label: string): string {
-  if (!expr || !ts.isStringLiteral(expr)) throw Error("Expected a string literal for " + label)
-  return expr.text
+function requireStringLiteral(expr: Expression | undefined, label: string): string {
+  if (!stringLiteral(expr)) throw Error("Expected a string literal for " + label)
+  return expr.value
 }
 
-function readSpec(expr: ts.Expression | undefined, structural: ReadonlySet<string>, explicit: boolean): Map<string, ts.Expression> {
-  if (!expr || !ts.isObjectLiteralExpression(expr)) throw Error("Expected an object literal specification")
+function readSpec(expr: Expression | undefined, structural: ReadonlySet<string>, explicit: boolean) {
+  if (expr?.type !== "ObjectExpression") throw Error("Expected an object literal specification")
   const seen = new Set<string>()
-  const values = new Map<string, ts.Expression>()
+  const values = new Map<string, Expression>()
   for (const prop of expr.properties) {
-    if (explicit && !ts.isPropertyAssignment(prop)) throw Error("Expected explicit literal properties in typed Norn source.")
-    if (ts.isSpreadAssignment(prop)) throw Error("Spread properties are not allowed")
-    if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
-      throw Error("Accessor properties are not allowed")
-    }
-    if (ts.isShorthandPropertyAssignment(prop)) {
-      const key = prop.name.text
-      if (key === "__proto__") throw Error("Forbidden property name")
-      if (seen.has(key)) throw Error("Duplicate property: " + key)
-      if (structural.has(key)) throw Error("Property shorthand is not allowed for " + key)
-      seen.add(key)
-      continue
-    }
-    if (ts.isMethodDeclaration(prop)) {
-      const key = literalPropertyName(prop.name)
-      if (seen.has(key)) throw Error("Duplicate property: " + key)
-      if (structural.has(key)) throw Error("Method property is not allowed for " + key)
-      seen.add(key)
-      continue
-    }
-    if (!ts.isPropertyAssignment(prop) || ("questionToken" in prop && prop.questionToken) ||
-        ("exclamationToken" in prop && prop.exclamationToken)) {
-      throw Error("Unsupported property declaration")
-    }
-    const key = literalPropertyName(prop.name)
+    if (explicit && !explicitProperty(prop)) throw Error("Expected explicit literal properties in typed Norn source.")
+    if (prop.type === "SpreadElement") throw Error("Spread properties are not allowed")
+    if (prop.computed) throw Error("Computed property names are not allowed")
+    if (prop.kind !== "init") throw Error("Accessor properties are not allowed")
+    const key = literalPropertyName(prop.key)
     if (seen.has(key)) throw Error("Duplicate property: " + key)
     seen.add(key)
-    values.set(key, prop.initializer)
+    if (prop.shorthand || prop.method) {
+      if (structural.has(key)) throw Error("Expected an explicit property for " + key)
+    } else {
+      values.set(key, prop.value)
+    }
   }
   return values
 }
 
-function collectBindingNames(name: ts.BindingName, out: string[]) {
-  if (ts.isIdentifier(name)) {
-    out.push(name.text)
-    return
-  }
-  for (const element of name.elements) {
-    if (ts.isOmittedExpression(element)) continue
-    collectBindingNames(element.name, out)
+function collectBindingNames(name: BindingPattern, out: string[]) {
+  if (name.type === "Identifier") out.push(name.name)
+  else if (name.type === "AssignmentPattern") collectBindingNames(name.left, out)
+  else if (name.type === "ObjectPattern") {
+    for (const item of name.properties) collectBindingNames(item.type === "RestElement" ? item.argument : item.value, out)
+  } else {
+    for (const item of name.elements) if (item) collectBindingNames(item.type === "RestElement" ? item.argument : item, out)
   }
 }
 
-function collectHoistedVars(node: ts.Node, out: string[]) {
-  if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isModuleDeclaration(node)) return
-  if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0) {
-    for (const decl of node.declarations) collectBindingNames(decl.name, out)
+function collectHoistedVars(node: Node, out: string[]) {
+  switch (node.type) {
+    case "FunctionExpression":
+    case "FunctionDeclaration":
+    case "ArrowFunctionExpression":
+    case "ClassExpression":
+    case "ClassDeclaration":
+    case "TSModuleDeclaration":
+      return
+    case "VariableDeclaration":
+      if (node.kind === "var") for (const decl of node.declarations) collectBindingNames(decl.id, out)
   }
-  ts.forEachChild(node, child => collectHoistedVars(child, out))
+  forEachChild(node, child => collectHoistedVars(child, out))
 }
 
-function nornCallKind(expr: ts.CallExpression) {
-  const callee = unwrapParens(expr.expression)
-  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return
-  const owner = unwrapParens(callee.expression)
-  if (!ts.isIdentifier(owner) || owner.text !== "Norn") return
-  const name = ts.isPropertyAccessExpression(callee) ? callee.name : unwrapParens(callee.argumentExpression)
-  if (!ts.isStringLiteral(name) && !ts.isIdentifier(name)) return
-  const kind=name.text
+function nornCallKind(expr: CallExpression) {
+  const callee = unwrapParens(expr.callee)
+  if (callee.type !== "MemberExpression") return
+  const owner = unwrapParens(callee.object)
+  if (owner.type !== "Identifier" || owner.name !== "Norn" || callee.property.type === "PrivateIdentifier") return
+  const name = unwrapParens(callee.property)
+  const kind = name.type === "Identifier" ? name.name : stringLiteral(name) ? name.value : undefined
   if (kind==="domain" || kind==="object" || kind==="action" || kind==="view") return kind
 }
 
-function checkScope(scope: ts.Expression|undefined, owner:string, required=false) {
+function checkScope(scope: Expression|undefined, owner:string, required=false) {
   if (!scope && !required) return
-  if (!scope || !ts.isArrayLiteralExpression(scope) || scope.elements.length!==2 ||
-      !scope.elements.every((item,i)=>ts.isStringLiteral(item) && item.text===(i===0 ? "org" : "environment")))
+  if (scope?.type !== "ArrayExpression" || scope.elements.length!==2 ||
+      !scope.elements.every((item,i)=>stringLiteral(item) && item.value===(i===0 ? "org" : "environment")))
     throw Error(owner+" scope must be org and environment.")
 }
 
-function parseModule(code:string, work:boolean) {
-  if (typeof code !== "string" || code.startsWith("#!")) throw Error("Invalid typed Norn source")
-  const file = ts.createSourceFile("domain.norn.ts", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const diagnostics = (file as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
-  if (diagnostics?.length) throw Error("Invalid typed Norn source")
+function exportName(name: ModuleExportName) {
+  return name.type === "Identifier" ? name.name : name.value
+}
 
+function parseModule(code:string, work:boolean) {
+  if (typeof code !== "string") throw Error("Invalid typed Norn source")
+  const file = parseSource(code, "Invalid typed Norn source")
   const bindings = new Map<string, number>()
   const exports = new Map<string, number>()
   let nornImports = 0
 
-  for (const statement of file.statements) {
-    if (ts.isImportDeclaration(statement)) {
-      const mod = ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : undefined
-      const clause = statement.importClause
-      if (!clause) continue
-      if (clause.name) {
-        if (clause.name.text === "Norn") throw Error("Invalid Norn import")
-        if (!clause.isTypeOnly) bump(bindings, clause.name.text)
-      }
-      const named = clause.namedBindings
-      if (named && ts.isNamespaceImport(named)) {
-        if (named.name.text === "Norn") throw Error("Invalid Norn import")
-        if (!clause.isTypeOnly) bump(bindings, named.name.text)
-      } else if (named && ts.isNamedImports(named)) {
-        for (const element of named.elements) {
-          if (element.name.text === "Norn") {
-            if (clause.isTypeOnly || element.isTypeOnly || element.propertyName || statement.attributes || mod !== nornModule) {
-              throw Error("Invalid Norn import")
-            }
-            nornImports++
-            if (nornImports > 1) throw Error("Duplicate Norn import")
-            bump(bindings, "Norn")
-          } else if (!clause.isTypeOnly && !element.isTypeOnly) {
-            bump(bindings, element.name.text)
-          }
+  for (const item of file.body) {
+    if (item.type === "ImportDeclaration") {
+      for (const specifier of item.specifiers) {
+        const name = specifier.local.name
+        if (name === "Norn") {
+          if (!directImport(specifier) || !file.plainImport(item) || item.source.value !== nornModule)
+            throw Error("Invalid Norn import")
+          if (++nornImports > 1) throw Error("Duplicate Norn import")
         }
-      }
-      continue
-    }
-    if (ts.isImportEqualsDeclaration(statement)) {
-      if (statement.name.text === "Norn") throw Error("Invalid Norn import")
-      if (!statement.isTypeOnly) bump(bindings, statement.name.text)
-      continue
-    }
-    if (ts.isVariableStatement(statement)) {
-      const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)
-      for (const decl of statement.declarationList.declarations) {
-        const names: string[] = []
-        collectBindingNames(decl.name, names)
-        for (const name of names) {
-          if (name === "Norn") throw Error("Shadowed Norn binding")
+        if (item.importKind !== "type" && (specifier.type !== "ImportSpecifier" || specifier.importKind !== "type"))
           bump(bindings, name)
-          if (exported) bump(exports, name)
-        }
       }
       continue
     }
-    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
-        ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) {
-      if (statement.name && ts.isIdentifier(statement.name)) {
-        const name = statement.name.text
-        if (name === "Norn") throw Error("Shadowed Norn binding")
-        if (ts.isFunctionDeclaration(statement) && !statement.body && !hasModifier(statement, ts.SyntaxKind.DeclareKeyword)) continue
-        bump(bindings,name)
-        if (hasModifier(statement,ts.SyntaxKind.ExportKeyword) && !hasModifier(statement,ts.SyntaxKind.DefaultKeyword))
-          bump(exports,name)
-      }
-      continue
+    const exported = item.type === "ExportNamedDeclaration"
+    if (exported && item.exportKind !== "type") {
+      for (const entry of item.specifiers) if (entry.exportKind !== "type") bump(exports, exportName(entry.exported))
     }
-    if (ts.isExportDeclaration(statement)) {
-      if (!statement.isTypeOnly && statement.exportClause) {
-        if (ts.isNamedExports(statement.exportClause)) {
-          for (const element of statement.exportClause.elements) {
-            if (!element.isTypeOnly) bump(exports, element.name.text)
-          }
-        } else if (ts.isNamespaceExport(statement.exportClause)) {
-          bump(exports, statement.exportClause.name.text)
-        }
+    if (item.type === "ExportAllDeclaration" && item.exportKind !== "type" && item.exported)
+      bump(exports, exportName(item.exported))
+    const statement = exported || item.type === "ExportDefaultDeclaration" ? item.declaration : item
+    if (!statement) continue
+    const names: string[] = []
+    if (statement.type === "TSImportEqualsDeclaration") {
+      if (statement.id.name === "Norn") throw Error("Invalid Norn import")
+      if (statement.importKind !== "type") names.push(statement.id.name)
+    } else if (statement.type === "VariableDeclaration") {
+      for (const decl of statement.declarations) collectBindingNames(decl.id, names)
+    } else if (statement.type === "FunctionDeclaration" || statement.type === "TSDeclareFunction" ||
+        statement.type === "ClassDeclaration" || statement.type === "TSEnumDeclaration" ||
+        statement.type === "TSModuleDeclaration") {
+      if (statement.id?.type === "Identifier") {
+        if (statement.id.name === "Norn") throw Error("Shadowed Norn binding")
+        if (statement.type !== "TSDeclareFunction" || statement.declare) names.push(statement.id.name)
       }
-      continue
+    } else {
+      collectHoistedVars(statement, names)
     }
-    const hoisted: string[] = []
-    collectHoistedVars(statement, hoisted)
-    for (const name of hoisted) {
+    for (const name of names) {
       if (name === "Norn") throw Error("Shadowed Norn binding")
       bump(bindings, name)
+      if (exported) bump(exports, name)
     }
   }
 
@@ -209,21 +162,21 @@ function parseModule(code:string, work:boolean) {
   const names = new Set<string>()
   const views = new Map<string,{id:string;source:string}>()
   const actions = new Set<string>()
-  const calls = new Set<ts.CallExpression>()
-  for (const statement of file.statements) {
-    if (!ts.isVariableStatement(statement)) continue
-    const exported = hasModifier(statement,ts.SyntaxKind.ExportKeyword) && !hasModifier(statement,ts.SyntaxKind.DefaultKeyword)
-    for (const decl of statement.declarationList.declarations) {
-      if (!decl.initializer || !ts.isCallExpression(decl.initializer)) continue
-      const kind = nornCallKind(decl.initializer)
-      if (!kind || (!work && kind==="action") || !ts.isIdentifier(decl.name)) continue
-      if (decl.name.text==="__proto__" || !(statement.declarationList.flags & ts.NodeFlags.Const))
+  const calls = new Set<CallExpression>()
+  for (const { statement, node } of variables(file)) {
+    const exported = statement.type === "ExportNamedDeclaration"
+    for (const decl of node.declarations) {
+      const init = decl.init?.type === "ChainExpression" ? decl.init.expression : decl.init
+      if (init?.type !== "CallExpression") continue
+      const kind = nornCallKind(init)
+      if (!kind || (!work && kind==="action") || decl.id.type !== "Identifier") continue
+      if (decl.id.name==="__proto__" || node.kind !== "const")
         throw Error("Expected an explicit constant Norn definition.")
-      const ident=decl.name.text
+      const ident=decl.id.name
       if (bindings.get(ident)!==1 || (exported && exports.get(ident)!==1))
         throw Error("Duplicate or shadowed declaration: "+ident)
-      const {args}=memberCall(decl.initializer,"Norn")
-      calls.add(decl.initializer)
+      const {args}=memberCall(init,"Norn")
+      calls.add(init)
       if (args.length!==(kind==="domain" ? 1 : 2)) throw Error("Invalid Norn."+kind+" arguments")
       const spec=readSpec(args.at(-1),requiredKeys[kind],work && kind!=="view")
       if (kind==="domain") {
@@ -235,7 +188,7 @@ function parseModule(code:string, work:boolean) {
         continue
       }
       const domain=args[0]
-      const namespace=domain && ts.isIdentifier(domain) && domains.get(domain.text)
+      const namespace=domain?.type==="Identifier" && domains.get(domain.name)
       if (!namespace) throw Error("Norn."+kind+" must reference the declared domain.")
       if (kind==="object") {
         checkScope(spec.get("scope"),"Object")
@@ -255,20 +208,20 @@ function parseModule(code:string, work:boolean) {
       }
       const key=namespace+"."+id
       const from=spec.get("from")
-      if (!from || !ts.isIdentifier(from) || !objects.has(from.text)) throw Error("View requires a declared object.")
+      if (from?.type!=="Identifier" || !objects.has(from.name)) throw Error("View requires a declared object.")
       if (!segmentPattern.test(id) || key.length>maxViewIdLength || names.has(key))
         throw Error("Invalid or duplicate view: "+key)
       names.add(key)
-      if (exported && objects.get(from.text)?.namespace===namespace) views.set(ident,{id:key,source:from.text})
+      if (exported && objects.get(from.name)?.namespace===namespace) views.set(ident,{id:key,source:from.name})
     }
   }
   if (work) {
-    function topLevel(node:ts.Node) {
-      if (ts.isCallExpression(node) && nornCallKind(node) && !calls.has(node))
+    function topLevel(node:Node) {
+      if (node.type==="CallExpression" && nornCallKind(node) && !calls.has(node))
         throw Error("Norn declarations must be top-level constants.")
-      ts.forEachChild(node,topLevel)
+      forEachChild(node,topLevel)
     }
-    topLevel(file)
+    topLevel(file.program)
   }
   return {namespaces,objects,actions,views}
 }
@@ -288,18 +241,18 @@ export function viewExports(code:string, namespace:string, source:string):Readon
   return new Map([...views].filter(([,v])=>v.source===source).map(([name,v])=>[name,v.id]))
 }
 
-export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, string>): ViewWidget {
+export function widgetCall(node: Expression, imports: ReadonlyMap<string, string>): ViewWidget {
   const { name, args } = memberCall(node, "UI")
   if (!isWidgetKind(name)) throw Error("Unsupported view widget: " + name)
   if (args.length !== 2) throw Error("Expected a view reference and literal options")
   const viewArg = args[0]
   const optionsArg = args[1]
-  if (!viewArg || !ts.isIdentifier(viewArg) || viewArg.text === "__proto__") {
+  if (viewArg?.type !== "Identifier" || viewArg.name === "__proto__") {
     throw Error("Expected an imported view identifier")
   }
-  const viewId = imports.get(viewArg.text)
-  if (typeof viewId !== "string") throw Error("Unknown view import: " + viewArg.text)
-  if (!optionsArg || !ts.isObjectLiteralExpression(optionsArg)) {
+  const viewId = imports.get(viewArg.name)
+  if (typeof viewId !== "string") throw Error("Unknown view import: " + viewArg.name)
+  if (optionsArg?.type !== "ObjectExpression") {
     throw Error("Expected literal view widget options")
   }
 
@@ -307,25 +260,22 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
   const seen = new Set<string>()
 
   for (const prop of optionsArg.properties) {
-    if (!ts.isPropertyAssignment(prop) || ("questionToken" in prop && prop.questionToken) ||
-        ("exclamationToken" in prop && prop.exclamationToken)) {
-      throw Error("Expected explicit literal widget options")
-    }
-    const key = literalPropertyName(prop.name)
+    if (!explicitProperty(prop)) throw Error("Expected explicit literal widget options")
+    const key = literalPropertyName(prop.key)
     if (seen.has(key)) throw Error("Duplicate view widget option: " + key)
     seen.add(key)
 
     if (name === "metrics" && key === "columns") {
-      if (!ts.isArrayLiteralExpression(prop.initializer)) throw Error("Expected literal metrics columns array")
+      if (prop.value.type !== "ArrayExpression") throw Error("Expected literal metrics columns array")
       const columns: string[] = []
-      for (const element of prop.initializer.elements) {
-        if (!ts.isStringLiteral(element)) throw Error("Expected string literal column name")
-        columns.push(element.text)
+      for (const element of prop.value.elements) {
+        if (!stringLiteral(element)) throw Error("Expected string literal column name")
+        columns.push(element.value)
       }
       raw[key] = columns
     } else {
-      if (!ts.isStringLiteral(prop.initializer)) throw Error("Expected string literal for widget option: " + key)
-      raw[key] = prop.initializer.text
+      if (!stringLiteral(prop.value)) throw Error("Expected string literal for widget option: " + key)
+      raw[key] = prop.value.value
     }
   }
 

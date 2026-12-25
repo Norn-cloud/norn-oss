@@ -12,8 +12,8 @@ use base64::{
 use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, QUIET_MS,
-    SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS, Outgoing,
+    PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -153,9 +153,22 @@ impl LiveHub {
         }
     }
 
+    pub(super) fn notify_counted(&self) {
+        self.reads.counted();
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, mailbox) in sockets.open.values() {
+            mailbox.wake();
+        }
+    }
+
     fn try_acquire(self: &Arc<Self>, person: Option<String>) -> Option<SocketPermit> {
         let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        if sockets.open.len() >= MAX_LIVE_SOCKETS {
+        let own = sockets
+            .open
+            .values()
+            .filter(|(held, _)| person.is_some() && *held == person)
+            .count();
+        if sockets.open.len() >= MAX_LIVE_SOCKETS || own >= MAX_PERSON_CONNECTIONS {
             return None;
         }
         let mailbox = Arc::new(Mailbox::default());

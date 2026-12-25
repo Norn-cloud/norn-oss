@@ -14,6 +14,13 @@ use crate::object_routes::{
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
+use norn_checker::carried_markings::CarriedMarkings;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_checker::carried_markings::MarkingContracts;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_ir::marking_wire::EntityMarkings;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use serde::Deserialize as _;
 use serde::Serialize;
 use serde_json::Value;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -135,8 +142,14 @@ fn parse_markings_field(value: Option<&Value>) -> Option<Vec<norn_ir::MarkingId>
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
-    let markings = parse_markings_field(obj.get("markings"));
+fn build_object_descriptor(obj: &Value, carried: &CarriedMarkings) -> ViewObjectDescriptor {
+    let with = |own: Option<&Value>, more: Vec<norn_ir::MarkingId>| {
+        parse_markings_field(own).map(|own| {
+            let all: BTreeSet<norn_ir::MarkingId> = own.into_iter().chain(more).collect();
+            all.into_iter().collect()
+        })
+    };
+    let markings = with(obj.get("markings"), carried.whole.iter().cloned().collect());
     let mut properties = BTreeMap::new();
     if let Some(map) = obj.get("properties").and_then(Value::as_object) {
         for (name, prop) in map {
@@ -147,7 +160,10 @@ fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
                 name.clone(),
                 ViewPropertyDescriptor {
                     ty,
-                    markings: parse_markings_field(prop.get("markings")),
+                    markings: with(
+                        prop.get("markings"),
+                        carried.property(name).cloned().collect(),
+                    ),
                 },
             );
         }
@@ -159,7 +175,7 @@ fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
 }
 
 #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
-const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
+const fn build_object_descriptor(_obj: &Value, _carried: &CarriedMarkings) -> ViewObjectDescriptor {
     ViewObjectDescriptor
 }
 
@@ -248,10 +264,24 @@ impl ViewIndex {
             .collect();
         let referenced: BTreeSet<&str> = views.values().map(|view| view.from.0.as_str()).collect();
         #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        let contracts = {
+            let entities = envelopes
+                .iter()
+                .filter(|envelope| envelope.get("kind").and_then(Value::as_str) == Some("entity"))
+                .filter_map(|envelope| envelope.get("payload"))
+                .map(EntityMarkings::deserialize)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Refusal::host)?;
+            MarkingContracts::of_payloads(entities)
+        };
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
         let objects: BTreeMap<String, ViewObjectDescriptor> = raw_objects
             .into_iter()
             .filter(|(name, _)| referenced.contains(name.as_str()))
-            .map(|(name, obj)| (name, build_object_descriptor(obj)))
+            .map(|(name, obj)| {
+                let carried = contracts.carried_by(&name);
+                (name, build_object_descriptor(obj, &carried))
+            })
             .collect();
         #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
         let objects: BTreeSet<String> = raw_objects
@@ -380,6 +410,50 @@ pub fn lookup_view<E: SqlEngine>(
     )
 }
 
+#[derive(serde::Serialize)]
+#[cfg(not(target_arch = "wasm32"))]
+struct ShownTarget {
+    values: Option<BTreeMap<String, norn_ir::RuntimeValue>>,
+    withheld: Vec<String>,
+    masked: BTreeMap<String, crate::privacy::NornMaskedProperty>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shown_target<E: SqlEngine>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    goal: &norn_ir::v2::decision::CapacityGoal,
+    access: &dyn ObjectAccess,
+) -> Result<BTreeMap<String, Option<ShownTarget>>, Refusal> {
+    let Some(target) = &goal.target else {
+        return Ok(BTreeMap::new());
+    };
+    let mut shown = BTreeMap::new();
+    for (binding, object_type) in
+        crate::actions::v2::native::binding_types(host, &target.action_id)?
+    {
+        let Some(id) = target.ids.get(&binding) else {
+            continue;
+        };
+        let read =
+            crate::object_routes::get_queried_object(host, scope, actor, &object_type, id, access);
+        let record = match read {
+            Ok(record) => {
+                let record = record.as_inner().clone();
+                Some(ShownTarget {
+                    values: record.values,
+                    withheld: record.withheld_properties,
+                    masked: record.masked,
+                })
+            }
+            Err(refusal) if matches!(refusal.status, 403 | 404) => None,
+            Err(refusal) => return Err(refusal),
+        };
+        shown.insert(binding, record);
+    }
+    Ok(shown)
+}
+
 #[utoipa::path(post, path = "/v1/views/{viewId}/decision", operation_id = "query_decision", params(("viewId" = String, Path), ScopeQuery), request_body = Object, responses((status = 200, description = "Read-only seasonal count forecast and bounded capacity frontier or analytical blocker", body = Object), (status = 400, description = "Invalid goal", body = Refusal), (status = 403, description = "Read denied", body = Refusal)))]
 pub fn query_decision<E: SqlEngine>(
     host: &DevHost<E>,
@@ -398,6 +472,10 @@ pub fn query_decision<E: SqlEngine>(
             "actionable capacity planning requires a live native host snapshot",
         ));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let target = shown_target(host, caller, &goal, access)?;
+    #[cfg(target_arch = "wasm32")]
+    let target = ();
     let page = ViewRequest::Page(None);
     with_view(host, caller, view_id, page, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
@@ -435,7 +513,7 @@ pub fn query_decision<E: SqlEngine>(
             host.scope().key(),
             actor,
             &rows.view_id,
-            rows.snapshot_version,
+            &target,
             &rows.field_markings,
             &rows.reveal_purposes,
             &goal,
@@ -600,20 +678,19 @@ fn run_datafusion_view<E: SqlEngine>(
     ));
     let scope = host.scope().key();
     let publish_page = |version, table| execute(view, &scope, Arc::clone(&catalog), version, table);
-    let grouped = view
-        .select
-        .iter()
-        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }));
-    let mut aggregate = None;
+    let grouped = norn_olap_datafusion::v2_view::grouped(view);
+    let mut paged = None;
+    let mut budget = pages::Budget::new();
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
-        if !grouped || (aggregate.is_none() && examined < SCAN_BATCH) {
+        budget.charge_records(examined)?;
+        if paged.is_none() && budget.cacheable_scan(grouped, examined) {
             return Ok(false);
         }
-        let state = match aggregate.take() {
+        let state = match paged.take() {
             Some(state) => state,
-            None => pages::Aggregate::new(view, object, grants, limit)?,
+            None => pages::PageScan::new(view, object, grants, limit)?,
         };
-        aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
+        paged = Some(state.consume(rows, &mut budget, |table| publish_page(version, table))?);
         Ok(true)
     };
     let source = view.from.0.as_str();
@@ -623,7 +700,7 @@ fn run_datafusion_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let snapshot_version = scan.version;
-    let rows = if let Some(state) = aggregate {
+    let rows = if let Some(state) = paged {
         state.finish()?
     } else {
         let cache_key = scan
@@ -709,11 +786,7 @@ fn check_key_projection(
     };
     if fields.is_empty()
         || !view.joins.is_empty()
-        || !view.group_by.is_empty()
-        || view
-            .select
-            .iter()
-            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+        || norn_olap_datafusion::v2_view::grouped(view)
         || !fields.iter().all(valid)
     {
         return Err(Refusal::invalid(

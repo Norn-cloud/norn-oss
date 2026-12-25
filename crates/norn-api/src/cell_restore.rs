@@ -2,10 +2,11 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+pub use norn_cell::CompanionKey;
 use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
-use norn_cell::{HostStore, StoreOptions};
+use norn_cell::{HostStore, RestoreReport, RestoreSights, SightGap, StoreOptions, WithoutSights};
 use serde_json::{Value, json};
 
 fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
@@ -22,21 +23,56 @@ fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
     })
 }
 
-pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    HostStore::diagnose_history(source)
-        .map(|found| {
+fn missing_json(gaps: &[SightGap]) -> Value {
+    gaps.iter()
+        .map(|gap| {
             json!({
-                "format": "norn.cell.diagnosis/1",
-                "cellExportFormat": EXPORT_FORMAT,
-                "diagnosis": diagnosis_json(&found),
+                "fromCommit": gap.from_commit,
+                "throughCommit": gap.through_commit,
+                "exportHead": gap.head_hash,
+                "restoredAtMs": gap.restored_at,
             })
         })
-        .map_err(|error| error.to_string())
+        .collect()
 }
 
-pub fn backup_cell(source: &Path, out_dir: &Path) -> Result<Value, String> {
-    let (diagnosis, manifest) =
-        HostStore::backup_proven_prefix_sync(source, out_dir).map_err(|error| error.to_string())?;
+fn restored_json(report: &RestoreReport) -> Value {
+    json!({
+        "commits": report.ledger_head.commits,
+        "ledgerSeq": report.ledger_head.seq,
+        "ledgerHash": report.ledger_head.hash,
+        "exportHead": report.manifest.head_hash,
+        "fencedCommands": report.fenced_commands,
+        "versionRecordsMissing": missing_json(&report.sight_gaps),
+    })
+}
+
+pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
+    let found = HostStore::diagnose_history(source).map_err(|error| error.to_string())?;
+    let missing = HostStore::recorded_sight_gaps(source).map_or_else(
+        |error| json!({"unreadable": error.to_string()}),
+        |gaps| missing_json(&gaps),
+    );
+    Ok(json!({
+        "format": "norn.cell.diagnosis/1",
+        "cellExportFormat": EXPORT_FORMAT,
+        "diagnosis": diagnosis_json(&found),
+        "versionRecordsMissing": missing,
+    }))
+}
+
+pub fn backup_cell(
+    source: &Path,
+    out_dir: &Path,
+    companion: Option<(&Path, &CompanionKey)>,
+) -> Result<Value, String> {
+    let (diagnosis, manifest) = HostStore::backup_proven_prefix_sync(
+        source,
+        out_dir,
+        companion,
+        crate::actions::v2::entropy,
+    )
+    .map_err(|error| error.to_string())?;
     let cell_id = match (
         manifest
             .bindings
@@ -73,7 +109,14 @@ pub fn backup_cell(source: &Path, out_dir: &Path) -> Result<Value, String> {
             "ddlHash": manifest.ddl_hash,
             "modelHash": manifest.model_hash,
         },
+        "versionRecordsIncluded": companion.is_some(),
     }))
+}
+
+fn without_sights() -> WithoutSights {
+    WithoutSights {
+        restored_at: crate::http_server::wall_clock_ms(),
+    }
 }
 
 pub fn restore_cell(
@@ -81,6 +124,7 @@ pub fn restore_cell(
     target: &Path,
     staging: &Path,
     through: Option<u64>,
+    without_version_records: bool,
 ) -> Result<Value, String> {
     let restored = HostStore::restore_proven_prefix_sync(
         source,
@@ -88,19 +132,43 @@ pub fn restore_cell(
         staging,
         through,
         StoreOptions::default(),
+        without_version_records.then(without_sights),
     )
     .map_err(|error| error.to_string())?;
     Ok(json!({
         "format": "norn.cell.restore/1",
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&restored.diagnosis),
-        "restored": {
-            "commits": restored.report.ledger_head.commits,
-            "ledgerSeq": restored.report.ledger_head.seq,
-            "ledgerHash": restored.report.ledger_head.hash,
-            "exportHead": restored.report.manifest.head_hash,
-            "fencedCommands": restored.report.fenced_commands,
-        },
+        "restored": restored_json(&restored.report),
+    }))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ExportSights<'a> {
+    Unstated,
+    Companion {
+        file: &'a [u8],
+        key: &'a CompanionKey,
+    },
+    Without,
+}
+
+pub fn restore_export(
+    source: &Path,
+    target: &Path,
+    sights: ExportSights<'_>,
+) -> Result<Value, String> {
+    let sights = match sights {
+        ExportSights::Unstated => None,
+        ExportSights::Companion { file, key } => Some(RestoreSights::Companion { file, key }),
+        ExportSights::Without => Some(RestoreSights::Without(without_sights())),
+    };
+    let report = HostStore::restore_export_sync(source, target, StoreOptions::default(), sights)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "format": "norn.cell.restore/1",
+        "cellExportFormat": EXPORT_FORMAT,
+        "restored": restored_json(&report),
     }))
 }
 

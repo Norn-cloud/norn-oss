@@ -78,7 +78,16 @@ pub(crate) struct PerformPack {
     pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
 }
 
+impl PerformArgs {
+    fn caller(&self) -> Option<LocalActor> {
+        LocalActor::asserted(&self.actor, self.roles.clone())
+    }
+}
+
 pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
+    let Some(actor) = args.caller() else {
+        return CommandOutput::usage_or_io_error("invalid actor or roles");
+    };
     let input = match RuntimeValue::from_json_text(&args.input) {
         Ok(input) if input.as_object().is_some() => input,
         Ok(_not_object) => {
@@ -117,7 +126,6 @@ pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
         environment_id: Some(args.env.clone()),
         version: None,
     };
-    let actor = LocalActor::new(args.actor.clone(), args.roles.clone());
     let rendered = match cell.call_action(&query, Some(&actor), &args.action, &body) {
         Ok(ActionAnswer::Receipt(receipt)) => serde_json::to_string_pretty(&receipt),
         Ok(ActionAnswer::Pending(pending)) => serde_json::to_string_pretty(&pending),
@@ -126,5 +134,44 @@ pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
     match rendered {
         Ok(text) => CommandOutput::ok(text),
         Err(err) => CommandOutput::usage_or_io_error(&err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    #[test]
+    fn perform_preserves_unverified_service_identity() -> Result<(), Box<dyn std::error::Error>> {
+        let crate::Command::Perform(mut args) = crate::Cli::try_parse_from([
+            "norn",
+            "perform",
+            "desk.open",
+            "--actor",
+            "service:x",
+            "--role",
+            "member",
+            "--org",
+            "one",
+            "--env",
+            "dev",
+            "--input",
+            "{}",
+            "--idempotency-key",
+            "open",
+        ])?
+        .command
+        else {
+            return Err("expected perform".into());
+        };
+        let actor = args.caller().ok_or("service rejected")?;
+        assert_eq!(actor.user_id, "service:x");
+        assert_eq!(actor.actor_kind.as_str(), "service");
+        assert!(!actor.verified);
+        for id in ["service:", "service:norn.timer", "agent:x", "system:x"] {
+            args.actor = id.to_owned();
+            assert!(args.caller().is_none());
+        }
+        Ok(())
     }
 }

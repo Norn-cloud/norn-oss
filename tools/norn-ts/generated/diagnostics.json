@@ -4241,6 +4241,14 @@
       "tier": "T2"
     },
     {
+      "code": "object_type.validation.concept_conflict",
+      "fix": "Reuse the same pinned owner and version. Add members through an object type extension.",
+      "message": "concept {concept} has conflicting owners {first} and {second}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "object_type.validation.default_out_of_range",
       "fix": "Change the property's default value to fall within the declared numeric or temporal range.",
       "message": "default {value} is outside the {range} range",
@@ -5924,6 +5932,22 @@
       "code": "v2.core.admit",
       "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler.",
       "message": "{rule}: core admission refused the v2 program: {reason}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
+      "code": "v2.decision.marked",
+      "fix": "Remove the marking from the reported property and from the types it comes from, or let the decision use a property that is not marked.",
+      "message": "{action}: a decision, count or authority check depends on a marked value: {reason}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
+      "code": "v2.definition.unreadable",
+      "fix": "Write the reported member as the schema describes: a name as text, and implements and markings as lists of names.",
+      "message": "{type}: the norn.v2 form of this type cannot be read in full: {reason}",
       "no_fix": null,
       "severity": "error",
       "tier": "T3"

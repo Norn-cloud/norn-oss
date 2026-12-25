@@ -8,6 +8,26 @@ The managed `/work/api/me` response includes a `workCatalog` with each visible o
 
 The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
+## Rooms and the Action Inbox
+
+To enable collaboration, add a `rooms` directory to a managed workspace and publish its next Studio release. This example uses three existing workspace members.
+
+```json
+{
+  "rooms": {
+    "lead": { "spaces": ["team"], "steward": true, "desks": ["support"], "publishers": ["news"] },
+    "reader": { "spaces": ["team"], "memberships": ["general"], "requests": ["support"], "audience": ["news"] },
+    "writer": { "spaces": ["team"], "memberships": ["general"], "writers": ["general"], "requests": ["support"], "audience": ["news"], "voters": ["news"] }
+  }
+}
+```
+
+Each list holds up to 64 distinct identifiers. Space grants disclose space labels. Room grants apply to individual room IDs within the workspace. Writers must be members and voters must be in the audience. Desk staff handle the whole queue. Each requester sees only their own threads. Only publishers can post and reply to broadcasts. Changing a person's grants invalidates their existing revision pin.
+
+A steward can create spaces and rooms through the signed Work gateway. Use the same organization, environment, session and revision pins as other Work actions. Submit `rooms.create_space` with `ids.space`, a matching `input.id` and `input.title`. Then submit `rooms.create_room` with `ids.space`, `ids.room`, a matching `input.id`, `input.title` and `input.mode` of `room`, `helpdesk` or `broadcast`. Use a fresh idempotency key for each command and reuse it for a retry. The steward can read the space directory. Room content still requires a room grant.
+
+The Action Inbox combines threads with assigned app groups. A reader can pin a thread or change personal attention. Staff changes apply to the shared desk queue. Settling a desk thread takes precedence over personal attention. Snoozed items return to Inbox on the first read after their deadline. Workspaces without the collaboration model keep My work.
+
 ## Signed views and report review
 
 The primary signed host supplies the installed catalog and scoped views through `/api/host/v1/definitions` and `/api/host/v1/views/{viewId}`. These reads work independently of the optional Work service. The [report reconciliation pack](packs/report-reconciliation/README.md) runs in that same catalog. Installing the pack does not create memberships or grant access.
@@ -159,6 +179,14 @@ The first command checks the files against the manifest, re-admits the installed
 
 Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
 
+### Try collaboration
+
+Choose **Sam → Team workspace → Operations Room**. Vote on the shift time, edit the pinned plan and select **Compare**. Choose **Inspect** to review the evening shift, then merge it or discard the fork. The initial fork belongs to Sam and expires after 15 minutes. A new fork starts from the current plan.
+
+Type `Request evidence @Dispatch` under **Intent-1**, choose the matching record and review the action. The shift log uses a synthetic source image and a saved OCR reading. Select **Evidence** to see where the value came from.
+
+Open **Staff Helpdesk**. Sam sees the badge request. Use the workspace menu to change sample person. Alex sees the locker request and Kim sees both. Return to **Operations Room** to see the shared vote, confirmation and pinned note. Start with a fresh data directory to repeat the original scenario.
+
 ### Reopen an older local sample
 
 Stop the old sample first. If the launcher reports a source change, use the new package to copy the sample into a new directory.
@@ -168,7 +196,7 @@ bun work.js copy-demo "$HOME/.local/share/norn/work-demo" "$HOME/.local/share/no
 bun work.js demo "$HOME/.local/share/norn/work-next"
 ```
 
-This command requires the original sample configuration and matching compiled definitions for both fixed workspaces. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
+This command requires the original sample configuration and matching compiled definitions for each installed sample workspace. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
 
 ## Try the installed finance apps
 

@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
-use norn_cell_rivet::actor::{install_checkpoint_key, install_resolver};
+use norn_cell_rivet::actor::{install_checkpoint_key, install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
+use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::StorageServices;
+use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -63,7 +64,7 @@ async fn main() -> Result<()> {
     let lake = std::env::var_os("NORN_LAKE_DIR").map(PathBuf::from);
     let warning = (services == StorageServices::default()
         && lake.as_ref().is_some_and(|dir| !dir.as_os_str().is_empty()))
-    .then_some("NORN_LAKE_DIR is unused because analytics, search and Git hosting are disabled");
+    .then_some("NORN_LAKE_DIR is unused because all storage services are disabled");
     let directory = services
         .directory(&endpoint, lake)
         .map_err(anyhow::Error::msg)?;
@@ -82,24 +83,38 @@ async fn main() -> Result<()> {
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
     let client = Client::new(ClientConfig::new(endpoint));
-    if let Some(dir) = directory {
+    if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
-        let store = LocalFsBlobStore::open(dir).context("open NORN_LAKE_DIR")?;
+        let store = LocalFsBlobStore::open(dir.clone()).context("open NORN_LAKE_DIR")?;
         install_blob_store(Arc::new(store))?;
-        if services.git {
+        if services.git == GitHosting::Governed {
             install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
         }
     }
-    let router = Arc::new(configured_router(client, services)?);
+    let live_updates = switch(
+        "NORN_LIVE_UPDATES_ENABLED",
+        std::env::var_os("NORN_LIVE_UPDATES_ENABLED"),
+    )
+    .map_err(anyhow::Error::msg)?;
+    install_live_updates(live_updates);
+    let shutdown = CancellationToken::new();
+    let (probe, status) = tokio::sync::watch::channel(None);
+    let router = Arc::new(
+        configured_router(client.clone(), services)?.with_readiness(status, shutdown.clone()),
+    );
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
-    let shutdown = CancellationToken::new();
-    let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone(), services));
+    let mut runner = tokio::spawn(serve_actors(
+        runner_config,
+        shutdown.clone(),
+        services,
+        Probe::new(client, directory, probe),
+    ));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, warning, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, warning, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
@@ -153,14 +168,15 @@ async fn serve_actors(
     config: rivetkit::ServeConfig,
     shutdown: CancellationToken,
     services: StorageServices,
+    probe: Probe,
 ) -> Result<()> {
     const FIRST: Duration = Duration::from_secs(1);
     const LONGEST: Duration = Duration::from_secs(30);
     let mut backoff = FIRST;
     loop {
         let started = Instant::now();
-        let served = norn_cell_rivet::registry_with_storage(services)
-            .serve_with_config(config.clone(), shutdown.clone())
+        let served = probe
+            .serve(config.clone(), shutdown.clone(), services)
             .await;
         if shutdown.is_cancelled() {
             return served;

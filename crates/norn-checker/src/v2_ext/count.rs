@@ -8,7 +8,7 @@ use norn_ir::v2::decision::{CountBinding, DecisionBasis};
 use norn_ir::v2::ty::CoreType;
 use serde_json::Value;
 
-use super::{World, array, at, decode, member};
+use super::{Unfit, World, array, at, decode, member};
 
 pub fn validate_count_contract(
     binding: &CountBinding,
@@ -331,7 +331,7 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
     })
 }
 
-pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Result<(), String> {
+pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Result<(), Unfit> {
     let count = declaration(action, basis)?;
     let binding = &count.binding;
     let field = |ty: &str, name: &str, kind: &str| -> Result<(), String> {
@@ -340,10 +340,7 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
             .get(ty)
             .ok_or_else(|| format!("count needs a V2 declaration for {ty}"))?;
         let prop = member(at(obj, "/properties"), name);
-        if at(prop, "/type/kind") != kind
-            || !array(at(prop, "/markings")).is_empty()
-            || !array(at(obj, "/markings")).is_empty()
-        {
+        if at(prop, "/type/kind") != kind {
             return Err(format!("count needs unmarked {kind} {ty}.{name}"));
         }
         Ok(())
@@ -374,10 +371,7 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
             .ok_or("count evidence needs a V2 declaration")?;
         let measure = member(at(observation, "/properties"), &source.measurement_field);
         let ty = serde_json::from_value(at(measure, "/type").clone()).map_err(|e| e.to_string())?;
-        if !array(at(observation, "/markings")).is_empty()
-            || !array(at(measure, "/markings")).is_empty()
-            || !nonnegative_measurement(&ty)
-        {
+        if !nonnegative_measurement(&ty) {
             return Err("count evidence needs a public subject link and an unmarked nonnegative measurement".into());
         }
         for (src, dest) in &source.key {
@@ -385,5 +379,7 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
             field(&count.subject, dest, "text")?;
         }
     }
-    Ok(())
+    let contract: ActionContractV2 =
+        serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
+    world.unmarked("count", &basis.deciding_fields(&contract, Some(binding)))
 }

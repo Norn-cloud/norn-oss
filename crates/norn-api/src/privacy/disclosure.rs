@@ -10,7 +10,7 @@ use crate::host::DevHost;
 use crate::object_routes::{ObservedRow, RowIdentity, RowValues};
 use crate::objects::{
     NornAppliedQuery, NornObjectPage, NornObjectQueryPage, NornObjectRecord, NornQueriedRecord,
-    NornQueryTotal,
+    NornQueryTotal, NornShownRecord,
 };
 use crate::refusal::Refusal;
 
@@ -80,6 +80,28 @@ sealed_projection_eq!(
 sealed_projection_eq!(
     pub struct DisclosedObjectQueryPage(NornObjectQueryPage);
 );
+
+sealed_projection_eq!(
+    pub struct DisclosedShownRecord(NornShownRecord);
+);
+
+impl DisclosedQueriedObject {
+    pub(crate) fn shown(self, seen: Option<String>) -> DisclosedShownRecord {
+        DisclosedShownRecord {
+            inner: NornShownRecord {
+                record: self.inner,
+                seen,
+            },
+        }
+    }
+}
+
+impl DisclosedObjectQueryPage {
+    pub(crate) fn shown(mut self, seen: Vec<Option<String>>) -> Self {
+        self.inner.seen = Some(seen);
+        self
+    }
+}
 
 pub(crate) enum DisclosedListed {
     Withheld(RowIdentity),
@@ -179,6 +201,15 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
     }
 }
 
+impl DisclosedObjectQueryPage {
+    pub(crate) const fn still_counting(mut self) -> Self {
+        self.inner.total = None;
+        self.inner.quarantine_count = None;
+        self.inner.total_pending = true;
+        self
+    }
+}
+
 pub(crate) fn project_object_query_page(
     object_type: String,
     records: Vec<DisclosedQueriedObject>,
@@ -191,10 +222,12 @@ pub(crate) fn project_object_query_page(
         inner: NornObjectQueryPage {
             object_type,
             records: records.into_iter().map(|record| record.inner).collect(),
-            quarantine_count,
+            quarantine_count: Some(quarantine_count),
             query,
             next,
             total,
+            seen: None,
+            total_pending: false,
         },
     }
 }

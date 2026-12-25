@@ -15,6 +15,17 @@ const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
 pub(crate) const CURSOR_KEY: &[u8] = b"norn.object-cursor/1";
 
+#[doc = " Whether a read answers with marks a later save can send back."]
+#[derive(Debug, Default, Clone, Copy, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SeenParams {
+    #[doc = " `true` adds `seen`: per record a sealed mark of what this caller was"]
+    #[doc = " shown. An action that sends it back in its own `seen` is refused when"]
+    #[doc = " a field that counts for it has changed for this caller."]
+    #[param(nullable = false)]
+    pub seen: Option<bool>,
+}
+
 #[doc = " The raw query string fields of `GET /v1/objects/{type}`."]
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -43,6 +54,10 @@ pub struct ObjectQueryParams {
     #[doc = " type, query, scope and caller, and only until the cell next commits."]
     #[param(nullable = false)]
     pub after: Option<String>,
+    #[doc = " With `true`, an unsorted, unfiltered first page does not wait for the"]
+    #[doc = " collection to be counted; it answers `totalPending` instead."]
+    #[param(rename = "totalPending", value_type = Option<bool>, nullable = false)]
+    pub total_pending: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +177,7 @@ pub(crate) struct ObjectQuery {
     pub(crate) sort: Vec<SortKey>,
     pub(crate) filter: Vec<Clause>,
     pub(crate) after: Option<String>,
+    pub(crate) accepts_pending: bool,
 }
 
 impl ObjectQuery {
@@ -271,12 +287,25 @@ pub(crate) fn parse(
             "/after",
         );
     }
+    let accepts_pending = match params.total_pending.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            findings.push(
+                "query.value_invalid",
+                "totalPending is true or false",
+                "/totalPending",
+            );
+            false
+        }
+    };
     if findings.0.is_empty() {
         Ok(ObjectQuery {
             limit,
             sort,
             filter,
             after: params.after.clone(),
+            accepts_pending,
         })
     } else {
         Err(invalid(findings.0))

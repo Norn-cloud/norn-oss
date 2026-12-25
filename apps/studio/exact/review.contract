@@ -559,7 +559,7 @@ component EvidenceMap
                 image source.preview load=shown(source.preview) error=unavailable(source.preview) testId="document" width="100%" object-fit="contain" alt=source.original
               if marks and loaded == source.preview and broken != source.preview
                 for box in source.boxes key=box.id
-                  button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
+                  button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color="transparent" opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
                     :hover
                       border-color="rail.focus" opacity=1
                     :focus-visible

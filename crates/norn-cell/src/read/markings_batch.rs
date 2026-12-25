@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::ClassifiedRecord;
+use super::late_markings::SlotMarkings;
 use super::objects::{
     EffectiveMarkings, HEADER_COLUMNS, ObjectRecord, SLOT_COLUMNS, evidence_key, marking_header,
 };
-use super::saved_input::StoredMarkings;
 use super::{
     EVIDENCE_ROW_BYTES, HostReader, answered_prefix, batch_binding, evidence_budget_binding,
     read_batched, to_i64, to_u64,
@@ -41,6 +41,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 return Ok(Vec::new());
             }
             let subjects = self.review_subjects()?;
+            self.refresh_record_proofs()?;
             let stored = if world == crate::MAIN_WORLD {
                 read_batched(
                     records,
@@ -53,7 +54,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     .map(|row| self.classify_record(world, row, &subjects))
                     .collect::<Result<_, CellError>>()?
             };
-            self.protected_records(world, stored)
+            self.protected_records(world, self.joined_records(world, stored)?)
         })
     }
 
@@ -62,7 +63,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         record: &'r ObjectRecord,
         subjects: &[String],
-    ) -> Result<ClassifiedRecord<'r, StoredMarkings>, CellError> {
+    ) -> Result<ClassifiedRecord<'r, SlotMarkings>, CellError> {
         Ok(classified_record(
             record,
             self.observation_is_quarantined_for(subjects, record),
@@ -108,7 +109,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         world: &str,
         record: &ObjectRecord,
-    ) -> Result<Option<(StoredMarkings, std::collections::BTreeSet<String>)>, CellError> {
+    ) -> Result<Option<(SlotMarkings, std::collections::BTreeSet<String>)>, CellError> {
         let Some((concrete, scope, version)) =
             self.root_row(world, &record.object_type, &record.id)?
         else {
@@ -133,7 +134,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         records: &[&'r ObjectRecord],
         subjects: &[String],
-    ) -> Result<Option<Vec<ClassifiedRecord<'r, StoredMarkings>>>, CellError> {
+    ) -> Result<Option<Vec<ClassifiedRecord<'r, SlotMarkings>>>, CellError> {
         let keys = records
             .iter()
             .map(|row| Ok((self.root_type(&row.object_type)?, &row.object_type, &row.id)))
@@ -177,7 +178,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         record: &ObjectRecord,
         rows: Vec<SqlRow>,
-    ) -> Result<Option<(StoredMarkings, std::collections::BTreeSet<String>)>, CellError> {
+    ) -> Result<Option<(SlotMarkings, std::collections::BTreeSet<String>)>, CellError> {
         let row = rows.first().ok_or(CellError::OutOfRange("marking group"))?;
         let requested = record_key(crate::MAIN_WORLD, record)?;
         let Some(metadata) = row.0.get(SLOT_COLUMNS.len()..) else {
@@ -235,8 +236,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
 fn classified_record(
     record: &ObjectRecord,
     held: bool,
-    evidence: Option<(StoredMarkings, std::collections::BTreeSet<String>)>,
-) -> ClassifiedRecord<'_, StoredMarkings> {
+    evidence: Option<(SlotMarkings, std::collections::BTreeSet<String>)>,
+) -> ClassifiedRecord<'_, SlotMarkings> {
     let (markings, occurrence) = evidence.map_or_else(
         || (None, std::collections::BTreeSet::new()),
         |(markings, occurrence)| (Some(markings), occurrence),

@@ -1,70 +1,91 @@
-import ts from "typescript"
+import type { Argument, Expression, Node, ObjectExpression, PropertyKey } from "oxc-parser"
+import { explicitProperty, forEachChild, parseSource, stringLiteral, variables } from "./source-ast.ts"
 import type { FlowEdge, FlowGraph, FlowNode } from "../exact/flow-graph.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { directions, entry, names, type Active, type Form } from "./studio-form.ts"
 import { pageActions, typedSource } from "./studio-compile.ts"
 import { declaredPage } from "./work-admission.ts"
-import { workModule } from "./work-sources.ts"
 import { pack } from "./studio-project.ts"
 import { templateCondition } from "./studio-template-limits.ts"
 
 type ActionInfo = { id:string; pins:Map<string,string>; produces:Map<string,string>; outputs:Set<string>; inputs:string[]; roles:string[]; checks:string[]; guardCount:number; effects:string[] }
-const unwrap=(value:ts.Expression):ts.Expression=>ts.isParenthesizedExpression(value) ? unwrap(value.expression) : value
-const propertyName=(name:ts.PropertyName|ts.BindingName):string=>ts.isIdentifier(name)||ts.isStringLiteral(name)||ts.isNumericLiteral(name) ? name.text : ""
-function properties(value:ts.Expression|undefined):Map<string,ts.Expression> {
-  if (!value) return new Map()
-  const expression=unwrap(value)
-  return ts.isObjectLiteralExpression(expression) ? new Map(expression.properties.flatMap(item=>ts.isPropertyAssignment(item) ? [[propertyName(item.name),item.initializer] as const] : [])) : new Map()
+function unwrap(value:Argument):Argument {
+  return value.type==="ParenthesizedExpression" ? unwrap(value.expression) : value
 }
-function member(value:ts.Expression):string {
-  const expression=unwrap(value)
-  return ts.isIdentifier(expression) ? expression.text : ts.isPropertyAccessExpression(expression) ? expression.name.text : expression.getText()
-}
-function literal(value:ts.Expression|undefined):string {
-  if (value && (ts.isStringLiteral(value)||ts.isNoSubstitutionTemplateLiteral(value))) return value.text
+
+function propertyName(name:PropertyKey):string {
+  if (name.type==="Identifier") return name.name
+  if (stringLiteral(name) || (name.type==="Literal" && typeof name.value==="number")) return String(name.value)
   return ""
 }
-function objectKeys(value:ts.Expression|undefined):string[] { return [...properties(value).keys()].slice(0,12) }
-function nestedObject(value:ts.Node,property:string):ts.Expression|undefined {
-  let result:ts.Expression|undefined
-  const visit=(node:ts.Node)=>{
-    if (ts.isPropertyAssignment(node)&&propertyName(node.name)===property) result=node.initializer
-    else if (!result) ts.forEachChild(node,visit)
+
+function properties(value:Argument|undefined):Map<string,Expression> {
+  const result=new Map<string,Expression>()
+  const expression=value && unwrap(value)
+  if (expression?.type==="ObjectExpression") {
+    for (const item of expression.properties) if (explicitProperty(item)) result.set(propertyName(item.key),item.value)
+  }
+  return result
+}
+
+function literal(value:Expression|undefined):string {
+  if (stringLiteral(value)) return value.value
+  if (value?.type==="TemplateLiteral" && !value.expressions.length) return value.quasis[0]?.value.cooked ?? ""
+  return ""
+}
+
+function objectKeys(value:Expression|undefined):string[] { return [...properties(value).keys()].slice(0,12) }
+function nestedObject(value:Node,property:string):Expression|undefined {
+  let result:Expression|undefined
+  const visit=(node:Node)=>{
+    if (explicitProperty(node)&&propertyName(node.key)===property) result=node.value
+    else if (!result) forEachChild(node,visit)
   }
   visit(value)
   return result
 }
 function actionInfos(dir:string,app:Active["app"]):Map<string,ActionInfo> {
   if (app.kind==="records") return new Map()
-  const module=workModule(dir,app.kind)
-  const source=ts.createSourceFile(module.file+".norn.ts",typedSource(dir,app),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
-  const actions:Array<{symbol:string;id:string;body:ts.ObjectLiteralExpression}>=[]
+  const source=parseSource(typedSource(dir,app))
+  function member(value:Argument):string {
+    const expression=unwrap(value)
+    if (expression.type==="Identifier") return expression.name
+    if (expression.type==="MemberExpression" && !expression.computed && expression.property.type==="Identifier")
+      return expression.property.name
+    return source.text(expression)
+  }
+  function members(value:Expression|undefined) {
+    const array=value && unwrap(value)
+    return array?.type==="ArrayExpression" ? array.elements.map(item=>item ? member(item) : "") : []
+  }
+  const actions:Array<{symbol:string;id:string;body:ObjectExpression}>=[]
+  const grantsByRole:Map<string,Expression>[]=[]
   let namespace=""
-  for (const statement of source.statements) if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) {
-    if (!ts.isIdentifier(declaration.name)||!declaration.initializer) continue
-    const init=unwrap(declaration.initializer)
-    if (ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&init.expression.expression.getText(source)==="Norn"&&init.expression.name.text==="domain") namespace=literal(properties(init.arguments[0]).get("namespace"))
-    if (ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&init.expression.expression.getText(source)==="Norn"&&init.expression.name.text==="action") {
-      const body=init.arguments[1]
-      if (body&&ts.isObjectLiteralExpression(unwrap(body))) actions.push({symbol:declaration.name.text,id:literal(properties(body).get("id")),body:unwrap(body) as ts.ObjectLiteralExpression})
+  for (const {node} of variables(source)) for (const declaration of node.declarations) {
+    const init=declaration.init && unwrap(declaration.init)
+    if (init?.type!=="CallExpression" || init.callee.type!=="MemberExpression" || init.callee.computed ||
+      source.text(init.callee.object)!=="Norn" || init.callee.property.type!=="Identifier") continue
+    const name=init.callee.property.name
+    if (name==="access") grantsByRole.push(properties(properties(init.arguments[1]).get("grants")))
+    if (declaration.id.type!=="Identifier") continue
+    if (name==="domain") namespace=literal(properties(init.arguments[0]).get("namespace"))
+    if (name==="action" && init.arguments[1]) {
+      const body=unwrap(init.arguments[1])
+      if (body.type==="ObjectExpression") actions.push({symbol:declaration.id.name,id:literal(properties(body).get("id")),body})
     }
   }
   const bySymbol=new Map(actions.map(action=>[action.symbol,namespace+"."+action.id]))
   const accessRoles=new Map<string,string[]>()
-  for (const statement of source.statements) if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) {
-    const init=declaration.initializer&&unwrap(declaration.initializer)
-    if (!init||!ts.isCallExpression(init)||!ts.isPropertyAccessExpression(init.expression)||init.expression.expression.getText(source)!=="Norn"||init.expression.name.text!=="access") continue
-    const grants=properties(properties(init.arguments[1]).get("grants"))
-    for (const [role,granted] of grants) if (ts.isArrayLiteralExpression(unwrap(granted))) for (const item of (unwrap(granted) as ts.ArrayLiteralExpression).elements) {
-      const id=bySymbol.get(member(item))
+  for (const grants of grantsByRole) {
+    for (const [role,granted] of grants) for (const item of members(granted)) {
+      const id=bySymbol.get(item)
       if (id) accessRoles.set(id,[...(accessRoles.get(id)??[]),role])
     }
   }
   return new Map(actions.filter(action=>action.id).map(action=>{
     const props=properties(action.body),pins=properties(props.get("pins")),produces=properties(props.get("produces")),inputProps=properties(props.get("input"))
     const decide=props.get("decide")
-    const refusalArray=props.get("refusal")
-    const checks=refusalArray&&ts.isArrayLiteralExpression(unwrap(refusalArray)) ? (unwrap(refusalArray) as ts.ArrayLiteralExpression).elements.map(member) : []
+    const checks=members(props.get("refusal"))
     const writes=decide ? nestedObject(decide,"write") : undefined
     const effects:string[]=[],outputs=new Set([...produces.values()].map(member))
     for (const expression of produces.values()) effects.push("Creates "+prettyKey(member(expression))+".")
@@ -77,9 +98,10 @@ function actionInfos(dir:string,app:Active["app"]):Map<string,ActionInfo> {
     }
     let guardCount=0
     if (decide) {
-      const visit=(node:ts.Node)=>{
-        if (ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==="refuseIf") guardCount++
-        ts.forEachChild(node,visit)
+      const visit=(node:Node)=>{
+        if (node.type==="CallExpression" && node.callee.type==="MemberExpression" && !node.callee.computed &&
+          node.callee.property.type==="Identifier" && node.callee.property.name==="refuseIf") guardCount++
+        forEachChild(node,visit)
       }
       visit(decide)
     }

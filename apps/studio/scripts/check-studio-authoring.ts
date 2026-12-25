@@ -610,9 +610,9 @@ async function setup(host: Host) {
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []
   assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
-  assert.match(history[0]?.value ?? "",/kim · Pending → Approved/)
-  assert.match(history[2]?.value ?? "",/kim · Pending → Draft/)
-  assert.match(history.at(-1)?.value ?? "",/sam · Draft/)
+  assert.deepEqual([history[0]?.by,history[0]?.value],["kim","Pending → Approved"])
+  assert.deepEqual([history[2]?.by,history[2]?.value],["kim","Pending → Draft"])
+  assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["sam","Draft"])
   const protectedEndpoint = "/api/host/v1/cell/definitions:apply" + scope
   const revision = (await sam.me()).revision
   const headers = {...sam.pin,"x-norn-revision":revision}

@@ -5,6 +5,7 @@ pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
+pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;
@@ -77,14 +78,14 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use diagnostic::{
-    CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
-    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
+    BoundedIncomplete, CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode,
+    DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan,
+    Span, StructuralEvidence, WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
-    EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model, check_entity_artifacts,
-    check_property_type_catalog_local,
+    ConceptOwnership, EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model,
+    check_entity_artifacts, check_property_type_catalog_local,
 };
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,
@@ -96,6 +97,7 @@ pub use entity_lowering::{EntityForm, EntityObjectType, entity_object_type};
 pub use entity_model::{
     EffectiveViewRefused, EntityContext, EntityModel, check_entity_model, check_interface_local,
     check_object_type_extension_local, check_object_type_local, effective_object_types,
+    effective_object_types_as_saved,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
 pub use expression_diagnostics::json_source_span_entry;

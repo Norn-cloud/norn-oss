@@ -2120,6 +2120,10 @@
     "fix": "Remove the default value from the computed property; computed properties are read-only and derive their value from their expression."
   },
   {
+    "code": "object_type.validation.concept_conflict",
+    "fix": "Reuse the same pinned owner and version. Add members through an object type extension."
+  },
+  {
     "code": "object_type.validation.default_out_of_range",
     "fix": "Change the property's default value to fall within the declared numeric or temporal range."
   },
@@ -2962,6 +2966,14 @@
   {
     "code": "v2.core.admit",
     "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler."
+  },
+  {
+    "code": "v2.decision.marked",
+    "fix": "Remove the marking from the reported property and from the types it comes from, or let the decision use a property that is not marked."
+  },
+  {
+    "code": "v2.definition.unreadable",
+    "fix": "Write the reported member as the schema describes: a name as text, and implements and markings as lists of names."
   },
   {
     "code": "v2.ifc.flow",

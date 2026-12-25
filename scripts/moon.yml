@@ -38,6 +38,17 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  services:
+    command: "bun scripts/ci/service-check.ts"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "/scripts/ci/service-check.ts"
+    deps:
+      - "rust:native"
+      - "authoring:install"
+    options:
+      runFromWorkspaceRoot: true
   clients:
     command: "bun scripts/ci/clients.ts"
     inputs:
@@ -93,6 +104,7 @@ tasks:
       - "lint-ts:anti-slop-corpus"
       - "sdk:test"
       - "reconcile:test"
+      - "studio:ui-gates"
     options:
       cache: false
   prepare-gate:
@@ -133,6 +145,7 @@ tasks:
     command: "noop"
     deps:
       - "rust:tests-2"
+      - "rust:admission-doctests"
       - "rivet-rust:check"
       - "rust:features"
     options:
@@ -161,6 +174,7 @@ tasks:
       - "wasm:compare-checker"
       - "wasm:compare-cell"
       - "~:clients"
+      - "~:services"
       - "rust:clippy"
       - "guard:clippy"
       - "wasm:target"

@@ -31,6 +31,8 @@ export type IsoDate = `${number}-${number}-${number}`
 
 export type ObjectTypeName = `${string}.${Capitalize<string>}`
 
+export type ConceptId = ObjectTypeName
+
 export type QualifiedId = `${string}.${string}`
 
 export type Rounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"
