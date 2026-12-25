@@ -95,6 +95,7 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
     pub(crate) recorded: Option<&'a [WrittenRow]>,
+    pub(crate) link_order_needed: bool,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -119,6 +120,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_context: crate::link_lineage::WriterLinkContext::default(),
             joined_markings: None,
             recorded: None,
+            link_order_needed: false,
         }
     }
 
@@ -1832,7 +1834,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             quote_identifier(SOURCE_COLUMN),
             quote_identifier(TARGET_COLUMN),
         );
-        for change in &self.batch.links {
+        for (index, change) in self.link_order()? {
             let (ty, link, src, tgt, tgt_ty, values) = match change {
                 LinkChange::Add {
                     object_type,
@@ -1906,8 +1908,15 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &format!("DELETE FROM {qtable} WHERE {w_col}=?1 AND {s_col}=?2 AND {t_col}=?3"),
                 params![self.world, src, tgt],
             )?;
-            if let Some(vals) = values {
-                self.add_link(ty, link, src, tgt, vals)?;
+            if let Some(vals) = values
+                && let Err(error) = self.add_link(ty, link, src, tgt, vals)
+            {
+                let error = error.unique_key_conflict();
+                return Err(if matches!(error, CellError::UniqueConflict) {
+                    self.link_taken(ty, link, src, (&target_type, tgt))?
+                } else {
+                    error
+                });
             }
             self.conn.execute(&format!("DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"), params![self.world, tname, src, tgt])?;
             self.conn.execute(
@@ -1921,16 +1930,96 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 creation,
                 (values.is_some(), replaces_same),
             )?;
-            linked.push(LinkedRow {
-                object_type: ty.clone(),
-                link: link.clone(),
-                source: src.clone(),
-                target_type,
-                target: tgt.clone(),
-                version: ver,
-            });
+            linked.push((
+                index,
+                LinkedRow {
+                    object_type: ty.clone(),
+                    link: link.clone(),
+                    source: src.clone(),
+                    target_type,
+                    target: tgt.clone(),
+                    version: ver,
+                },
+            ));
         }
-        Ok(linked)
+        linked.sort_by_key(|(index, _)| *index);
+        Ok(linked.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn link_order(&mut self) -> Result<Vec<(usize, &'a LinkChange)>, CellError> {
+        #[cfg(test)]
+        if crate::test_door::earlier_link_order() {
+            return Ok(self.batch.links.iter().enumerate().collect());
+        }
+        let mut edges = BTreeSet::new();
+        let (mut sources, mut targets) = (BTreeSet::new(), BTreeSet::new());
+        let mut needed = false;
+        let (mut removes, mut adds) = (Vec::new(), Vec::new());
+        for (index, change) in self.batch.links.iter().enumerate() {
+            let (LinkChange::Add {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }
+            | LinkChange::Remove {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }) = change;
+            let (decl, table) = self.model.link(object_type, link)?;
+            let table = table.table.as_str();
+            let root = self.reader().root_type(object_type)?;
+            if !edges.insert((root, link.as_str(), source.as_str(), target.as_str())) {
+                return Ok(self.batch.links.iter().enumerate().collect());
+            }
+            if matches!(change, LinkChange::Remove { .. }) {
+                let held = sources.contains(&(table, source.as_str()))
+                    || targets.contains(&(table, target.as_str()));
+                needed = needed
+                    || (held
+                        && self
+                            .reader()
+                            .link_row_live(self.world, table, source, target)?);
+                removes.push((index, change));
+            } else {
+                if decl.cardinality.to == norn_ir::Multiplicity::One {
+                    sources.insert((table, source.as_str()));
+                }
+                if decl.cardinality.from == norn_ir::Multiplicity::One {
+                    targets.insert((table, target.as_str()));
+                }
+                adds.push((index, change));
+            }
+        }
+        removes.append(&mut adds);
+        self.link_order_needed = needed;
+        Ok(removes)
+    }
+
+    fn link_taken(
+        &self,
+        ty: &str,
+        link: &str,
+        src: &str,
+        (target_type, tgt): (&str, &str),
+    ) -> Result<CellError, CellError> {
+        let (decl, _) = self.model.link(ty, link)?;
+        let source_taken = decl.cardinality.to == norn_ir::Multiplicity::One
+            && self
+                .reader()
+                .link_targets(self.world, ty, link, src, 1, u64::MAX)?
+                .is_some_and(|targets| !targets.is_empty());
+        let source = norn_kernel::FactKey::new(ty, src);
+        let target = norn_kernel::FactKey::new(target_type, tgt);
+        let endpoint = if source_taken { &source } else { &target }.clone();
+        Ok(CellError::LinkTaken {
+            key: Box::new(norn_kernel::LinkKey::new(source, link, target)),
+            endpoint: Box::new(endpoint),
+        })
     }
 
     fn add_link(
