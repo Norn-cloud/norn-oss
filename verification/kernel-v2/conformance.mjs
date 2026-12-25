@@ -13,7 +13,7 @@ function run(bin, args, input, cwd = root, env = process.env) {
   assert.equal(result.status, 0, [bin, ...args, result.stderr, result.stdout.slice(-3000)].join(" "));
   return result.stdout.trim();
 }
-assert.equal(run(spock, ["--version"]), "spock 0.18.0");
+assert.equal(run(spock, ["--version"]), "spock 0.20.0");
 
 const binaries = new Map();
 function driver(pkg, target, test, input) {

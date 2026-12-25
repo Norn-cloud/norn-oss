@@ -1,0 +1,116 @@
+const ADVISORY_RETRY: Bool;
+const SPLIT_EXPIRY: Bool;
+const DROP_WAKE: Bool;
+const LATE_RETRY: Bool;
+const IGNORE_REMOVAL: Bool;
+
+struct Job { live: Bool, healthy: Bool, attempts: Int, at: Int }
+fn job(healthy: Bool) -> Job { Job { live: true, healthy: healthy, attempts: 0, at: 0 } }
+fn due(j: Job, t: Int) -> Bool { j.live && j.at <= t }
+fn before(a: Job, b: Job, tie: Bool, t: Int) -> Int {
+    if due(a, t) && (a.at < b.at || (a.at == b.at && tie)) { 1 } else { 0 }
+}
+fn attempt(j: Job, t: Int, tried: Bool, failed: Bool) -> Job {
+    if !tried { j }
+    else if j.healthy && !failed { Job { ..j, live: false } }
+    else {
+        let delay = if j.attempts == 0 { 5 } else if j.attempts == 1 { 10 }
+            else if j.attempts == 2 { 20 } else if j.attempts == 3 { 40 } else { 60 };
+        let at = if ADVISORY_RETRY { j.at } else if failed && LATE_RETRY { t + 10 } else { t + delay };
+        Job { ..j, attempts: j.attempts + 1, at: at }
+    }
+}
+fn earlier(j: Job, other: Int) -> Int {
+    if j.live && (other < 0 || j.at < other) { j.at } else { other }
+}
+fn pending(a: Job, b: Job, c: Job) -> Int { earlier(a, earlier(b, earlier(c, -1))) }
+
+type Outcome = | Waiting | Expired | Refused
+struct State {
+    a: Job, b: Job, expiry: Job, now: Int, wake: Int, faults: Int,
+    recovering: Bool, skipped: Int, declared: Bool, outcome: Outcome,
+}
+impl State {
+    action init() -> State {
+        any a: Bool { any b: Bool {
+            State { a: job(a), b: job(b), expiry: job(true), now: 0, wake: 0,
+                faults: 0, recovering: false, skipped: 0, declared: true, outcome: Waiting }
+        } }
+    }
+    action remove(self) -> State {
+        require self.declared && self.expiry.live;
+        Self { ..self, declared: false }
+    }
+    action round(self, lag: Int, cut: Int, failed: Bool) -> State {
+        require self.expiry.live && self.wake >= 0;
+        let lost = cut < 2;
+        require !(lost && failed) && (!(lost || failed) || self.faults == 0);
+        let t = self.wake + lag;
+        let x = self.expiry;
+        let first = due(self.a, t) && before(self.b, self.a, false, t) + before(x, self.a, false, t) < cut;
+        let second = due(self.b, t) && before(self.a, self.b, true, t) + before(x, self.b, false, t) < cut;
+        let run = due(x, t) && before(self.a, x, true, t) + before(self.b, x, true, t) < cut;
+        require !failed || (run && self.declared);
+        require !lost || !run;
+        let a = attempt(self.a, t, first, false);
+        let b = attempt(self.b, t, second, false);
+        let expiry = attempt(x, t, run, failed && !SPLIT_EXPIRY);
+        let more = due(self.a, t) && due(self.b, t) && due(x, t);
+        let wake = if lost { t + 1 } else if more { if DROP_WAKE { -1 } else { t } }
+            else { pending(a, b, expiry) };
+        let outcome = if !run || failed { Waiting }
+            else if self.declared || IGNORE_REMOVAL { Expired } else { Refused };
+        Self { ..self, a: a, b: b, expiry: expiry, now: t, wake: wake, recovering: lost,
+            faults: if lost || failed { 1 } else { self.faults }, outcome: outcome,
+            skipped: if !lost && due(x, t) && !run { self.skipped + 1 } else { self.skipped } }
+    }
+    action next(self) -> State {
+        any { self.remove(), any lag: 0..=1 { any cut: 0..=2 { any failed: Bool { self.round(lag, cut, failed) } } } }
+    }
+    fn wake_covers(self) -> Bool {
+        let at = pending(self.a, self.b, self.expiry);
+        self.expiry.live ==> (self.wake == (if self.recovering { self.now + 1 }
+            else if at <= self.now { self.now } else { at }))
+    }
+    fn expiry_atomic(self, n: State) -> Bool {
+        (self.expiry.live && !n.expiry.live) == (self.outcome == Waiting && n.outcome != Waiting)
+    }
+    fn declared_action(self) -> Bool { self.outcome == Expired ==> self.declared }
+    fn due_progress(self) -> Bool { self.skipped <= 1 + self.faults }
+    fn healthy_not_starved(self) -> Bool { self.now <= 2 + 7 * self.faults }
+    fn finished() -> Temporal {
+        eventually(fn(s: State) { s.outcome != Waiting && !(s.a.live && s.a.healthy) && !(s.b.live && s.b.healthy) })
+    }
+    fn resumed() -> Temporal {
+        possibly(fn(s: State) { s.expiry.attempts == 1 && s.outcome == Expired })
+    }
+    fn overflow() -> Temporal { possibly(fn(s: State) { s.skipped == 1 && s.wake == s.now }) }
+    fn orphaned() -> Temporal { possibly(fn(s: State) { s.outcome == Refused }) }
+}
+model hosted_timers {
+    const ADVISORY_RETRY = false;
+    const SPLIT_EXPIRY = false;
+    const DROP_WAKE = false;
+    const LATE_RETRY = false;
+    const IGNORE_REMOVAL = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::wake_covers, State::declared_action, State::due_progress, State::healthy_not_starved];
+    step_properties = [State::expiry_atomic];
+    deadlock = false;
+}
+model fair_delivery {
+    ..hosted_timers;
+    fairness = [weakly_fair(State::next)];
+    properties = [State::finished];
+}
+model timer_paths {
+    ..hosted_timers;
+    properties = [State::resumed, State::overflow, State::orphaned];
+}
+model unfair_delivery { ..hosted_timers; properties = [State::finished]; expect = property(State::finished); }
+model advisory_retry { ..hosted_timers; const ADVISORY_RETRY = true; expect = invariant(State::due_progress); }
+model split_expiry { ..hosted_timers; const SPLIT_EXPIRY = true; expect = step_property(State::expiry_atomic); }
+model dropped_wake { ..hosted_timers; const DROP_WAKE = true; expect = invariant(State::wake_covers); }
+model late_retry { ..hosted_timers; const LATE_RETRY = true; expect = invariant(State::healthy_not_starved); }
+model removed_action { ..hosted_timers; const IGNORE_REMOVAL = true; expect = invariant(State::declared_action); }

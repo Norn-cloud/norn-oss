@@ -10,7 +10,7 @@ assert.ok(mode === "capture" || mode === "replay");
 assert.match(revision, /^[0-9a-f]{40}$/);
 const spec = "formal/spock/reconciliation.spock";
 const version = execFileSync(spock, ["--version"], { encoding: "utf8" }).trim();
-assert.equal(version, "spock 0.18.0");
+assert.equal(version, "spock 0.20.0");
 const hash = data => createHash("sha256").update(data).digest("hex");
 const read = file => JSON.parse(readFileSync(file, "utf8"));
 const root = read("fixtures/ir/retail-core.business_pack.json");
