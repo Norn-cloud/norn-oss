@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
@@ -100,8 +100,45 @@ pub(super) struct RetainedActions {
     pub(super) receipt_sha256: String,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) model_hash: String,
-    pub(super) actions: BTreeMap<String, (ArtifactEnvelope, ActionRoot)>,
+    pub(super) actions: BTreeMap<String, RetainedAction>,
     pub(super) policy: V2Policy,
+}
+
+pub(super) struct RetainedAction {
+    pub(super) artifact_id: String,
+    pub(super) version: String,
+    artifact: Box<str>,
+    root: OnceLock<Box<ActionRoot>>,
+}
+
+impl RetainedAction {
+    fn admit(envelope: ArtifactEnvelope, artifact: String) -> Result<(String, Self), Refusal> {
+        let action_id = action_root(&envelope)?.action_id;
+        let retained = Self {
+            artifact_id: envelope.artifact_id,
+            version: envelope.version,
+            artifact: artifact.into_boxed_str(),
+            root: OnceLock::new(),
+        };
+        Ok((action_id, retained))
+    }
+
+    pub(super) fn root(&self) -> Result<&ActionRoot, Refusal> {
+        if let Some(root) = self.root.get() {
+            return Ok(root);
+        }
+        let envelope = serde_json::from_str(&self.artifact).map_err(Refusal::host)?;
+        let root = Box::new(action_root(&envelope)?);
+        Ok(self.root.get_or_init(|| root))
+    }
+}
+
+fn action_root(envelope: &ArtifactEnvelope) -> Result<ActionRoot, Refusal> {
+    envelope
+        .payload
+        .to_json_value()
+        .decode()
+        .map_err(Refusal::host)
 }
 
 struct InstancePin<'a> {
@@ -275,7 +312,7 @@ pub(crate) fn overdue<E: SqlEngine>(
         .filter_map(|found| {
             let action = found.timer.pointer("/payload/action")?.as_str()?;
             let ids = found.timer.pointer("/payload/ids")?;
-            let (_artifact, target) = retained.actions.get(action)?;
+            let target = retained.actions.get(action)?.root().ok()?;
             let records = timed_records(target, &v2_contract(target)?, |name| {
                 ids.get(name).and_then(RuntimeValue::as_str)
             });
@@ -638,21 +675,18 @@ pub(super) fn load_retained_actions<E: SqlEngine>(
         .installed_definitions(None)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("no installed action definitions"))?;
-    let artifacts =
-        crate::kernel_set::retained_artifacts(&installed.canonical_set).map_err(Refusal::host)?;
+    let (artifacts, texts): (Vec<_>, Vec<_>) =
+        crate::kernel_set::retained_artifact_texts(&installed.canonical_set)
+            .and_then(Iterator::collect::<Result<Vec<_>, String>>)
+            .map_err(Refusal::host)?
+            .into_iter()
+            .unzip();
     let policy = V2Policy::from_artifacts(&artifacts).map_err(Refusal::host)?;
     let mut actions = BTreeMap::new();
-    for envelope in artifacts {
+    for (envelope, text) in artifacts.into_iter().zip(texts) {
         if envelope.kind() == ArtifactKind::Action {
-            let action: ActionRoot = envelope
-                .payload
-                .to_json_value()
-                .decode()
-                .map_err(Refusal::host)?;
-            if actions
-                .insert(action.action_id.clone(), (envelope, action))
-                .is_some()
-            {
+            let (action_id, retained) = RetainedAction::admit(envelope, text)?;
+            if actions.insert(action_id, retained).is_some() {
                 return Err(Refusal::host("duplicate installed action id"));
             }
         }
@@ -679,15 +713,16 @@ fn dispatch<E: SqlEngine>(
     let orphaned = |cell: &mut ActionCell<E>| {
         consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)
     };
-    let Some((_, source_action)) = retained.actions.get(delivery.source) else {
+    let Some(source) = retained.actions.get(delivery.source) else {
         return orphaned(cell);
     };
-    if verify_source_timer(source_action, delivery).is_err() {
+    if verify_source_timer(source.root()?, delivery).is_err() {
         return orphaned(cell);
     }
-    let Some((artifact, action)) = retained.actions.get(delivery.action) else {
+    let Some(target) = retained.actions.get(delivery.action) else {
         return orphaned(cell);
     };
+    let action = target.root()?;
     if review_mapped(action) {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
             .map(|()| Firing::Delivered);
@@ -707,7 +742,7 @@ fn dispatch<E: SqlEngine>(
         Err(Unfired::NotPermitted)
     } else {
         let kernel_call =
-            build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
+            build_timer_call(host, (target, action, &contract), (delivery, due), now)?;
         commit_timer_delivery(
             host,
             cell,
@@ -818,7 +853,7 @@ fn link_derived_bindings(action: &ActionRoot) -> BTreeSet<String> {
 
 fn build_timer_call<'a, E: SqlEngine>(
     host: &DevHost<E>,
-    (artifact, action, contract): (&'a ArtifactEnvelope, &'a ActionRoot, &ActionContractV2),
+    (retained, action, contract): (&'a RetainedAction, &'a ActionRoot, &ActionContractV2),
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     now: LogicalTime,
 ) -> Result<ActionCall<'a>, Refusal> {
@@ -850,8 +885,8 @@ fn build_timer_call<'a, E: SqlEngine>(
     ]);
     Ok(ActionCall {
         action,
-        action_artifact_id: &artifact.artifact_id,
-        action_version: &artifact.version,
+        action_artifact_id: &retained.artifact_id,
+        action_version: &retained.version,
         scope,
         actor: TIMER_PRINCIPAL.to_owned(),
         approved_intent: None,
@@ -1271,10 +1306,11 @@ mod tests {
         let mut cell = host.cell()?;
         cell.advance_to(LogicalTime::from_millis(now));
         let retained = load_retained_actions::<E>(&cell)?;
-        let (artifact, action) = retained
+        let artifact = retained
             .actions
             .get(action_id)
             .ok_or_else(|| Refusal::host("action not installed"))?;
+        let action = artifact.root()?;
         let raw_input: RuntimeObject =
             serde_json::from_value(json!({"ids": ids, "input": input})).map_err(Refusal::host)?;
         let scope = BTreeMap::from([

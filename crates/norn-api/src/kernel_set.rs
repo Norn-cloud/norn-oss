@@ -964,15 +964,24 @@ pub fn admit_over(
 }
 
 pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, String> {
+    retained_artifact_texts(canonical_set)?
+        .map(|entry| entry.map(|(artifact, _text)| artifact))
+        .collect()
+}
+
+pub(crate) fn retained_artifact_texts(
+    canonical_set: &str,
+) -> Result<impl Iterator<Item = Result<(ArtifactEnvelope, String), String>>, String> {
     let RuntimeValue::Array(sources) =
         RuntimeValue::from_json_text(canonical_set).map_err(|error| error.to_string())?
     else {
         return Err("retained definitions must be an artifact array".to_owned());
     };
-    sources
-        .into_iter()
-        .map(|source| norn_ir::runtime::decode(&source))
-        .collect()
+    Ok(sources.into_iter().map(|source| {
+        let text = serde_json::to_string(&source).map_err(|error| error.to_string())?;
+        let artifact = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        Ok((artifact, text))
+    }))
 }
 
 #[cfg(feature = "native")]
