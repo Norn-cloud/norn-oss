@@ -11,6 +11,7 @@ use super::super::agreement::Solver;
 use super::super::solver::{
     CoreProofOutcome, GoalContext, core_program::certify_core, prove_core_program,
 };
+use super::limits::{UpgradeFields, clear_limits, covers, same_kind};
 use crate::ifc::v2::admission::ProgramFacts;
 use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 use crate::v2_ext::{decode, env, laws, payload_json};
@@ -156,9 +157,13 @@ impl Declaration {
         Some(scope)
     }
 
-    pub(crate) fn implication(&self, old: &Self) -> Option<Result<(), BTreeMap<String, String>>> {
+    pub(crate) fn implication(
+        &self,
+        old: &Self,
+        fields: &UpgradeFields<'_>,
+    ) -> Option<Result<(), BTreeMap<String, String>>> {
         let new_rule = self.rule()?;
-        let old_rule = old.rule()?;
+        let mut old_rule = old.rule()?;
         if self.scope() != old.scope()
             || new_rule.slice != old_rule.slice
             || new_rule.params != old_rule.params
@@ -168,6 +173,35 @@ impl Declaration {
         {
             return None;
         }
+        let new_reads = total_reads(&new_rule)?;
+        let old_reads = total_reads(&old_rule)?;
+        if without_limits(&new_rule) == without_limits(&old_rule)
+            && old_reads.iter().all(|(path, ty)| {
+                new_reads.get(path) == Some(ty)
+                    || fields
+                        .installed(&old_rule, path)
+                        .is_some_and(|limit| covers(ty, limit))
+            })
+        {
+            return Some(Ok(()));
+        }
+        let mut lets = std::mem::take(&mut old_rule.program.body.lets);
+        for binding in &mut lets {
+            if let Op::Read { path } = &binding.op
+                && !new_reads.contains_key(path)
+            {
+                let installed = fields.installed(&old_rule, path)?;
+                let candidate = fields.candidate(&old_rule, path)?;
+                if !same_kind(&binding.ty, installed)
+                    || !covers(&binding.ty, installed)
+                    || !same_kind(&binding.ty, candidate)
+                {
+                    return None;
+                }
+                binding.ty = candidate.clone();
+            }
+        }
+        old_rule.program.body.lets = lets;
         let (core, reads) = predicate(&old_rule, Some(&new_rule))?;
         let site = site(&old_rule.rule_id, &core)?;
         let context = GoalContext::for_site(&site, site.semantics_version, site.arithmetic_scale);
@@ -193,6 +227,41 @@ impl Declaration {
             CoreProofOutcome::Unknown(_)
             | CoreProofOutcome::Proved { .. }
             | CoreProofOutcome::Refuted { .. } => None,
+        }
+    }
+}
+
+fn total_reads(rule: &RulePayloadV3) -> Option<BTreeMap<ReadPath, CoreType>> {
+    let facts = ProgramFacts::admit_rule(rule, &env(&rule.slice)).ok()?;
+    facts.total().then(|| facts.admitted().read_types().clone())
+}
+
+fn without_limits(rule: &RulePayloadV3) -> RulePayloadV3 {
+    let mut rule = rule.clone();
+    clear_block_limits(&mut rule.program.body);
+    for table in rule.program.tables.iter_mut() {
+        table.columns.iter_mut().for_each(clear_limits);
+        for arm in table.arms.iter_mut() {
+            arm.guard.iter_mut().for_each(clear_block_limits);
+            clear_block_limits(&mut arm.body);
+        }
+    }
+    rule
+}
+
+fn clear_block_limits(block: &mut Block) {
+    for binding in &mut block.lets {
+        if !matches!(binding.op, Op::ReadSetting { .. }) {
+            clear_limits(&mut binding.ty);
+        }
+        if let Op::If {
+            then, otherwise, ..
+        } = &mut binding.op
+        {
+            clear_block_limits(then);
+            clear_block_limits(otherwise);
+        } else if let Op::Fold { step, .. } | Op::AgreeBy { step, .. } = &mut binding.op {
+            clear_block_limits(step);
         }
     }
 }
@@ -282,11 +351,7 @@ fn append(
     program: &mut CoreProgram,
     mut reads: Option<&mut ReadSlots>,
 ) -> Option<ValueId> {
-    if rule.output != CoreType::Bool
-        || !ProgramFacts::admit_rule(rule, &env(&rule.slice))
-            .ok()?
-            .total()
-    {
+    if rule.output != CoreType::Bool || total_reads(rule).is_none() {
         return None;
     }
     let mut ids = BTreeMap::new();

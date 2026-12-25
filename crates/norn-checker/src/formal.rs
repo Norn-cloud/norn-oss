@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ArtifactEnvelope;
 
+use crate::obligations::prove::limits::{FieldLimits, UpgradeFields};
+
 pub(crate) mod admission;
 pub mod octagon;
 mod upgrade;
@@ -102,6 +104,8 @@ pub fn check_upgrade(
 ) -> Vec<crate::Diagnostic> {
     let installed = upgrade::effective_laws(before);
     let candidate = upgrade::effective_laws(after);
+    let installed_limits = FieldLimits::of(before);
+    let candidate_limits = FieldLimits::of(after);
     let mut findings = Vec::new();
     for (owner, previous) in installed {
         let current = candidate.get(&owner);
@@ -120,7 +124,12 @@ pub fn check_upgrade(
                         continue;
                     }
                     pointer = &new.pointer;
-                    match new.implication(old) {
+                    let fields = UpgradeFields {
+                        owner: owner.object(),
+                        installed: &installed_limits,
+                        candidate: &candidate_limits,
+                    };
+                    match new.implication(old, &fields) {
                         Some(Ok(())) => continue,
                         Some(Err(model)) => {
                             assignment = model;
