@@ -32,6 +32,45 @@ pub(super) fn project_root(
     Ok(Some(root))
 }
 
+pub(super) fn timezone(
+    start: &TrustedDir,
+    project: Option<&AppRootMatch>,
+    budget: &mut InvocationBudget,
+) -> Result<Option<String>, AuthoringFailure> {
+    let Some(root) = project.map(|matched| matched.as_dir(start)) else {
+        return Ok(None);
+    };
+    let Some(raw) = root
+        .try_read_regular_file_rel(Path::new("norn.json"), budget)
+        .map_err(AuthoringFailure::Io)?
+    else {
+        return Ok(None);
+    };
+    let display = root.display_path().join("norn.json");
+    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
+        AuthoringFailure::Io(format!("{}: invalid JSON: {err}", display.display()))
+    })?;
+    match parsed.get("timezone") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) if norn_authoring::v2::is_timezone_name(name) => {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(AuthoringFailure::Io(format!(
+            "{}: `timezone` must be an IANA timezone such as \"Africa/Cairo\"",
+            display.display()
+        ))),
+    }
+}
+
+pub(super) fn owning_timezone(
+    start: &TrustedDir,
+    boundary: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<Option<String>, AuthoringFailure> {
+    let project = project_root(start, boundary, budget).map_err(AuthoringFailure::Io)?;
+    timezone(start, project.as_ref(), budget)
+}
+
 pub(super) fn check_target(
     source: Option<&Path>,
     boundary: Option<&Path>,

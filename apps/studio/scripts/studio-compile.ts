@@ -1,9 +1,9 @@
 import * as Schema from "effect/Schema"
-import { projectFile, workModule } from "./work-sources.ts"
+import { projectFile, projectTimezone, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
@@ -176,8 +176,15 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
+    const timezone = projectTimezone(dir)
+    const sources = timezone ? join(staging,"src") : staging
+    if (timezone) {
+      mkdirSync(sources,{mode:0o700})
+      writeFileSync(join(staging,"norn.json"),JSON.stringify({format:"norn-project/1",name:"draft",timezone,
+        sources:["src"],scope:{orgId:target.id,environmentId:target.environmentId}}),{flag:"wx",mode:0o600})
+    }
     const records = project.objects.filter(app => app.kind === "records")
-    const write = (name:string,body:string) => writeFileSync(join(staging,name + ".norn.ts"),body,{flag:"wx",mode:0o600})
+    const write = (name:string,body:string) => writeFileSync(join(sources,name + ".norn.ts"),body,{flag:"wx",mode:0o600})
     const imports: string[] = []
     function module(file:string,name:string,source:string) {
       write(file,source)
