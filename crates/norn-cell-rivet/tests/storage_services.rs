@@ -160,7 +160,8 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                         .filter(|r| r.template.starts_with(prefix));
                     assert_eq!(
                         endpoints.clone().count(),
-                        if kind == "agent" { 7 } else { 4 }
+                        if kind == "agent" { 10 } else { 4 },
+                        "{prefix}"
                     );
                     for spec in endpoints {
                         let path = spec

@@ -288,7 +288,7 @@
   "agentActorCorrespondence": {
     "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
     "sha256": {
-      "crates/norn-cell-rivet/src/agent_actor.rs": "5da5621b13c3ecdfd9dca3d13a7cc610dda0e9158779d65d8fb6490326c6280f",
+      "crates/norn-cell-rivet/src/agent_actor.rs": "713d1797fecd97c65fd0333f85c2b5467e701ef184cf4e0b5cd6649237f12848",
       "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
     }
   }
