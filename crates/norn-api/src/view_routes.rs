@@ -29,6 +29,7 @@ use utoipa::ToSchema;
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_ir::v2::core::{Block, CoreProgram, Op};
+use norn_ir::v2::goal::GoalIr;
 use norn_ir::v2::view::ViewIrV2;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_ir::v2::view::ViewValue;
@@ -68,7 +69,7 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Copy)]
-enum ViewRequest<'a> {
+pub(crate) enum ViewRequest<'a> {
     Page(Option<&'a str>),
     Lookup(&'a NornViewLookup),
 }
@@ -192,6 +193,7 @@ pub(crate) struct ViewIndex {
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
     views: BTreeMap<String, ViewIrV2>,
+    goals: BTreeMap<String, Option<GoalIr>>,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     objects: BTreeMap<String, ViewObjectDescriptor>,
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
@@ -296,6 +298,7 @@ impl ViewIndex {
             decision: std::sync::Mutex::default(),
             policies: authority::Policies::from_envelopes(&envelopes, &views),
             views,
+            goals: declared_goals(&envelopes),
             objects,
             declared_object_types,
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -323,6 +326,10 @@ impl ViewIndex {
             .then_some((view, ViewObjectDescriptor))
     }
 
+    pub(crate) fn goal(&self, goal_id: &str) -> Option<&GoalIr> {
+        self.goals.get(goal_id)?.as_ref()
+    }
+
     fn declared_object_types(&self) -> &[String] {
         &self.declared_object_types
     }
@@ -333,7 +340,11 @@ impl ViewIndex {
     }
 
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let view_bytes = self.views.len().saturating_mul(512);
+        let view_bytes = self
+            .views
+            .len()
+            .saturating_add(self.goals.len())
+            .saturating_mul(512);
         #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
         let extra = self
             .objects
@@ -601,7 +612,7 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
     })
 }
 
-fn with_view<E: SqlEngine, T>(
+pub(crate) fn with_view<E: SqlEngine, T>(
     host: &DevHost<E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
@@ -1020,6 +1031,31 @@ fn declared_object_types(envelopes: &[Value]) -> Vec<String> {
             ext_name.or(obj_name).map(str::to_owned)
         })
         .collect()
+}
+
+fn declared_goals(envelopes: &[Value]) -> BTreeMap<String, Option<GoalIr>> {
+    let mut goals = BTreeMap::new();
+    for raw in envelopes
+        .iter()
+        .filter(|envelope| envelope.get("kind").and_then(Value::as_str) == Some("policy"))
+        .filter_map(|envelope| {
+            envelope
+                .get("payload")?
+                .get("extensions")?
+                .get(EXT)?
+                .get("goals")?
+                .as_array()
+        })
+        .flatten()
+    {
+        if let Ok(goal) = serde_json::from_value::<GoalIr>(raw.clone()) {
+            goals
+                .entry(goal.goal_id.clone())
+                .and_modify(|declared| *declared = None)
+                .or_insert(Some(goal));
+        }
+    }
+    goals
 }
 
 fn not_found(view_id: &str) -> Refusal {

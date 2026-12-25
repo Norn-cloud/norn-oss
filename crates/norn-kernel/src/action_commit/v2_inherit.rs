@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::carried_markings::MarkingContracts;
 use norn_ir::v2::core::RulePayloadV3;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, ObjectTypeName};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, JsonValue, MarkingId,
+    ObjectTypeName,
+};
 use serde::Deserialize;
 
 use super::V2_EXTENSION;
@@ -15,6 +18,8 @@ struct EntityWire {
     #[serde(default)]
     object_type: Option<Named>,
     #[serde(default)]
+    interface: Option<InterfaceDef>,
+    #[serde(default)]
     extensions: BTreeMap<String, JsonValue>,
 }
 
@@ -23,6 +28,8 @@ struct Named {
     name: ObjectTypeName,
     #[serde(default)]
     extends: Option<ObjectTypeName>,
+    #[serde(default)]
+    implements: Vec<InterfaceName>,
 }
 
 #[derive(Deserialize)]
@@ -45,25 +52,76 @@ struct LedgerWire {
 struct ObjectWire {
     #[serde(default)]
     extends: Option<ObjectTypeName>,
+    #[serde(default)]
+    implements: Vec<InterfaceName>,
 }
 
 type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
-type InheritableLaws = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
+type LawsByType = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
+
+#[derive(Default)]
+struct Hierarchy {
+    parents: Parents,
+    inheritable: LawsByType,
+    implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
+    interfaces: BTreeMap<InterfaceName, InterfaceDef>,
+}
+
+impl Hierarchy {
+    fn interface_laws(&self) -> Result<LawsByType, String> {
+        let mut laws = LawsByType::new();
+        for name in self.implements.keys() {
+            let mut lineage = ancestor_chain(&self.parents, name);
+            lineage.insert(0, name);
+            let owners = InterfaceDef::required_owners(
+                lineage
+                    .into_iter()
+                    .filter_map(|ty| self.implements.get(ty))
+                    .flatten(),
+                |interface| self.interfaces.get(interface),
+            )
+            .map_err(|interface| {
+                format!(
+                    "{}: interface {} is missing or extends itself",
+                    name.as_str(),
+                    interface.as_str()
+                )
+            })?;
+            for owner in owners {
+                for invariant in &owner.invariants {
+                    let rule = invariant
+                        .integrity_on(owner.name.as_str(), name)
+                        .map_err(|e| format!("{}: {e}", owner.name.as_str()))?;
+                    if let Some(rule) = rule {
+                        laws.entry(name.clone()).or_default().push(rule);
+                    }
+                }
+            }
+        }
+        Ok(laws)
+    }
+}
+
+pub(super) fn interface_laws(artifacts: &[ArtifactEnvelope]) -> Result<LawsByType, String> {
+    parse_hierarchy(artifacts)?.interface_laws()
+}
 
 pub(super) fn resolve(
     mut policy: V2Policy,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<V2Policy, String> {
     carry_markings(&mut policy, artifacts)?;
-    let (parents, inheritable) = parse_hierarchy(artifacts)?;
-    if parents.is_empty() {
-        return Ok(policy);
+    let hierarchy = parse_hierarchy(artifacts)?;
+    if !hierarchy.parents.is_empty() {
+        let own = policy.clone();
+        for child in hierarchy.parents.keys() {
+            let chain = ancestor_chain(&hierarchy.parents, child);
+            inherit_rules(&mut policy, &own, &hierarchy.inheritable, child, &chain);
+            inherit_metadata(&mut policy, &own, child, &chain);
+        }
     }
-    let own = policy.clone();
-    for child in parents.keys() {
-        let chain = ancestor_chain(&parents, child);
-        inherit_rules(&mut policy, &own, &inheritable, child, &chain);
-        inherit_metadata(&mut policy, &own, child, &chain);
+    for (name, laws) in hierarchy.interface_laws()? {
+        policy.laws.entry(name).or_default().extend(laws);
     }
     Ok(policy)
 }
@@ -86,15 +144,28 @@ fn carry_markings(policy: &mut V2Policy, artifacts: &[ArtifactEnvelope]) -> Resu
     Ok(())
 }
 
-fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<(Parents, InheritableLaws), String> {
-    let mut parents = BTreeMap::new();
-    let mut inheritable: InheritableLaws = BTreeMap::new();
+fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<Hierarchy, String> {
+    let mut hierarchy = Hierarchy::default();
     for artifact in artifacts
         .iter()
         .filter(|a| a.kind() == ArtifactKind::Entity)
     {
         let entity: EntityWire = decode(artifact.payload.to_json_value())
             .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+        if let Some(interface) = entity.interface {
+            let name = interface.name.clone();
+            if hierarchy
+                .interfaces
+                .insert(name.clone(), interface)
+                .is_some()
+            {
+                return Err(format!(
+                    "{}: interface {} is declared more than once",
+                    artifact.artifact_id,
+                    name.as_str()
+                ));
+            }
+        }
         let Some(object) = entity.object_type else {
             continue;
         };
@@ -106,25 +177,35 @@ fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<(Parents, Inheritab
             None => None,
         };
         let mut extends = object.extends;
+        let mut implements = object.implements;
         if let Some(ext) = ext {
-            extends = extends.or_else(|| ext.object.and_then(|declared| declared.extends));
+            if let Some(declared) = ext.object {
+                extends = extends.or(declared.extends);
+                implements.extend(declared.implements);
+            }
             let laws: Vec<RulePayloadV3> = ext
                 .laws
                 .into_iter()
                 .chain(ext.ledgers.into_iter().filter_map(|ledger| ledger.law))
                 .collect();
             if !laws.is_empty() {
-                inheritable
+                hierarchy
+                    .inheritable
                     .entry(object.name.clone())
                     .or_default()
                     .extend(laws);
             }
         }
+        hierarchy
+            .implements
+            .entry(object.name.clone())
+            .or_default()
+            .extend(implements);
         if let Some(parent) = extends {
-            parents.insert(object.name, parent);
+            hierarchy.parents.insert(object.name, parent);
         }
     }
-    Ok((parents, inheritable))
+    Ok(hierarchy)
 }
 
 fn ancestor_chain<'a>(parents: &'a Parents, child: &'a ObjectTypeName) -> Vec<&'a ObjectTypeName> {
@@ -141,7 +222,7 @@ fn ancestor_chain<'a>(parents: &'a Parents, child: &'a ObjectTypeName) -> Vec<&'
 fn inherit_rules(
     policy: &mut V2Policy,
     own: &V2Policy,
-    inheritable: &InheritableLaws,
+    inheritable: &LawsByType,
     child: &ObjectTypeName,
     chain: &[&ObjectTypeName],
 ) {

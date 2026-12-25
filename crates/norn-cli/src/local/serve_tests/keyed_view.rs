@@ -12,7 +12,7 @@ const LOOKUP: &str = "/v1/views/archive.located/lookup";
 const KEY: &str = r#"{"key":{"reference":"R2","region":"west"}}"#;
 const ARCHIVE: &str = include_str!("../../../tests/fixtures/v2/keyed_view.ts");
 
-type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn signed(issuer: &TestHostIssuer, role: &str, attributes: &Value) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
@@ -70,7 +70,7 @@ fn run_with(
     })
 }
 
-fn serve(
+pub(super) fn serve(
     source: &str,
     attributes: &Value,
     check: impl FnOnce(&dyn Fn(&str, &str, &str, &str, u16) -> Test<Value>) -> Test,

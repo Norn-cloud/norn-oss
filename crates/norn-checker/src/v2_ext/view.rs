@@ -1,5 +1,7 @@
 mod money;
 
+pub(super) use money::measures_in;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::MarkingId;
@@ -289,7 +291,7 @@ impl World {
         }
     }
 
-    fn revealed(&self, grants: &Grants) -> LabelSet {
+    pub(super) fn revealed(&self, grants: &Grants) -> LabelSet {
         let ids: Vec<MarkingId> = self
             .catalog
             .declared_ids()

@@ -1,4 +1,4 @@
-import type { CalendarDate, Decimal, QualifiedId } from "./brand.ts"
+import { type CalendarDate, type Decimal, type QualifiedId, mint } from "./brand.ts"
 import type { Operand, TypeSpec } from "./builders.ts"
 import type { DomainDef, Marked, ObjectDef, ObjectView } from "./define.ts"
 import { presentation, type Presentation } from "./presentation.ts"
@@ -30,6 +30,16 @@ type KeysOf<D, V> = {
   string
 type Scalar = boolean | number | Decimal | CalendarDate | string
 
+type UnitOf<S> = S extends Marked<infer Inner> ? UnitOf<Inner> : S extends TypeSpec<unknown, infer Unit> ? Unit : string
+
+export type MeasuredColumn<D, S> = {
+  [K in keyof S & string]: S[K] extends Aggregate<"count", never>
+    ? { readonly column: K; readonly unit: string }
+    : S[K] extends Aggregate<"sum", infer P>
+      ? { readonly column: K; readonly unit: P extends keyof PropsOf<D> ? UnitOf<PropsOf<D>[P]> : string }
+      : never
+}[keyof S & string]
+
 export type ViewColumn<D> =
   | ((row: ObjectView<D>) => unknown)
   | Aggregate<"count", never>
@@ -49,13 +59,13 @@ export interface ViewLimit {
 }
 
 /** Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. Optional fields: `presentation`. */
-export interface ViewDef<Id extends string = string, D = unknown, S = unknown> {
+export interface ViewDef<Id extends string = string, D = unknown, S = unknown, G extends ReadonlyArray<string> = ReadonlyArray<string>> {
   readonly kind: "view"
   readonly viewId: Id
   readonly presentation?: Presentation
   readonly from: D
   readonly where: ((row: ObjectView<D>) => Operand<boolean>) | null
-  readonly groupBy: ReadonlyArray<string>
+  readonly groupBy: G
   readonly select: S
   readonly orderBy: ReadonlyArray<OrderKey>
   readonly limit: ViewLimit | null
@@ -67,25 +77,26 @@ export const view = <
   const Id extends string,
   const D extends ObjectDef,
   const S extends Readonly<Record<string, ViewColumn<D>>>,
+  const G extends ReadonlyArray<KeysOf<D, Scalar | null>> = readonly [],
 >(
   domain: DomainDef<NS>,
   spec: Presentation<NoInfer<keyof S & string>> & {
     readonly id: Id
     readonly from: D
     readonly where?: (row: ObjectView<D>) => Operand<boolean>
-    readonly groupBy?: ReadonlyArray<KeysOf<D, Scalar | null>>
+    readonly groupBy?: G
     readonly select: S
     readonly orderBy?: ReadonlyArray<OrderKey<keyof S & string>>
     readonly limit?: ViewLimit
     readonly access?: QualifiedId
   },
-): ViewDef<`${NS}.${Id}`, D, S> => ({
+): ViewDef<`${NS}.${Id}`, D, S, G> => ({
   kind: "view",
   ...presentation(spec),
   viewId: `${domain.namespace}.${spec.id}`,
   from: spec.from,
   where: spec.where ?? null,
-  groupBy: spec.groupBy ?? [],
+  groupBy: spec.groupBy ?? mint<G>([]),
   select: spec.select,
   orderBy: spec.orderBy ?? [],
   limit: spec.limit ?? null,

@@ -71,6 +71,7 @@ thread_local! {
     static FALLBACKS: Cell<BatchFallbacks> = Cell::new(BatchFallbacks::default());
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -93,6 +94,17 @@ pub(crate) fn with_earlier_deletion_types<T>(earlier: bool, write: impl FnOnce()
     let before = EARLIER_DELETION_TYPES.replace(earlier);
     let result = write();
     EARLIER_DELETION_TYPES.set(before);
+    result
+}
+
+pub(crate) fn earlier_install_checks() -> bool {
+    EARLIER_INSTALL_CHECKS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_install_checks<T>(install: impl FnOnce() -> T) -> T {
+    let before = EARLIER_INSTALL_CHECKS.replace(true);
+    let result = install();
+    EARLIER_INSTALL_CHECKS.set(before);
     result
 }
 

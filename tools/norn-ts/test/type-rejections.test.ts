@@ -25,6 +25,25 @@ export const Score = Norn.view(desk,{id:"score",from:Ticket,select:{average:Agg.
     ],
   },
   {
+    prelude: `import { Agg, Norn, T } from ${at("src/v2/index.ts")}
+const ops = Norn.domain({ namespace:"ops", version:"1.0.0", scope:["org","environment"], access:"ops.read" })
+const Trip = Norn.object(ops,{name:"Trip",properties:{ref:T.text({maxBytes:16}),stops:T.int({lo:0,hi:90}),travel:T.decimal({scale:0,lo:"0",hi:"900",unit:{system:"ucum",code:"min"}})}})
+const someStops = Norn.law(ops,{id:"some_stops",on:Trip,invariant:(row)=>row.stops>0})
+const Late = Norn.refusal(ops,{code:"late",message:"Too late"})
+const totals = Norn.view(ops,{id:"totals",from:Trip,select:{trips:Agg.count(),minutes:Agg.sum("travel"),longest:Agg.max("travel")}})
+const grouped = Norn.view(ops,{id:"grouped",from:Trip,groupBy:["ref"],select:{ref:(row)=>row.ref,minutes:Agg.sum("travel")}})
+const scale = {per:"60",direction:"min",weight:3,minWeight:0,maxWeight:9} as const
+export const Balance = Norn.goal(ops,{id:"balance",constraints:[someStops],objectives:{travel:{...scale,view:totals,column:"minutes",unit:"min"},served:{...scale,view:totals,column:"trips",unit:"trip",direction:"max"}}})`,
+    cases: [
+      control,
+      { name: "An objective names a selected column.", source: 'void Norn.goal(ops,{id:"fake",objectives:{travel:{...scale,view:totals,column:"missing",unit:"min"}}})' },
+      { name: "An objective uses the unit its column declares.", source: 'void Norn.goal(ops,{id:"fake",objectives:{travel:{...scale,view:totals,column:"minutes",unit:"h"}}})' },
+      { name: "An objective measures a count or a sum.", source: 'void Norn.goal(ops,{id:"fake",objectives:{travel:{...scale,view:totals,column:"longest",unit:"min"}}})' },
+      { name: "An objective reads an ungrouped view.", source: 'void Norn.goal(ops,{id:"fake",objectives:{travel:{...scale,view:grouped,column:"minutes",unit:"min"}}})' },
+      { name: "A constraint is a law.", source: 'void Norn.goal(ops,{id:"fake",constraints:[Late],objectives:{travel:{...scale,view:totals,column:"minutes",unit:"min"}}})' },
+    ],
+  },
+  {
     prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,
