@@ -210,22 +210,11 @@ fn decide_laws<E: SqlEngine>(
 pub const MOST_RECORDS_NAMED: usize = 10;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum LawDecided {
+pub enum CommitDecides {
     #[default]
+    Never,
     WhenItsFieldsChange,
     AtEverySave,
-    AtEveryAction,
-    ByActionsOnly,
-}
-
-impl LawDecided {
-    fn by_an_action(law: &RulePayloadV3) -> Self {
-        if actions_decide_every_write(law) {
-            Self::AtEveryAction
-        } else {
-            Self::WhenItsFieldsChange
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -246,7 +235,8 @@ impl ListedRecords {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SavedRecordsUnderLaw {
     pub interface: Option<String>,
-    pub decided: LawDecided,
+    pub commit: CommitDecides,
+    pub at_every_action: bool,
     pub breaking: ListedRecords,
     pub undecided: ListedRecords,
 }
@@ -282,16 +272,17 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
             object_type.to_owned(),
             Invariant::law_id(interface.name.as_str(), law.id.as_str()),
         );
-        let decided = if needs_only_the_record(&law.rule) {
-            LawDecided::by_an_action(&law.rule)
+        let commit = if needs_only_the_record(&law.rule) {
+            CommitDecides::WhenItsFieldsChange
         } else {
-            LawDecided::ByActionsOnly
+            CommitDecides::Never
         };
         found.insert(
             key,
             SavedRecordsUnderLaw {
                 interface: Some(interface.name.as_str().to_owned()),
-                decided,
+                commit,
+                at_every_action: actions_decide_every_write(&law.rule),
                 ..SavedRecordsUnderLaw::default()
             },
         );
@@ -303,14 +294,14 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
         let mut laws = laws_of_the_type_itself(&model, object_type)?;
         for law in &laws {
             let key = (name.to_owned(), law.rule_id.clone());
-            found.entry(key).or_default().decided = LawDecided::AtEverySave;
+            found.entry(key).or_default().commit = CommitDecides::AtEverySave;
         }
         let known: BTreeSet<_> = laws.iter().map(|law| law.rule_id.clone()).collect();
         let others = policy.laws.get(object_type).into_iter().flatten();
         for law in others.filter(|law| !known.contains(&law.rule_id)) {
             let key = (name.to_owned(), law.rule_id.clone());
             found.entry(key).or_insert_with(|| SavedRecordsUnderLaw {
-                decided: LawDecided::by_an_action(law),
+                at_every_action: actions_decide_every_write(law),
                 ..SavedRecordsUnderLaw::default()
             });
             laws.push(law.clone());
@@ -345,7 +336,7 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
     found.retain(|_, records| {
         records.breaking.count > 0
             || records.undecided.count > 0
-            || records.decided == LawDecided::ByActionsOnly
+            || (records.commit == CommitDecides::Never && records.interface.is_some())
     });
     Ok(found)
 }

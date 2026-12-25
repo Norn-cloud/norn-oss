@@ -7,7 +7,7 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    HostStore, LawDecided, ListedRecords, RestoreReport, RestoreSights, SightGap, StoreOptions,
+    CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights, SightGap, StoreOptions,
     WithoutSights,
 };
 use serde_json::{Value, json};
@@ -68,12 +68,12 @@ fn laws_json(source: &Path) -> Value {
                         "objectType": object_type,
                         "law": law,
                         "interface": records.interface,
-                        "decided": match records.decided {
-                            LawDecided::AtEverySave => "atEverySave",
-                            LawDecided::WhenItsFieldsChange => "whenItsFieldsChange",
-                            LawDecided::AtEveryAction => "atEveryAction",
-                            LawDecided::ByActionsOnly => "byActionsOnly",
+                        "commitDecides": match records.commit {
+                            CommitDecides::AtEverySave => "atEverySave",
+                            CommitDecides::WhenItsFieldsChange => "whenItsFieldsChange",
+                            CommitDecides::Never => "never",
                         },
+                        "atEveryAction": records.at_every_action,
                         "breaking": listed(&records.breaking),
                         "undecided": listed(&records.undecided),
                     })

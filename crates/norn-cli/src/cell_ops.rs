@@ -275,31 +275,41 @@ fn law_lines(report: &serde_json::Value) -> String {
                 let value = found.get(name).and_then(serde_json::Value::as_str);
                 value.unwrap_or_default()
             };
-            let (name, law, decided) = (text("objectType"), text("law"), text("decided"));
-            let writes = match decided {
-                "atEverySave" => Some("every save of such a record"),
-                "atEveryAction" | "byActionsOnly" => {
-                    Some("every action that writes such a record")
-                }
-                _ => None,
-            };
+            let (name, law, commit) = (text("objectType"), text("law"), text("commitDecides"));
+            let every_action = found.get("atEveryAction").and_then(serde_json::Value::as_bool);
+            let refused = refused_saves(commit, every_action.unwrap_or_default());
             let breaking = records_in(found, "breaking").map(|records| {
-                let refused = writes.map_or_else(
-                    || "A save that changes a field this law reads is refused while the record still breaks it".to_owned(),
-                    |writes| format!("While the law is broken, {writes} is refused, whatever it changes"),
-                );
-                format!("\n{name}: the law {law} is broken by {records}. {refused}. An install that changes {name} can be refused as well. Correct these records first")
+                format!("\n{name}: the law {law} is broken by {records}. Until they are corrected, {refused}. An install that changes {name} can be refused as well")
             });
             let undecided = records_in(found, "undecided").map(|records| {
-                let refused = writes.map(|writes| format!(", and so can {writes}")).unwrap_or_default();
-                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, an install that changes {name} can be refused{refused}")
+                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, {refused}. An install that changes {name} can be refused as well")
             });
-            let actions = (decided == "byActionsOnly").then(|| {
-                format!("\n{name}: the law {law} reads a setting or a link, so only actions decide it")
+            let reads_more = found.get("interface").is_some_and(serde_json::Value::is_string);
+            let actions = (commit == "never").then(|| {
+                let why = if reads_more { " reads a setting or a link, so" } else { ":" };
+                format!("\n{name}: the law {law}{why} only actions decide it")
             });
             breaking.into_iter().chain(undecided).chain(actions)
         })
         .collect()
+}
+
+fn refused_saves(commit: &str, every_action: bool) -> &'static str {
+    match (commit, every_action) {
+        ("atEverySave", _) => {
+            "every save that doesn't fix this is refused, whatever else it changes"
+        }
+        ("whenItsFieldsChange", true) => {
+            "every action that writes such a record without fixing this is refused, and so is any other save that changes a field this law reads"
+        }
+        ("whenItsFieldsChange", false) => {
+            "a save that changes a field this law reads without fixing this is refused, and so is an action that writes one, even with the same value"
+        }
+        (_, true) => "every action that writes such a record without fixing this is refused",
+        (_, false) => {
+            "an action that writes a field this law reads without fixing this is refused, even with the same value"
+        }
+    }
 }
 
 fn records_in(found: &serde_json::Value, kind: &str) -> Option<String> {

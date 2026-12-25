@@ -20,9 +20,9 @@ use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CellError, CommitBatch, Consumption, EffectRow, HostStore, InstalledDefinitionInput,
-    LawDecided, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OutboxCommand, RestoreError,
-    SavedRecordsUnderLaw, SavedRecordsUnderLaws, StoreOptions, TimerEntry,
+    CellError, CommitBatch, CommitDecides, Consumption, EffectRow, HostStore,
+    InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OutboxCommand,
+    RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -235,7 +235,7 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
 }
 
 fn shelf_definitions(
-    (laws, own): (&serde_json::Value, &serde_json::Value),
+    (laws, own, stated): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
     at: u64,
 ) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
     let on_hand = json!([{"id": "on_hand", "type": {"kind": "integer"},
@@ -272,7 +272,8 @@ fn shelf_definitions(
         entity(
             "Shelf",
             json!({
-                "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": object
+                "entityVersion": "2.0", "objectType": object,
+                "extensions": {"norn.v2/1.0.0": {"laws": stated}}
             })
         ),
         entity(
@@ -314,8 +315,8 @@ fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
 -> Result<(), Box<dyn std::error::Error>> {
     let scope = "org_demo/dev";
     let law = json!([reserve_law(("restore.Stocked", "keeps_a_reserve"), &five())]);
-    let (first, first_input) = shelf_definitions((&json!([]), &json!([])), 1)?;
-    let (second, second_input) = shelf_definitions((&law, &json!([])), 3)?;
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&law, &json!([]), &json!([])), 3)?;
     let mut store = HostStore::open_in_memory(first.clone())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
@@ -393,6 +394,7 @@ fn laws_found(
         ),
     ]);
     let own = json!([reserve_law(("restore.Shelf", "is_filled"), &five())]);
+    let stated = json!([reserve_law(("restore.Shelf", "stays_filled"), &five())["rule"]]);
     let rows = |count: usize| {
         stocks
             .iter()
@@ -404,8 +406,8 @@ fn laws_found(
             })
             .collect::<Vec<_>>()
     };
-    let (first, first_input) = shelf_definitions((&json!([]), &json!([])), 1)?;
-    let (second, second_input) = shelf_definitions((&laws, &own), 3)?;
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&laws, &own, &stated), 3)?;
     let mut store = HostStore::open_in_memory(first.clone())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
@@ -472,40 +474,48 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
             (
                 "restore.stocked.keeps_a_reserve",
                 Some("restore.Stocked"),
-                LawDecided::WhenItsFieldsChange,
+                (CommitDecides::WhenItsFieldsChange, false),
                 LOW,
                 MISSING,
             ),
             (
                 "restore.stocked.is_counted",
                 Some("restore.Stocked"),
-                LawDecided::AtEveryAction,
+                (CommitDecides::WhenItsFieldsChange, true),
                 MISSING,
                 [].as_slice(),
             ),
             (
                 "restore.stocked.keeps_the_floor",
                 Some("restore.Stocked"),
-                LawDecided::ByActionsOnly,
+                (CommitDecides::Never, true),
                 [].as_slice(),
                 STOCKS,
             ),
             (
+                "stays_filled",
+                None,
+                (CommitDecides::Never, false),
+                LOW,
+                MISSING,
+            ),
+            (
                 "restore.shelf.is_filled",
                 None,
-                LawDecided::AtEverySave,
+                (CommitDecides::AtEverySave, false),
                 LOW,
                 MISSING,
             ),
         ];
-        for (law, interface, decided, breaking, undecided) in laws {
+        for (law, interface, (commit, at_every_action), breaking, undecided) in laws {
             let records = SavedRecordsUnderLaw {
                 interface: interface.map(str::to_owned),
-                decided,
+                commit,
+                at_every_action,
                 breaking: listed(kind, breaking),
                 undecided: listed(kind, undecided),
             };
-            if decided == LawDecided::ByActionsOnly
+            if (commit == CommitDecides::Never && interface.is_some())
                 || !records.breaking.ids.is_empty()
                 || !records.undecided.ids.is_empty()
             {
