@@ -3,7 +3,9 @@ use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_model::{EntityContext, EntityModel};
 use norn_checker::property_codec::{self, PropertyCodecError};
-use norn_checker::{EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types};
+use norn_checker::{
+    ComputedInputs, EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types,
+};
 use norn_ir::{
     DataQualityOutcome, InterfaceDef, InvariantId, InvariantOwner, JsonValue, ObjectTypeDef,
     ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef, RuntimeValue,
@@ -148,6 +150,26 @@ impl<'a> TypeCatalog<'a> {
         object_type: &ObjectTypeName,
     ) -> Option<&EffectiveObjectType> {
         self.effective_model().ok()?.object_types.get(object_type)
+    }
+
+    pub(crate) fn stored_inputs(
+        &self,
+        object_type: &ObjectTypeName,
+        read: impl IntoIterator<Item = PropertyId>,
+    ) -> BTreeSet<PropertyId> {
+        let effective = self.effective_type(object_type);
+        let mut pending: Vec<_> = read.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(property) = pending.pop() {
+            if seen.insert(property.clone())
+                && let Some(ComputedInputs::Named(inputs)) = effective
+                    .and_then(|object| object.property(property.as_str()))
+                    .and_then(EffectiveProperty::computed_inputs)
+            {
+                pending.extend(inputs.iter().cloned());
+            }
+        }
+        seen
     }
 
     pub(crate) fn effective_links(

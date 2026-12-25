@@ -165,3 +165,167 @@ fn an_incomplete_interface_contract_keeps_its_known_laws() -> Res {
     );
     Ok(())
 }
+
+type Cell = MemoryCell<(), (), ()>;
+
+const STATES: [Option<i64>; 3] = [None, Some(-1), Some(0)];
+
+fn governed_type() -> Res<Vec<ObjectTypeDef>> {
+    let mut asset = serde_json::to_value(object(ASSET, None, &[DIRECT])?)?;
+    for property in asset["properties"].as_array_mut().ok_or("properties")? {
+        property["constraints"] = json!({"nullable": true});
+    }
+    Ok(vec![serde_json::from_value(asset)?])
+}
+
+fn direct_law(edit: impl Fn(&mut Value)) -> Res<Vec<InterfaceDef>> {
+    let mut law = law(DIRECT, "direct", "integrity", 0);
+    edit(&mut law["rule"]["program"]["body"]["lets"]);
+    Ok(vec![serde_json::from_value(json!({
+        "name": DIRECT,
+        "properties": [{"id": "direct", "type": {"kind": "integer"}}],
+        "invariants": [law]
+    }))?])
+}
+
+fn save(
+    cell: &mut Cell,
+    expected: u64,
+    direct: Option<i64>,
+    left: i64,
+) -> Result<(), CommitError<Infallible>> {
+    let mut values = norn_ir::RuntimeObject::from([("left".to_owned(), left.into())]);
+    values.extend(direct.map(|value| ("direct".to_owned(), value.into())));
+    write(cell, expected, FactMutation::Put { values })
+}
+
+fn write(
+    cell: &mut Cell,
+    expected: u64,
+    mutation: FactMutation,
+) -> Result<(), CommitError<Infallible>> {
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ASSET, "k1"),
+            expected: FactVersion(expected),
+            mutation,
+        }],
+        ..CellCommit::empty()
+    })
+    .map(|_| ())
+}
+
+fn refused_by_law(saved: &Result<(), CommitError<Infallible>>) -> bool {
+    matches!(
+        saved,
+        Err(CommitError::InvariantViolation { .. } | CommitError::EffectiveValues { .. })
+    )
+}
+
+#[test]
+fn an_interface_law_decides_only_the_saves_that_change_what_it_reads() -> Res {
+    let (types, lawful) = (governed_type()?, direct_law(|_| ())?);
+    let mut lawless = lawful.clone();
+    lawless.iter_mut().for_each(|def| def.invariants.clear());
+    let holds = |state: Option<i64>| state.is_some_and(|value| value >= 0);
+    for before in STATES {
+        for after in STATES {
+            for left in [0, 1] {
+                let stored = || -> Res<Cell> {
+                    let mut cell = Cell::new(|_| ())
+                        .with_types(types.clone())
+                        .with_interfaces(lawless.clone());
+                    save(&mut cell, 0, before, 0)?;
+                    Ok(cell)
+                };
+                let saved = save(
+                    &mut stored()?.with_interfaces(lawful.clone()),
+                    1,
+                    after,
+                    left,
+                );
+                assert_eq!(saved.is_ok(), before == after || holds(after), "{saved:?}");
+                assert_eq!(refused_by_law(&saved), saved.is_err(), "{saved:?}");
+                let mut deleted = stored()?;
+                write(&mut deleted, 1, FactMutation::Delete)?;
+                let version = deleted.load(&FactKey::new(ASSET, "k1"))?.version.0;
+                let again = save(
+                    &mut deleted.with_interfaces(lawful.clone()),
+                    version,
+                    after,
+                    left,
+                );
+                assert_eq!(again.is_ok(), holds(after), "{again:?}");
+                assert_eq!(refused_by_law(&again), again.is_err(), "{again:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_law_that_needs_more_than_the_record_is_left_to_the_action() -> Res {
+    let types = governed_type()?;
+    let setting = direct_law(|lets| {
+        lets[1]["op"] = json!({"kind": "read-setting", "key": "demo.floor"});
+    })?;
+    let linked = direct_law(|lets| lets[0]["op"]["path"]["hops"] = json!(["held"]))?;
+    for interfaces in [setting, linked] {
+        for direct in STATES {
+            let mut cell = Cell::new(|_| ())
+                .with_types(types.clone())
+                .with_interfaces(interfaces.clone());
+            save(&mut cell, 0, direct, 0)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_law_on_a_computed_field_follows_the_fields_it_is_computed_from() -> Res {
+    let mut asset = serde_json::to_value(governed_type()?.remove(0))?;
+    let int = json!({"kind": "int", "lo": -1000, "hi": 1000});
+    asset["properties"]
+        .as_array_mut()
+        .ok_or("properties")?
+        .push(
+            json!({"id": "twin", "type": {"kind": "integer"}, "computed": {"params": [], "body": {
+                "result": 0, "lets": [{"id": 0, "ty": int, "op": {"kind": "read",
+                    "path": {"alias": "self", "property": "direct"}}}]
+            }}}),
+        );
+    let types: Vec<ObjectTypeDef> = vec![serde_json::from_value(asset)?];
+    let mut lawful = serde_json::to_value(direct_law(|lets| {
+        lets[0]["op"]["path"]["property"] = json!("twin");
+    })?)?;
+    lawful[0]["properties"][0]["id"] = json!("twin");
+    let lawful: Vec<InterfaceDef> = serde_json::from_value(lawful)?;
+    let mut lawless = lawful.clone();
+    lawless.iter_mut().for_each(|def| def.invariants.clear());
+    for before in [0, 1] {
+        for after in [0, 1] {
+            for left in [0, 1] {
+                let mut cell = Cell::new(|_| ())
+                    .with_types(types.clone())
+                    .with_interfaces(lawless.clone());
+                save(&mut cell, 0, Some(before), 0)?;
+                let saved = save(
+                    &mut cell.with_interfaces(lawful.clone()),
+                    1,
+                    Some(after),
+                    left,
+                );
+                assert_eq!(saved.is_ok(), before == after, "{saved:?}");
+                assert_eq!(refused_by_law(&saved), saved.is_err(), "{saved:?}");
+            }
+        }
+    }
+    let new = save(
+        &mut Cell::new(|_| ()).with_types(types).with_interfaces(lawful),
+        0,
+        Some(0),
+        0,
+    );
+    assert!(refused_by_law(&new), "{new:?}");
+    Ok(())
+}

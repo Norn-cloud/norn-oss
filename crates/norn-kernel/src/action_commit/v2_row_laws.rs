@@ -45,6 +45,16 @@ pub fn reads_settings(laws: &[RulePayloadV3]) -> bool {
         .any(|law| block_reads_settings(&law.program.body, &law.program))
 }
 
+#[must_use]
+pub fn needs_only_the_record(law: &RulePayloadV3) -> bool {
+    !block_reads_settings(&law.program.body, &law.program)
+        && law
+            .program
+            .read_paths()
+            .iter()
+            .all(|path| path.hops.is_empty())
+}
+
 pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool {
     block.lets.iter().any(|binding| match &binding.op {
         Op::ReadSetting { .. } => true,
