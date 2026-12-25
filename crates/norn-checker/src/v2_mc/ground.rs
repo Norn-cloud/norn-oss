@@ -3,12 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::claims::{BindingMode, ClaimRef};
 use norn_ir::{ObjectTypeName, PropertyId};
 use norn_mc::{
-    ActionModel, ClaimFrame, FieldSpec, FieldValue, LawSpec, McModel, ObjectTypeModel, Update,
-    Write,
+    ActionModel, ClaimFrame, FieldSpec, FieldValue, LawSpec, McModel, ObjectTypeModel,
+    PreparedModel, Property, Update, Write,
 };
 
 use super::lower::values;
-use super::{Act, Domain, Exact, Grounded, MAX_INITIAL, MAX_STEPS, Slice, claim, has, show};
+use super::{
+    Act, CONFIG, Domain, Exact, Grounded, MAX_INITIAL, MAX_STEPS, Slice, claim, has, read_fields,
+    show,
+};
 
 impl Domain {
     pub(super) fn ground(&self, slice: &Slice) -> Result<Grounded, usize> {
@@ -168,9 +171,16 @@ impl Domain {
         }
     }
 
-    pub(super) fn initial_states(&self, grounded: &Grounded) -> (Vec<Initial>, bool) {
-        let mut truncated = false;
-        let mut states = vec![BTreeMap::new()];
+    pub(super) fn initial_states(
+        &self,
+        grounded: &Grounded,
+        prepared: &PreparedModel<'_>,
+    ) -> (Vec<Initial>, Option<(&'static str, usize)>) {
+        let law_fields = read_fields(&self.kinds, std::iter::empty(), &self.laws);
+        let mut constrained = Vec::new();
+        let mut free = Vec::new();
+        let mut base = Initial::new();
+        let mut combinations = 1_usize;
         for seed in &grounded.seeds {
             let Some(ty) = grounded.model.types.get(&seed.object_type) else {
                 continue;
@@ -178,7 +188,7 @@ impl Domain {
             let lifecycle = self
                 .kind_of(&seed.object_type)
                 .and_then(|kind| kind.lifecycle.as_ref());
-            let mut choices = vec![BTreeMap::new()];
+            base.insert(seed.clone(), BTreeMap::new());
             for (property, spec) in &ty.fields {
                 let options: Vec<FieldValue> = match lifecycle {
                     Some(lifecycle) if &lifecycle.property == property => lifecycle
@@ -189,17 +199,54 @@ impl Domain {
                         .collect(),
                     Some(_) | None => values(&spec.domain),
                 };
-                truncated |= choices.len().saturating_mul(options.len()) > MAX_INITIAL;
-                choices = product(&choices, &options, |choice: &mut BTreeMap<_, _>, value| {
-                    choice.insert(property.clone(), value);
-                });
+                if law_fields.contains(&(seed.object_type.clone(), property.clone())) {
+                    combinations = combinations.saturating_mul(options.len());
+                    constrained.push((seed, property, options));
+                } else {
+                    free.push((seed, property, options));
+                }
             }
-            truncated |= states.len().saturating_mul(choices.len()) > MAX_INITIAL;
-            states = product(&states, &choices, |state: &mut BTreeMap<_, _>, choice| {
-                state.insert(seed.clone(), choice);
+        }
+        let mut states = Vec::new();
+        let mut limit = None;
+        for mut ordinal in 0..combinations {
+            if ordinal == CONFIG.max_states {
+                limit = Some(("initialCandidates", CONFIG.max_states));
+                break;
+            }
+            for (seed, property, options) in constrained.iter().rev() {
+                let index = ordinal.checked_rem(options.len()).unwrap_or_default();
+                ordinal = ordinal.checked_div(options.len()).unwrap_or_default();
+                if let Some(value) = options.get(index) {
+                    base.entry((*seed).clone())
+                        .or_default()
+                        .insert((*property).clone(), value.clone());
+                }
+            }
+            if matches!(
+                prepared.initial_violation(&base),
+                Ok(Some(Property::Law { .. }))
+            ) {
+                continue;
+            }
+            if states.len() == MAX_INITIAL {
+                limit = Some(("initialStates", MAX_INITIAL));
+                break;
+            }
+            states.push(base.clone());
+        }
+        for (seed, property, options) in free {
+            if states.len().saturating_mul(options.len()) > MAX_INITIAL {
+                limit.get_or_insert(("initialStates", MAX_INITIAL));
+            }
+            states = product(&states, &options, |state, value| {
+                state
+                    .entry(seed.clone())
+                    .or_default()
+                    .insert(property.clone(), value);
             });
         }
-        (states, truncated)
+        (states, limit)
     }
 }
 

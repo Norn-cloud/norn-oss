@@ -8,8 +8,7 @@ use norn_mc::{
 };
 
 use super::{
-    Act, BoundedIncomplete, CONFIG, Domain, Finding, Grounded, Kind, MAX_INITIAL, claim, has, show,
-    step_act,
+    Act, BoundedIncomplete, CONFIG, Domain, Finding, Grounded, Kind, claim, has, show, step_act,
 };
 use crate::v2_ext::SLOT;
 use crate::v2_ext::codes::{MC_CLAIM_FAULT, MC_DEADLOCK, MC_LAW_VIOLATION, MC_STRANDED_LINEAR};
@@ -35,30 +34,29 @@ impl Domain {
         safety_only: bool,
         warn: &mut dyn FnMut(BoundedIncomplete),
     ) -> Option<(Finding, CounterexampleTrace)> {
-        let (initials, truncated) = self.initial_states(grounded);
         let grounded_steps = grounded.model.actions.len();
-        let mut incomplete = BoundedIncomplete {
+        let incomplete = BoundedIncomplete {
             law_id: None,
-            reason: "initialStates",
-            maximum: Some(MAX_INITIAL),
+            reason: "modelPreparation",
+            maximum: None,
             grounded_steps,
             states_explored: 0,
             edges_explored: 0,
             max_depth_reached: 0,
             initial_index: None,
         };
-        if truncated {
-            warn(incomplete.clone());
-        }
-        incomplete.maximum = None;
-        let extra_objects = initials.iter().flat_map(|state| state.keys());
-        let Ok(prepared) = PreparedModel::with_universe(&grounded.model, extra_objects) else {
-            warn(BoundedIncomplete {
-                reason: "modelPreparation",
-                ..incomplete
-            });
+        let Ok(prepared) = PreparedModel::with_universe(&grounded.model, &grounded.seeds) else {
+            warn(incomplete);
             return None;
         };
+        let (initials, limit) = self.initial_states(grounded, &prepared);
+        if let Some((reason, maximum)) = limit {
+            warn(BoundedIncomplete {
+                reason,
+                maximum: Some(maximum),
+                ..incomplete.clone()
+            });
+        }
         let prepared =
             prepared.constrain_successors_to_laws(|name| !grounded.targets.contains_key(name));
         for (index, initial) in initials.into_iter().enumerate() {

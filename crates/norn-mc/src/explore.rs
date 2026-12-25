@@ -32,7 +32,7 @@ pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
     pub(crate) steps: Vec<Step<'m>>,
     pub(crate) laws: Vec<CompiledLaw<'m>>,
-    constraint_laws: Vec<usize>,
+    constraint_laws: BitSet,
     pub(crate) steps_by_component: Vec<Vec<usize>>,
     pub(crate) laws_by_step: Vec<Vec<usize>>,
     pub(crate) visible: BitSet,
@@ -127,7 +127,7 @@ impl<'m> Compiled<'m> {
             model,
             steps,
             laws,
-            constraint_laws: Vec::new(),
+            constraint_laws: BitSet::empty(),
             steps_by_component,
             laws_by_step,
             visible,
@@ -259,15 +259,22 @@ impl<'m> PreparedModel<'m> {
 
     #[must_use]
     pub fn constrain_successors_to_laws(mut self, is_constraint: impl Fn(&str) -> bool) -> Self {
-        self.compiled.constraint_laws = self
-            .compiled
-            .model
-            .laws
-            .iter()
-            .enumerate()
-            .filter_map(|(index, law)| is_constraint(law.name()).then_some(index))
-            .collect();
+        let mut constraints = BitSet::empty();
+        for (index, law) in self.compiled.model.laws.iter().enumerate() {
+            if is_constraint(law.name()) {
+                constraints.insert(index);
+            }
+        }
+        self.compiled.constraint_laws = constraints;
         self
+    }
+
+    pub fn initial_violation(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+    ) -> Result<Option<Property>, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(law_violation(&self.compiled.laws, &initial))
     }
 
     pub fn check_initial(
@@ -513,7 +520,7 @@ enum Explored {
 
 struct Successor {
     step: usize,
-    state: McState,
+    violation: Option<Property>,
     words: Vec<u64>,
     hash: u64,
     existing: Option<usize>,
@@ -583,11 +590,24 @@ impl Search<'_, '_> {
         let next = self
             .compiled
             .fire_with_scratch(state, step, &mut self.scratch_writes)?;
-        if matches!(
-            law_violation_subset(&self.compiled.laws, &self.compiled.constraint_laws, &next),
-            Some(Property::Law { .. })
-        ) {
-            return Ok(None);
+        let affected = self
+            .compiled
+            .laws_by_step
+            .get(step)
+            .map_or(&[][..], Vec::as_slice);
+        let check = |constraints: bool| {
+            let indices = affected
+                .iter()
+                .copied()
+                .filter(|&i| self.compiled.constraint_laws.has(i) == constraints);
+            law_violation_subset(&self.compiled.laws, indices, &next)
+        };
+        let mut violation = check(false);
+        if violation.is_none() && !self.compiled.constraint_laws.is_empty() {
+            violation = check(true);
+            if matches!(violation, Some(Property::Law { .. })) {
+                return Ok(None);
+            }
         }
         let mut words = vec![0_u64; self.compiled.layout.words_per_state()];
         self.compiled.layout.encode(&next, &mut words);
@@ -597,7 +617,7 @@ impl Search<'_, '_> {
             .get(&self.graph.arena, self.graph.words_per_state, &words, hash);
         Ok(Some(Successor {
             step,
-            state: next,
+            violation,
             words,
             hash,
             existing,
@@ -648,6 +668,10 @@ impl Search<'_, '_> {
                     && let Some(succ) =
                         self.fire_step(state, step).map_err(|fault| (step, fault))?
                 {
+                    if succ.violation.is_some() {
+                        self.scratch_successors.push(succ);
+                        return Ok(());
+                    }
                     if succ.existing.is_some() || self.compiled.visible.has(step) {
                         reducible = false;
                     }
@@ -735,12 +759,6 @@ impl Search<'_, '_> {
                     step: succ.step,
                     to: self.graph.len(),
                 };
-                let affected_laws = self
-                    .compiled
-                    .laws_by_step
-                    .get(succ.step)
-                    .map_or(&[][..], Vec::as_slice);
-                let law = law_violation_subset(&self.compiled.laws, affected_laws, &succ.state);
                 self.index.insert(succ.hash, hop.to);
                 self.graph.push(
                     &succ.words,
@@ -748,7 +766,7 @@ impl Search<'_, '_> {
                     depth.saturating_add(1),
                     track_enabled,
                 );
-                if let Some(property) = law {
+                if let Some(property) = succ.violation {
                     return Some(build_violation(
                         self.compiled,
                         &self.initial,

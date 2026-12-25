@@ -48,6 +48,17 @@ fn action(field: &str, update: McProgram) -> Act {
     }
 }
 
+fn flag_law(field: &str) -> Law {
+    Law {
+        artifact: "candidate".into(),
+        pointer: format!("/{field}"),
+        id: field.into(),
+        object_type: name(),
+        alias: "row".into(),
+        program: program(field, None),
+    }
+}
+
 fn domain(fields: &[&str], acts: Vec<Act>) -> Domain {
     let kind = Kind {
         artifact: "candidate".into(),
@@ -61,14 +72,7 @@ fn domain(fields: &[&str], acts: Vec<Act>) -> Domain {
     Domain {
         kinds: BTreeMap::from([(name(), kind)]),
         acts,
-        laws: vec![Law {
-            artifact: "candidate".into(),
-            pointer: "/law".into(),
-            id: "safe".into(),
-            object_type: name(),
-            alias: "row".into(),
-            program: program("safe", None),
-        }],
+        laws: vec![flag_law("safe")],
     }
 }
 
@@ -133,14 +137,7 @@ fn other_laws_constrain_starts_and_successors_without_hiding_the_target() {
     assert_eq!(findings[0].code, "v2.mc.law_violation");
     findings.clear();
 
-    model.laws.push(Law {
-        artifact: "candidate".into(),
-        pointer: "/source".into(),
-        id: "source".into(),
-        object_type: name(),
-        alias: "row".into(),
-        program: program("source", None),
-    });
+    model.laws.push(flag_law("source"));
     let safe = Influence::new(&model).slice(&model, 0, &model.laws[0]);
     model.check_slice(&safe, &candidates, &mut findings);
     assert!(findings.is_empty(), "{findings:?}");
@@ -157,6 +154,80 @@ fn other_laws_constrain_starts_and_successors_without_hiding_the_target() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "v2.mc.law_violation");
     assert!(findings[0].message.starts_with("source:"));
+}
+
+#[test]
+fn one_step_breaking_two_laws_reports_each_target_in_either_order() {
+    let mut write = action("safe", program("safe", Some(false)));
+    write
+        .exact
+        .as_mut()
+        .unwrap()
+        .writes
+        .push((path("source"), program("source", Some(false))));
+    let mut model = domain(&["safe", "source"], vec![write]);
+    model.laws.push(flag_law("source"));
+    let candidates = BTreeSet::from(["candidate"]);
+    for _ in 0..2 {
+        let graph = Influence::new(&model);
+        let mut findings = Vec::new();
+        for (index, law) in model.laws.iter().enumerate() {
+            let slice = graph.slice(&model, index, law);
+            model.check_slice(&slice, &candidates, &mut findings);
+        }
+        let lifecycle = model.lifecycle_slice();
+        model.check_slice(&lifecycle, &candidates, &mut findings);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        for (finding, law) in findings.iter().zip(&model.laws) {
+            assert_eq!(finding.code, "v2.mc.law_violation");
+            assert!(finding.is_error());
+            assert!(finding.message.starts_with(&format!("{}:", law.id)));
+            assert_eq!(finding.span.as_ref().unwrap().pointer, law.pointer);
+        }
+        model.laws.reverse();
+    }
+}
+
+#[test]
+fn illegal_starts_do_not_use_the_sixteen_initial_slots() {
+    let mut model = domain(
+        &["safe", "a", "b", "c", "d"],
+        vec![action("safe", program("safe", Some(false)))],
+    );
+    model.laws.extend(["a", "b", "c", "d"].map(flag_law));
+    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let grounded = model.ground(&slice).unwrap();
+    let prepared = norn_mc::PreparedModel::with_universe(&grounded.model, &grounded.seeds).unwrap();
+    let (states, limit) = model.initial_states(&grounded, &prepared);
+    assert_eq!(limit, None);
+    assert_eq!(states.len(), 1);
+    assert_eq!(prepared.initial_violation(&states[0]).unwrap(), None);
+    let mut findings = Vec::new();
+    model.check_slice(&slice, &BTreeSet::from(["candidate"]), &mut findings);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "v2.mc.law_violation");
+}
+
+#[test]
+fn initial_candidate_scan_is_bounded_even_for_sparse_valid_states() {
+    let mut model = domain(
+        &[
+            "safe", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
+        ],
+        vec![action("safe", program("safe", Some(false)))],
+    );
+    model
+        .laws
+        .extend(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"].map(flag_law));
+    let slice = Influence::new(&model).slice(&model, 0, &model.laws[0]);
+    let mut findings = Vec::new();
+    model.check_slice(&slice, &BTreeSet::from(["candidate"]), &mut findings);
+    assert_eq!(findings.len(), 1);
+    let verdict = &findings[0].to_json()["witness"]["verdict"];
+    assert_eq!(verdict["kind"], "BoundedIncomplete");
+    assert_eq!(verdict["lawId"], "safe");
+    assert_eq!(verdict["limit"], "initialCandidates");
+    assert_eq!(verdict["maximum"], CONFIG.max_states);
 }
 
 #[test]
