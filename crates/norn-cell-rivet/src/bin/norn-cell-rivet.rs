@@ -75,11 +75,9 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
-    if std::env::var_os("NORN_CHECKPOINT_KEY").is_some() {
-        tracing::warn!(
-            "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens"
-        );
-    }
+    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY").map(
+        |_set| "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens",
+    );
     let client = Client::new(ClientConfig::new(endpoint));
     if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
@@ -112,7 +110,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, warning, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
