@@ -20,9 +20,11 @@ use norn_kernel::{
     resolve_next_local_day_start_millis,
 };
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use crate::authz::{AccessRequest, KernelAuthorizer, Operation};
 use crate::host::{ActionCell, DevHost};
+use crate::kernel_set::retained_artifacts;
 use crate::principal::TIMER_KEY_PREFIX;
 use crate::refusal::Refusal;
 
@@ -107,17 +109,20 @@ pub(super) struct RetainedActions {
 pub(super) struct RetainedAction {
     pub(super) artifact_id: String,
     pub(super) version: String,
-    artifact: Box<str>,
+    artifact: Box<RawValue>,
     root: OnceLock<Box<ActionRoot>>,
 }
 
 impl RetainedAction {
-    fn admit(envelope: ArtifactEnvelope, artifact: String) -> Result<(String, Self), Refusal> {
+    fn admit(
+        envelope: ArtifactEnvelope,
+        artifact: Box<RawValue>,
+    ) -> Result<(String, Self), Refusal> {
         let action_id = action_root(&envelope)?.action_id;
         let retained = Self {
             artifact_id: envelope.artifact_id,
             version: envelope.version,
-            artifact: artifact.into_boxed_str(),
+            artifact,
             root: OnceLock::new(),
         };
         Ok((action_id, retained))
@@ -127,7 +132,10 @@ impl RetainedAction {
         if let Some(root) = self.root.get() {
             return Ok(root);
         }
-        let envelope = serde_json::from_str(&self.artifact).map_err(Refusal::host)?;
+        let envelope = retained_artifacts(&format!("[{}]", self.artifact.get()))
+            .map_err(Refusal::host)?
+            .pop()
+            .ok_or_else(|| Refusal::host("the installed action is missing"))?;
         let root = Box::new(action_root(&envelope)?);
         Ok(self.root.get_or_init(|| root))
     }
@@ -675,12 +683,9 @@ pub(super) fn load_retained_actions<E: SqlEngine>(
         .installed_definitions(None)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("no installed action definitions"))?;
-    let (artifacts, texts): (Vec<_>, Vec<_>) =
-        crate::kernel_set::retained_artifact_texts(&installed.canonical_set)
-            .and_then(Iterator::collect::<Result<Vec<_>, String>>)
-            .map_err(Refusal::host)?
-            .into_iter()
-            .unzip();
+    let artifacts = retained_artifacts(&installed.canonical_set).map_err(Refusal::host)?;
+    let texts: Vec<Box<RawValue>> =
+        serde_json::from_str(&installed.canonical_set).map_err(Refusal::host)?;
     let policy = V2Policy::from_artifacts(&artifacts).map_err(Refusal::host)?;
     let mut actions = BTreeMap::new();
     for (envelope, text) in artifacts.into_iter().zip(texts) {
