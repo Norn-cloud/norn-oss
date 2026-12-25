@@ -1911,11 +1911,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             if let Some(vals) = values
                 && let Err(error) = self.add_link(ty, link, src, tgt, vals)
             {
-                return Err(match error.unique_key_conflict() {
-                    CellError::UniqueConflict => {
-                        self.link_taken(ty, link, src, (&target_type, tgt))?
-                    }
-                    other => other,
+                let error = error.unique_key_conflict();
+                return Err(if matches!(error, CellError::UniqueConflict) {
+                    self.link_taken(ty, link, src, (&target_type, tgt))?
+                } else {
+                    error
                 });
             }
             self.conn.execute(&format!("DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"), params![self.world, tname, src, tgt])?;
