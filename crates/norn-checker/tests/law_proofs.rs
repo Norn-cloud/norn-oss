@@ -198,6 +198,55 @@ fn upgrades_check_direction_replay_and_named_approval() -> Test {
     Ok(())
 }
 
+fn int(hi: i64) -> Value {
+    json!({"kind":"int","lo":0,"hi":hi})
+}
+
+fn read(id: u32, property: &str, ty: &Value) -> Value {
+    json!({"id":id,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":property}}})
+}
+
+fn compare(id: u32, fun: &str, lhs: u32, rhs: u32) -> Value {
+    json!({"id":id,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":lhs,"rhs":rhs}})
+}
+
+fn governed(field: &str, ty: &Value, lets: &[Value]) -> Test<Vec<ArtifactEnvelope>> {
+    let mut artifacts: Value = serde_json::from_str(STOCK)?;
+    let result = lets.len().checked_sub(1).ok_or("missing law body")?;
+    *artifacts
+        .pointer_mut("/0/payload/objectType/invariants/0/rule/program/body")
+        .ok_or("missing stock invariant body")? = json!({"lets":lets,"result":result});
+    artifacts
+        .pointer_mut("/0/payload/extensions/norn.v2~11.0.0/object/properties")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing refined properties")?
+        .insert(field.to_owned(), json!({"type":ty}));
+    let property = if let Some(values) = ty.get("values").and_then(Value::as_array) {
+        let values: Vec<_> = values.iter().map(|value| json!({"value":value})).collect();
+        json!({"id":field,"type":{"kind":"enum","values":values}})
+    } else {
+        let bound = |key: &str| ty.get(key).map(ToString::to_string);
+        json!({"id":field,"type":{"kind":"integer"},
+            "constraints":{"min":bound("lo"),"max":bound("hi")}})
+    };
+    let properties = artifacts
+        .pointer_mut("/0/payload/objectType/properties")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing properties")?;
+    properties.retain(|declared| declared.get("id") != Some(&json!(field)));
+    properties.push(property);
+    Ok(serde_json::from_value(artifacts)?)
+}
+
+fn assert_law_locked(before: &[ArtifactEnvelope], after: &[ArtifactEnvelope]) -> Test {
+    let findings = check_upgrade(before, after, &BTreeSet::new());
+    assert_eq!(findings.len(), 1);
+    let finding = findings.first().ok_or("missing law lock")?;
+    assert!(finding.is_error() && finding.message.contains(LAW));
+    assert_eq!(finding.code, "verification.upgrade.law_lock");
+    Ok(())
+}
+
 #[test]
 fn raising_a_limit_keeps_unchanged_laws_and_refuses_weaker_ones() -> Test {
     let lower = |artifacts: &[ArtifactEnvelope]| -> Test<Vec<ArtifactEnvelope>> {
@@ -205,29 +254,18 @@ fn raising_a_limit_keeps_unchanged_laws_and_refuses_weaker_ones() -> Test {
         assert!(text.contains("1000000"));
         Ok(serde_json::from_str(&text.replace("1000000", "900000"))?)
     };
-    let law = |lets: Value| -> Test<Vec<ArtifactEnvelope>> {
-        let mut artifacts: Value = serde_json::from_str(STOCK)?;
-        *artifacts
-            .pointer_mut("/0/payload/objectType/invariants/0/rule/program/body")
-            .ok_or("missing stock invariant body")? = json!({"lets":lets,"result":2});
-        Ok(serde_json::from_value(artifacts)?)
-    };
     let status = |values: &[&str]| {
         let ty = json!({"kind":"enum","values":values});
-        law(json!([
-            {"id":0,"ty":ty,"op":{"kind":"read","path":{"alias":"self","property":"status"}}},
-            {"id":1,"ty":ty,"op":{"kind":"const","value":{"kind":"enum","value":"closed"}}},
-            {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
-        ]))
+        let closed =
+            json!({"id":1,"ty":ty,"op":{"kind":"const","value":{"kind":"enum","value":"closed"}}});
+        let lets = [read(0, "status", &ty), closed, compare(2, "ne", 0, 1)];
+        governed("status", &ty, &lets)
     };
     let capped = |hi: i64| {
-        let read = json!({"kind":"read","path":{"alias":"self","property":"reserved"}});
-        law(json!([
-            {"id":0,"ty":{"kind":"int","lo":0,"hi":1_000_000},"op":read},
-            {"id":1,"ty":{"kind":"int","lo":0,"hi":hi},
-                "op":{"kind":"bin","fun":"add","lhs":0,"rhs":0}},
-            {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":1,"rhs":0}}
-        ]))
+        let ty = int(1_000_000);
+        let sum = json!({"id":1,"ty":int(hi),"op":{"kind":"bin","fun":"add","lhs":0,"rhs":0}});
+        let lets = [read(0, "reserved", &ty), sum, compare(2, "ge", 1, 0)];
+        governed("reserved", &ty, &lets)
     };
     let no = BTreeSet::new();
     for raised in [stock()?, threshold(5, false)?, threshold(5, true)?] {
@@ -236,25 +274,58 @@ fn raising_a_limit_keeps_unchanged_laws_and_refuses_weaker_ones() -> Test {
         assert_eq!(check_upgrade(&before, &raised, &no), []);
         assert_eq!(check_upgrade(&raised, &before, &no), []);
     }
+    let (two, three) = (
+        status(&["closed", "open"])?,
+        status(&["closed", "held", "open"])?,
+    );
+    assert_eq!(check_upgrade(&two, &three, &no), []);
+    assert_law_locked(&lower(&threshold(5, false)?)?, &threshold(4, false)?)?;
+    assert_law_locked(&lower(&threshold(5, true)?)?, &threshold(4, true)?)?;
+    assert_law_locked(&capped(100)?, &capped(200)?)
+}
+
+#[test]
+fn a_law_read_limit_inside_the_field_limit_is_part_of_the_law() -> Test {
+    let law = |field: i64, limit: i64| {
+        let lets = [
+            read(0, "reserved", &int(limit)),
+            read(1, "on_hand", &int(1_000_000)),
+            compare(2, "le", 0, 1),
+        ];
+        governed("reserved", &int(field), &lets)
+    };
+    assert_law_locked(&law(1000, 100)?, &law(1000, 1000)?)?;
+    assert_law_locked(&law(1000, 100)?, &law(2000, 2000)?)?;
+    let no = BTreeSet::new();
+    assert_eq!(check_upgrade(&law(50, 100)?, &law(150, 150)?, &no), []);
+    Ok(())
+}
+
+#[test]
+fn a_dropped_condition_is_checked_over_the_candidate_field_limit() -> Test {
+    let law = |hi: i64, limited: bool| {
+        let stock = int(1_000_000);
+        let mut lets = vec![
+            read(0, "reserved", &stock),
+            read(1, "on_hand", &stock),
+            compare(2, "le", 0, 1),
+        ];
+        if limited {
+            lets.extend([
+                read(3, "qty", &int(hi)),
+                json!({"id":4,"ty":{"kind":"int","lo":100,"hi":100},
+                    "op":{"kind":"const","value":{"kind":"int","value":100}}}),
+                compare(5, "le", 3, 4),
+                compare(6, "and", 2, 5),
+            ]);
+        }
+        governed("qty", &int(hi), &lets)
+    };
+    assert_law_locked(&law(100, true)?, &law(150, false)?)?;
     assert_eq!(
-        check_upgrade(
-            &status(&["closed", "open"])?,
-            &status(&["closed", "held", "open"])?,
-            &no
-        ),
+        check_upgrade(&law(100, true)?, &law(100, false)?, &BTreeSet::new()),
         []
     );
-    for (before, after) in [
-        (lower(&threshold(5, false)?)?, threshold(4, false)?),
-        (lower(&threshold(5, true)?)?, threshold(4, true)?),
-        (capped(100)?, capped(200)?),
-    ] {
-        let findings = check_upgrade(&before, &after, &no);
-        assert_eq!(findings.len(), 1);
-        let finding = findings.first().ok_or("missing weakening")?;
-        assert!(finding.is_error() && finding.message.contains(LAW));
-        assert_eq!(finding.code, "verification.upgrade.law_lock");
-    }
     Ok(())
 }
 
