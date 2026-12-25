@@ -96,7 +96,7 @@ impl ArtifactSet {
         let parts = [self.own(artifact)?, self.all.as_ref()?, self.base.as_ref()?];
         super::exact_commitment(
             b"norn-checker/inductive-law/1",
-            &parts.map(|digest| digest.as_bytes()),
+            &parts.map(String::as_bytes),
         )
         .ok()
     }
