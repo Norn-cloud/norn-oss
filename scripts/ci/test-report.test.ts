@@ -1,7 +1,9 @@
 import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
+import { join } from "node:path"
 import { Arbitrary, Effect, checkProperty, constantFrom, literals, matching } from "../../tools/norn-ts/test/property.ts"
-import { type Case, SUITES, type Suite, account, casesOf, casesRun, render, rustId } from "./test-report.ts"
+import { type Case, SUITES, type Suite, account, casesOf, casesRun, readRecords, recordPath, render, rustId } from "./test-report.ts"
+import { withTempDir, writeFileText } from "./lib/runtime.ts"
 import { REPO, scanWorkspaceTests } from "./test-tiers.ts"
 
 const BOOL = literals([true, false])
@@ -50,6 +52,28 @@ describe("tests run and left out", () => {
       { runs: 300 },
     ))
   })
+
+  test("restored Moon outputs count only recorded tests and a fresh run must replace stale evidence", () =>
+    run(withTempDir("report-", root => Effect.gen(function* () {
+      const dir = join(root, "target/tests")
+      const selection = { crates: "", targets: { core: ["sdk:test", "reconcile:test"] } }
+      const cases: Case[] = [
+        { id: "test/client.test.ts", group: "sdk", suite: "sdk:test", kept: null },
+        { id: "test/plan.test.ts", group: "reconcile", suite: "reconcile:test", kept: null },
+      ]
+      const report = () => Effect.map(readRecords(dir), records => account(cases, records, selection))
+      assert.equal((yield* report()).unexplained.length, 2)
+      for (const { id, suite } of cases) {
+        const path = yield* recordPath(root, suite)
+        assert.equal(path, join(dir, suite === "sdk:test" ? "sdk-test.xml" : "reconcile-test.xml"))
+        yield* writeFileText(path, `<testsuite><testcase file="${id}"/></testsuite>`)
+      }
+      assert.equal((yield* report()).unexplained.length, 0)
+      const path = yield* recordPath(root, "sdk:test")
+      assert.deepEqual((yield* report()).unexplained.map(each => each.reason), ["sdk:test left no record of what it ran"])
+      yield* writeFileText(path, '<testsuite><testcase file="test/other.test.ts"/></testsuite>')
+      assert.deepEqual((yield* report()).unexplained.map(each => each.reason), ["selected, but it did not run"])
+    }))))
 
   test("every test kept back in the workspace says why", () => {
     const inventory = Effect.runSync(scanWorkspaceTests(REPO))

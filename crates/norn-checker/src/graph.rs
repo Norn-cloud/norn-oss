@@ -162,6 +162,21 @@ pub fn cycle_groups(
     groups_by_min.into_values().collect()
 }
 
+pub(crate) fn reachable(
+    start: usize,
+    edges: &BTreeMap<usize, BTreeSet<usize>>,
+    within: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<usize> = edges.get(&start).into_iter().flatten().copied().collect();
+    while let Some(next) = stack.pop() {
+        if within.contains(&next) && seen.insert(next) {
+            stack.extend(edges.get(&next).into_iter().flatten().copied());
+        }
+    }
+    seen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

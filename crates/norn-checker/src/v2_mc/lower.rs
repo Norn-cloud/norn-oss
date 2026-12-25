@@ -243,9 +243,9 @@ pub(super) fn act(
     }
 }
 
-pub(super) fn read_fields(
+pub(super) fn read_fields<'a>(
     kinds: &BTreeMap<ObjectTypeName, Kind>,
-    acts: &[Act],
+    acts: impl IntoIterator<Item = &'a Act>,
     laws: &[Law],
 ) -> BTreeSet<(ObjectTypeName, PropertyId)> {
     let mut read = BTreeSet::new();
