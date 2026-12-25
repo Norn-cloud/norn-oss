@@ -76,8 +76,11 @@ impl CompiledPack {
             model.ddl_hash(),
             serving,
         );
+        norn_ir::lap::lap("readers: before compiling");
         let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(&model, artifacts));
+        norn_ir::lap::lap("readers: access rules");
         let markings = build_marking_catalog(artifacts);
+        norn_ir::lap::lap("readers: markings");
         let views = Arc::new(
             ViewIndex::from_canonical_set(&set.receipt_sha256, &set.canonical_set).unwrap_or_else(
                 |_err| {
@@ -86,12 +89,14 @@ impl CompiledPack {
                 },
             ),
         );
+        norn_ir::lap::lap("readers: views");
         #[cfg(not(target_arch = "wasm32"))]
         let v2_pack = crate::actions::v2::SharedV2Pack::from_canonical_set(
             &set.canonical_set,
             &set.receipt_sha256,
         )
         .map(|opt| opt.map(Arc::new));
+        norn_ir::lap::lap("readers: actions");
 
         #[cfg(not(target_arch = "wasm32"))]
         let v2_bytes = v2_pack

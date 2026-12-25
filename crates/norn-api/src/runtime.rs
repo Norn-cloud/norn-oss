@@ -348,7 +348,9 @@ fn open_or_provision_store<E: SqlEngine>(
 }
 
 fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<CompiledPack>> {
+    norn_ir::lap::lap("readers: before");
     let active = store.read().installed_definitions(None).ok()??;
+    norn_ir::lap::lap("readers: load the live set");
     let model = store.model();
     if active.admission_receipt.is_some()
         && let Some(pack) = global_pack_registry().get_by_hashes(
@@ -360,6 +362,7 @@ fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<Compiled
         return Some(pack);
     }
     let retained = kernel_set::retained_artifacts(&active.canonical_set).ok()?;
+    norn_ir::lap::lap("readers: parse the live set");
     Some(global_pack_registry().get_or_compile(model.clone(), &active, &retained))
 }
 
@@ -632,6 +635,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
+        norn_ir::lap::lap("readers: switch over");
         Ok(applied)
     }
 

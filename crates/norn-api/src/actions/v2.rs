@@ -462,17 +462,21 @@ impl SharedV2Pack {
         let parse_wire = format!(
             "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
         );
+        norn_ir::lap::lap("actions: collect and encode");
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
+        norn_ir::lap::lap("actions: read back and check");
         let policies = Policies::for_definitions(&defs, &access)
             .map_err(|error| error.0)?
             .scoping(&unserved);
         defs.authz.policies = policies.hashes();
+        norn_ir::lap::lap("actions: policies");
         let model = if policies.scopes_reads() {
             let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
             crate::kernel_set::kernel_model(&artifacts).ok()
         } else {
             None
         };
+        norn_ir::lap::lap("actions: build the model again");
         defs.authz.scoped = policies.scoped_by(&defs, |object_type, ancestor| {
             model
                 .as_ref()
