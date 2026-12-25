@@ -91,6 +91,11 @@ function readProject(path:string) {
   return Schema.decodeUnknownSync(project)(JSON.parse(projectFile(path)))
 }
 
+export function projectTimezone(dir:string) {
+  const path=resolve(dir,"../norn.json")
+  return lstatSync(path,{throwIfNoEntry:false}) ? readProject(path).timezone ?? undefined : undefined
+}
+
 function readLock(dir:string):unknown {
   const path=resolve(dir,"../norn-packs.lock.json")
   return lstatSync(path,{throwIfNoEntry:false}) ? JSON.parse(projectFile(path)) : undefined
