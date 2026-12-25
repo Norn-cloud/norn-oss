@@ -104,6 +104,65 @@ fn says(text: &str, needle: &str) {
     assert!(text.contains(needle), "{needle}: {text}");
 }
 
+const DAILY_V2_TS: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const hr = Norn.domain({ namespace: "hr", version: "1.0.0", scope: ["org", "environment"], access: "hr.desk"ZONE })
+export const Note = Norn.object(hr, { name: "Note", implements: ["hr.Item"], properties: { day: T.date() } })
+export const create = Norn.action(hr, { id: "create", produces: { note: Note }, decide: (ctx) => ({ write: { note: { day: ctx.today } } }) })
+export const desk = Norn.access(hr, { id: "desk", grants: { clerk: [create] } })
+"#;
+
+#[test]
+fn a_project_check_refuses_today_without_the_project_timezone() {
+    const ZONES: [Option<&str>; 3] = [None, Some("Africa/Cairo"), Some("UTC")];
+    for own in ZONES {
+        let world = world();
+        let source = DAILY_V2_TS.replace(
+            "ZONE",
+            &own.map_or_else(String::new, |zone| format!(", timezone: \"{zone}\"")),
+        );
+        write(
+            &world.upstream,
+            "norn-packs.json",
+            r#"{"format":"norn-packs-index/1","packs":{"hr":{"path":"packs/hr","kind":"source-v2"}}}"#,
+        );
+        world.remote("hr.ts", &source);
+        commit_all(&world.upstream, "daily notes");
+        world.added();
+        for project in ZONES {
+            for installed in [true, false] {
+                let dir = if installed {
+                    world.project.clone()
+                } else {
+                    world.scratch.path().join("own")
+                };
+                if !installed {
+                    write(&dir, "src/hr.ts", &source);
+                }
+                let manifest = serde_json::json!({
+                    "sources": if installed { vec![] } else { vec!["src"] },
+                    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                    "timezone": project,
+                });
+                write(&dir, "norn.json", &manifest.to_string());
+                let checked = crate::run_check_args_confined(&crate::CheckArgs::default(), &dir);
+                let reason = match (own.or(project), installed) {
+                    (None, _) => Some("no time zone is set: hr.create.action"),
+                    (zone, true) if zone != project => {
+                        Some("in the pack's own time zone: hr.create.action")
+                    }
+                    _ => None,
+                };
+                let refused = checked.stderr.contains("use today's date");
+                assert_eq!(refused, reason.is_some(), "{own:?} {project:?} {checked:?}");
+                match reason {
+                    Some(reason) => says(&checked.stderr, reason),
+                    None => says(&checked.stdout, "receiptSha256"),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn source_v2_kind_is_integrity_bound_and_only_source_v2_is_discovered() {
     let source_world = world();
