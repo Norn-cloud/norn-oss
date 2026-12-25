@@ -1,4 +1,5 @@
-use super::farkas::{FarkasFailure, GoalContext, certify_infeasible};
+use super::super::solver::certify_goal;
+use super::farkas::{FarkasFailure, GoalContext};
 use crate::residual_slicer::{CertBudget, LawCertificate, LawSite, LinearInequality};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,9 +52,13 @@ pub fn certify_law(
         .ok_or(InductiveFailure::Malformed)?;
     let current: Vec<_> = proposal.iter().map(|row| pad(row, 0, width)).collect();
     let mut certificates = Vec::new();
+    let mut site = law.site.clone();
+    let mut expected = std::collections::BTreeSet::new();
     let mut prove =
         |step, variables, rows: Vec<LinearInequality>| -> Result<(), InductiveFailure> {
-            let certificate = certify_infeasible(&context, variables, &rows, budget)
+            let goal = context.linear_goal(variables, &rows);
+            expected.insert(goal.canonical_goal_hash());
+            let certificate = certify_goal(&goal, variables, &rows, budget)
                 .map_err(|cause| InductiveFailure::Obligation { step, cause })?;
             certificates.push(certificate);
             Ok(())
@@ -74,7 +79,12 @@ pub fn certify_law(
         let rows = with(proposal, negate(row)?);
         prove(InductiveStep::Implies { conjunct }, system.variables, rows)?;
     }
-    LawCertificate::seal(law.site.clone(), certificates).ok_or(InductiveFailure::Malformed)
+    if site.expected_goals.is_empty() {
+        site.expected_goals = expected;
+    } else if site.expected_goals != expected {
+        return Err(InductiveFailure::Malformed);
+    }
+    LawCertificate::seal(site, certificates).ok_or(InductiveFailure::Malformed)
 }
 
 fn with(rows: &[LinearInequality], extra: LinearInequality) -> Vec<LinearInequality> {

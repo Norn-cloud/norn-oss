@@ -7,7 +7,7 @@ pub(crate) mod scenario;
 
 pub use refusals::live_law_refusal;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -61,6 +61,8 @@ pub struct DefinitionsChangeRequest {
     #[doc = " Required by apply; a plan reports the version it planned against."]
     #[serde(default)]
     pub expected_version: Option<u64>,
+    #[serde(default)]
+    pub approved_law_changes: Vec<String>,
     pub impact_context: Option<String>,
     pub expected_snapshot: Option<String>,
 }
@@ -336,6 +338,41 @@ fn admission_diagnostics(
     Ok(diagnostics)
 }
 
+struct LawApproval {
+    actor: String,
+    ids: BTreeSet<String>,
+}
+
+impl LawApproval {
+    fn authorize<E: SqlEngine>(
+        host: &DevHost<E>,
+        actor: Option<&str>,
+        changes: &[String],
+    ) -> Result<Option<Self>, Refusal> {
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let principal = actor
+            .and_then(|id| host.authorizer.verified_principal(id))
+            .ok_or_else(read_denied)?;
+        let caller = crate::policy::current_actor(&principal.subject).ok_or_else(read_denied)?;
+        if !caller.verified || caller.is_legacy_static_key() || !caller.has_any(&["admin", "owner"])
+        {
+            return Err(read_denied());
+        }
+        let ids: BTreeSet<_> = changes.iter().cloned().collect();
+        if ids.len() != changes.len() || ids.iter().any(|id| id.trim().is_empty()) {
+            return Err(Refusal::invalid(
+                "approvedLawChanges requires distinct nonempty law IDs",
+            ));
+        }
+        Ok(Some(Self {
+            actor: principal.subject,
+            ids,
+        }))
+    }
+}
+
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -344,6 +381,7 @@ fn candidate<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, tenant) = submission(host.scope(), body)?;
+    let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
     let active = active_set(host)?;
     let accepted = admit_submission(host, &active, &tenant)?;
     let admitted = accepted.admitted();
@@ -364,8 +402,16 @@ fn candidate<E: SqlEngine>(
         (admitted.receipt_sha256(), &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(host, active, &accepted, &tenant, mode.advisory(), as_of)
-        .map_err(|error| guard.disclose(error))?;
+    let mut prepared = prepare_change(
+        host,
+        active,
+        &accepted,
+        &tenant,
+        mode.advisory(),
+        as_of,
+        approval.as_ref(),
+    )
+    .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
             host,
@@ -391,6 +437,7 @@ fn prepare_change<E: SqlEngine>(
     tenant: &[ArtifactEnvelope],
     include_advisory: bool,
     as_of: Option<u64>,
+    approval: Option<&LawApproval>,
 ) -> Result<Candidate, Refusal> {
     let admitted = accepted.admitted();
     host.check_pack_seal(&active, admitted.canonical_set())?;
@@ -439,7 +486,14 @@ fn prepare_change<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    check_upgrade(&before_artifacts, &after_artifacts, tenant)?;
+    check_upgrade(&before_artifacts, &after_artifacts, tenant, approval)?;
+    if let Some(approval) = approval {
+        input.diff = serde_json::json!({
+            "approvedLawChanges": approval.ids,
+            "approvedBy": approval.actor,
+            "previousReceiptSha256": active.receipt_sha256,
+        });
+    }
     Ok(Candidate {
         disclosure_catalog,
         plan: DefinitionsPlan {
@@ -496,11 +550,13 @@ fn check_upgrade(
     before_artifacts: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
     tenant: &[ArtifactEnvelope],
+    approval: Option<&LawApproval>,
 ) -> Result<(), Refusal> {
+    let empty = BTreeSet::new();
     let upgrade = norn_checker::formal::check_upgrade(
         before_artifacts,
         after_artifacts,
-        &std::collections::BTreeSet::new(),
+        approval.map_or(&empty, |approved| &approved.ids),
     );
     if upgrade.is_empty() {
         Ok(())
@@ -627,9 +683,16 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         }
         let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
         snapshot = Some(review);
-        input.diff = serde_json::json!({"guestPublication":{
-            "scope": host.scope().key(), "data":event
-        }});
+        let diff = input
+            .diff
+            .as_object_mut()
+            .ok_or_else(|| Refusal::host("invalid definitions diff"))?;
+        diff.insert(
+            "guestPublication".into(),
+            serde_json::json!({
+                "scope": host.scope().key(), "data":event
+            }),
+        );
     }
     let change = DefinitionInstall {
         model: &model,

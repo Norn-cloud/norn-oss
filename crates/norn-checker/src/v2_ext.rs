@@ -1163,7 +1163,7 @@ pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
     RulePayloadV3::decode(rule.clone()).map_err(|error| format!("v2 rule does not decode: {error}"))
 }
 
-fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
+pub(crate) fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
     snapshot_env(slice.iter().map(|entry| entry.name.clone()))
 }
 
@@ -1186,7 +1186,7 @@ pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelo
         .collect()
 }
 
-fn payload_json(artifact: &ArtifactEnvelope) -> Value {
+pub(crate) fn payload_json(artifact: &ArtifactEnvelope) -> Value {
     serde_json::to_value(artifact.payload.to_json_value()).map_or(Value::Null, exact)
 }
 
