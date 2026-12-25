@@ -2156,7 +2156,10 @@ impl<E: SqlEngine> HostStore<E> {
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
-            moved_counts.replace(counted.and_then(|before| self.groups_after_write(&writer.reader(), before)));
+            moved_counts.replace(counted.and_then(|before| {
+                let written = writer.counting_reader(commit_model);
+                self.groups_after_write(&written, before)
+            }));
             if let Some(key) = self.conn.checkpoint_key() {
                 let mut next_log = self.transparency.borrow().clone();
                 if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {

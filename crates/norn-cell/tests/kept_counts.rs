@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole, KeptTotal, TotalState};
 use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
-    MAIN_WORLD, Model, ProofStep, StoreOptions,
+    MAIN_WORLD, MarkingDeclassification, Model, ProofStep, StoreOptions,
 };
-use norn_ir::{MarkingIr, ObjectTypeDef, RuntimeValue};
+use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
+use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value as Json, json};
 
@@ -27,6 +29,7 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 const PAPER: &str = "desk.Paper";
 const MEMO: &str = "desk.Memo";
 const SOURCE: &str = "desk.Source";
+const FILED: &str = "desk.Filed";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
 const SCOPE: &str = "example/a";
@@ -35,6 +38,22 @@ const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [tr
 const SEEDED: usize = 300;
 const RECORDS: usize = 320;
 const STEPS_TO_FINISH: usize = 64;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Edition {
+    added: usize,
+    marks_code: bool,
+    marks_interface: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    AddField,
+    MarkCode,
+    MarkInterface,
+}
+
+const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
 
 fn marking(id: &str) -> Json {
     json!({"id": id, "label": id, "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}})
@@ -45,11 +64,13 @@ fn text(id: &str, markings: &[&str]) -> Json {
 }
 
 fn object_types(added: usize) -> Vec<Json> {
-    let mut paper = vec![text("body", &MARKS)];
+    let code = json!({"id": "code", "type": {"kind": "text"}});
+    let mut paper = vec![code, text("body", &MARKS)];
     paper.extend((0..added).map(|index| text(&format!("added{index}"), &[])));
     let [first, second] = MARKS;
     vec![
-        json!({"name": PAPER, "properties": paper}),
+        json!({"name": PAPER, "implements": [FILED], "properties": paper,
+            "identity": [{"name": "code", "properties": ["code"]}]}),
         json!({"name": MEMO, "extends": PAPER}),
         json!({"name": SOURCE, "properties": [text("first", &[first]), text("second", &[second])]}),
     ]
@@ -61,15 +82,62 @@ fn envelope(id: &str, payload: &Json) -> Json {
         "provenance": {"source": "system"}, "payload": payload})
 }
 
-fn model(added: usize) -> Outcome<Model> {
-    let types = serde_json::from_value::<Vec<ObjectTypeDef>>(json!(object_types(added)))?;
-    Ok(Model::from_definitions(&types, &[])?)
+fn artifacts(edition: Edition) -> Vec<Json> {
+    let [first, second] = MARKS.map(|id| vec![id]);
+    let code = if edition.marks_code {
+        first
+    } else {
+        Vec::new()
+    };
+    let whole = if edition.marks_interface {
+        second
+    } else {
+        Vec::new()
+    };
+    let mut payloads = object_types(edition.added)
+        .into_iter()
+        .map(|object| json!({"entityVersion": "2.0", "objectType": object}))
+        .collect::<Vec<_>>();
+    if let Some(paper) = payloads.first_mut().and_then(Json::as_object_mut) {
+        let form = json!({"name": PAPER, "implements": [FILED], "properties": {"code": {"markings": code}}});
+        let extensions = json!({V2_EXTENSION_SLOT: {"object": form}});
+        paper.insert("extensions".to_owned(), extensions);
+    }
+    payloads.push(json!({"entityVersion": "2.0", "interface": {"name": FILED, "markings": whole}}));
+    payloads.push(json!({"entityVersion": "2.0", "markings": MARKS.map(marking)}));
+    payloads
+        .iter()
+        .enumerate()
+        .map(|(index, payload)| envelope(&format!("desk.part{index}.entity"), payload))
+        .collect()
+}
+
+fn model(edition: Edition) -> Outcome<Model> {
+    let documents = artifacts(edition);
+    let interfaces = documents
+        .iter()
+        .filter_map(|document| document.pointer("/payload/interface"))
+        .map(|interface| serde_json::from_value::<InterfaceDef>(interface.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let snapshot = ModelDefinitionSnapshot {
+        object_types: serde_json::from_value::<Vec<ObjectTypeDef>>(json!(object_types(
+            edition.added
+        )))?,
+        property_types: Vec::new(),
+        interfaces,
+        binding_indexes: Vec::new(),
+        law_artifacts: Vec::new(),
+        setting_artifacts: Vec::new(),
+    };
+    let documents = serde_json::from_value::<Vec<ArtifactEnvelope>>(json!(documents))?;
+    let stated = StatedMarkings::of_artifacts(&documents)?;
+    Ok(Model::from_snapshot(&snapshot, &stated)?)
 }
 
 struct Desk {
     path: PathBuf,
     store: Option<HostStore>,
-    added: usize,
+    edition: Edition,
     clock: u64,
     last: Option<CommitBatch>,
 }
@@ -85,8 +153,12 @@ impl Desk {
     fn open(path: &Path) -> Outcome<Self> {
         let mut desk = Self {
             path: path.to_owned(),
-            store: Some(HostStore::open(path, model(0)?, Self::options())?),
-            added: 0,
+            store: Some(HostStore::open(
+                path,
+                model(Edition::default())?,
+                Self::options(),
+            )?),
+            edition: Edition::default(),
             clock: 1,
             last: None,
         };
@@ -116,8 +188,10 @@ impl Desk {
     }
 
     fn record(record: usize, body: &str) -> FactWriteRow {
-        let values = BTreeMap::from([("body".to_owned(), RuntimeValue::from(body))]);
-        put_row(Self::kind(record), format!("r{record:04}"), values)
+        let key = format!("r{record:04}");
+        let fields = [("code", key.as_str()), ("body", body)];
+        let values = fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
+        put_row(Self::kind(record), key.clone(), BTreeMap::from(values))
     }
 
     fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -128,14 +202,8 @@ impl Desk {
     }
 
     fn install(&mut self) -> Outcome<()> {
-        let artifacts = object_types(self.added)
-            .iter()
-            .map(|object| json!({"entityVersion": "2.0", "objectType": object}))
-            .chain([json!({"entityVersion": "2.0", "markings": MARKS.map(marking)})])
-            .enumerate()
-            .map(|(index, payload)| envelope(&format!("desk.part{index}.entity"), &payload))
-            .collect::<Vec<_>>();
-        let canonical = RuntimeValue::from_json(json!(artifacts))?.canonical_json()?;
+        let canonical =
+            RuntimeValue::from_json(json!(artifacts(self.edition)))?.canonical_json()?;
         self.clock = self.clock.saturating_add(1);
         let input = install_input(
             String::from_utf8(canonical)?,
@@ -143,7 +211,7 @@ impl Desk {
             json!({}),
             self.clock,
         );
-        let candidate = model(self.added)?;
+        let candidate = model(self.edition)?;
         let store = self.store()?;
         let live = store.read().active_definitions_version()?;
         let _installed =
@@ -155,7 +223,7 @@ impl Desk {
         drop(self.store.take());
         self.store = Some(HostStore::open(
             &self.path,
-            model(self.added)?,
+            model(self.edition)?,
             Self::options(),
         )?);
         Ok(())
@@ -243,9 +311,48 @@ impl Desk {
         self.reopen()
     }
 
-    fn change_definitions(&mut self) -> Outcome<()> {
-        self.added = self.added.saturating_add(1);
+    fn change_definitions(&mut self, change: Change) -> Outcome<()> {
+        match change {
+            Change::AddField => self.edition.added = self.edition.added.saturating_add(1),
+            Change::MarkCode => self.edition.marks_code = true,
+            Change::MarkInterface => self.edition.marks_interface = true,
+        }
         self.install()
+    }
+
+    fn release_code(&mut self, tc: &TestCase) -> Outcome<()> {
+        let papers = self
+            .store()?
+            .read()
+            .list_after(MAIN_WORLD, PAPER, None, 1_000)?;
+        let Some(paper) = papers.get(draw(tc, 0..papers.len().max(1))) else {
+            return Ok(());
+        };
+        let held = self
+            .store()?
+            .read()
+            .effective_markings(MAIN_WORLD, &paper.object_type, &paper.id, None)?
+            .and_then(|mut markings| markings.remove("code"))
+            .unwrap_or_default();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let release = MarkingDeclassification {
+            object_type: paper.object_type.clone(),
+            key: paper.id.clone(),
+            property: "code".to_owned(),
+            expected_version: paper.version,
+            markings: held,
+            actor: "officer".to_owned(),
+            reason: "approved".to_owned(),
+        };
+        let mut batch = self.batch(Vec::new());
+        batch.events = vec![release.ledger_event()?];
+        batch.marking_declassifications = vec![release];
+        let written = self.store()?.commit(&batch)?;
+        assert!(matches!(written, CommitOutcome::Committed(_)));
+        self.last = Some(batch);
+        Ok(())
     }
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
@@ -341,14 +448,18 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     for _ in 0..draw(tc, 4..16_usize) {
-        match draw(tc, 0..12_u8) {
+        match draw(tc, 0..14_u8) {
             0 => desk.repeat()?,
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
             3 => desk.damage_saved(tc)?,
-            4 => desk.change_definitions()?,
+            4 => {
+                let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+                desk.change_definitions(*change)?;
+            }
             5 => desk.count_some(tc)?,
             6 => desk.finish_counting()?,
+            7 | 8 => desk.release_code(tc)?,
             _ => desk.write(tc)?,
         }
         let _counted = desk.same_as_full_count()?;
@@ -363,6 +474,14 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.write(tc)?;
     desk.reopen()?;
     assert_eq!(desk.same_as_full_count()?, questions);
+    for change in CHANGES {
+        desk.change_definitions(change)?;
+        let _counted = desk.same_as_full_count()?;
+        desk.finish_counting()?;
+        assert_eq!(desk.same_as_full_count()?, questions);
+        desk.release_code(tc)?;
+        assert_eq!(desk.same_as_full_count()?, questions);
+    }
     Ok(())
 }
 

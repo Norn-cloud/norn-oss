@@ -145,6 +145,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
     }
 
+    pub(crate) const fn counting_reader<'r>(&'r self, model: &'r Model) -> HostReader<'r, E> {
+        let mut reader = self.reader().with_joined_markings(None);
+        reader.model = model;
+        reader
+    }
+
     pub(crate) fn commit_seq_sql(&self) -> Result<i64, CellError> {
         to_i64(self.commit_seq, "commit_seq")
     }
