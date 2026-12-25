@@ -16,7 +16,7 @@ on:
         type: string
         default: ""
       test:
-        description: The single test, scenarios or cell-model
+        description: The single test, scenarios, cell-model or links
         type: string
         default: scenarios
 permissions: {}
@@ -189,5 +189,9 @@ jobs:
             cell-model)
               cargo nextest --profile ci run --locked --no-tests fail -p norn-cell --test suites \
                 -E 'test(/^cell_host::(sqlite_and_durable_object|faulted)_hosts_refine_the_cell_model$/)' ;;
+            links)
+              echo "Generated cases: $HEGEL_TEST_CASES"
+              cargo nextest --profile ci run --locked --no-tests fail -p norn-cell --lib \
+                -E 'test(=suites::restore::link_changes_do_not_depend_on_their_order_and_restore_as_recorded)' ;;
             *) echo "Unknown test $CHOSEN"; exit 1 ;;
           esac
