@@ -18,6 +18,7 @@ export const isPreviewSource = (name:string) => previewSources.has(name)
 const project = Schema.Struct({
   format:Schema.Literal("norn-project/1"),name:Schema.String,sources:Schema.Array(Schema.String),
   scope:Schema.optional(Schema.Struct({orgId:Schema.String,environmentId:Schema.String})),
+  timezone:Schema.optional(Schema.NullOr(Schema.String)),
   basePacks:Schema.optional(Schema.Array(Schema.String)),
 })
 const lock=Schema.Struct({
@@ -152,10 +153,10 @@ export function catalogManifest(dir:string) {
 }
 
 export function appSources(manifest:typeof project.Type,installed?:unknown,reports:readonly string[]=[]) {
-  const {format,name,scope}=manifest
+  const {format,name,scope,timezone}=manifest
   const names=[...new Set([...collectApps(manifest,installed),...reports])]
   if (!names.length) throw Error("Choose at least one typed app pack for the Work catalog.")
-  return {format,name,scope,foundation:true,strictAnchoring:true,sources:names.map(id=>"packs/"+id+"/src")}
+  return {format,name,scope,timezone,foundation:true,strictAnchoring:true,sources:names.map(id=>"packs/"+id+"/src")}
 }
 
 export function packIds(dir:string) {
