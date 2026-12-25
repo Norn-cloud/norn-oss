@@ -238,7 +238,24 @@ fn access_warnings(
                 "Correct the definitions, then check again.",
             )],
         };
-    let unverified = unverified.into_iter().chain(inherited);
+    let linked: Vec<Value> = match norn_api::kernel_set::project_marked_links(artifacts, base) {
+        Ok(found) => found
+            .into_iter()
+            .map(|message| {
+                warning(
+                    "access.marked_links",
+                    message,
+                    "Keep it if nobody needs new links of these records. Otherwise mark only the fields that need it.",
+                )
+            })
+            .collect(),
+        Err(error) => vec![warning(
+            "access.not_checked",
+            format!("links of marked types were not checked: {error}"),
+            "Correct the definitions, then check again.",
+        )],
+    };
+    let unverified = unverified.into_iter().chain(inherited).chain(linked);
     let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
         Ok(found) => found,
         Err(error) => {

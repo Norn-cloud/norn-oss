@@ -479,6 +479,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/store/marking_changes.rs::saved_links -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/review_subjects.rs"
+law = "migration"
+guard = "crate::review_subjects::model_is_a"
+
 [mediation."crates/norn-cell/src/system.rs::check_marking_slot_schema -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"

@@ -431,6 +431,7 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         "object",
         "name",
         "implements",
+        "links",
         "markings",
         "named",
     ]));
@@ -449,6 +450,15 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
             if let Some(fields) = form.as_object_mut() {
                 fields.remove("name");
             }
+            false
+        }
+        "links" => {
+            let marked = json!({"markings": value.clone()});
+            form["links"] = if tc.draw(gs::booleans()) {
+                json!({"to": marked})
+            } else {
+                json!({"to": {"properties": {"since": marked}}})
+            };
             false
         }
         _ => {

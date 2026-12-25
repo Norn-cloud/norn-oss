@@ -544,7 +544,7 @@ pub fn reveal<E: SqlEngine>(
         if !permitted(&first.markings) || !(marked.is_empty() || permitted(&marked)) {
             return Err(reveal_denied());
         }
-        return repeat_reveal(host, &row, &receipt, first);
+        return repeat_reveal(host, &row, &receipt, first, &marked);
     }
     let value = row
         .values
@@ -682,7 +682,11 @@ fn repeat_reveal<E: SqlEngine>(
     row: &ObjectRecord,
     receipt: &Receipt,
     first: MarkingReveal,
+    marked: &[String],
 ) -> Result<NornRevealed, Refusal> {
+    let mut repeated = first.clone();
+    let added = marked.iter().filter(|id| !first.markings.contains(id));
+    repeated.markings.extend(added.cloned());
     let mut cell = host.cell()?;
     if moved(&cell.owner().read(), row)? {
         return Err(crate::object_routes::snapshot_moved());
@@ -694,7 +698,10 @@ fn repeat_reveal<E: SqlEngine>(
         .map_err(Refusal::host)?
         .and_then(|mut kept| kept.values.remove(&first.property))
         .ok_or_else(|| Refusal::host("the revealed version has no such value"))?;
-    let _recorded = recorded(cell.record_repeated_reveal(&first).map_err(Refusal::host)?)?;
+    let _recorded = recorded(
+        cell.record_repeated_reveal(&repeated)
+            .map_err(Refusal::host)?,
+    )?;
     drop(cell);
     Ok(NornRevealed {
         value,

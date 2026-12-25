@@ -32,7 +32,11 @@ fn marked_parts<'a>(findings: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
 }
 
 fn told(diagnostics: &[RefusalDiagnostic]) -> Vec<String> {
-    let changed = [codes::MARKING_ON_SAVED_RECORDS, codes::MARKING_DROPPED];
+    let changed = [
+        codes::MARKING_ON_SAVED_RECORDS,
+        codes::MARKING_ON_LINKED_RECORDS,
+        codes::MARKING_DROPPED,
+    ];
     let mut lines = marked_parts(
         diagnostics
             .iter()
@@ -56,7 +60,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
-            self.marked_parts = Some(match self.apply_definitions(&scope, Some(&owner), &body) {
+            let found = match self.apply_definitions(&scope, Some(&owner), &body) {
                 Ok(applied) => told(&applied.plan.diagnostics),
                 Err(mut refusal) => {
                     if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
@@ -68,7 +72,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                         return Err(refusal);
                     }
                 }
-            });
+            };
+            self.marked_parts = Some((self.active_definitions_version()?, found));
         }
         Ok(self)
     }
@@ -92,7 +97,11 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
-        if let Some(known) = &self.marked_parts {
+        if let Some((version, known)) = &self.marked_parts
+            && self
+                .active_definitions_version()
+                .is_ok_and(|active| active == *version)
+        {
             return known.clone();
         }
         match admit_installed(&self.host) {
@@ -928,6 +937,19 @@ mod tests {
         assert_eq!(unexpected(&runtime, marked, true)?, "");
         let told = BTreeSet::from_iter(runtime.marked_parts());
         let [.., decision] = marked;
+        if decision {
+            for mandate in ["clerk", "auditor"] {
+                let (path, mut reused) = call("clerk", "three", "close", &none, "early");
+                reused["ids"]["mandate"] = json!(mandate);
+                let (status, told) = asked(&runtime, "clerk", &path, &reused)?;
+                let code = told.pointer("/refusal/code").and_then(Value::as_str);
+                assert_eq!(
+                    (status, code),
+                    (403, Some("ifc.v2.flow")),
+                    "{mandate} {told}"
+                );
+            }
+        }
         assert_eq!(
             told.iter().any(|line| line.contains("depot.close")),
             decision,
@@ -959,10 +981,24 @@ mod tests {
         Unnamed,
         Undeclared,
         Interface(Value),
+        Link(Value),
+        LinkField(Value),
+    }
+
+    fn linked(version: &str) -> Test<Vec<Value>> {
+        let mut pack = depot(version, OPEN)?;
+        let id = "depot.Crate.entity";
+        let cardinality = json!({"from": "many", "required": false, "to": "one"});
+        found(&mut pack, id, "/payload/objectType")?["links"] = json!([
+            {"id": "held", "target": "depot.Mandate", "cardinality": cardinality}
+        ]);
+        found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?["links"] =
+            json!({"held": {"target": "depot.Mandate", "cardinality": cardinality}});
+        Ok(pack)
     }
 
     fn stating(version: &str, stated: &Stated) -> Test<Vec<Value>> {
-        let mut pack = depot(version, OPEN)?;
+        let mut pack = linked(version)?;
         let id = "depot.Crate.entity";
         let property = found(&mut pack, id, "/payload/objectType/properties")?
             .as_array_mut()
@@ -988,6 +1024,12 @@ mod tests {
                 .and_then(Value::as_object_mut)
                 .ok_or("no company")?
                 .insert("markings".to_owned(), json!(["depot.elsewhere"]));
+        }
+        if let Stated::Link(marks) = stated {
+            object["links"]["held"]["markings"] = marks.clone();
+        }
+        if let Stated::LinkField(marks) = stated {
+            object["links"]["held"]["properties"] = json!({"since": {"markings": marks}});
         }
         if let Stated::Interface(named) = stated {
             object["implements"] = named.clone();
@@ -1020,6 +1062,7 @@ mod tests {
             Stated::ObjectType | Stated::ObjectForm => false,
             Stated::Unnamed | Stated::Undeclared => true,
             Stated::Interface(named) => *named != json!(["depot.Boxed"]),
+            Stated::Link(marks) | Stated::LinkField(marks) => *marks != json!([]),
         };
         let names_the_type = |refusal: &super::Refusal| {
             let errors = refusal.diagnostics.iter();
@@ -1039,7 +1082,7 @@ mod tests {
             assert!(!refusal.explanation.contains(STILL_STARTS));
         }
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &depot("1.0.0", OPEN)?)?)?);
+        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
         let stored = stating("1.0.1", stated)?;
         stored_as_installed(&directory, &stored)?;
         for (id, startup) in [("one", &[][..]), ("two", stored.as_slice())] {
@@ -1096,7 +1139,7 @@ mod tests {
             let refused = dropped.err().ok_or("the marking was dropped")?;
             assert_eq!(refused.code, "defs.migration_refused", "{refused:?}");
         }
-        let corrected = said(opened(&directory, &depot("1.0.4", OPEN)?)?)?.marked_parts();
+        let corrected = said(opened(&directory, &linked("1.0.4")?)?)?.marked_parts();
         let changes = usize::from(guessed || undeclared);
         assert_eq!(corrected.len(), changes, "{corrected:?}");
         assert_eq!(
@@ -1120,7 +1163,7 @@ mod tests {
         }
     }
 
-    #[hegel::test(crate::hegel_cases(12))]
+    #[hegel::test(crate::hegel_cases(20))]
     fn an_installed_pack_starts_with_a_marking_wherever_it_is_stated(tc: hegel::TestCase) {
         let stated = tc.draw(hegel::generators::sampled_from(vec![
             Stated::ObjectType,
@@ -1131,6 +1174,11 @@ mod tests {
             Stated::Interface(json!("depot.Boxed")),
             Stated::Interface(json!({"first": "depot.Boxed"})),
             Stated::Interface(json!([["depot.Boxed"], 1])),
+            Stated::Link(json!([])),
+            Stated::Link(json!(["depot.private"])),
+            Stated::Link(json!("depot.private")),
+            Stated::LinkField(json!([])),
+            Stated::LinkField(json!(["depot.private"])),
         ]));
         let amount = tc.draw(
             hegel::generators::integers::<i64>()

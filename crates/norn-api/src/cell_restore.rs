@@ -53,8 +53,24 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         |error| json!({"unreadable": error.to_string()}),
         |gaps| missing_json(&gaps),
     );
+    let linked = HostStore::links_marked_by_this_release(source).map_or_else(
+        |error| json!({"unreadable": error.to_string()}),
+        |types| {
+            types
+                .iter()
+                .map(|(object_type, links)| {
+                    json!({
+                        "objectType": object_type,
+                        "links": links,
+                        "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
+                    })
+                })
+                .collect()
+        },
+    );
     Ok(json!({
         "format": "norn.cell.diagnosis/1",
+        "newlyMarkedWithLinks": linked,
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found),
         "versionRecordsMissing": missing,

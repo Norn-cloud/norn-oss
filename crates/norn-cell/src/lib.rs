@@ -137,8 +137,8 @@ pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EffectRow, FactWriteRow,
     GuardedError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode,
-    LinkChange, LinkedRow, MAIN_WORLD, MarkingChanges, MarkingDeclassification, MarkingReveal,
-    OutboxCommand, QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests,
+    LinkChange, LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
+    MarkingReveal, OutboxCommand, QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests,
     ReceiptQuantityResults, RefusedAcceptance, StoreOptions, TimerEntry, WrittenRow,
 };
 

@@ -94,11 +94,14 @@ fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
+const MARKED_LINK: &str = "marks a link or a field of a link, which isn't possible. Mark a field of the type, the type or its interface instead";
+
+fn token(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
 fn place_of(property: &str) -> String {
-    format!(
-        "/properties/{}",
-        property.replace('~', "~0").replace('/', "~1")
-    )
+    format!("/properties/{}", token(property))
 }
 
 impl ObjectForm {
@@ -134,7 +137,37 @@ impl ObjectForm {
                 form.markings.guessed.insert(unreadable_marking());
             }
         }
+        for (id, link) in object
+            .get("links")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let place = format!("/links/{}", token(id));
+            form.refuse_marks(link, &place);
+            match link.get("properties") {
+                None => {}
+                Some(Value::Object(fields)) => {
+                    for (field, declared) in fields {
+                        form.refuse_marks(declared, &format!("{place}{}", place_of(field)));
+                    }
+                }
+                Some(_) => form.unread(
+                    &format!("{place}/properties"),
+                    "needs an object of properties",
+                ),
+            }
+        }
         form
+    }
+
+    fn refuse_marks(&mut self, holder: &Value, place: &str) {
+        if holder
+            .get("markings")
+            .is_some_and(|marks| *marks != Value::Array(Vec::new()))
+        {
+            self.unread(&format!("{place}/markings"), MARKED_LINK);
+        }
     }
 
     fn unread(&mut self, place: &str, reason: &'static str) {
