@@ -280,6 +280,11 @@ impl HostStore<NativeEngine> {
         diagnose(&NativeEngine::open_read_only(source)?).map(|(d, _)| d)
     }
 
+    pub fn links_marked_by_this_release(source: &Path) -> Result<BTreeMap<String, u64>, CellError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        engine.read_snapshot(|| crate::store::links_marked_by_this_release(&engine))
+    }
+
     pub fn recorded_sight_gaps(source: &Path) -> Result<Vec<SightGap>, CellError> {
         crate::sight_restore::read_gaps(&NativeEngine::open_read_only(source)?)
     }

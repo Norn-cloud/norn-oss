@@ -176,8 +176,9 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}",
-                missing_lines(&report, "/versionRecordsMissing")
+                "cell history proven through commit {proven} of {head}{}{}",
+                missing_lines(&report, "/versionRecordsMissing"),
+                marked_lines(&report)
             ),
             true,
         ));
@@ -223,6 +224,38 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         ),
         true,
     ))
+}
+
+fn marked_lines(report: &serde_json::Value) -> String {
+    let types = report.pointer("/newlyMarkedWithLinks");
+    if let Some(reason) = types
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!(
+            "\nwhich linked types this release marks as a whole can't be read: {reason}"
+        );
+    }
+    types
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|found| {
+            let name = found.get("objectType").and_then(serde_json::Value::as_str);
+            let links = found.get("links").and_then(serde_json::Value::as_u64);
+            let at_least = found
+                .get("atLeast")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_default();
+            format!(
+                "\nthis release marks {} as a whole. Its saved links ({}{}) stay, but an action that makes or changes one can be refused. If it still needs new links, mark only the fields that need it before you upgrade",
+                name.unwrap_or_default(),
+                if at_least { "at least " } else { "" },
+                links.unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn missing_lines(report: &serde_json::Value, at: &str) -> String {

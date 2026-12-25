@@ -24,6 +24,7 @@ pub mod execution_profile;
 mod expression_diagnostics;
 pub mod feature_reachability;
 pub mod formal;
+pub mod goal;
 pub mod grades;
 pub mod graph;
 pub mod ifc;

@@ -43,6 +43,7 @@ pub(super) enum Builder {
     Access,
     NoOverlap,
     View,
+    Goal,
     Lexicon,
 }
 
@@ -329,6 +330,7 @@ impl Scope {
             "access" => Some(Builder::Access),
             "noOverlap" => Some(Builder::NoOverlap),
             "view" => Some(Builder::View),
+            "goal" => Some(Builder::Goal),
             "lexicon" => Some(Builder::Lexicon),
             _ => None,
         }

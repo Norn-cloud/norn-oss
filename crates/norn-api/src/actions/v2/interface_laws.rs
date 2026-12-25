@@ -1,0 +1,177 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_cell_wasm::{
+    ActionMsg, Authorize, Ctx, Definitions, Preflight, Principal, Row, Snapshot, decide,
+};
+use norn_ir::ObjectTypeName;
+use norn_kernel::ActionCallRecord;
+use serde_json::{Value, json};
+
+use super::SharedV2Pack;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct Allow;
+
+impl Authorize for Allow {
+    fn authorize(
+        &self,
+        _: &Definitions,
+        _: &str,
+        _: &Principal,
+        _: &ActionCallRecord,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn floor(owner: &str) -> Value {
+    json!([{"id": "keeps_a_reserve", "classification": "integrity",
+        "message": "a place keeps five units", "rule": {
+        "ruleId": "keeps_a_reserve", "ruleVersion": "3", "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "self", "objectType": owner, "key": "triggerObject"}],
+        "program": {"params": [], "body": {"result": 2, "lets": [
+            {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1_000_000},
+             "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}},
+            {"id": 1, "ty": {"kind": "int", "lo": 5, "hi": 5},
+             "op": {"kind": "const", "value": {"kind": "int", "value": 5}}},
+            {"id": 2, "ty": {"kind": "bool"},
+             "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
+        ]}}
+    }}])
+}
+
+fn documents(governed: bool) -> TestResult<Vec<Value>> {
+    let mut documents: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../norn-checker/tests/fixtures/v2/stock.json"
+    ))?;
+    let location = documents
+        .iter_mut()
+        .find(|doc| doc.pointer("/payload/interface").is_some())
+        .ok_or("location")?;
+    let mut place = location.clone();
+    let fields = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let laws = if governed {
+        floor("inventory.Place")
+    } else {
+        json!([])
+    };
+    *location
+        .pointer_mut("/payload/interface")
+        .ok_or("interface")? = json!({
+        "name": "inventory.Location", "extends": ["inventory.Place"], "properties": fields
+    });
+    *place.pointer_mut("/payload/interface").ok_or("interface")? = json!({
+        "name": "inventory.Place", "properties": fields, "invariants": laws
+    });
+    *place.pointer_mut("/artifactId").ok_or("id")? = json!("inventory.Place.entity");
+    *place.pointer_mut("/name").ok_or("name")? = json!("Place");
+    documents.push(place);
+    Ok(documents)
+}
+
+fn pack(documents: &[Value]) -> Result<SharedV2Pack, String> {
+    SharedV2Pack::from_canonical_set(&json!(documents).to_string(), "receipt")?
+        .ok_or_else(|| "pack".to_owned())
+}
+
+fn implementing(implements: Value) -> TestResult<Vec<Value>> {
+    let mut documents = documents(true)?;
+    let bin = documents
+        .iter_mut()
+        .find_map(|doc| doc.pointer_mut("/payload"))
+        .ok_or("bin")?;
+    bin.pointer_mut("/objectType")
+        .and_then(Value::as_object_mut)
+        .and_then(|object| object.remove("implements"))
+        .ok_or("no interfaces")?;
+    *bin.pointer_mut("/extensions/norn.v2~11.0.0/object/implements")
+        .ok_or("no form")? = implements;
+    Ok(documents)
+}
+
+fn pick(pack: &SharedV2Pack, qty: i64) -> Preflight {
+    let principal = Principal {
+        subject: "sam".to_owned(),
+        kind: "user".to_owned(),
+        roles: vec!["picker".to_owned()],
+        clearance: Vec::new(),
+    };
+    let snapshot = Snapshot {
+        principal: principal.clone(),
+        rows: vec![Row {
+            object_type: ObjectTypeName("stock.Bin".to_owned()),
+            key: "b1".to_owned(),
+            version: 1,
+            values: Some(BTreeMap::from([
+                ("on_hand".to_owned(), 10_i64.into()),
+                ("reserved".to_owned(), 0_i64.into()),
+                ("blocked".to_owned(), false.into()),
+            ])),
+            markings: ["", "on_hand", "reserved", "blocked"]
+                .map(|property| (property.to_owned(), BTreeSet::new()))
+                .into(),
+        }],
+        consumed: BTreeSet::new(),
+        now_ms: 10,
+        scope_key: String::new(),
+        version: 0,
+        unpredictable: false,
+    };
+    let ctx = Ctx {
+        defs: &pack.defs,
+        host: &snapshot.host(),
+        principal: &principal,
+        consumed: &snapshot.consumed,
+        now_ms: 10,
+        authz: &Allow,
+    };
+    decide(
+        &ctx,
+        &ActionMsg {
+            action_id: "stock.pick".to_owned(),
+            ids: BTreeMap::from([("bin".to_owned(), "b1".to_owned())]),
+            input: BTreeMap::from([("qty".to_owned(), qty.into())]),
+            idempotency_key: format!("pick-{qty}"),
+        },
+    )
+    .preflight
+}
+
+#[test]
+fn the_browser_pack_decides_with_inherited_interface_laws() -> TestResult {
+    for (governed, qty, refusal) in [
+        (true, 5, None),
+        (true, 6, Some("law.violated")),
+        (false, 6, None),
+    ] {
+        let preflight = pick(&pack(&documents(governed)?)?, qty);
+        let code = preflight.refusal.map(|refusal| refusal.code);
+        assert_eq!(code.as_deref(), refusal, "{governed} {qty}");
+        assert_eq!(preflight.can_run, refusal.is_none(), "{governed} {qty}");
+    }
+    let known = "inventory.Location";
+    let broken = Some("law.violated");
+    for (implements, refusal) in [
+        (json!([known]), broken),
+        (json!(known), broken),
+        (json!({"first": known}), broken),
+        (json!({known: {}}), broken),
+        (json!({known: true}), broken),
+        (json!([[known], 1]), broken),
+        (json!([known, null]), broken),
+        (json!([known, "inventory.Nowhere"]), broken),
+        (json!([known, "stock.Bin"]), broken),
+        (json!("inventory.Nowhere"), None),
+        (json!(null), None),
+        (json!(7), None),
+    ] {
+        let served = pack(&implementing(implements.clone())?)?;
+        for (qty, refusal) in [(5, None), (6, refusal)] {
+            let code = pick(&served, qty).refusal.map(|refusal| refusal.code);
+            assert_eq!(code.as_deref(), refusal, "{implements} {qty}");
+        }
+    }
+    Ok(())
+}

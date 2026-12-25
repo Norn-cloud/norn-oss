@@ -311,12 +311,25 @@ fn marking_views(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Vec<ArtifactEnvelope>> {
+    let held = held_together(artifacts, base, MODEL_KINDS);
     let mut views: Vec<_> = project_views(artifacts, base, MODEL_KINDS).collect();
-    if views.is_empty() {
-        let whole = held_together(artifacts, base, MODEL_KINDS);
-        views.push(whole.into_iter().cloned().collect());
+    for artifact in &held {
+        let seen = views
+            .iter()
+            .flatten()
+            .any(|seen| seen.artifact_id == artifact.artifact_id);
+        if !seen {
+            views.push(view_from(&held, &artifact.scope));
+        }
     }
     views
+}
+
+fn view_from(held: &[&ArtifactEnvelope], scope: &norn_ir::ScopeRef) -> Vec<ArtifactEnvelope> {
+    held.iter()
+        .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
+        .map(|artifact| (*artifact).clone())
+        .collect()
 }
 
 fn project_views<'a>(
@@ -331,12 +344,7 @@ fn project_views<'a>(
             scopes.push(&policy.scope);
         }
     }
-    scopes.into_iter().map(move |scope| {
-        held.iter()
-            .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
-            .map(|artifact| (*artifact).clone())
-            .collect()
-    })
+    scopes.into_iter().map(move |scope| view_from(&held, scope))
 }
 
 #[must_use]
@@ -394,6 +402,17 @@ pub fn project_inherited_markings(
     let mut found = BTreeSet::new();
     for view in marking_views(artifacts, base) {
         found.extend(crate::policy::inherited_markings(&view)?);
+    }
+    Ok(found)
+}
+
+pub fn project_marked_links(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<String>, String> {
+    let mut found = BTreeSet::new();
+    for view in marking_views(artifacts, base) {
+        found.extend(crate::policy::marked_links(&view)?);
     }
     Ok(found)
 }

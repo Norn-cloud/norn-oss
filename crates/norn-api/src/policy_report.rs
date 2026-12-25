@@ -244,6 +244,78 @@ fn because(object_type: &str, found: &StatedElsewhere) -> String {
     }
 }
 
+fn stated_links(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<BTreeSet<(String, String, String)>, String> {
+    let mut found = BTreeSet::new();
+    for artifact in artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
+    {
+        let payload = serde_json::to_value(artifact.payload.to_json_value())
+            .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
+        for (place, named) in [
+            ("/objectType", "name"),
+            ("/objectTypeExtension", "target"),
+            ("/interface", "name"),
+            ("/extensions/norn.v2~11.0.0/object", "name"),
+        ] {
+            let Some(owner) = payload.pointer(place) else {
+                continue;
+            };
+            let Some(name) = owner.get(named).and_then(Value::as_str) else {
+                continue;
+            };
+            let mut link = |id: Option<&str>, link: &Value| {
+                if let (Some(id), Some(target)) = (id, link.get("target").and_then(Value::as_str)) {
+                    found.insert((name.to_owned(), id.to_owned(), target.to_owned()));
+                }
+            };
+            match owner.get("links") {
+                Some(Value::Array(items)) => {
+                    for item in items {
+                        link(item.get("id").and_then(Value::as_str), item);
+                    }
+                }
+                Some(Value::Object(items)) => {
+                    for (id, item) in items {
+                        link(Some(id), item);
+                    }
+                }
+                Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) | None => {
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn marked_links(artifacts: &[ArtifactEnvelope]) -> Result<Vec<String>, String> {
+    let contracts = MarkingContracts::of_artifacts(artifacts)?;
+    let links = stated_links(artifacts)?;
+    let mut found = Vec::new();
+    for object_type in contracts.object_types() {
+        let markings = contracts.carried_by(object_type).whole;
+        let kinds = contracts.kinds(object_type);
+        let touching: BTreeSet<String> = links
+            .iter()
+            .filter(|(owner, _, target)| {
+                kinds.contains(owner.as_str()) || kinds.contains(target.as_str())
+            })
+            .map(|(owner, id, _)| format!("{owner}.{id}"))
+            .collect();
+        if markings.is_empty() || touching.is_empty() {
+            continue;
+        }
+        found.push(format!(
+            "{object_type} is marked {} as a whole and has links: {}. An action that makes or changes one of these links can be refused",
+            listed(markings.iter().map(MarkingId::as_str), ", "),
+            listed(touching.iter().map(String::as_str), ", ")
+        ));
+    }
+    Ok(found)
+}
+
 pub(crate) fn inherited_markings(artifacts: &[ArtifactEnvelope]) -> Result<Vec<String>, String> {
     let contracts = MarkingContracts::of_artifacts(artifacts)?;
     let reveals =

@@ -405,6 +405,9 @@ fn evaluate_write_laws<H: CellHost + ?Sized>(
             continue;
         };
         for local_law in object_laws {
+            if law_reads_unchanged(row, local_law, values) {
+                continue;
+            }
             check_law_clearance(ctx, row, local_law, clearance)?;
             let law = match evaluate_law(local_law, values) {
                 Ok(Value::Bool(holds)) => WriteLaw {
@@ -430,13 +433,26 @@ fn evaluate_write_laws<H: CellHost + ?Sized>(
     Ok(laws)
 }
 
+fn law_reads_unchanged(row: &Bound, law: &LocalLaw, after: &RuntimeObject) -> bool {
+    row.state.exists()
+        && row.state.values.as_ref().is_some_and(|before| {
+            law.rule
+                .facts
+                .admitted()
+                .program()
+                .read_paths()
+                .iter()
+                .all(|path| before.get(path.property.as_str()) == after.get(path.property.as_str()))
+        })
+}
+
 fn check_law_clearance<H: CellHost + ?Sized>(
     ctx: &Ctx<'_, H>,
     row: &Bound,
     law: &LocalLaw,
     clearance: &LabelSet,
 ) -> Result<(), Stopped> {
-    for path in law.rule.facts.admitted().read_types().keys() {
+    for path in law.rule.facts.admitted().program().read_paths() {
         let property = path.property.as_str();
         let static_label = ctx.defs.label(&row.key.object_type, property);
         if !ctx.defs.catalog.flows_to(&static_label, clearance) {
@@ -507,6 +523,14 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
                     ))
                 })?,
             );
+        }
+    }
+    for path in admitted.program().read_paths() {
+        if values
+            .get(path.property.as_str())
+            .is_some_and(|raw| *raw != RuntimeValue::Null)
+        {
+            reads.entry(path).or_insert(Value::Bool(true));
         }
     }
     let validated = ValidatedInputs::new(admitted, Vec::new(), reads)

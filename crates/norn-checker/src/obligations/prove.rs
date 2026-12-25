@@ -2,11 +2,15 @@ pub mod congruence;
 pub mod farkas;
 pub mod inductive;
 pub(crate) mod law;
+pub(crate) mod limits;
 mod linear_solver;
 pub mod oracle;
+mod preservation;
 pub mod smt2;
+mod weave;
 pub use super::solver::{CoreProofOutcome, prove_core_program};
 pub use linear_solver::LinearSolver;
+pub use preservation::Violation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,12 +23,15 @@ use crate::{EntityArtifactSetContext, TenantLayer};
 use super::agreement::Solver;
 use super::evidence::EvidenceIdentity;
 use crate::residual_slicer::LawCertificate;
+use preservation::{Pool, Verdict};
 
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
     pub evidence: Vec<Evidence>,
     certificates: BTreeMap<(String, String), (String, LawCertificate)>,
+    violations: BTreeMap<(String, String), Violation>,
+    base: Option<String>,
     pub certified_ledgers: Vec<String>,
     pub certified_quantity_actions: usize,
     evidence_index: BTreeMap<(String, String), usize>,
@@ -35,6 +42,8 @@ impl PartialEq for ProofReport {
         self.laws == other.laws
             && self.evidence == other.evidence
             && self.certificates == other.certificates
+            && self.violations == other.violations
+            && self.base == other.base
             && self.certified_ledgers == other.certified_ledgers
             && self.certified_quantity_actions == other.certified_quantity_actions
     }
@@ -42,7 +51,70 @@ impl PartialEq for ProofReport {
 
 impl Eq for ProofReport {}
 
+#[derive(Clone, Default)]
+pub(crate) struct ArtifactSet {
+    own: BTreeMap<String, Option<String>>,
+    all: Option<String>,
+    base: Option<String>,
+}
+
+fn commit_set(artifacts: &[ArtifactEnvelope]) -> Option<String> {
+    let mut digests = artifacts
+        .iter()
+        .map(|artifact| super::exact_artifact_digest(artifact).ok())
+        .collect::<Option<Vec<_>>>()?;
+    digests.sort_unstable();
+    let parts: Vec<&[u8]> = digests.iter().map(String::as_bytes).collect();
+    super::exact_commitment(b"norn-checker/artifact-set/1", &parts).ok()
+}
+
+impl ArtifactSet {
+    pub(crate) fn new(
+        artifacts: &[ArtifactEnvelope],
+        base: Option<String>,
+        relevant: &BTreeSet<String>,
+    ) -> Self {
+        Self {
+            own: crate::grades::exact_unique_artifact_digests(artifacts, relevant),
+            all: commit_set(artifacts),
+            base,
+        }
+    }
+
+    pub(crate) fn over(
+        artifacts: &[ArtifactEnvelope],
+        base: &[ArtifactEnvelope],
+        relevant: &BTreeSet<String>,
+    ) -> Self {
+        Self::new(artifacts, commit_set(base), relevant)
+    }
+
+    fn own(&self, artifact: &str) -> Option<&String> {
+        self.own.get(artifact)?.as_ref()
+    }
+
+    fn with_writers(&self, artifact: &str) -> Option<String> {
+        let parts = [self.own(artifact)?, self.all.as_ref()?, self.base.as_ref()?];
+        super::exact_commitment(
+            b"norn-checker/inductive-law/1",
+            &parts.map(String::as_bytes),
+        )
+        .ok()
+    }
+
+    pub(crate) fn current(&self, artifact: &str, digest: &str) -> bool {
+        self.own(artifact).is_some_and(|own| own == digest)
+            || self.with_writers(artifact).as_deref() == Some(digest)
+    }
+}
+
 impl ProofReport {
+    #[must_use]
+    pub fn counterexample(&self, artifact: &str, member: &str) -> Option<&Violation> {
+        self.violations
+            .get(&(artifact.to_owned(), member.to_owned()))
+    }
+
     #[must_use]
     pub fn certificate(&self, artifact: &str, member: &str) -> Option<&LawCertificate> {
         self.certificates
@@ -57,14 +129,14 @@ impl ProofReport {
     ) -> Vec<crate::law_honesty::LawReceiptEntry> {
         let mut entries = crate::law_honesty::classify_law_honesty(artifacts);
         let relevant = self.certificates.keys().map(|(id, _)| id.clone()).collect();
-        let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
+        let set = ArtifactSet::new(artifacts, self.base.clone(), &relevant);
         for entry in &mut entries {
             if entry.proof == LawProofStatus::Unknown {
                 continue;
             }
             let key = (entry.artifact_id.clone(), entry.law_id.clone());
             if let Some((digest, _)) = self.certificates.get(&key)
-                && digests.get(&entry.artifact_id).and_then(Option::as_ref) == Some(digest)
+                && set.current(&entry.artifact_id, digest)
             {
                 entry.proof = LawProofStatus::CheckedProof;
                 entry.evidence_digest = Some(digest.clone());
@@ -72,7 +144,11 @@ impl ProofReport {
                 if let Some(enforcement) = reason.strip_suffix(", not proved") {
                     reason.truncate(enforcement.len());
                 }
-                reason.push_str(". The admitted predicate holds for every input in its declared numeric domains.");
+                reason.push_str(if set.own(&entry.artifact_id) == Some(digest) {
+                    ". The admitted predicate holds for every input in its declared numeric domains."
+                } else {
+                    ". Every declared action that creates or writes this object keeps the predicate true. Writes from outside the declared actions rely on the runtime check."
+                });
             } else {
                 entry.proof = LawProofStatus::Unknown;
                 entry
@@ -203,7 +279,7 @@ pub fn prove_artifact_set_with_tenant(
 #[must_use]
 pub fn prove_admitted_artifact_set(
     artifacts: &[ArtifactEnvelope],
-    _base: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
     _registry: &BTreeSet<PropertyTypeName>,
     solver: Option<&mut dyn Solver>,
 ) -> ProofReport {
@@ -215,21 +291,40 @@ pub fn prove_admitted_artifact_set(
     let mut report = ProofReport::default();
     let laws = law::declarations(artifacts);
     let relevant = laws.keys().map(|(id, _)| id.clone()).collect();
-    let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
+    let set = ArtifactSet::over(artifacts, base, &relevant);
+    report.base.clone_from(&set.base);
+    let mut pool = None;
     for ((artifact, id), declaration) in laws {
-        if let Some(Some(digest)) = digests.get(&artifact)
-            && let Some(declaration) = declaration
-            && let Some(bundle) = declaration.certify(&id, solver)
-        {
+        let proof = declaration
+            .zip(set.own(&artifact))
+            .and_then(|(declaration, own)| {
+                if let Some(bundle) = declaration.certify(&id, solver) {
+                    return Some((own.clone(), bundle));
+                }
+                match preservation::certify(
+                    &declaration,
+                    (&artifact, &id),
+                    pool.get_or_insert_with(|| Pool::new(artifacts, base))
+                        .as_ref()?,
+                    solver,
+                )? {
+                    Verdict::Preserved(bundle) => Some((set.with_writers(&artifact)?, *bundle)),
+                    Verdict::Violated(violation) => {
+                        report
+                            .violations
+                            .insert((artifact.clone(), id.clone()), violation);
+                        None
+                    }
+                }
+            });
+        if let Some((digest, bundle)) = proof {
             report.record_law_proof(
                 &artifact,
                 &id,
                 LawProofStatus::CheckedProof,
                 Some(digest.clone()),
             );
-            report
-                .certificates
-                .insert((artifact, id), (digest.clone(), bundle));
+            report.certificates.insert((artifact, id), (digest, bundle));
         } else {
             report.record_law_proof(&artifact, &id, LawProofStatus::Unknown, None);
         }

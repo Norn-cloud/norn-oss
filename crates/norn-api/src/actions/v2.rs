@@ -1,3 +1,5 @@
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod interface_laws;
 pub(crate) mod native;
 mod output;
 mod response;
@@ -13,9 +15,10 @@ use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Decision, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
     RefusalV2, Snapshot,
 };
-use norn_ir::RuntimeObject;
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
+use norn_ir::{InterfaceName, RuntimeObject};
+use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
     RefusalCategory,
@@ -391,6 +394,11 @@ impl SharedV2Pack {
         let (mut definitions, mut markings) = (Vec::new(), Vec::new());
         let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
+        let interfaces: BTreeSet<InterfaceName> = envelopes
+            .iter()
+            .filter_map(|envelope| envelope.pointer("/payload/interface/name")?.as_str())
+            .map(|name| InterfaceName(name.to_owned()))
+            .collect();
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
                 continue;
@@ -421,6 +429,14 @@ impl SharedV2Pack {
                 );
             }
             if let Some(object) = extension.get("object") {
+                let mut object = object.clone();
+                if let Some(implements) = object.get_mut("implements") {
+                    let stated = serde_json::from_value(implements.take())
+                        .map_err(|error| error.to_string())?;
+                    *implements = json!(V2Policy::stated_interfaces(&stated, |name| {
+                        interfaces.contains(name)
+                    }));
+                }
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
             if let Some(action) = extension.get("action") {
@@ -452,6 +468,21 @@ impl SharedV2Pack {
                 .into_values()
                 .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
         );
+        let declares_laws = |envelope: &Value| {
+            envelope
+                .pointer("/payload/interface/invariants")
+                .and_then(Value::as_array)
+                .is_some_and(|laws| !laws.is_empty())
+        };
+        if envelopes.iter().any(declares_laws) {
+            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
+            let laws = V2Policy::interface_laws(&artifacts)?;
+            definitions.extend(
+                laws.into_values()
+                    .flatten()
+                    .map(|law| json!({ "kind": "law", "payload": law })),
+            );
+        }
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
         let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))
             .map_err(|e| e.to_string())?;

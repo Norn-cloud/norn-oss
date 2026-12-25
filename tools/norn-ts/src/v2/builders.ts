@@ -14,12 +14,19 @@ import {
 } from "./brand.ts"
 import { Define, collaborative, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
+import { goal } from "./goal.ts"
 import { lexicon } from "./lexicon.ts"
 import { view } from "./view.ts"
 
 declare const valueType: unique symbol
+declare const unitCode: unique symbol
 
-export type TypeSpec<V> = { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V }
+export type TypeSpec<V, Unit extends string = string> = {
+  readonly kind: string
+  readonly spec?: unknown
+  readonly [valueType]?: V
+  readonly [unitCode]?: Unit
+}
 export type Expr<V> = { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V }
 export type Native<V> = Expr<V> &
   (V extends boolean
@@ -60,30 +67,30 @@ type AgreementLabel = KeyAtom | Readonly<Record<string, KeyAtom>>
 type Numeric = number | Decimal
 type OrderedPeer<V> = [V] extends [never] ? Numeric | CalendarDate : V extends Numeric ? Numeric : CalendarDate
 
-const type = <V>(kind: string, spec?: unknown): TypeSpec<V> => (spec === undefined ? { kind } : { kind, spec })
+const type = <V, Unit extends string = string>(kind: string, spec?: unknown): TypeSpec<V, Unit> => (spec === undefined ? { kind } : { kind, spec })
 const expr = <Out extends Expr<unknown>>(op: string, ...args: ReadonlyArray<unknown>): Out => mint<Out>({ op, args })
 
 export const T = {
-  named: <V>(name: string, value: TypeSpec<V>): TypeSpec<V> => type("named", [name, value]),
+  named: <V, Unit extends string = string>(name: string, value: TypeSpec<V, Unit>): TypeSpec<V, Unit> => type("named", [name, value]),
   bool: (): TypeSpec<boolean> => type("bool"),
   int: (range: { readonly lo: number; readonly hi: number }): TypeSpec<number> => type("int", range),
-  decimal: (spec: {
+  decimal: <const Unit extends string = string>(spec: {
     readonly scale: number
     readonly lo: DecimalString
     readonly hi: DecimalString
     readonly rounding?: Rounding
     readonly additivity?: { readonly kind: "additive" | "semi_additive" | "non_additive" }
   } & (
-    | { readonly unit?: { readonly system: "ucum" | "qudt"; readonly code: string }; readonly currencySource?: never }
+    | { readonly unit?: { readonly system: "ucum" | "qudt"; readonly code: Unit }; readonly currencySource?: never }
     | { readonly currencySource: { readonly links?: readonly string[]; readonly property: string }; readonly unit?: never }
-  )): TypeSpec<Decimal> => type("decimal", spec),
+  )): TypeSpec<Decimal, Unit> => type("decimal", spec),
   currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
   text: (spec: { readonly maxBytes: number }): TypeSpec<string> => type("text", spec),
   enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),
   instant: (): TypeSpec<string> => type("instant"),
   date: (): TypeSpec<CalendarDate> => type("date"),
   duration: (): TypeSpec<string> => type("duration"),
-  option: <V>(inner: TypeSpec<V>): TypeSpec<V | null> => type("option", inner),
+  option: <V, Unit extends string = string>(inner: TypeSpec<V, Unit>): TypeSpec<V | null, Unit> => type("option", inner),
   list: <V>(elem: TypeSpec<V>, spec: { readonly maxLen: number }): TypeSpec<ReadonlyArray<V>> => type("list", [elem, spec]),
   record: <const M extends Readonly<Record<string, TypeSpec<unknown>>>>(members: M): TypeSpec<{ readonly [K in keyof M]: ValueOf<M[K]> }> =>
     type("record", members),
@@ -266,6 +273,7 @@ export const Norn = {
   access: Define.access,
   noOverlap: Define.noOverlap,
   view,
+  goal,
   lexicon,
   refuseIf: Define.refuseIf,
   match: Define.match,
