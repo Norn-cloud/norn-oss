@@ -221,7 +221,10 @@ fn an_action_commits_only_what_its_interfaces_allow() -> TestResult {
         );
         put(&mut cell, "b1", 10)?;
         let refused = pick(&mut cell, &model, (&action, &policy), 6)?;
-        assert_eq!(refused.err().as_deref(), Some("law.violated"));
+        assert_eq!(
+            refused.err(),
+            Some(Invariant::law_id(owner, "keeps_a_reserve"))
+        );
         let key = FactKey::new(BIN, "b1");
         assert_eq!(cell.load(&key)?.version, FactVersion(1));
         let picked = pick(&mut cell, &model, (&action, &policy), 5)?;

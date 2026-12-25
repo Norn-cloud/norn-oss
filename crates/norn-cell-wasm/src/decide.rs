@@ -439,8 +439,9 @@ fn law_reads_unchanged(row: &Bound, law: &LocalLaw, after: &RuntimeObject) -> bo
             law.rule
                 .facts
                 .admitted()
-                .read_types()
-                .keys()
+                .program()
+                .read_paths()
+                .iter()
                 .all(|path| before.get(path.property.as_str()) == after.get(path.property.as_str()))
         })
 }
